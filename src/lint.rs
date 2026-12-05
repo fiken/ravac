@@ -29,7 +29,9 @@ pub(crate) struct Lint {
     enabled: u64,
     disabled: u64,
     all: bool,
+    disable_default: bool,
     pub quiet: bool,
+    pub disable_line_doc_comments: bool,
     pub warn_forward_reference: bool,
     pub warn_serial_access: bool,
     pub analyzers: crate::compile::Analyzers,
@@ -130,6 +132,7 @@ impl Warning {
     fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
+            WarningKind::DanglingDocComment(scope) => (*scope, 0, 0),
             WarningKind::PrimitivePattern(order) => (*order, self.offset, 0),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
@@ -159,6 +162,7 @@ pub(crate) enum WarningKind {
     UnusedResource(String, ResourceSite),
     ExplicitClose,
     InterruptedClose(Type, usize),
+    DanglingDocComment(usize),
     EmptyIf,
     Fallthrough,
     AbruptFinally,
@@ -390,6 +394,7 @@ pub(crate) enum Category {
     Deprecation,
     Removal,
     InitializerReference,
+    DanglingDocComments,
     DepAnn,
     Cast,
     Overrides,
@@ -428,6 +433,7 @@ impl Category {
             "rawtypes" => Self::Rawtypes,
             "deprecation" => Self::Deprecation,
             "removal" => Self::Removal,
+            "dangling-doc-comments" => Self::DanglingDocComments,
             "dep-ann" => Self::DepAnn,
             "cast" => Self::Cast,
             "this-escape" => Self::ThisEscape,
@@ -591,6 +597,13 @@ impl WarningKind {
                 } else {
                     format!("warning: {}", kind.description(field))
                 });
+            }
+            Self::DanglingDocComment(_) => {
+                return Some(if raw {
+                    "compiler.warn.dangling.doc.comment"
+                } else {
+                    "warning: [dangling-doc-comments] documentation comment is not attached to any declaration"
+                }.into());
             }
             Self::MissingDeprecatedAnnotation(_) => {
                 return Some(
@@ -937,10 +950,12 @@ impl Lint {
 
     pub fn enabled(&self, category: Category, default: bool) -> bool {
         let bit = 1 << category as u32;
-        self.enabled & bit != 0 || self.disabled & bit == 0 && (self.all || !self.quiet && default)
+        self.enabled & bit != 0
+            || self.disabled & bit == 0
+                && (self.all || !self.quiet && !self.disable_default && default)
     }
 
-    pub fn categories(&mut self, arg: &str) -> bool {
+    pub fn categories(&mut self, arg: &str, compiler_release: u8) -> bool {
         let names = match arg {
             "-Xlint" => "all",
             "-deprecation" => "deprecation",
@@ -952,6 +967,7 @@ impl Lint {
         for option in names.split(',') {
             match option {
                 "all" => self.all = true,
+                "none" if compiler_release >= 25 => self.disable_default = true,
                 "none" => self.quiet = true,
                 _ => {
                     let name = option.strip_prefix('-').unwrap_or(option);
@@ -963,6 +979,9 @@ impl Lint {
                         }
                         return false;
                     };
+                    if category == Category::DanglingDocComments && compiler_release < 23 {
+                        return false;
+                    }
                     let bit = 1 << category as u32;
                     if name == option {
                         self.enabled |= bit;
@@ -1072,6 +1091,7 @@ impl Lint {
                     }
                     WarningKind::ExtraneousSemicolon => Category::Parser,
                     WarningKind::Strictfp => Category::Strictfp,
+                    WarningKind::DanglingDocComment(_) => Category::DanglingDocComments,
                     WarningKind::MissingDeprecatedAnnotation(_) => Category::DepAnn,
                     WarningKind::SerializableAccess(..) if self.warn_serial_access => {
                         Category::Uncategorized
@@ -1094,6 +1114,7 @@ impl Lint {
                     _ => Category::Unchecked,
                 };
                 let scope_offset = match &event.kind {
+                    WarningKind::DanglingDocComment(scope) => *scope,
                     WarningKind::UnusedResource(_, site) => site.statement,
                     WarningKind::InterruptedClose(_, scope) => *scope,
                     WarningKind::Serial(w) => w.member,

@@ -2,6 +2,7 @@ use crate::diagnostics::{DeclarationError, LexicalError, RestrictedUse};
 mod annotations;
 mod declared_types;
 use declared_types::{DimensionMode, prepend};
+mod doc_comments;
 mod enums;
 mod identifiers;
 pub(crate) mod imports;
@@ -2395,9 +2396,14 @@ fn deprecated_doc(comment: &str) -> bool {
 }
 
 impl<'a> Source<'a> {
-    fn tokenize(&mut self, names: &'a elsa::sync::FrozenVec<Box<str>>) -> Result<()> {
+    fn tokenize(
+        &mut self,
+        names: &'a elsa::sync::FrozenVec<Box<str>>,
+        doc_comments: Option<bool>,
+    ) -> Result<()> {
         let source = self.text;
         let mut i = 0;
+        let mut pending = 0;
         let mut deprecated = false;
         let mut templates: Vec<(bool, usize)> = Vec::new();
         while i < source.len() {
@@ -2408,14 +2414,33 @@ impl<'a> Source<'a> {
                 continue;
             }
             if tail.starts_with("//") {
-                i += tail.find(['\r', '\n']).unwrap_or(tail.len());
+                let mut length = tail.find(['\r', '\n']).unwrap_or(tail.len());
+                if doc_comments == Some(true) && tail.starts_with("///") {
+                    let first_line = length;
+                    length = doc_comments::line_group_end(tail, length);
+                    if i != 0 || length > first_line {
+                        self.doc_comments.push(doc_comments::Comment::at(i));
+                    }
+                }
+                i += length;
                 continue;
             }
             if let Some(comment) = tail.strip_prefix("/*") {
                 let end = comment.find("*/").ok_or("unterminated comment")?;
+                if doc_comments.is_some() && comment.starts_with('*') {
+                    self.doc_comments.push(doc_comments::Comment::at(i));
+                }
                 deprecated |= deprecated_doc(&comment[..end]);
                 i += 4 + end;
                 continue;
+            }
+            if pending < self.doc_comments.len() {
+                let group = &mut self.doc_comments[pending..];
+                group.reverse();
+                for comment in group {
+                    comment.token = i;
+                }
+                pending = self.doc_comments.len();
             }
             if std::mem::take(&mut deprecated) {
                 self.deprecated_docs.push(i);
@@ -2626,6 +2651,8 @@ impl ExpressionMode {
 
 struct Parser<'a> {
     source: &'a Source<'a>,
+    pending_docs: &'a [doc_comments::Comment],
+    unattached_docs: &'a [doc_comments::Comment],
     last_group: Option<(usize, usize)>,
     /// Starten på uttrykkssetningen som parses nå. javac leser den i `EXPR | TYPE`-modus,
     /// der typeannotasjoner kan stå i et kvalifisert navn (`a.@A B.m()`).
@@ -2689,6 +2716,7 @@ pub struct Source<'a> {
     pub implicit_str: bool,
     pub compiler_release: u8,
     pub preview: bool,
+    doc_comments: Vec<doc_comments::Comment>,
     deprecated_docs: Vec<usize>,
     pub lexical_errors: Vec<(usize, usize, LexicalError)>,
     token_ends: std::collections::BTreeMap<usize, usize>,
@@ -2706,6 +2734,15 @@ impl<'a> Source<'a> {
         release: u8,
         names: &'a elsa::sync::FrozenVec<Box<str>>,
     ) -> Result<Self> {
+        Self::with_doc_comments(translated, release, names, None)
+    }
+
+    pub fn with_doc_comments(
+        translated: &'a unicode::Translated,
+        release: u8,
+        names: &'a elsa::sync::FrozenVec<Box<str>>,
+        doc_comments: Option<bool>,
+    ) -> Result<Self> {
         let mut source = Self {
             release,
             base_imports: None,
@@ -2715,13 +2752,14 @@ impl<'a> Source<'a> {
             text: &translated.text,
             unnamed_sites: Vec::new(),
             invalid_unnamed_items: Vec::new(),
+            doc_comments: Vec::new(),
             deprecated_docs: Vec::new(),
             words: Vec::new(),
             lexical_errors: Vec::new(),
             token_ends: Default::default(),
             surrogates: &translated.surrogates,
         };
-        source.tokenize(names)?;
+        source.tokenize(names, doc_comments)?;
         Ok(source)
     }
 
@@ -2870,6 +2908,8 @@ impl<'a> Source<'a> {
     ) -> Parser<'b> {
         Parser {
             source: self,
+            pending_docs: &[],
+            unattached_docs: &[],
             last_group: None,
             statement_start: None,
             warnings: Default::default(),
@@ -3002,6 +3042,7 @@ impl<'a> Source<'a> {
             // videre fra finnes ikke her. Egne syntaksfeil etter den meldes derfor ikke.
             parser.syntax_error_end = Some(usize::MAX);
         }
+        parser.pending_docs = &self.doc_comments;
         parser.warnings.rawtypes = warnings.rawtypes;
         parser.warnings.serial = warnings.serial;
         let result = parser.compilation_unit();
@@ -3918,7 +3959,13 @@ impl<'a> Parser<'a> {
             .as_deref()
             .unwrap_or_else(|| class.name.rsplit('/').next().unwrap())
             .to_owned();
+        let docs = if class.implicitly_declared() {
+            None
+        } else {
+            self.save_doc_comments(Some(start), self.words[self.pos].0)
+        };
         let mut class = self.members(class, &simple)?;
+        self.attach_doc_comments(docs, class.hierarchy_sites.as_ref().unwrap().declaration);
         class.hierarchy_sites.as_mut().unwrap().start = start;
         if class.enclosing.is_none() {
             self.warnings
@@ -4433,6 +4480,7 @@ impl<'a> Parser<'a> {
             methods: vec![],
         };
         self.enter_class_order();
+        self.discard_doc_comments();
         let class = self.members(class, "<anonymous>")?;
         self.imports = imports;
         self.type_variables = variables;
@@ -4539,7 +4587,15 @@ impl<'a> Parser<'a> {
             }
             enum_body.bad_separator = true;
         }
-        'members: while !self.take("}") {
+        let mut compact_member_docs = None;
+        'members: loop {
+            if let Some(docs) = compact_member_docs.take() {
+                self.pending_docs = docs;
+                self.discard_doc_comments();
+            }
+            if self.take("}") {
+                break;
+            }
             if self.peek().is_empty() {
                 // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
                 return Err(self.expected(&["}"]));
@@ -4712,6 +4768,10 @@ impl<'a> Parser<'a> {
             }
             if flags & STATIC != 0 && !interface_field {
                 self.type_variables.clear();
+            }
+            // javac leser hele toppnivåmedlemmet spekulativt før deklarasjonen parses.
+            if class.implicitly_declared() && !self.pending_docs.is_empty() {
+                compact_member_docs = Some(std::mem::take(&mut self.pending_docs));
             }
             let formals_start = self.pos;
             let deferred = annotations.deferred;
@@ -4943,6 +5003,8 @@ impl<'a> Parser<'a> {
                             DimensionMode::LaterDeclarator
                         },
                     )?;
+                    let docs =
+                        self.save_doc_comments(Some(declaration_start), self.words[self.pos].0);
                     let field_type = self.array_type(ty.clone(), dims, name_offset);
                     if is_interface && self.peek() != "=" {
                         return Err("interface fields must be initialized".into());
@@ -4997,6 +5059,7 @@ impl<'a> Parser<'a> {
                                 .push(Stmt::InitStatic(class.fields.len(), expr).at(name_offset));
                         }
                     }
+                    self.attach_doc_comments(docs, name_offset);
                     if !invalid_record_field && !fields.insert(name.clone()) {
                         self.duplicate_field(name_offset, &name, &mut class);
                     }
@@ -5384,6 +5447,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            let docs = self.save_doc_comments(Some(declaration_start), self.words[self.pos].0);
             let header_end = self.words[self.pos].0;
             for deferral in &mut self.warnings.deferred_type_uses[parameter_deferrals..] {
                 deferral.anchor = header_end;
@@ -5488,6 +5552,7 @@ impl<'a> Parser<'a> {
                 self.initializer_lambda = initializer;
                 body
             };
+            self.attach_doc_comments(docs, name_offset);
             if explicit_strict && flags & ABSTRACT == 0 {
                 flags |= STRICTFP;
             }
@@ -5754,6 +5819,7 @@ impl<'a> Parser<'a> {
     }
     fn block_statements(&mut self) -> Result<Vec<Statement>> {
         self.need("{")?;
+        self.discard_doc_comments();
         self.with_local_type_scope(|parser| {
             let mut statements = vec![];
             let mut last_error = None;
@@ -5761,7 +5827,9 @@ impl<'a> Parser<'a> {
                 if parser.peek().is_empty() {
                     return Err(parser.expected(&["}"]));
                 }
-                if !parser.recovering_block_statement(&mut statements, &mut last_error)? {
+                let more = parser.recovering_block_statement(&mut statements, &mut last_error)?;
+                parser.discard_doc_comments();
+                if !more {
                     break;
                 }
             }
@@ -6068,7 +6136,9 @@ impl<'a> Parser<'a> {
             name: simple.clone(),
             enclosing_method: enclosing_member,
         });
+        let docs = self.save_doc_comments(Some(start), self.words[self.pos].0);
         let mut class = self.members(class, &simple)?;
+        self.attach_doc_comments(docs, class.hierarchy_sites.as_ref().unwrap().declaration);
         class.deprecated = self.deprecated(
             start,
             &class.annotations,
@@ -6338,12 +6408,17 @@ impl<'a> Parser<'a> {
                                 .push((self.words[start].0, DeclarationError::MissingExpression));
                         }
                     } else {
-                        if local.is_some() {
+                        let docs = if local.is_some() {
+                            let docs = self.save_doc_comments(None, self.words[self.pos].0);
                             self.need("=")?;
-                        }
+                            docs
+                        } else {
+                            None
+                        };
                         let init_start = self.words[self.pos].0;
                         let (init, offset) = self.operand(0, ExpressionMode::Assignment)?;
                         if let Some(decl) = local {
+                            self.attach_doc_comments(docs, decl.name_offset);
                             self.warnings
                                 .scope(&decl.annotations, init_start..self.words[self.pos].0);
                             let offset = decl.name_offset;
@@ -6774,6 +6849,9 @@ impl<'a> Parser<'a> {
         start: usize,
     ) -> Result<Stmt> {
         let mut locals = vec![];
+        if !for_loop {
+            self.local_type_doc_comments(start, base.name_offset);
+        }
         let mut local = base.clone();
         let var = base.ty.is_none().then(|| {
             self.words
@@ -6797,8 +6875,10 @@ impl<'a> Parser<'a> {
                     self.var_dimensions(var.unwrap(), &mut local.annotations)?;
                 }
             }
+            let docs = self.save_doc_comments(None, self.words[self.pos].0);
             self.anchor_variable_groups(&local.annotations, local.name_offset);
             if for_loop && locals.is_empty() && self.take(":") {
+                self.attach_doc_comments(docs, local.name_offset);
                 let iterable = self.expr(0)?;
                 self.need(")")?;
                 return Ok(Stmt::ForEach(local, iterable, self.flow_arm()?));
@@ -6820,6 +6900,7 @@ impl<'a> Parser<'a> {
             };
             let init =
                 self.with_annotation_scan(Some(anchor), |p| p.local_initializer(&mut local))?;
+            self.attach_doc_comments(docs, local.name_offset);
             if local.ty.is_none() {
                 if locals.is_empty() && self.peek() != "," {
                     self.warnings

@@ -70,6 +70,17 @@ impl Parser<'_> {
         let annotations = self.annotations()?;
         let offset = self.words[self.pos].0;
         let name = self.name()?;
+        // javac ser én token frem etter et uannotert konstantnavn og hopper over kommentarene.
+        let looked_ahead = start == offset && name != simple;
+        let until = if looked_ahead {
+            offset
+        } else {
+            self.words[self.pos].0
+        };
+        let docs = self.save_doc_comments(Some(start), until);
+        if looked_ahead {
+            self.discard_doc_comments();
+        }
         if !names.insert(name.clone()) && self.syntax_error_end.is_none() {
             self.duplicate_field(offset, &name, class);
         }
@@ -121,6 +132,7 @@ impl Parser<'_> {
         } else {
             None
         };
+        self.attach_doc_comments(docs, offset);
         self.warnings
             .scope(&annotations, start..self.words[self.pos].0);
         body.constants.push(Constant {
