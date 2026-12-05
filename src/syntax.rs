@@ -109,6 +109,10 @@ impl VariableBound {
         matches!((&self.declaration, &other.declaration), (Some(a), Some(b)) if Rc::ptr_eq(a,b))
     }
 
+    pub(crate) fn lexical_owner(&self) -> Option<&str> {
+        self.declaration.as_ref()?.owner.as_deref()
+    }
+
     pub(crate) fn same_lexical_owner(&self, other: &Self) -> Option<bool> {
         Some(
             self.declaration.as_ref()?.owner.as_ref()?

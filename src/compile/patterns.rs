@@ -701,7 +701,7 @@ impl<'a> Context<'a, '_> {
             Some(format!(
                 "compiler.err.prob.found.req: (compiler.misc.not.applicable.types: {from_name}, {to_name})"
             ))
-        } else if unchecked && conversions::unchecked_cast(self.classes, from, to)? {
+        } else if unchecked && conversions::unchecked_cast(self, from, to)? {
             Some(format!(
                 "compiler.err.instanceof.reifiable.not.safe: {from_name}, {to_name}"
             ))
