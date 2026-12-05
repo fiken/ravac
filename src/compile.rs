@@ -2904,7 +2904,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if !raw {
                 let key =
                     || self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true);
-                if write || self.assignment_value_site != Some(offset) {
+                if usage == FieldUse::Write || self.assignment_value_site != Some(offset) {
                     return Err(self.classes.plain_error(offset, message, key));
                 }
                 self.classes.plain_attr_error(offset, message, key);
