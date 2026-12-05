@@ -25,7 +25,7 @@ pub fn in_child() -> bool {
 /// Under dette antallet kildefiler lønner det seg ikke å forke.
 const MIN_FILES: usize = 100;
 /// Flere barn enn dette gir lite.
-const MAX_AUTO_JOBS: usize = 8;
+const MAX_AUTO_JOBS: usize = 12;
 
 /// Antall barn fra `RAVAC_JOBS`: usatt eller 0 er automatisk, 1 er av, N ≥ 2 tvinger N barn.
 pub fn jobs(files: usize) -> usize {
