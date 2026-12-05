@@ -124,6 +124,28 @@ impl<'a> Processing<'a> {
         Ok(ExitCode::FAILURE)
     }
 
+    pub fn platform<'b>(
+        &self,
+        spec: &str,
+        arguments: impl Iterator<Item = &'b OsString>,
+        inputs: &[PathBuf],
+        dest: &Path,
+    ) -> Result<ExitCode> {
+        let scratch = Scratch::new()?;
+        let mut cmd = self.host("platform", dest, &scratch)?;
+        cmd.env_remove("CLASSPATH")
+            .env_remove("JDK_JAVA_OPTIONS")
+            .arg(spec)
+            .arg(self.mode.unwrap_or(""))
+            .arg(std::env::current_exe().map_err(|e| e.to_string())?)
+            .arg(inputs.len().to_string())
+            .args(inputs)
+            .arg(self.vm.len().to_string())
+            .args(self.vm)
+            .args(arguments);
+        host_status(&mut cmd)
+    }
+
     fn host(&self, mode: &str, dest: &Path, scratch: &Scratch) -> Result<Command> {
         let java = std::env::var_os("JAVA_HOME").map_or_else(
             || PathBuf::from("java"),
@@ -132,15 +154,21 @@ impl<'a> Processing<'a> {
         let host = scratch.0.join("ProcessorHost.java");
         fs::write(&host, include_str!("processing/ProcessorHost.java"))
             .map_err(|e| e.to_string())?;
+        let platform = scratch.0.join("PlatformHost.java");
+        fs::write(&platform, include_str!("processing/PlatformHost.java"))
+            .map_err(|e| e.to_string())?;
+        let patch = format!("jdk.compiler={}", scratch.0.display());
         let compiler = Command::new(&java)
             .env_remove("JDK_JAVAC_OPTIONS")
             .args(["-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none"])
-            .arg("--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED")
+            .arg("--patch-module")
+            .arg(&patch)
             .arg("-classpath")
             .arg(&scratch.0)
             .arg("-d")
             .arg(&scratch.0)
             .arg(host)
+            .arg(platform)
             .status()
             .map_err(|e| format!("cannot compile compiler extension host: {e}"))?;
         if !compiler.success() {
@@ -149,9 +177,9 @@ impl<'a> Processing<'a> {
         let mut command = Command::new(java);
         command
             .args(self.vm)
-            .arg("--class-path")
-            .arg(&scratch.0)
-            .arg("ProcessorHost")
+            .arg("--patch-module")
+            .arg(&patch)
+            .args(["-m", "jdk.compiler/ravac.host.ProcessorHost"])
             .arg(&scratch.0)
             .arg(mode)
             .arg((self.options.len() + 4).to_string())
@@ -162,6 +190,28 @@ impl<'a> Processing<'a> {
             .args(&self.options);
         Ok(command)
     }
+}
+
+pub fn provider_path_available(vm: &[OsString]) -> bool {
+    fn changes_loader(arg: &str) -> bool {
+        matches!(
+            arg.split('=').next(),
+            Some(
+                "-cp"
+                    | "-classpath"
+                    | "--class-path"
+                    | "-p"
+                    | "--module-path"
+                    | "--upgrade-module-path"
+                    | "--patch-module"
+                    | "-Djava.class.path"
+            )
+        ) || arg.starts_with("-Xbootclasspath/a:")
+    }
+    vm.iter().filter_map(|arg| arg.to_str()).any(changes_loader)
+        || ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"].iter().any(|name| {
+            std::env::var(name).is_ok_and(|options| options.split_whitespace().any(changes_loader))
+        })
 }
 
 fn host_status(command: &mut Command) -> Result<ExitCode> {

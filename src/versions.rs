@@ -77,32 +77,35 @@ impl<'a> VersionOptions<'a> {
         Ok(())
     }
 
+    pub fn release_conflicts(&self, system: bool) -> Option<ExitCode> {
+        let mut conflict = false;
+        for (option, present) in [
+            ("--source", self.source.is_some()),
+            ("--target", self.target.is_some()),
+            ("--system", system),
+        ] {
+            if present {
+                diagnosticln!("error: option {option} cannot be used together with --release");
+                conflict = true;
+            }
+        }
+        conflict.then(|| ExitCode::from(2))
+    }
+
     pub fn resolve(
         &self,
         system: bool,
+        from_provider: bool,
         modules: &ModuleOptions,
         raw: bool,
         lint: &mut Lint,
         messages: &mut Vec<String>,
     ) -> Result<Versions, ExitCode> {
         let invalid = ExitCode::from(2);
-        if self.release.is_some() {
-            let mut conflicts = false;
-            for (option, present) in [
-                ("--source", self.source.is_some()),
-                ("--target", self.target.is_some()),
-                ("--system", system),
-            ] {
-                if present {
-                    messages.push(format!(
-                        "error: option {option} cannot be used together with --release"
-                    ));
-                    conflicts = true;
-                }
-            }
-            if conflicts {
-                return Err(invalid);
-            }
+        if self.release.is_some()
+            && let Some(code) = self.release_conflicts(system)
+        {
+            return Err(code);
         }
         let source = self
             .source
@@ -182,7 +185,11 @@ impl<'a> VersionOptions<'a> {
             }
             lint.warning_count += 1;
         };
-        if self.release.is_none() && source < self.latest && (source <= 8 || !system) {
+        if self.release.is_none()
+            && !from_provider
+            && source < self.latest
+            && (source <= 8 || !system)
+        {
             let (key, path) = if source <= 8 {
                 ("source.no.bootclasspath", "bootstrap class path")
             } else {
@@ -259,7 +266,7 @@ impl<'a> VersionOptions<'a> {
         if errors {
             return Err(invalid);
         }
-        if self.release.is_some() && !modules.exports.is_empty() {
+        if (self.release.is_some() || from_provider) && !modules.exports.is_empty() {
             messages.push("ravac: combining --release with --add-exports is unsupported".into());
             return Err(invalid);
         }
