@@ -45,6 +45,7 @@ pub(super) enum RejectedCandidates<'m, 'a> {
     Inaccessible(&'m [Candidate<'a>]),
     Explicit(&'m [Candidate<'a>], &'m [Type]),
     Constructors { diamond: bool },
+    RawConstructorReference(references::RawConstructor),
 }
 
 impl<'t> ArgumentCheck<'t> {
@@ -635,7 +636,7 @@ impl<'a> Candidate<'a> {
         Some(&self.result)
     }
 
-    fn erase(&mut self) {
+    pub(super) fn erase(&mut self) {
         self.raw_receiver = true;
         self.params = self.declared_params();
         self.result = self.method.ret.erased();

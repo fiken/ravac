@@ -309,6 +309,41 @@ fn functional_candidates<'a>(
     Ok(Some(found))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RawConstructor {
+    Infer,
+    Erase,
+}
+
+impl RawConstructor {
+    pub(super) fn instantiate(
+        self,
+        classes: &Classes<'_>,
+        receiver: Option<&Type>,
+        method: &mut calls::Candidate<'_>,
+        actual: &[Type],
+    ) -> bool {
+        if self == Self::Erase {
+            method.erase();
+        } else {
+            let Some(call) = infer::from_arguments(
+                classes,
+                method.owner,
+                receiver,
+                method,
+                actual,
+                CallContext::ReferenceResult(&Type::Void),
+            ) else {
+                return false;
+            };
+            method.params = call.params;
+            method.result = call.result;
+            method.inferred_exceptions = call.exceptions;
+        }
+        true
+    }
+}
+
 /// Om `target` er den rå formen av det generiske `interface`.
 pub(super) fn raw_use(target: &Type, interface: &Class) -> bool {
     matches!(target, Type::Object(_))
@@ -1531,6 +1566,11 @@ impl<'a> Context<'a, '_> {
             )?
         };
         let mut candidates = vec![];
+        let raw_constructor = if constructor {
+            self.raw_constructor(owner_type, owner)
+        } else {
+            None
+        };
         for mut method in methods {
             if let Some(explicit) = explicit
                 && generics::explicit_arguments(self.classes, Some(receiver), &mut method, explicit)
@@ -1538,7 +1578,11 @@ impl<'a> Context<'a, '_> {
             {
                 continue;
             }
-            if !method.fixed_parameters
+            if let Some(raw) = raw_constructor.filter(|_| !method.fixed_parameters) {
+                if !raw.instantiate(self.classes, Some(receiver), &mut method, args) {
+                    continue;
+                }
+            } else if !method.fixed_parameters
                 && let Some(call) = generics::from_arguments(
                     self.classes,
                     method.owner,
@@ -1561,25 +1605,8 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
-            if constructor {
+            if constructor && method.result == Type::Void {
                 method.result = owner_type.clone();
-                if !method.fixed_parameters
-                    && raw_use(owner_type, owner)
-                    && let Some(call) = infer::from_arguments(
-                        self.classes,
-                        owner,
-                        Some(receiver),
-                        &method,
-                        args,
-                        CallContext::ReferenceResult(&Type::Void),
-                    )
-                {
-                    method.params = call.params;
-                    method.result = call.result;
-                    if call.exceptions.is_some() {
-                        method.inferred_exceptions = call.exceptions;
-                    }
-                }
             }
             candidates.push(method);
         }
@@ -3010,6 +3037,24 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    pub(super) fn raw_constructor(&self, receiver: &Type, owner: &Class) -> Option<RawConstructor> {
+        if !raw_use(receiver, owner) {
+            return None;
+        }
+        let mut enclosing = owner.outer_instance();
+        while let Some(outer) = enclosing.and_then(|name| self.classes.get(name).ok()) {
+            if outer
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+            {
+                return Some(RawConstructor::Erase);
+            }
+            enclosing = outer.outer_instance();
+        }
+        Some(RawConstructor::Infer)
+    }
+
     fn infer_reference_result(
         &self,
         method: &mut calls::Candidate<'_>,
@@ -3018,7 +3063,8 @@ impl<'a> Context<'a, '_> {
         result: &Type,
     ) -> Option<String> {
         if !method.fixed_parameters
-            && (method.name != "<init>" || raw_use(owner_type, method.owner))
+            && (method.name != "<init>"
+                || self.raw_constructor(owner_type, method.owner) == Some(RawConstructor::Infer))
             && let Some(call) = infer::from_arguments(
                 self.classes,
                 method.owner,

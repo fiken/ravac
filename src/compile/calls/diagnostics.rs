@@ -416,17 +416,27 @@ impl Context<'_, '_> {
         receiver: Option<&Type>,
         args: &[Argument],
         clauses: &WhereClauses,
+        raw_constructor: bool,
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
-        let variables = method
+        let class = method
+            .owner
+            .signature
+            .as_deref()
+            .filter(|_| raw_constructor);
+        let member = method
             .binary_signature
             .as_deref()
-            .and_then(crate::signature::warning_parameters)
-            .map(|(v, _)| v)
-            .filter(|_| !method.fixed_parameters)
-            .unwrap_or_default();
-        let vars = variables.trim_matches(['<', '>']);
+            .filter(|_| !method.fixed_parameters);
+        let variables = [class, member]
+            .into_iter()
+            .flatten()
+            .filter_map(crate::signature::formals)
+            .flat_map(|(vars, _)| vars.into_iter().map(|(name, _)| name))
+            .collect::<Vec<_>>()
+            .join(",");
+        let vars = variables.as_str();
         let shown_vars = {
             let _scope =
                 clauses.scope(self.classes, Declaration(method.owner, Some(method.method)));
@@ -504,6 +514,7 @@ impl Context<'_, '_> {
                         method,
                         &types,
                         &shown_vars,
+                        raw_constructor,
                     )
                 {
                     return Ok(Some(Inapplicable::from(reason)));
@@ -1015,7 +1026,11 @@ impl<'a> Context<'a, '_> {
             .inapplicable_message(
                 owner,
                 ReceiverType::Explicit(Some(receiver)),
-                RejectedCandidates::Constructors { diamond },
+                if let Some(raw) = self.raw_constructor(receiver, owner) {
+                    RejectedCandidates::RawConstructorReference(raw)
+                } else {
+                    RejectedCandidates::Constructors { diamond }
+                },
                 &arguments,
                 false,
                 None,
@@ -1145,6 +1160,11 @@ impl<'a> Context<'a, '_> {
         top_level: bool,
     ) -> Result<Option<InapplicableMessage>> {
         let receiver = receiver_type.ty();
+        let raw = match candidates {
+            RejectedCandidates::RawConstructorReference(raw) => Some(raw),
+            _ => None,
+        };
+        let raw_constructor = raw == Some(references::RawConstructor::Infer);
         let explicit = match candidates {
             RejectedCandidates::Explicit(_, args) => Some(args),
             _ => None,
@@ -1163,6 +1183,7 @@ impl<'a> Context<'a, '_> {
                 (methods, first.name.as_str(), first.imported, false)
             }
             RejectedCandidates::Constructors { diamond } => (&[][..], "<init>", false, diamond),
+            RejectedCandidates::RawConstructorReference(_) => (&[][..], "<init>", false, true),
         };
         let constructor = method_name == "<init>";
         let kind = if constructor { "constructor" } else { "method" };
@@ -1286,6 +1307,10 @@ impl<'a> Context<'a, '_> {
             let mut inferred;
             let m = if let Some(m) = selected {
                 m
+            } else if let (Some(raw), Some(types)) = (raw, &types) {
+                inferred = declaration.clone();
+                raw.instantiate(self.classes, receiver, &mut inferred, types);
+                &inferred
             } else if constructor
                 && declaration.generic()
                 && let Some(types) = &types
@@ -1343,9 +1368,19 @@ impl<'a> Context<'a, '_> {
             } else if fixed {
                 None
             } else {
-                self.applicability_reason(m, receiver, arguments, &clauses, compact, with_where)?
+                self.applicability_reason(
+                    m,
+                    receiver,
+                    arguments,
+                    &clauses,
+                    raw_constructor,
+                    compact,
+                    with_where,
+                )?
             };
-            let declared = if declaration.generic() && !declaration.raw_receiver {
+            let declared = if raw.is_some() {
+                Some(declaration.declared_params())
+            } else if declaration.generic() && !declaration.raw_receiver {
                 declaration
                     .binary_signature
                     .as_deref()

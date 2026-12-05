@@ -49,6 +49,11 @@ fn generic_references_infer_from_parameters_and_return_target() {
             static class Parent<T> {}
             static class Box<T extends Number> extends Parent<T> { Box(T n) {} }
             static <T extends Number> Box<T> box(T n) { return new Box<>(n); }
+            static class Dependent<T extends Number> {
+                final String selected;
+                <V extends T> Dependent(V v) { selected = "number"; }
+                Dependent(Object v) { selected = "object"; }
+            }
             static class Scoped<T extends Number> { <T extends CharSequence> Scoped(T t) {} }
             static class Many<T> {
                 @SafeVarargs Many(T... ts) { System.out.println(ts.getClass().getComponentType()); }
@@ -61,12 +66,18 @@ fn generic_references_infer_from_parameters_and_return_target() {
                 Function<String, Scoped<Integer>> c = Scoped::new;
                 BiFunction<String, Integer, Many<Object>> d = Many::new;
                 Factory<Failing<IOException>> e = Failing::new;
+                Function<Integer, Dependent<Number>> f = Dependent::new;
+                Function<String, Dependent<Integer>> g = Dependent::new;
+                System.out.println(f.apply(1).selected + "/" + g.apply("x").selected);
                 System.out.println(a.apply(1).getClass() == b.apply(2).getClass());
                 System.out.println(c.apply("x") != null && d.apply("y", 3) != null && e.make() != null);
             }
         }"#,
     );
-    assert_eq!(output, b"true\nclass java.lang.Object\ntrue\n");
+    assert_eq!(
+        output,
+        b"number/object\ntrue\nclass java.lang.Object\ntrue\n"
+    );
 }
 
 #[test]
@@ -86,6 +97,27 @@ fn generic_references_report_incompatible_return_bounds() {
                     accept(Main::box);
                     Supplier<Parent<String>> a = Box::new;
                     Supplier<Parent<String>> b = Main::box;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn raw_constructor_references_check_parameter_bounds() {
+    compare_diagnostics(
+        "mref-constructor-parameters",
+        &[(
+            "Main.java",
+            r#"import java.util.function.Function;
+            class Main {
+                static class Box<T extends Number> { Box(T t) {} }
+                static void box(Function<String, Box<?>> f) {}
+                static void integerBox(Function<Object, Box<Integer>> f) {}
+                void test() {
+                    box(Box::new);
+                    integerBox(Box::new);
                 }
             }"#,
         )],
