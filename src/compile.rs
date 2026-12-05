@@ -1055,6 +1055,7 @@ enum CallContext<'a> {
     Cast(&'a Type, &'a CastOperand),
     Discard,
     Standalone,
+    LocalInitializer,
     ReferenceResult(&'a Type),
     Evidence,
     Infer,
@@ -5001,7 +5002,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let invalid_enclosing = parent
             .as_ref()
-            .filter(|ty| anonymous.is_some() && !self.probing_types && !anonymous::denotable(ty))
+            .filter(|ty| anonymous.is_some() && !self.probing_types && !ty.denotable())
             .cloned();
         let qualified = match parent {
             _ if variable_qualifier

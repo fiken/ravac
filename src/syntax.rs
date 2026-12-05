@@ -52,6 +52,8 @@ pub enum Type {
     Null,
 }
 
+pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
+
 pub(crate) type RecursiveBound = Rc<std::cell::OnceCell<std::rc::Weak<Type>>>;
 
 #[derive(Clone, Debug)]
@@ -280,13 +282,40 @@ impl Type {
     pub fn array_of(self, dimensions: usize) -> Self {
         (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
     }
+    pub(crate) fn denotable(&self) -> bool {
+        match self {
+            Self::Intersection(_) | Self::Capture(_) => false,
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.denotable(),
+            Self::Member(owner, member) => owner.denotable() && member.denotable(),
+            Self::Parameterized(_, args) => args.iter().all(Self::denotable),
+            _ => true,
+        }
+    }
+
     pub fn upward_projection(&self) -> Option<Type> {
-        self.project(true).ok().flatten()
+        self.project(true, &mut Vec::new()).ok().flatten()
     }
 
     // An unchanged projection is None; a downward projection can also be undefined.
-    fn project(&self, upwards: bool) -> std::result::Result<Option<Type>, ()> {
+    fn project(
+        &self,
+        upwards: bool,
+        visiting: &mut Vec<String>,
+    ) -> std::result::Result<Option<Type>, ()> {
         let projected = match self {
+            Self::Variable(name, bound) if name.starts_with(FRESH_VARIABLE) => {
+                if !upwards {
+                    return Err(());
+                }
+                if visiting.contains(name) {
+                    return Ok(Some(Self::Object("java/lang/Object".into())));
+                }
+                visiting.push(name.clone());
+                let upper = bound.resolved();
+                let result = upper.project(true, visiting);
+                visiting.pop();
+                Some(result?.unwrap_or_else(|| (*upper).clone()))
+            }
             Self::Capture(c) => {
                 let bound = if upwards {
                     &c.upper
@@ -295,20 +324,48 @@ impl Type {
                 } else {
                     return Err(());
                 };
-                Some(bound.project(upwards)?.unwrap_or_else(|| bound.clone()))
+                Some(
+                    bound
+                        .project(upwards, visiting)?
+                        .unwrap_or_else(|| bound.clone()),
+                )
             }
-            Self::Array(t) => t.project(upwards)?.map(|element| element.array_of(1)),
+            Self::Member(outer, inner) => {
+                let owner = outer.project(upwards, visiting)?;
+                let local = inner.project(upwards, visiting)?;
+                (owner.is_some() || local.is_some()).then(|| {
+                    Self::Member(
+                        Box::new(owner.unwrap_or_else(|| (**outer).clone())),
+                        Box::new(local.unwrap_or_else(|| (**inner).clone())),
+                    )
+                })
+            }
+            Self::Intersection(bounds) => {
+                let mut projected = None;
+                for (i, bound) in bounds.iter().enumerate() {
+                    if let Some(value) = bound.project(upwards, visiting)? {
+                        projected.get_or_insert_with(|| bounds.clone())[i] = value;
+                    }
+                }
+                projected.map(Self::Intersection)
+            }
+            Self::Array(t) => t
+                .project(upwards, visiting)?
+                .map(|element| element.array_of(1)),
             Self::Parameterized(name, args) => {
                 let mut projected = None;
                 for (i, arg) in args.iter().enumerate() {
                     let replacement = match arg {
-                        Self::Extends(t) => t.project(upwards)?.map(|ty| Self::Extends(ty.into())),
-                        Self::Super(t) => match t.project(!upwards) {
+                        Self::Variable(name, _) if visiting.contains(name) => Some(Self::Wildcard),
+                        Self::Extends(t) => t
+                            .project(upwards, visiting)?
+                            .map(|ty| Self::Extends(ty.into())),
+                        Self::Super(t) => match t.project(!upwards, visiting) {
                             Ok(t) => t.map(|ty| Self::Super(ty.into())),
                             Err(()) => Some(Self::Wildcard),
                         },
                         Self::Capture(c) if upwards => Some(c.wildcard.clone()),
-                        t => match t.project(upwards)? {
+                        t => match t.project(upwards, visiting)? {
                             None => None,
                             Some(t) if upwards => Some(Self::Extends(t.into())),
                             Some(_) => return Err(()),

@@ -219,3 +219,62 @@ fn unconstrained_capture_keeps_its_identity() {
     let errors = compare_diagnostics("var-unconstrained-capture", &[("Main.java", source)], &[]);
     assert!(errors.contains("compiler.misc.inconvertible.types"));
 }
+
+#[test]
+fn standalone_binary_calls_project_recursive_local_types() {
+    let workspace = Workspace::new("var-binary-recursive-bounds");
+    let library = r#"import java.util.*;
+public class Api<S extends Enum<S>, U extends Enum<U>> {
+    public Map<S, Integer> signals() { return Map.of(); }
+    public static <S extends Enum<S>, U extends Enum<U>> Api<S, U> make() { return null; }
+    public static <T extends Comparable<U>, U extends Comparable<T>> Map<T,U> mutual() { return null; }
+    public static <T extends Comparable<T> & Runnable> Map<T,T> intersection() { return null; }
+}"#;
+    let source = r#"class Main {
+    void test() {
+        var info = Api.make();
+        var signals = info.signals();
+        var names = signals.keySet().stream().map(Enum::name).toList();
+        var mutual = Api.mutual();
+        var intersection = Api.intersection();
+    }
+}"#;
+    std::fs::write(workspace.0.join("Api.java"), library).unwrap();
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&workspace.0)
+            .args(["-d", "lib", "Api.java"]),
+    );
+    let mut tables = Vec::new();
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler.current_dir(&workspace.0).args([
+            "-g",
+            "-cp",
+            "lib",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let dump = javap(&workspace.0.join(out), "Main");
+        let locals = dump
+            .lines()
+            .filter_map(|line| {
+                let fields = line.split_whitespace().collect::<Vec<_>>();
+                (fields.len() == 5
+                    && matches!(
+                        fields[3],
+                        "info" | "signals" | "names" | "mutual" | "intersection"
+                    ))
+                .then(|| (fields[3].to_owned(), fields[4].to_owned()))
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            locals
+                .iter()
+                .any(|(name, ty)| name == "info" && ty.contains("Ljava/lang/Enum<*>;"))
+        );
+        tables.push(locals);
+    }
+    assert_eq!(tables[0], tables[1]);
+}

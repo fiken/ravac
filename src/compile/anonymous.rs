@@ -476,7 +476,7 @@ impl<'a> Context<'a, '_> {
                 }
                 match arg {
                     Type::Extends(_) | Type::Super(_) => invalid_arguments.push(formal.clone()),
-                    t if !denotable(t) => invalid_arguments.push(t.clone()),
+                    t if !t.denotable() => invalid_arguments.push(t.clone()),
                     _ => {}
                 }
             }
@@ -1050,16 +1050,6 @@ impl<'a> Context<'a, '_> {
     }
 }
 
-pub(super) fn denotable(ty: &Type) -> bool {
-    match ty {
-        Type::Intersection(_) | Type::Capture(_) => false,
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => denotable(t),
-        Type::Member(owner, t) => denotable(owner) && denotable(t),
-        Type::Parameterized(_, ts) => ts.iter().all(denotable),
-        _ => true,
-    }
-}
-
 fn invalid_type_arguments(ty: &Type, invalid: &mut Vec<Type>) {
     match ty {
         Type::Member(owner, member) => {
@@ -1067,7 +1057,7 @@ fn invalid_type_arguments(ty: &Type, invalid: &mut Vec<Type>) {
             invalid_type_arguments(member, invalid);
         }
         Type::Parameterized(_, args) => {
-            invalid.extend(args.iter().filter(|t| !denotable(t)).cloned());
+            invalid.extend(args.iter().filter(|t| !t.denotable()).cloned());
         }
         _ => {}
     }
