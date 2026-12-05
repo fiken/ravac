@@ -3,6 +3,29 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_invocation_arguments_keep_their_type_variables_in_bound_errors() {
+    let source = r#"class T {
+    interface A {} interface B {}
+    interface Box<X> {} interface Both<X> extends Box<X>, A, B {}
+    static <X extends Number> Box<X> values(X x) { return null; }
+    static <X extends Number> Both<X> both(X x) { return null; }
+    static <V extends A & B> V join(V a, V b) { return a; }
+    void check() {
+        A good = join(both(1), both(2));
+        join(both(null), values(null));
+        join(values(1), both(2));
+        join(T.<Double>values(null), both(2));
+    }
+}
+"#;
+    compare_diagnostics(
+        "nested-arguments-in-bound-errors",
+        &[("T.java", source)],
+        &[],
+    );
+}
+
+#[test]
 fn parameterized_bounds_retain_known_types_after_an_unresolved_argument() {
     let source = r#"import java.util.List;
 class T<A extends Number & List<List<Missing>>> {

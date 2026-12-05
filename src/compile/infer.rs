@@ -2078,15 +2078,15 @@ pub(super) fn functional_bound_error<'e>(
 /// `actual` by loose invocation, or by variable arity invocation if it has variable arity
 /// (JLS 18.5.1).
 pub(super) fn applicability_error(
-    classes: &Classes<'_>,
+    ctx: &Context<'_, '_>,
     owner: &Class,
     receiver: Option<&Type>,
     method: &Method,
-    actual: &[Type],
+    actual: &[(&Type, Option<&Expr>)],
     variables: &str,
     raw_constructor: bool,
 ) -> Option<String> {
-    let mut solver = Solver::new(classes);
+    let mut solver = Solver::new(ctx.classes);
     let MethodType { mut params, .. } = if raw_constructor {
         solver.constructor_type(owner, Some(method), None)?
     } else {
@@ -2114,15 +2114,29 @@ pub(super) fn applicability_error(
     if actual
         .iter()
         .zip(&params)
-        .any(|(a, p)| proper(p) && solver.clone().compatible(a, p).is_err())
+        .any(|((a, _), p)| proper(p) && solver.clone().compatible(a, p).is_err())
     {
         return None;
     }
     let mut failed = false;
-    for (a, p) in actual.iter().zip(&params) {
-        // javac incorporates once every argument has contributed its bounds, but reports an
-        // argument that does not fit by itself at once.
-        if solver.compatible(a, p).is_err() {
+    for (&(a, expr), p) in actual.iter().zip(&params) {
+        // En polyinvokasjon gir en parameterisert nedre grense før de indre variablene er løst.
+        let lower = expr
+            .filter(|expr| {
+                ivar(p).is_some()
+                    && matches!(expr, Expr::Call(_, _, _, None, _))
+                    && ctx.standalone_call(expr).ok() == Some(false)
+            })
+            .and_then(|expr| {
+                let mut attempt = solver.clone();
+                let result = attempt.lift_call(ctx, expr)?;
+                if ivar(&result).is_some() || proper(&result) {
+                    return None;
+                }
+                solver = attempt;
+                Some(result)
+            });
+        if solver.compatible(lower.as_ref().unwrap_or(a), p).is_err() {
             if solver.failure.is_none() {
                 let actual = solver.show(match a {
                     Type::Capture(c) => &c.upper,

@@ -851,10 +851,10 @@ impl Context<'_, '_> {
                 if !vars.is_empty()
                     && let Some(types) = args
                         .iter()
-                        .map(|a| a.ty.clone())
+                        .map(|a| Some((a.ty.as_ref()?, a.expr)))
                         .collect::<Option<Vec<_>>>()
                     && let Some(reason) = infer::applicability_error(
-                        self.classes,
+                        self,
                         method.owner,
                         receiver,
                         method,
