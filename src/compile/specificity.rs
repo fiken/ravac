@@ -121,7 +121,7 @@ impl Context<'_, '_> {
                     None => return None,
                 }
             }
-            Expr::ArrayConstructor(t, _) => Some(t.clone()),
+            Expr::ArrayConstructor(t, _, ..) => Some(t.clone()),
             _ => return None,
         };
         if self.related_interfaces(left, right) {

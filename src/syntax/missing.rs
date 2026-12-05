@@ -1043,11 +1043,15 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn non_reference_argument(&mut self, offset: usize, ty: &Type) {
+    pub(super) fn reference_argument(&mut self, offset: usize, ty: Type) -> Type {
+        if ty.reference() {
+            return ty;
+        }
         self.record_enter_issue(
             offset,
-            Problem::NonReferenceArgument((self.lookup.print_type)(ty)),
+            Problem::NonReferenceArgument((self.lookup.print_type)(&ty)),
         );
+        Type::Object("java/lang/Object".into())
     }
 
     pub(super) fn bound_arity(&mut self, site: &TypeApplication) {

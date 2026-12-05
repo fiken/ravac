@@ -2325,7 +2325,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Lambda(lambda) => self
                 .lambda(lambda, ty, usage != FunctionalUse::Assignment)
                 .map(|_| ty.clone()),
-            Expr::ArrayConstructor(array, offset) => {
+            Expr::ArrayConstructor(array, offset, annotations) => {
                 if !array.reifiable() {
                     self.case_error(*offset, BodyError::GenericArray)?;
                     self.code.op(0x01, 1);
@@ -2353,8 +2353,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(ty.clone());
                     }
                 }
-                self.array_constructor(array, ty, *offset, usage != FunctionalUse::Assignment)
-                    .map(|_| ty.clone())
+                self.array_constructor(
+                    array,
+                    ty,
+                    *offset,
+                    usage != FunctionalUse::Assignment,
+                    annotations,
+                )
+                .map(|_| ty.clone())
             }
             Expr::MethodReference(base, name, offset, types) => self
                 .method_reference(base, name, types.as_deref(), ty, *offset, usage)
@@ -2939,7 +2945,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Switch(switch) => Some(switch.offset),
             Expr::Index(_, _, site) => Some(*site),
             Expr::MemberNew(_, new) => Some(new.type_site),
-            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
+            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, ..) => {
                 Some(*offset)
             }
             _ => expr.member_offset(),
@@ -5914,9 +5920,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
                 let (offset, kind) = match expr {
                     Expr::Lambda(lambda) => (lambda.offset, "lambda"),
-                    Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
-                        (*offset, "mref")
-                    }
+                    Expr::MethodReference(_, _, offset, _)
+                    | Expr::ArrayConstructor(_, offset, ..) => (*offset, "mref"),
                     _ => unreachable!(),
                 };
                 if self.diagnostics.is_none() || self.probing_types {

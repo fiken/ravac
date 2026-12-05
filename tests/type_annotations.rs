@@ -243,6 +243,52 @@ fn method_references_with_type_annotations_and_type_arguments_match_javac() {
 }
 
 #[test]
+fn array_constructor_references_record_qualifier_and_type_argument_annotations() {
+    let source = r#"package demo;
+        import java.lang.annotation.*;
+        import java.util.List;
+        import java.util.function.IntFunction;
+        @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface A {}
+        @Target(ElementType.TYPE_USE) @interface B {}
+        public class Main {
+            static class Outer<T> { class Inner<U> {} }
+            public static void main(String[] args) {
+                IntFunction<int[][]> ints = (int @A [] @B []::new);
+                IntFunction<String[]> strings = @A String[]::<List<@B String>>new;
+                IntFunction<List<?>[]> lists = List<?>[]::<Integer>new;
+                IntFunction<Outer<?>.Inner<?>[]> nested = Outer<?>.Inner<?> @A []::new;
+                System.out.println(ints.apply(2).length + strings.apply(3).length
+                    + lists.apply(4).length + nested.apply(1).length);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("array-reference-annotations", source),
+        b"10\n"
+    );
+    let [javac, ravac] = compiled_annotations(
+        "array-reference-annotation-attributes",
+        source,
+        &["CONSTRUCTOR_REFERENCE"],
+    );
+    assert_eq!(javac.len(), 5);
+    assert_eq!(javac, ravac);
+}
+
+#[test]
+fn array_constructor_reference_type_arguments_require_reference_types() {
+    for (name, argument) in [("primitive", "int"), ("void", "void")] {
+        let source = format!(
+            "class T {{ java.util.function.IntFunction<?> f = String[]::<{argument}>new; }}"
+        );
+        compare_diagnostics(
+            &format!("array-reference-{name}"),
+            &[("T.java", &source)],
+            &[],
+        );
+    }
+}
+
+#[test]
 fn annotated_class_literals_are_rejected_like_javac() {
     compare_diagnostics(
         "annotated-class-literals",

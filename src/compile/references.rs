@@ -2027,7 +2027,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn reference_argument_errors(&self, expr: &Expr) -> Vec<BodyDiagnostic> {
         let mut errors = Vec::new();
         let single = match expr {
-            Expr::ArrayConstructor(array, site) if !array.reifiable() => {
+            Expr::ArrayConstructor(array, site, ..) if !array.reifiable() => {
                 Some((*site, BodyError::GenericArray))
             }
             Expr::MethodReference(base, name, site, types) => {
@@ -2749,7 +2749,7 @@ impl<'a> Context<'a, '_> {
                     .collect();
                 return generics::callback_return_type(self.classes, bounds);
             }
-            Expr::ArrayConstructor(array, _)
+            Expr::ArrayConstructor(array, _, ..)
                 if params.len() == 1 && self.convertible(&params[0], &Type::Int, true).ok()? =>
             {
                 array.clone()
@@ -2947,6 +2947,7 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         offset: usize,
         argument: bool,
+        annotations: &[Annotation],
     ) -> Result<()> {
         if self.report_functional_target(target, offset, None)? {
             return Ok(());
@@ -3006,6 +3007,12 @@ impl<'a> Context<'a, '_> {
             .serializable()
             .then(|| self.serial_lambda_prefix(sam_owner, &[]));
         let member = self.shared_synthetic(key, method, code, serial, None)?;
+        self.code.annotate_instruction(
+            annotations,
+            self.pool,
+            AnnotationScope::new(self.class, self.method.flags),
+            self.classes,
+        )?;
         self.functional_factory(
             &functional,
             sam,

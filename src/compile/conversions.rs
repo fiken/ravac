@@ -326,7 +326,7 @@ impl Context<'_, '_> {
                         if match expr {
                             Expr::Lambda(l) => error.offset == l.offset,
                             Expr::MethodReference(_, _, site, _)
-                            | Expr::ArrayConstructor(_, site) => error.offset == *site,
+                            | Expr::ArrayConstructor(_, site, ..) => error.offset == *site,
                             _ => false,
                         } =>
                     {
@@ -383,7 +383,9 @@ impl Context<'_, '_> {
         };
         let target = match expr {
             Expr::Lambda(lambda) => Some(lambda.offset),
-            Expr::MethodReference(_, _, site, _) | Expr::ArrayConstructor(_, site) => Some(*site),
+            Expr::MethodReference(_, _, site, _) | Expr::ArrayConstructor(_, site, ..) => {
+                Some(*site)
+            }
             Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
             Expr::Conditional(_, _, _, site) => Some(site.question),
             Expr::Switch(switch) => Some(switch.offset),
@@ -403,7 +405,7 @@ impl Context<'_, '_> {
             };
             if site != target
                 && !matches!(expr, Expr::ReferenceCast(_, value, ..)
-                    if matches!(value.as_ref(), Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos) if Some(*pos) == site))
+                    if matches!(value.as_ref(), Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos, ..) if Some(*pos) == site))
             {
                 continue;
             }

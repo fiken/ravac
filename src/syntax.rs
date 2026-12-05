@@ -1755,7 +1755,7 @@ pub enum Expr {
     MemberNew(Box<Expr>, Box<QualifiedNew>),
     /// Siste felt: eksplisitte typeargumenter og typeannotasjoner (`@A T::<@B U>m`).
     MethodReference(Box<Expr>, String, usize, Option<Box<InvocationTypes>>),
-    ArrayConstructor(Type, usize),
+    ArrayConstructor(Type, usize, Box<[Annotation]>),
     /// Posisjoner: start, grenstarter, `?` og javacs posisjon for hver gren.
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, ConditionalSite),
     InstanceOf(Box<Expr>, Type, Box<[Annotation]>, TypeTestSite),
@@ -3238,6 +3238,37 @@ impl<'a> Parser<'a> {
         }
         None
     }
+    fn type_expression_end(&self, name_end: usize) -> (usize, usize) {
+        let mut type_end = name_end;
+        let mut array_annotations = true;
+        while let Some(after) = self.type_arguments_end(type_end) {
+            if type_end == name_end {
+                // Disse suffiksene skiller den første typeargumentlisten fra en sammenligning.
+                array_annotations = matches!(self.words[after].1, "." | "[" | "::");
+            }
+            type_end = after;
+            while matches!(self.words.get(type_end..type_end+2), Some([(_, "."), (_, member)]) if identifier(member))
+            {
+                type_end += 2;
+            }
+        }
+        let mut end = type_end;
+        loop {
+            let dimension = if self.words[end].1 == "@" && array_annotations {
+                self.after_annotations(end)
+            } else {
+                end
+            };
+            if !matches!(
+                self.words.get(dimension..dimension + 2),
+                Some([(_, "["), (_, "]")])
+            ) {
+                return (type_end, end);
+            }
+            end = dimension + 2;
+        }
+    }
+
     fn type_expression(
         &mut self,
         reference_annotations: &mut Vec<Annotation>,
@@ -3258,18 +3289,7 @@ impl<'a> Parser<'a> {
             self.variable_use("this");
             return Ok(Some(Expr::Super(Some(owner), dot)));
         }
-        let mut type_end = name_end;
-        while let Some(after) = self.type_arguments_end(type_end) {
-            type_end = after;
-            while matches!(self.words.get(type_end..type_end+2), Some([(_, "."), (_, member)]) if identifier(member))
-            {
-                type_end += 2;
-            }
-        }
-        let mut end = type_end;
-        while matches!(self.words.get(end..end + 2), Some([(_, "["), (_, "]")])) {
-            end += 2;
-        }
+        let (type_end, end) = self.type_expression_end(name_end);
         let reference = self.words.get(end).is_some_and(|t| t.1 == "::");
         if reference
             && end == name_end
@@ -3305,20 +3325,23 @@ impl<'a> Parser<'a> {
             self.qualified_access(pos, &name, &[])?;
             self.pos = pos;
         }
-        let array_constructor = reference && end != type_end && self.words[end + 1].1 == "new";
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
-        if reference && (end != name_end || primitive) && !array_constructor {
+        if reference && (end != name_end || primitive) {
             self.allow_restricted_type = self.peek() == "yield";
             let ty = self.positioned_type(
                 reference_annotations,
                 TypeTarget::Reference { constructor: false },
                 false,
             )?;
-            return Ok(Some(Expr::TypeQualifier(ty, start)));
+            let site = if matches!(ty, Type::Array(_)) && !ty.reifiable() {
+                self.words[type_end].0
+            } else {
+                start
+            };
+            return Ok(Some(Expr::TypeQualifier(ty, site)));
         }
-        if !array_constructor
-            && (type_end != name_end
-                || !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")])))
+        if type_end != name_end
+            || !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")]))
         {
             return Ok(None);
         }
@@ -3328,15 +3351,6 @@ impl<'a> Parser<'a> {
             self.allow_restricted_type = self.peek() == "yield";
             self.ty()?
         };
-        if array_constructor {
-            self.pos += 2;
-            let site = if ty.reifiable() {
-                start
-            } else {
-                self.words[type_end].0
-            };
-            return Ok(Some(Expr::ArrayConstructor(ty, site)));
-        }
         let mut element = &ty;
         while let Type::Array(inner) = element {
             element = inner;
@@ -7203,14 +7217,10 @@ impl<'a> Parser<'a> {
             // Ellers kan bare en metodereferanse starte med en typeannotasjon.
             let target = TypeTarget::Reference { constructor: false };
             let mut leading = self.type_annotations(target)?;
-            if self
-                .skip_type(self.pos)
-                .is_some_and(|end| self.words[end].1 == "::")
+            if (identifier(self.peek()) || primitive_keyword(self.peek()))
+                && self.words[self.type_expression_end(self.end_of_name()).1].1 == "::"
             {
                 let ty = self.positioned_type(&mut reference_annotations, target, false)?;
-                if matches!(ty, Type::Array(_)) {
-                    return Err("annotated array constructor references are not supported".into());
-                }
                 // javac annoterer hele det kvalifiserte navnet, altså den innerste klassen.
                 let depth = match ty.class_name() {
                     Some(binary) => self.inner_type_depth(&binary)?,
@@ -7531,7 +7541,9 @@ impl<'a> Parser<'a> {
                 {
                     *site = self.type_position(first, qualifier_end);
                 }
-                self.variable_use("this");
+                if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
+                    self.variable_use("this");
+                }
                 if let Expr::ScopedName(_, Type::Object(binary), _) = &expr {
                     self.note_constructor(binary);
                 }
@@ -7555,9 +7567,13 @@ impl<'a> Parser<'a> {
                     *constructor = name == "<init>";
                 }
             }
-            let types =
-                (!types.args.is_empty() || !types.annotations.is_empty()).then(|| Box::new(types));
-            if !matches!(expr, Expr::Erroneous(_)) {
+            if name == "<init>"
+                && let Expr::TypeQualifier(array @ Type::Array(_), site) = expr
+            {
+                expr = Expr::ArrayConstructor(array, site, types.annotations.into_boxed_slice());
+            } else if !matches!(expr, Expr::Erroneous(_)) {
+                let types = (!types.args.is_empty() || !types.annotations.is_empty())
+                    .then(|| Box::new(types));
                 let site = if name == "<init>" && expr.constructor_value_kind().is_some() {
                     qualifier_site
                 } else {
