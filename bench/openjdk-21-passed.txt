@@ -312,6 +312,7 @@ tools/javac/ExtDirs/ExtDirTest.java
 tools/javac/ExtendArray.java
 tools/javac/ExtendsAccess/ExtendsAccess.java
 tools/javac/ExtendsScope.java
+tools/javac/ExtraneousEquals.java
 tools/javac/FaultySignature.java
 tools/javac/FinalInitializer.java
 tools/javac/FinalInitializer_2.java
@@ -815,6 +816,7 @@ tools/javac/VarDeclarationWithAssignment.java
 tools/javac/Verify.java
 tools/javac/VerifyDA.java
 tools/javac/VersionOpt.java
+tools/javac/VoidArray.java
 tools/javac/abstract/T1.java
 tools/javac/abstract/T4717181a.java
 tools/javac/abstract/T4717181b.java
@@ -1823,6 +1825,7 @@ tools/javac/generics/MissingCast2.java
 tools/javac/generics/Multibound1.java
 tools/javac/generics/MultipleInheritance.java
 tools/javac/generics/NameOrder.java
+tools/javac/generics/Nonlinear.java
 tools/javac/generics/ParametricException.java
 tools/javac/generics/ParenVerify.java
 tools/javac/generics/PermuteBound.java
@@ -2023,6 +2026,7 @@ tools/javac/generics/inference/8141613/T8141613.java
 tools/javac/generics/inference/8147493/T8147493a.java
 tools/javac/generics/inference/8147493/T8147493b.java
 tools/javac/generics/inference/8148213/T8148213.java
+tools/javac/generics/inference/8152411/T8152411.java
 tools/javac/generics/inference/8152832/T8152832.java
 tools/javac/generics/inference/8156954/T8156954.java
 tools/javac/generics/inference/8157149/T8157149a.java
@@ -2051,6 +2055,7 @@ tools/javac/generics/inference/CaptureLowerBoundNeg.java
 tools/javac/generics/inference/CaptureUpperBoundDeref.java
 tools/javac/generics/inference/CheckNoTimeoutException.java
 tools/javac/generics/inference/EagerReturnTypeResolution/EagerReturnTypeResolutionTesta.java
+tools/javac/generics/inference/EagerReturnTypeResolution/PrimitiveTypeBoxingTest.java
 tools/javac/generics/inference/IntersectThrownTypesTest.java
 tools/javac/generics/inference/LowerBoundGLB.java
 tools/javac/generics/inference/NestedCapture.java
@@ -2450,6 +2455,7 @@ tools/javac/lambda/MethodReference47.java
 tools/javac/lambda/MethodReference48.java
 tools/javac/lambda/MethodReference49.java
 tools/javac/lambda/MethodReference50.java
+tools/javac/lambda/MethodReference51.java
 tools/javac/lambda/MethodReference52.java
 tools/javac/lambda/MethodReference53.java
 tools/javac/lambda/MethodReference54.java
@@ -2476,6 +2482,7 @@ tools/javac/lambda/MethodReference74.java
 tools/javac/lambda/MethodReference75.java
 tools/javac/lambda/MethodReferenceArrayClone.java
 tools/javac/lambda/MethodReferenceGenericTarget.java
+tools/javac/lambda/MethodReferenceNoThisTest.java
 tools/javac/lambda/MethodReferenceParserTest.java
 tools/javac/lambda/MethodReferenceStaticNotAccessibleTest.java
 tools/javac/lambda/MethodReferenceVarargsTest.java
@@ -2525,6 +2532,8 @@ tools/javac/lambda/T8024947/PotentiallyAmbiguousWarningTest.java
 tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
 tools/javac/lambda/T8031967.java
+tools/javac/lambda/T8033483/IgnoreLambdaBodyDuringResolutionTest1.java
+tools/javac/lambda/T8033483/IgnoreLambdaBodyDuringResolutionTest2.java
 tools/javac/lambda/T8037935/LambdaWithBinOpConstRefToConstString.java
 tools/javac/lambda/T8038182/CrashFunctionDescriptorExceptionTest.java
 tools/javac/lambda/T8038420/LambdaIncrement.java
@@ -2567,6 +2576,7 @@ tools/javac/lambda/TargetType22.java
 tools/javac/lambda/TargetType23.java
 tools/javac/lambda/TargetType24.java
 tools/javac/lambda/TargetType25.java
+tools/javac/lambda/TargetType26.java
 tools/javac/lambda/TargetType28.java
 tools/javac/lambda/TargetType29.java
 tools/javac/lambda/TargetType30.java
@@ -2592,6 +2602,7 @@ tools/javac/lambda/TargetType53.java
 tools/javac/lambda/TargetType54.java
 tools/javac/lambda/TargetType55.java
 tools/javac/lambda/TargetType56.java
+tools/javac/lambda/TargetType57.java
 tools/javac/lambda/TargetType58.java
 tools/javac/lambda/TargetType59.java
 tools/javac/lambda/TargetType61.java
@@ -2691,7 +2702,9 @@ tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaVerify2simple.java
 tools/javac/lambda/methodReference/MethodRefNewInnerRawTest.java
 tools/javac/lambda/methodReference/MethodRefQualifier1.java
 tools/javac/lambda/methodReference/MethodRefSingleRefEvalBridge.java
+tools/javac/lambda/methodReference/MethodRefStuck.java
 tools/javac/lambda/methodReference/MethodRefStuck2.java
+tools/javac/lambda/methodReference/MethodRefStuckParenthesized.java
 tools/javac/lambda/methodReference/MethodRefToInner.java
 tools/javac/lambda/methodReference/MethodRefToInnerWithoutOuter.java
 tools/javac/lambda/methodReference/MethodRefToLocalClassMethodTest.java
@@ -3384,6 +3397,7 @@ tools/javac/records/LocalStaticDeclarations.java
 tools/javac/records/LocalStaticDeclarations2.java
 tools/javac/records/MapAccessorToComponent.java
 tools/javac/records/RecordCompilationTests.java
+tools/javac/records/RecordDeclarationSyntaxTest.java
 tools/javac/records/RecordMemberTests.java
 tools/javac/records/RecordReading.java
 tools/javac/records/RecordsBinaryCompatibilityTests.java
