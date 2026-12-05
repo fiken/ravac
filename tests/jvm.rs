@@ -3971,7 +3971,9 @@ fn inherited_return_conflicts_match_javac_for_source_and_binary_bounds() {
     let w = Workspace::new("inherited-returns");
     fs::write(
         w.0.join("Parent.java"),
-        "public interface Parent<T> { T get(); }",
+        "public interface Parent<T> { T get(); }
+         interface A { int f(); String g(); }
+         abstract class Base implements A {}",
     )
     .unwrap();
     fs::write(
@@ -3981,7 +3983,14 @@ interface Bad extends Parent<Integer>, Other<String> {}
 class Bounds<T extends Parent<?> & Other<?>> {}
 interface First { default int value() { return 1; } }
 interface Second { int value(); }
-abstract class Missing implements First, Second {}"#,
+abstract class Missing implements First, Second {}
+interface B { String f(); int g(); }
+interface Third { boolean f(); }
+abstract class Both extends Base implements B, Third {}
+interface Reverse extends B, A {}
+interface X<T> { T f(T x); String g(); }
+interface Y<T> { String f(T x); T g(); }
+interface Mixed extends X<Number>, Y<Integer> {}"#,
     )
     .unwrap();
     fs::create_dir(w.0.join("lib")).unwrap();
@@ -4007,7 +4016,7 @@ abstract class Missing implements First, Second {}"#,
         let expected = run(jdk("javac"));
         assert_eq!(
             expected.matches("compiler.err.types.incompatible").count(),
-            3
+            6
         );
         assert_eq!(run(Command::new(env!("CARGO_BIN_EXE_ravac"))), expected);
     }
