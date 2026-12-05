@@ -732,6 +732,7 @@ pub struct Classes<'a> {
     header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
     missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
+    member_type_cache: RefCell<HashMap<String, HashMap<String, Option<String>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
@@ -866,6 +867,7 @@ impl<'a> Classes<'a> {
             header_order: HashMap::default(),
             local_members: FrozenMap::default(),
             missing_member_types: RefCell::default(),
+            member_type_cache: RefCell::default(),
             local_parents: FrozenMap::default(),
             source: HashMap::default(),
         }
@@ -876,6 +878,7 @@ impl<'a> Classes<'a> {
         declarations: &[Vec<Declaration>],
         mut classes: HashMap<String, Class>,
     ) {
+        self.member_type_cache.get_mut().clear();
         for decl in declarations.iter().flatten() {
             self.headers.entry(decl.name.clone()).or_default().class = classes.remove(&decl.name);
             if let Some(owner) = &decl.owner {
@@ -899,8 +902,11 @@ impl<'a> Classes<'a> {
                     || old.interfaces != class.interfaces
                     || old.signature != class.signature)
             {
-                changed |=
-                    signatures || old.parent != class.parent || old.interfaces != class.interfaces;
+                let parents = old.parent != class.parent || old.interfaces != class.interfaces;
+                if parents {
+                    self.member_type_cache.get_mut().clear();
+                }
+                changed |= signatures || parents;
                 header.class = Some(class);
             }
         }
@@ -966,14 +972,41 @@ impl<'a> Classes<'a> {
     }
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
-        let mut matches = self.member_types(owner, name)?;
+        if let Some(hit) = self
+            .member_type_cache
+            .borrow()
+            .get(owner)
+            .and_then(|names| names.get(name))
+        {
+            return Ok(hit.clone());
+        }
+        let mut local = false;
+        let mut matches = self.member_types_with(owner, name, &mut local)?;
         if matches.len() > 1 {
             return Err(format!("ambiguous inherited member type {name}"));
         }
-        Ok(matches.pop().map(|(binary, _)| binary.to_owned()))
+        let result = matches.pop().map(|(binary, _)| binary.to_owned());
+        // Lokale klasser kommer til underveis; bare faste eiere bufres.
+        if !local && (self.headers.contains_key(owner) || self.loaded.get(owner).is_some()) {
+            self.member_type_cache
+                .borrow_mut()
+                .entry(owner.to_owned())
+                .or_default()
+                .insert(name.to_owned(), result.clone());
+        }
+        Ok(result)
     }
 
     pub fn member_types<'b>(&'b self, owner: &'b str, name: &str) -> Result<Vec<(&'b str, u16)>> {
+        self.member_types_with(owner, name, &mut false)
+    }
+
+    fn member_types_with<'b>(
+        &'b self,
+        owner: &'b str,
+        name: &str,
+        local: &mut bool,
+    ) -> Result<Vec<(&'b str, u16)>> {
         // Etter bind er kildeklassene og arverekkefølgen faste.
         let bound = !self.source.is_empty();
         if bound
@@ -986,7 +1019,7 @@ impl<'a> Classes<'a> {
             return Ok(Vec::new());
         }
         let mut matches = Vec::new();
-        self.collect_members(owner, name, &mut HashSet::default(), &mut matches)?;
+        self.collect_members(owner, name, &mut HashSet::default(), &mut matches, local)?;
         if bound && matches.is_empty() {
             let mut missing = self.missing_member_types.borrow_mut();
             if let Some(names) = missing.get_mut(owner) {
@@ -1059,6 +1092,7 @@ impl<'a> Classes<'a> {
         name: &str,
         visiting: &mut HashSet<&'b str>,
         matches: &mut Vec<(&'b str, u16)>,
+        local: &mut bool,
     ) -> Result<()> {
         if !visiting.insert(owner) {
             return Ok(());
@@ -1078,10 +1112,16 @@ impl<'a> Classes<'a> {
         } else if !self.local_members.is_empty()
             && let Some(m) = self.local_members.get(&format!("{owner}${name}"))
         {
+            *local = true;
             parents = vec![];
             Some((m.0.as_str(), m.1))
-        } else if let Some(local) = self.local_parents.get(owner) {
-            parents = local.types.iter().filter_map(Type::declared_name).collect();
+        } else if let Some(parents_of) = self.local_parents.get(owner) {
+            *local = true;
+            parents = parents_of
+                .types
+                .iter()
+                .filter_map(Type::declared_name)
+                .collect();
             None
         } else if let Some(class) = self.find(owner)? {
             parents = class
@@ -1108,7 +1148,7 @@ impl<'a> Classes<'a> {
         } else {
             for parent in parents {
                 let mut inherited = Vec::new();
-                self.collect_members(parent, name, visiting, &mut inherited)?;
+                self.collect_members(parent, name, visiting, &mut inherited, local)?;
                 for (binary, flags) in inherited {
                     let visible = flags & PRIVATE == 0
                         && (flags & (PUBLIC | PROTECTED) != 0
@@ -1234,6 +1274,7 @@ impl<'a> Classes<'a> {
             h.class.take();
         }
         self.local_parents = FrozenMap::default();
+        self.member_type_cache.get_mut().clear();
         self.source = source;
         Ok(self)
     }
