@@ -1352,7 +1352,7 @@ impl<'a> Context<'a, '_> {
         let mut descriptor = String::from("(");
         let mut slots = 1;
         for arg in args {
-            let mut ty = self.invocation_expr(arg, CallContext::Standalone)?;
+            let mut ty = self.invocation_expr(arg, CallContext::standalone(arg))?;
             if ty == Type::Void {
                 return Err("void argument in signature-polymorphic invocation".into());
             }
@@ -2926,7 +2926,9 @@ impl<'a> Context<'a, '_> {
                             BodyError::TargetMismatch { site, .. } if *site == lambda.offset => {
                                 *lambda_bounds.get_or_insert_with(has_bound_error)
                             }
-                            BodyError::Inference(..) | BodyError::FunctionalTarget(_)
+                            BodyError::Inference(..)
+                            | BodyError::FunctionalTarget(_)
+                            | BodyError::IncompatibleLambdaParameters(_)
                                 if (lambda.offset..=lambda.body_end).contains(&error.offset) =>
                             {
                                 *lambda_bounds.get_or_insert_with(has_bound_error)
@@ -3141,7 +3143,7 @@ impl<'a> Context<'a, '_> {
                     receiver_type,
                     selected,
                     &actual,
-                    CallContext::Standalone,
+                    CallContext::Standalone(offset),
                 )
                 .map_or((selected.ret.erased(), None), |call| {
                     (call.result.erased(), call.exceptions)

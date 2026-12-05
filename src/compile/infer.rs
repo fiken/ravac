@@ -1803,7 +1803,7 @@ pub(super) fn nested_callback_applicability(
         // Unchecked applicability erases the invocation result before it meets the enclosing target.
         return ctx
             .type_probe(&mut Pool::default())
-            .invocation_expr(call, CallContext::Standalone)
+            .invocation_expr(call, CallContext::standalone(call))
             .map(Some);
     }
     if proper(&result)
@@ -2155,7 +2155,8 @@ pub(super) fn functional_bound_error<'e>(
         .zip(&params)
         .any(|((arg, _), param)| ivar(param).is_some() && arg.is_some_and(functional_branch));
     let mut arguments = Vec::with_capacity(params.len());
-    for (index, ((arg, actual), param)) in args.zip(params).enumerate() {
+    let mut lambda_targets = Vec::new();
+    for (index, ((arg, actual), mut param)) in args.zip(params).enumerate() {
         let arg = arg?;
         if !poly(arg)
             && let Some(actual) = actual
@@ -2167,11 +2168,25 @@ pub(super) fn functional_bound_error<'e>(
         let deferred = match arg {
             _ if bare_branch && ivar(&param).is_some() && functional_result(arg) => true,
             Expr::Lambda(lambda) => {
-                if let Ok((_, inputs, _)) = ctx.functional_signature(&param)
-                    && (lambda.params.len() != inputs.len()
-                        || !ctx.compatible_lambda_shape(lambda, &param))
-                {
-                    return None;
+                if let Ok((_, inputs, _)) = ctx.functional_signature(&param) {
+                    if lambda.params.len() != inputs.len()
+                        || !ctx.compatible_lambda_shape(lambda, &param)
+                    {
+                        return None;
+                    }
+                    if !lambda.explicit_types.is_empty()
+                        && inputs.iter().all(proper)
+                        && let Some(ground) = generics::explicit_lambda_parameterization(
+                            ctx,
+                            &param,
+                            &lambda.explicit_types,
+                        )
+                        && !ctx.convertible(&ground, &param, true).ok()?
+                    {
+                        // Infer the return type before checking the ground target against the wildcard formal.
+                        lambda_targets.push((index, ground.clone(), param));
+                        param = ground;
+                    }
                 }
                 ivar(&param).is_some()
                     || ctx.deferred_lambda(lambda)
@@ -2309,6 +2324,19 @@ pub(super) fn functional_bound_error<'e>(
                         let _ = ordered.return_compatible(&result, target);
                     }
                     return Some((phase, ordered.failure_message().unwrap_or(reason)));
+                }
+            }
+        }
+        if !lambda_targets.is_empty() {
+            let values = solver.solve()?;
+            for (index, ground, param) in &lambda_targets {
+                let ground = Solver::apply(ground, &values);
+                let ground = ctx.ground_target(&ground).ok()?;
+                super::check_type(&ground, ctx.classes).ok()?;
+                let param = Solver::apply(param, &values);
+                if let Some(reason) = ctx.conversion_reason(&ground, &param).ok()? {
+                    let vararg = method.flags & VARARGS != 0 && index + 1 >= method.params.len();
+                    return Some((true, argument_inference_error(&solver.vars, vararg, reason)));
                 }
             }
         }
