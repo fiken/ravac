@@ -286,6 +286,7 @@ impl DeclarationError {
         matches!(
             self,
             Self::UnderscoreAsIdentifier(_)
+                | Self::ThisAsIdentifier
                 | Self::UnderscoreNotVariable
                 | Self::UnnamedPreviewDisabled
                 | Self::MissingUnnamedInitializer
@@ -314,6 +315,7 @@ impl DeclarationError {
         matches!(
             self,
             Self::UnderscoreAsIdentifier(_)
+                | Self::ThisAsIdentifier
                 | Self::UnderscoreNotVariable
                 | Self::UnnamedPreviewDisabled
                 | Self::MissingUnnamedInitializer
@@ -472,7 +474,7 @@ impl DeclarationError {
             (Self::MissingReturnType, true) => "compiler.err.invalid.meth.decl.ret.type.req".into(),
             (Self::MissingReturnType, false) => "invalid method declaration; return type required".into(),
             (Self::MissingIdentifier | Self::MissingBindingName, true) => "compiler.err.expected: token.identifier".into(),
-            (Self::MissingIdentifier | Self::MissingBindingName, false) => "expected an identifier".into(),
+            (Self::MissingIdentifier | Self::MissingBindingName, false) => "<identifier> expected".into(),
             (Self::ResourceVariableExpected, true) => {
                 "compiler.err.try.with.resources.expr.needs.var".into()
             }
@@ -539,7 +541,7 @@ impl DeclarationError {
             }
             (Self::ThisAsIdentifier, true) => "compiler.err.this.as.identifier".into(),
             (Self::ThisAsIdentifier, false) => {
-                "as of release 8, 'this' is allowed as the parameter name for the receiver type only".into()
+                "as of release 8, 'this' is allowed as the parameter name for the receiver type only\n  which has to be the first parameter, and cannot be a lambda parameter".into()
             }
             (Self::WrongReceiver, true) => "compiler.err.wrong.receiver".into(),
             (Self::WrongReceiver, false) => "wrong receiver parameter name".into(),
