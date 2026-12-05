@@ -2520,6 +2520,7 @@ tools/javac/lambda/T8077605.java
 tools/javac/lambda/T8129740/AllowEnclosingVarCaptureTest.java
 tools/javac/lambda/T8129740/CaptureInCtorChainingTest.java
 tools/javac/lambda/T8129740/QualifiedThisAccessTest.java
+tools/javac/lambda/T8129740/SourceToSourceTranslationTest.java
 tools/javac/lambda/T8145051.java
 tools/javac/lambda/T8175317.java
 tools/javac/lambda/T8195598.java
@@ -2559,6 +2560,7 @@ tools/javac/lambda/TargetType40.java
 tools/javac/lambda/TargetType42.java
 tools/javac/lambda/TargetType44.java
 tools/javac/lambda/TargetType45.java
+tools/javac/lambda/TargetType46.java
 tools/javac/lambda/TargetType47.java
 tools/javac/lambda/TargetType48.java
 tools/javac/lambda/TargetType49.java
@@ -2805,6 +2807,7 @@ tools/javac/lvti/T8191893.java
 tools/javac/lvti/T8191959.java
 tools/javac/lvti/T8200199.java
 tools/javac/lvti/TestBadArray.java
+tools/javac/lvti/badTypeReference/BadTypeReference.java
 tools/javac/lvti/harness/NonDenotableTest.java
 tools/javac/lvti/harness/PrimitiveTypeTest.java
 tools/javac/lvti/harness/ReferenceTypeTest.java
@@ -3314,6 +3317,7 @@ tools/javac/processing/rounds/ErrClassSymbolTypeFixed.java
 tools/javac/processing/rounds/GenerateAnonymousClass.java
 tools/javac/processing/rounds/GetElementsAnnotatedWithOnMissing.java
 tools/javac/processing/rounds/MethodsDroppedBetweenRounds.java
+tools/javac/processing/rounds/OverwriteBetweenCompilations.java
 tools/javac/processing/rounds/TypesCachesCleared.java
 tools/javac/processing/rounds/ValidTypesAreKept.java
 tools/javac/processing/warnings/LintProcessing/TestAnnotationsWithoutProcessors.java
