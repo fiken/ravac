@@ -633,3 +633,24 @@ fn a_missing_constructor_type_preserves_lambda_and_argument_errors() {
     let errors = compare_diagnostics("missing-constructor-type", &[("Test.java", source)], &[]);
     assert!(errors.contains("compiler.misc.not.a.functional.intf: java.lang.Object"));
 }
+
+#[test]
+fn rejected_invocations_display_poly_arguments_without_a_target() {
+    let source = r#"import java.util.*;
+class Test {
+    static <X> void take(String key, List<String> values) {}
+    static <E> List<E> list() { return null; }
+    static class Outer<X> { class Inner<Y> {} }
+    static void member(String s, Outer<String>.Inner<Integer> i) {}
+    void test() {
+        take(1, new ArrayList<>());
+        take(1, new ArrayList<>() {});
+        take(1, list());
+        take(1, new ArrayList<>(List.of("value")));
+        Outer<String> outer = new Outer<>();
+        member(1, outer.new Inner<>());
+    }
+}"#;
+    let errors = compare_diagnostics("standalone-argument-display", &[("Test.java", source)], &[]);
+    assert!(errors.contains("java.util.ArrayList<java.lang.Object>"));
+}
