@@ -1035,6 +1035,7 @@ impl<'a> Context<'a, '_> {
         method.exceptions = vec!["java/lang/Throwable".into()];
         let mut probe = self.type_probe(&mut pool);
         probe.method = &method;
+        probe.trace_resolution = self.trace_resolution;
         probe.lexical_method = self.lexical_method;
         probe.probing_types = false;
         probe.diagnostics = Some(&mut errors);
@@ -1335,6 +1336,7 @@ impl<'a> Context<'a, '_> {
         }
         inner.probing_types = self.probing_types;
         inner.recover_ambiguous_calls = self.recover_ambiguous_calls;
+        inner.trace_resolution = self.trace_resolution;
         inner.before_super = self.before_super;
         inner.capture_context = CaptureKind::Lambda;
         inner.serial_access = if functional.serializable()

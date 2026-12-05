@@ -151,6 +151,8 @@ impl<'a> Context<'a, '_> {
         qualifier: Option<Qualifier<'_>>,
     ) -> Result<Type> {
         let entry_depth = self.code.stack_depth();
+        let mut trace_actual = None;
+        let mut _body_trace = None;
         let access_site = self.attribution_site.unwrap_or(args.offset);
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
@@ -349,12 +351,48 @@ impl<'a> Context<'a, '_> {
                 enclosing: anon.has_outer.get(),
                 qualifier: qualifier.map(|q| q.slot),
             };
+            let trace_candidates = (self.classes.resolution_notes.is_some()
+                && !self.probing_types
+                && self.pool.emitting)
+                .then(|| candidates.clone());
             let Some((method, actual)) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, outer)?
             else {
                 check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
+            if let Some(mut candidates) = trace_candidates
+                && let Some(sites) = &class.hierarchy_sites
+            {
+                _body_trace = self
+                    .classes
+                    .resolution_notes
+                    .as_ref()
+                    .map(|n| n.anonymous_body(args.offset));
+                let params = &method.params;
+                let phase = if method.flags & VARARGS != 0
+                    && !self.compatible(&actual, params, true).unwrap_or(false)
+                {
+                    "VARARITY"
+                } else if self.compatible(&actual, params, false).unwrap_or(false) {
+                    "BASIC"
+                } else {
+                    "BOX"
+                };
+                let mut actual = actual.clone();
+                if let Some(q) = qualifier {
+                    actual.insert(0, q.receiver.clone());
+                }
+                trace_actual = Some((actual, phase));
+                let _ = self.trace_super_constructor(
+                    class,
+                    parent,
+                    receiver,
+                    &mut candidates,
+                    params,
+                    sites.declaration,
+                );
+            }
             if !self.probing_types {
                 let bridge = protected::constructor_bridge(class, parent, method, self.classes)?;
                 let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
@@ -637,10 +675,59 @@ impl<'a> Context<'a, '_> {
             .constructor
             .get()
             .ok_or("missing anonymous constructor")?;
+        if let Some(notes) = &self.classes.resolution_notes
+            && self.pool.emitting
+            && let Some(sites) = &class.hierarchy_sites
+        {
+            let (actual, phase) = trace_actual
+                .as_ref()
+                .map_or((&[][..], "BASIC"), |(types, phase)| {
+                    (types.as_slice(), *phase)
+                });
+            notes.anonymous_constructor(
+                self.classes,
+                class,
+                init,
+                args.offset,
+                sites.end,
+                actual,
+                phase,
+            );
+        }
         let (descriptor, slots) = self.constructor_target(class, init)?;
         let index = self.pool.method(binary, "<init>", &descriptor);
         self.code.indexed(0xb7, index, -1 - slots);
         Ok(Type::Object(binary.into()))
+    }
+
+    fn trace_super_constructor(
+        &self,
+        class: &'a Class,
+        parent: &'a Class,
+        receiver: Option<&Type>,
+        candidates: &mut [calls::Candidate<'a>],
+        params: &[Type],
+        site: usize,
+    ) -> Result<()> {
+        let mut pool = Pool::default();
+        let mut probe = Context::new(class, self.classes, self.method, &mut pool);
+        probe.probing_types = true;
+        let mut inputs = Vec::new();
+        for (i, ty) in params.iter().enumerate() {
+            let name = format!("<super-parameter-{i}>");
+            probe.declare(&name, ty)?;
+            inputs.push(Expr::Name(name, None));
+        }
+        probe.select(
+            parent,
+            calls::ReceiverType::Lexical(receiver),
+            candidates,
+            &inputs,
+            CallContext::Infer,
+            Some(site),
+            calls::ArgumentCheck::TraceSuper,
+        )?;
+        Ok(())
     }
 
     /// Lokale variabler en anonym klasse kan fange, i javacs rekkefølge (`FreeVarCollector`):

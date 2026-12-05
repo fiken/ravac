@@ -231,14 +231,20 @@ impl<'a> WhereClauses<'a> {
         &self.captures
     }
 
-    fn label(&self, index: usize) -> Option<String> {
+    fn ordinal(&self, index: usize) -> Option<usize> {
         let name = &self.variables[index].0;
         let count = |entries: &[(String, Type, Declaration)]| {
             entries.iter().filter(|(n, _, _)| n == name).count()
         };
-        (count(&self.variables) > 1).then(|| {
-            let ordinal = count(&self.variables[..=index]);
-            format!("compiler.misc.type.var: {name}, {ordinal}")
+        (count(&self.variables) > 1).then(|| count(&self.variables[..=index]))
+    }
+
+    fn label(&self, index: usize) -> Option<String> {
+        self.ordinal(index).map(|ordinal| {
+            format!(
+                "compiler.misc.type.var: {}, {ordinal}",
+                self.variables[index].0
+            )
         })
     }
 
@@ -312,29 +318,87 @@ impl<'a> WhereClauses<'a> {
                 clauses.visit(classes, &param, scope);
             }
         }
-        let names = clauses
+        clauses.render_plain(classes)
+    }
+
+    fn plain_name(&self, name: &str, scope: Declaration<'_>) -> Option<String> {
+        let index = self
             .variables
             .iter()
-            .map(|(name, _, _)| name.as_str())
+            .position(|(n, _, d)| name == n && d.same(scope))?;
+        self.ordinal(index)
+            .map(|ordinal| format!("{name}#{ordinal}"))
+    }
+
+    pub(crate) fn plain_type(&self, ty: &Type, scope: Declaration<'_>) -> Type {
+        crate::syntax::map_variables(ty, &|name, bound| {
+            self.plain_name(name, scope)
+                .map(|label| Type::Variable(label, bound.clone().into()))
+        })
+    }
+
+    pub(crate) fn plain_symbol(
+        &self,
+        classes: &Classes<'_>,
+        scope: Declaration<'_>,
+        name: &str,
+    ) -> String {
+        let method = scope.1.unwrap();
+        let Some((prefix, params)) = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+        else {
+            return super::display_method_symbol(classes, method, name, false);
+        };
+        let prefix = if prefix.is_empty() {
+            prefix
+        } else {
+            let vars = prefix
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .split(',')
+                .map(|n| self.plain_name(n, scope).unwrap_or_else(|| n.to_owned()))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("<{vars}>")
+        };
+        let params = params
+            .iter()
+            .map(|p| self.plain_type(p, scope))
+            .collect::<Vec<_>>();
+        super::format_method_symbol(classes, method, name, &prefix, &params, false)
+    }
+
+    pub(crate) fn render_plain(&self, classes: &Classes<'_>) -> String {
+        if self.variables.is_empty() {
+            return String::new();
+        }
+        let names = self
+            .variables
+            .iter()
+            .map(|(name, _, scope)| {
+                self.plain_name(name, *scope)
+                    .unwrap_or_else(|| name.clone())
+            })
             .collect::<Vec<_>>()
             .join(",");
-        let label = if clauses.variables.len() == 1 {
+        let label = if self.variables.len() == 1 {
             "is a type-variable"
         } else {
             "are type-variables"
         };
         let mut text = format!("\n  where {names} {label}:");
         let mut printer = TypePrinter::new(classes).plain();
-        for (name, bound, Declaration(owner, method)) in &clauses.variables {
+        for (name, bound, Declaration(owner, method)) in &self.variables {
+            let scope = Declaration(*owner, *method);
+            let name = self.plain_name(name, scope).unwrap_or_else(|| name.clone());
             let bounds = match bound {
                 Type::Intersection(types) => printer.print_types(types),
                 ty => printer.print(ty),
             };
             let (kind, location) = match method {
-                Some(method) => (
-                    "method",
-                    super::display_method_symbol(classes, method, &method.name, false),
-                ),
+                Some(method) => ("method", self.plain_symbol(classes, scope, &method.name)),
                 None => (owner.diagnostic_kind(), printer.class_name(&owner.name)),
             };
             write!(

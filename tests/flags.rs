@@ -943,3 +943,47 @@ class Suite extends Holder<String> {
             .args(["-Xverify:all", "-cp", "classes", "example.Run"]),
     );
 }
+
+#[test]
+fn verbose_resolution_reports_committed_calls_in_attribution_order() {
+    let src = [(
+        "Trace.java",
+        r#"
+import java.util.*;
+import static java.util.Objects.requireNonNull;
+class Trace {
+    Trace() {}
+    Trace(Object o) {}
+    Trace(String s) {}
+    int val() { return 1; }
+    int pick(int x) { return x; }
+    void take(Runnable body) {}
+    <T> T identity(T arg) { return arg; }
+    void run() {
+        pick(val() + pick(val()));
+        take(() -> System.out.println("x"));
+        requireNonNull(identity(2));
+        new Trace("x") { int n = val(); };
+        List<String> xs = new ArrayList<>();
+    }
+}
+"#,
+    )];
+    for options in [
+        vec!["--debug=verboseResolution=success,applicable"],
+        vec!["-XDdebug.verboseResolution=success"],
+        vec!["--debug=verboseResolution=success,applicable", "-nowarn"],
+        vec![
+            "--debug=verboseResolution=success,applicable",
+            "-XDexpectKeys=compiler.note.verbose.resolve.multi",
+        ],
+        vec![
+            "--debug=verboseResolution=applicable,success",
+            "-nowarn",
+            "-XDexpectKeys=compiler.note.verbose.resolve.multi",
+        ],
+        vec![],
+    ] {
+        common::compare_diagnostics("verbose-resolution", &src, &options);
+    }
+}
