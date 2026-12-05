@@ -1959,13 +1959,12 @@ fn identifier(word: &str) -> bool {
             | "true"
             | "false"
             | "null"
-            | "_"
     )
 }
 
 pub(crate) fn valid_qualified_name(name: &str) -> bool {
     name.split('.')
-        .all(|word| identifier(word) && word.chars().skip(1).all(identifiers::part))
+        .all(|word| word != "_" && identifier(word) && word.chars().skip(1).all(identifiers::part))
 }
 
 fn type_identifier(word: &str, release: u8) -> bool {
@@ -2199,7 +2198,7 @@ pub struct SourceChecks {
     pub inner_statics: Vec<InnerStaticSite>,
     pub member_type_errors: Vec<(usize, DeclarationError, Option<String>)>,
     pub enter_issues: Vec<missing::EnterIssue>,
-    pub yield_syntax: Vec<(usize, crate::lint::YieldWarning)>,
+    pub parse_warnings: Vec<(usize, crate::lint::ParseWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
@@ -2295,6 +2294,8 @@ struct Parser<'a> {
 
 pub struct Source<'a> {
     pub implicit_str: bool,
+    pub compiler_release: u8,
+    pub preview: bool,
     deprecated_docs: Vec<usize>,
     pub lexical_errors: Vec<(usize, usize, LexicalError)>,
     token_ends: std::collections::BTreeMap<usize, usize>,
@@ -2315,6 +2316,8 @@ impl<'a> Source<'a> {
         let mut source = Self {
             release,
             implicit_str: false,
+            compiler_release: release,
+            preview: false,
             text: &translated.text,
             unnamed_sites: Vec::new(),
             invalid_unnamed_items: Vec::new(),
@@ -2715,8 +2718,27 @@ impl<'a> Parser<'a> {
         if !identifier(name) {
             return Err(self.expected(&["<identifier>"]));
         }
+        self.check_underscore_identifier();
         self.pos += 1;
         Ok(name.into())
+    }
+    fn check_underscore_identifier(&mut self) {
+        if self.peek() != "_" {
+            return;
+        }
+        let offset = self.words[self.pos].0;
+        if self.release == 8 {
+            self.checks
+                .parse_warnings
+                .push((offset, crate::lint::ParseWarning::Underscore));
+        } else {
+            let error = if self.release >= 22 {
+                DeclarationError::UnderscoreNotVariable
+            } else {
+                DeclarationError::UnderscoreAsIdentifier(self.source.preview && self.release == 21)
+            };
+            self.declaration_errors.push((offset, error));
+        }
     }
     /// Melder at et av `tokens` manglet, ved slutten av forrige token som javac gjør.
     /// Returnerer meldingen parseren avbryter med.
@@ -2759,18 +2781,29 @@ impl<'a> Parser<'a> {
             .copied()
             .unwrap_or(start + token.len())
     }
-    fn take_unnamed(&mut self) -> bool {
-        if !self.take("_") {
+    fn take_unnamed(&mut self, feature_site: usize) -> bool {
+        if self.release == 8 || self.source.compiler_release < 21 || !self.take("_") {
             return false;
         }
-        self.checks
-            .unnamed_variables
-            .push(self.words[self.pos - 1].0);
+        let offset = self.words[feature_site].0;
+        if self.source.compiler_release >= 22 {
+            self.require_feature("unnamed.variables", feature_site, 22);
+        } else if !self.source.preview && self.checks.unnamed_variables.is_empty() {
+            self.declaration_errors
+                .push((offset, DeclarationError::UnnamedPreviewDisabled));
+        }
+        self.checks.unnamed_variables.push(offset);
         true
     }
 
     fn binding_name(&mut self) -> Result<String> {
-        if self.take_unnamed() {
+        if self.take_unnamed(self.pos) {
+            if (self.release >= 22 || self.source.preview) && self.peek() == "[" {
+                self.declaration_errors.push((
+                    self.words[self.pos - 1].0,
+                    DeclarationError::UnderscoreBrackets,
+                ));
+            }
             Ok(format!("<unnamed:{}>", self.pos))
         } else {
             let name = self.name()?;
@@ -2782,8 +2815,8 @@ impl<'a> Parser<'a> {
         let (offset, name) = self.words[pos];
         if name == "yield" && self.release < 14 {
             self.checks
-                .yield_syntax
-                .push((offset, crate::lint::YieldWarning::TypeName));
+                .parse_warnings
+                .push((offset, crate::lint::ParseWarning::YieldTypeName));
         } else if self.release < 17 && matches!(name, "sealed" | "permits")
             || self.release < 16 && name == "record"
             || self.release < 10 && name == "var"
@@ -2820,9 +2853,7 @@ impl<'a> Parser<'a> {
         if !type_identifier(self.peek(), self.release) {
             return Err(format!("expected type identifier, found '{}'", self.peek()));
         }
-        let name = self.peek().to_owned();
-        self.pos += 1;
-        Ok(name)
+        self.name()
     }
     fn type_base(&mut self) -> Result<String> {
         let primitive = match self.peek() {
@@ -5439,8 +5470,16 @@ impl<'a> Parser<'a> {
         }
         let readonly = explicit_final || alternatives.len() > 1;
         let name_offset = self.words[self.pos].0;
-        let name = self.binding_name()?;
+        let name = if self.peek() == ")" {
+            self.expected_after_token(DeclarationError::MissingBindingName);
+            format!("<error:{}>", self.pos)
+        } else {
+            self.binding_name()?
+        };
         self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
+        if name.starts_with("<unnamed:") && self.peek() == "[" {
+            self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
+        }
         self.need(")")?;
         self.catch_writes.push((name.clone(), false));
         let body = self.block()?;
@@ -5608,7 +5647,15 @@ impl<'a> Parser<'a> {
             if has_resource {
                 loop {
                     let start = self.pos;
-                    let local = self.local_declaration(true)?;
+                    let mut local = self.local_declaration(true)?;
+                    if let Some(decl) = &mut local
+                        && self.peek() == "["
+                        && let Some(ty) = decl.ty.take()
+                    {
+                        let (dims, _) =
+                            self.declared_dimensions(&mut decl.annotations, DimensionMode::Type)?;
+                        decl.ty = Some(self.array_type(ty, dims, decl.name_offset));
+                    }
                     if local.is_none() && matches!(self.peek(), ";" | ")") {
                         if self.pos == start {
                             self.declaration_errors
@@ -5774,7 +5821,12 @@ impl<'a> Parser<'a> {
             }
             Err(err) => return Err(err),
         };
-        self.end_statement();
+        if matches!(stmt, Stmt::Local(..) | Stmt::Locals(_)) && self.peek() != ";" {
+            self.report_syntax_error(self.previous_end(), DeclarationError::MissingSemicolon);
+            self.skip_to_statement();
+        } else {
+            self.end_statement();
+        }
         Ok(stmt)
     }
     fn recover_primitive_type_statement(&mut self, start: usize) -> bool {
@@ -5930,7 +5982,7 @@ impl<'a> Parser<'a> {
         let type_token = self.pos;
         let issues = self.checks.enter_issues.len();
         let warnings = self.warnings.events.len();
-        let yield_warnings = self.checks.yield_syntax.len();
+        let yield_warnings = self.checks.parse_warnings.len();
         let var = self.release >= 10 && self.peek() == "var";
         let ty = if var
             && self
@@ -5981,8 +6033,9 @@ impl<'a> Parser<'a> {
                 warning.offset = name_offset;
             }
         }
-        for (offset, _) in &mut self.checks.yield_syntax[yield_warnings..] {
-            if *offset == type_start {
+        for (offset, warning) in &mut self.checks.parse_warnings[yield_warnings..] {
+            if *offset == type_start && matches!(warning, crate::lint::ParseWarning::YieldTypeName)
+            {
                 *offset = name_offset;
             }
         }
@@ -6044,6 +6097,15 @@ impl<'a> Parser<'a> {
                 return Ok(Stmt::ForEach(local, iterable, self.flow_arm()?));
             }
             let begin = self.words[self.pos].0;
+            if self.peek() != "="
+                && local.name.starts_with("<unnamed:")
+                && self.release >= self.source.compiler_release.min(22)
+            {
+                self.report_syntax_error(
+                    self.words[self.pos].0,
+                    DeclarationError::MissingUnnamedInitializer,
+                );
+            }
             let init = if let Some(ty) = &local.ty {
                 if self.take("=") {
                     self.local_initializers
@@ -6056,8 +6118,6 @@ impl<'a> Parser<'a> {
                     (local.name, local.name_in_initializer) =
                         self.local_initializers.pop().unwrap();
                     Some(value?)
-                } else if local.name.starts_with("<unnamed:") {
-                    return Err("unnamed local requires an initializer".into());
                 } else {
                     None
                 }
@@ -6323,6 +6383,14 @@ impl<'a> Parser<'a> {
                     }
                     params.push(parameter);
                     let dimensions = matches!(self.peek(), "[" | "@");
+                    if kind == LambdaParameterKind::Explicit && dimensions {
+                        let (dims, _) = self.declared_dimensions(
+                            parameter_annotations.last_mut().unwrap(),
+                            DimensionMode::Type,
+                        )?;
+                        let ty = explicit_types.pop().unwrap();
+                        explicit_types.push(self.array_type(ty, dims, self.words[name].0));
+                    }
                     if kind == LambdaParameterKind::Var && dimensions {
                         self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
                         if !kinds.mixed {
@@ -6852,8 +6920,8 @@ impl<'a> Parser<'a> {
                             .push((selector, DeclarationError::InvalidYield));
                     } else {
                         self.checks
-                            .yield_syntax
-                            .push((selector, crate::lint::YieldWarning::Invocation));
+                            .parse_warnings
+                            .push((selector, crate::lint::ParseWarning::YieldInvocation));
                     }
                 }
                 let args = self.args(*offset)?;

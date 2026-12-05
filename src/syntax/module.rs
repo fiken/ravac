@@ -160,7 +160,7 @@ impl Cursor<'_, '_> {
         if self.word().is_empty() {
             return Err((self.previous_end(), ModuleSyntaxError::PrematureEnd));
         }
-        if !identifier(self.word()) {
+        if self.word() == "_" || !identifier(self.word()) {
             return Err((self.previous_end(), ModuleSyntaxError::ExpectedIdentifier));
         }
         let found = (self.offset(), self.word().to_owned());
@@ -415,7 +415,7 @@ impl Source<'_> {
                     });
                 }
                 "" => return Err((cursor.previous_end(), ModuleSyntaxError::PrematureEnd)),
-                word if identifier(word) => {
+                word if word != "_" && identifier(word) => {
                     return Err((offset, ModuleSyntaxError::InvalidDirective));
                 }
                 _ => return Err((cursor.previous_end(), ModuleSyntaxError::Expected("'}'"))),

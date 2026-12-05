@@ -488,7 +488,9 @@ impl EnterIssue {
             Problem::Receiver(receiver) => return Ok(Some(receiver.message(classes, raw))),
             Problem::YieldWarning => {
                 return Ok(Some(
-                    crate::lint::YieldWarning::Reference.message(raw).into(),
+                    crate::lint::ParseWarning::YieldReference
+                        .message(raw)
+                        .into(),
                 ));
             }
             Problem::RestrictedReference { name, .. } if raw => {
