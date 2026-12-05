@@ -4190,7 +4190,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
-        let first_argument_error = self.diagnostic_count();
         let scope = self.locals.len();
         let mut saved = SavedCallArguments::default();
         let args = if args.iter().any(Expr::branches) {
@@ -4342,17 +4341,17 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.source_call(site.map(|s| s.selector), &call, &result);
         let is_static = method.flags & STATIC != 0;
+        let argument_errors = if saved.names.is_empty() {
+            &call.errors
+        } else {
+            &saved.errors
+        };
         match (has_instance, is_static) {
             (Some(false) | None, false) => {
                 if has_instance == Some(false)
                     || !self.try_load_lexical_this(owner, site.map(|s| s.selector))?
                 {
-                    let errors = if saved.types.is_empty() {
-                        &call.errors
-                    } else {
-                        &saved.errors
-                    };
-                    if has_instance.is_some() || !errors.erroneous {
+                    if has_instance.is_some() || !argument_errors.erroneous {
                         let error =
                             if has_instance.is_none() && self.uninitialized_receiver(owner)? {
                                 BodyError::BeforeConstructor("this".into())
@@ -4364,7 +4363,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 ))
                             };
                         let site = site.ok_or_else(|| error.plain_message(self.classes))?;
-                        errors.report_receiver(self, site.selector, error)?;
+                        argument_errors.report_receiver(self, site.selector, error)?;
                     }
                     self.code.op(0x01, 1);
                 }
@@ -4400,31 +4399,25 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => {}
         }
-        if call.errors.invalid_value() || saved.errors.invalid_value() {
+        let invalid_arguments = call.errors.invalid_value() || saved.errors.invalid_value();
+        if let Some(target) = super_target
+            && (method.flags & ABSTRACT != 0 || !invalid_arguments)
+            && let Some(message) = self.check_super_method(target, method, args.len())?
+        {
+            let site = site.ok_or_else(|| message.clone())?;
+            let error = BodyError::Invocation(message);
+            if method.flags & ABSTRACT != 0 {
+                argument_errors.report_receiver(self, site.selector, error)?;
+            } else {
+                self.case_error(site.arguments, error)?;
+            }
+        }
+        if invalid_arguments {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &Type::Null, site, Some(!is_static)));
         }
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
         self.truncate_locals(scope);
-        if let Some(target) = super_target
-            && let Some(message) = self.check_super_method(target, method, args.len())?
-        {
-            let site = site.ok_or_else(|| message.clone())?;
-            let kind = BodyError::Invocation(message);
-            if method.flags & ABSTRACT != 0
-                && let Some(errors) = &mut self.diagnostics
-            {
-                errors.insert(
-                    first_argument_error,
-                    BodyDiagnostic {
-                        offset: site.selector,
-                        kind,
-                    },
-                );
-            } else {
-                self.case_error(site.arguments, kind)?;
-            }
-        }
         let binary_owner = method.binary_owner();
         let interface = binary_owner.flags & INTERFACE != 0;
         let bridge = if let Some(target) = super_target {

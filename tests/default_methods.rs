@@ -5,10 +5,12 @@ use common::*;
 #[test]
 fn illegal_interface_super_and_static_calls_report_like_javac() {
     for body in [
-        "interface I { default void m() {} }
-         interface J extends I { default void m() {} }
+        "interface I { default void m(Object x) {} }
+         interface J extends I { default void m(Object x) {} }
          interface K extends I {}
-         static class C implements J, K { void f() { K.super.m(); } }",
+         static class C implements J, K {
+             void f() { K.super.m(this); K.super.m(missing()); }
+         }",
         "interface I { default void m() {} }
          interface J extends I { default void m() {} }
          static class C implements I, J { void f() { I.super.m(); } }",
@@ -31,6 +33,7 @@ fn illegal_interface_super_and_static_calls_report_like_javac() {
          abstract static class B extends A {
              boolean eq(Object x) { return super.equals(x); }
              boolean bad() { return super.equals(missing()); }
+             boolean badVariable() { return super.equals(unknown); }
              java.util.function.Predicate<Object> ref() { return super::equals; }
          }",
     ] {
