@@ -2,6 +2,7 @@ use crate::syntax::ResourceSite;
 pub(crate) mod api;
 mod attribution;
 pub(crate) use attribution::{Order as AttributionOrder, retain_first_source_features};
+pub(crate) mod identity;
 pub(crate) mod preview;
 mod rawtypes;
 pub(crate) mod this_escape;
@@ -134,6 +135,7 @@ impl Warning {
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
             WarningKind::DanglingDocComment(scope) => (*scope, 0, 0),
             WarningKind::RestrictedMethod { order, .. }
+            | WarningKind::IdentityExpected { order, .. }
             | WarningKind::PrimitivePattern { order, .. } => (*order, self.offset, 0),
             WarningKind::MissingDeprecatedAnnotation(end) => (*end, self.offset, 0),
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
@@ -168,6 +170,10 @@ pub(crate) enum WarningKind {
     Fallthrough,
     AbruptFinally,
     DivisionByZero,
+    IdentityExpected {
+        order: usize,
+        scope: usize,
+    },
     Synchronization,
     LossyConversion(Type, Type),
     AuxiliaryClass(String, String),
@@ -275,6 +281,9 @@ impl Deferral {
 
 #[derive(Default)]
 pub(crate) struct SourceWarnings {
+    pub compiler_level: u8,
+    pub check_identity: bool,
+    pub identity_types: Vec<identity::TypeSite>,
     pub serial: bool,
     pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
@@ -297,10 +306,12 @@ impl SourceWarnings {
         });
     }
 
-    pub fn new(rawtypes: bool, serial: bool) -> Self {
+    pub fn new(rawtypes: bool, serial: bool, compiler_level: u8, check_identity: bool) -> Self {
         Self {
             serial,
             rawtypes,
+            compiler_level,
+            check_identity,
             ..Self::default()
         }
     }
@@ -338,7 +349,10 @@ impl SourceWarnings {
     }
 
     pub fn descriptor_scope(class: &crate::syntax::Class, classes: &Classes<'_>) -> Self {
-        let mut warnings = Self::default();
+        let mut warnings = Self {
+            compiler_level: classes.compiler_level,
+            ..Self::default()
+        };
         warnings.scope(&class.annotations, 0..usize::MAX);
         for (span, value) in std::mem::take(&mut warnings.pending) {
             warnings.suppress_constant(class, classes, &value, &span);
@@ -369,7 +383,7 @@ impl SourceWarnings {
     fn suppress(&mut self, value: &Value, span: &Range<usize>) {
         match value {
             Value::String(key) => {
-                let Some(category) = Category::named(key) else {
+                let Some(category) = Category::named(key, self.compiler_level) else {
                     return;
                 };
                 self.suppressed.push((span.clone(), category));
@@ -437,7 +451,7 @@ const UNIMPLEMENTED: &[&str] = &[
 ];
 
 impl Category {
-    fn named(name: &str) -> Option<Self> {
+    fn named(name: &str, compiler_level: u8) -> Option<Self> {
         Some(match name {
             "unchecked" => Self::Unchecked,
             "rawtypes" => Self::Rawtypes,
@@ -462,6 +476,7 @@ impl Category {
             "finally" => Self::Finally,
             "divzero" => Self::DivZero,
             "synchronization" => Self::Synchronization,
+            "identity" if compiler_level >= 25 => Self::Synchronization,
             "lossy-conversions" => Self::LossyConversions,
             "auxiliaryclass" => Self::AuxiliaryClass,
             "varargs" => Self::Varargs,
@@ -510,9 +525,20 @@ impl WarningKind {
             Self::ReflectivePreview(symbol) => {
                 return Some(preview::reflective_message(symbol, raw));
             }
+            Self::IdentityExpected { .. } => {
+                return basic(
+                    "identity",
+                    "attempt.to.use.value.based.where.identity.expected",
+                    "use of a value-based class with an operation that expects reliable identity",
+                );
+            }
             Self::Synchronization => {
                 return basic(
-                    "synchronization",
+                    if classes.compiler_level >= 25 {
+                        "identity"
+                    } else {
+                        "synchronization"
+                    },
                     "attempt.to.synchronize.on.instance.of.value.based.class",
                     "attempt to synchronize on an instance of a value-based class",
                 );
@@ -987,7 +1013,7 @@ impl Lint {
                 "none" => self.quiet = true,
                 _ => {
                     let name = option.strip_prefix('-').unwrap_or(option);
-                    let Some(category) = Category::named(name) else {
+                    let Some(category) = Category::named(name, compiler_release) else {
                         // javac kjenner flere kategorier enn ravac varsler om. De godtas,
                         // men gir ingen varsler.
                         if UNIMPLEMENTED.contains(&name) {
@@ -1029,6 +1055,7 @@ impl Lint {
         let mut attr_warned = false;
         let listener_limits = scheduled && self.listener_messages.needs_schedule(self.werror);
         for (i, source) in sources.iter_mut().enumerate() {
+            identity::resolve(source, classes);
             self.listener_messages.apply(&paths[i], &texts[i], source);
             self.round_deprecations.apply(&paths[i], &texts[i], source);
         }
@@ -1091,7 +1118,9 @@ impl Lint {
                     WarningKind::Fallthrough => Category::Fallthrough,
                     WarningKind::AbruptFinally => Category::Finally,
                     WarningKind::DivisionByZero => Category::DivZero,
-                    WarningKind::Synchronization => Category::Synchronization,
+                    WarningKind::Synchronization | WarningKind::IdentityExpected { .. } => {
+                        Category::Synchronization
+                    }
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
                     WarningKind::ReflectivePreview(_) | WarningKind::PrimitivePattern { .. } => {
@@ -1142,7 +1171,16 @@ impl Lint {
                 };
                 if category != Category::ThisEscape
                     && !matches!(event.kind, WarningKind::PrimitivePattern { .. })
-                    && source.is_suppressed(category, scope_offset)
+                    && match event.kind {
+                        WarningKind::IdentityExpected { scope, .. } => {
+                            source.suppressed.iter().any(|(span, kind)| {
+                                *kind == category
+                                    && span.start <= scope
+                                    && span.contains(&event.offset)
+                            })
+                        }
+                        _ => source.is_suppressed(category, scope_offset),
+                    }
                 {
                     continue;
                 }
@@ -1213,6 +1251,10 @@ impl Lint {
                         || seen.insert((
                             i,
                             event.offset,
+                            match event.kind {
+                                WarningKind::IdentityExpected { order, .. } => order,
+                                _ => 0,
+                            },
                             matches!(&event.kind, WarningKind::Deprecated(d) if d.annotation_scan)
                                 || matches!(
                                     event.kind,

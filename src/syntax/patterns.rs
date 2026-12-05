@@ -317,6 +317,7 @@ impl Parser<'_> {
             }));
         }
         if let Some(ty) = &ty {
+            self.record_identity_type(ty, type_start);
             self.raw_type_use(type_start, ty, &[])?;
         }
         let name_offset = self.words[self.pos].0;
@@ -334,6 +335,7 @@ impl Parser<'_> {
         let erroneous_type = self.recover_local_type(type_start, first_issue);
         Ok(Pattern::Bind(
             LocalDecl {
+                identity_span: None,
                 erroneous_type,
                 name_in_initializer: false,
                 name_offset,

@@ -1022,6 +1022,8 @@ fn compile_sources(
     libraries.overrides = lint.enabled(lint::Category::Overrides, false);
     libraries.lint_try = lint.enabled(lint::Category::Try, false);
     libraries.warn_serial_access = lint.warn_serial_access;
+    libraries.lint_identity =
+        binary.compiler_level >= 25 && lint.enabled(lint::Category::Synchronization, true);
     libraries.lint_serial = lint.enabled(lint::Category::Serial, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
@@ -1317,6 +1319,8 @@ fn compile_sources(
         warnings.push(lint::SourceWarnings::new(
             lint.enabled(lint::Category::Rawtypes, false),
             lint.enabled(lint::Category::Serial, false),
+            compiler_release,
+            libraries.lint_identity,
         ));
         let path = &inputs[i];
         for (anchor, offset, issue) in &source.lexical_errors {

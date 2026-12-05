@@ -317,6 +317,9 @@ impl Parser<'_> {
                         });
                 }
             }
+            for bound in &bounds {
+                self.warnings.identity_type(bound, offset, offset);
+            }
             if !duplicate {
                 let variable = self
                     .type_variables
@@ -482,6 +485,10 @@ impl Parser<'_> {
 
     /// Posisjonen javac melder for et typetre: siste `.` eller `<` på øverste nivå, ellers navnet.
     pub(super) fn type_position(&self, start: usize, end: usize) -> usize {
+        self.type_tree_position(start, end, false)
+    }
+
+    pub(super) fn type_tree_position(&self, start: usize, end: usize, array_site: bool) -> usize {
         let mut site = None;
         let mut depth = 0usize;
         let mut i = start;
@@ -508,6 +515,9 @@ impl Parser<'_> {
                 }
                 continue;
             }
+            if depth == 0 && matches!(word, "[" | "...") && array_site {
+                return self.words[i].0;
+            }
             if depth == 0 && (site.is_none() || matches!(word, "." | "<")) {
                 site = Some(i);
             }
@@ -519,6 +529,13 @@ impl Parser<'_> {
             i += 1;
         }
         self.words[site.unwrap_or(start)].0
+    }
+
+    pub(super) fn record_identity_type(&mut self, ty: &Type, start: usize) {
+        if self.warnings.check_identity && crate::lint::identity::may_require_identity(ty) {
+            let site = self.type_tree_position(start, self.pos, true);
+            self.warnings.identity_type(ty, site, site);
+        }
     }
 
     pub(super) fn declared_type(
@@ -662,6 +679,8 @@ impl Parser<'_> {
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
             site.declared_type = Some(Box::new(ty.clone()));
         }
+        let offset = site.application.unwrap_or(site.offset);
+        self.warnings.identity_type(&ty, offset, offset);
         Ok(Some((ty, site)))
     }
 
@@ -1559,26 +1578,27 @@ impl Parser<'_> {
         &mut self,
         target: impl Fn(u8) -> TypeTarget,
     ) -> Result<InvocationTypes> {
-        let mut first_site = 0;
+        let mut sites = vec![];
         let mut args = vec![];
         let mut annotations = vec![];
         loop {
             let index =
                 u8::try_from(args.len()).map_err(|_| "too many invocation type arguments")?;
             let kind = target(index);
-            let site = (index == 0 && matches!(kind, TypeTarget::ConstructorInvocation(_)))
-                .then_some(&mut first_site);
+            let mut site = 0;
             if self.peek() == "void" {
                 return Err(self.illegal_start(false));
             }
             let start = self.words[self.pos].0;
-            let ty = self.positioned_type_at(&mut annotations, kind, true, site)?;
+            let ty = self.positioned_type_at(&mut annotations, kind, true, Some(&mut site))?;
+            self.warnings.identity_type(&ty, site, site);
+            sites.push(site);
             args.push(self.reference_argument(start, ty));
             if self.take(">") {
                 return Ok(InvocationTypes {
                     args,
                     annotations,
-                    first_site,
+                    sites,
                 });
             }
             self.need(",")?;

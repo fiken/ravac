@@ -108,20 +108,104 @@ fn read_list(
 ) -> Result<()> {
     for _ in 0..r.u2()? {
         if typed {
-            let size = match r.u1()? {
-                0x00 | 0x01 | 0x16 => 1,
-                0x10..=0x12 | 0x17 => 2,
-                0x13..=0x15 => 0,
-                tag => return Err(format!("invalid declaration type annotation target {tag}")),
-            };
-            r.bytes(size)?;
-            let path = usize::from(r.u1()?);
-            r.bytes(2 * path)?;
+            let tag = r.u1()?;
+            skip_type_target(r, tag)?;
         }
         let ty = r.u2()?;
         walk_values(r, ty, visit)?;
     }
     Ok(())
+}
+
+fn skip_type_target<'a>(r: &mut Reader<'a>, tag: u8) -> Result<(&'a [u8], bool)> {
+    let size = match tag {
+        0x00 | 0x01 | 0x16 => 1,
+        0x10..=0x12 | 0x17 => 2,
+        0x13..=0x15 => 0,
+        tag => return Err(format!("invalid declaration type annotation target {tag}")),
+    };
+    let info = r.bytes(size)?;
+    let path = usize::from(r.u1()?);
+    r.bytes(2 * path)?;
+    Ok((info, path == 0))
+}
+
+pub(super) fn identity_descriptor(slot: &Slot<'_>, historical: bool) -> bool {
+    matches!(slot, Slot::Utf(b"Ljdk/internal/RequiresIdentity;"))
+        || historical
+            && matches!(
+                slot,
+                Slot::Utf(b"Ljdk/internal/RequiresIdentity+Annotation;")
+            )
+}
+
+fn identity_annotation(
+    target: Option<crate::annotation::TypeUse>,
+) -> crate::annotation::Annotation {
+    crate::annotation::Annotation {
+        offset: None,
+        type_use: target,
+        from_component: false,
+        values: vec![],
+        name: crate::lint::identity::MARKER.into(),
+    }
+}
+
+pub(super) fn identity_type_parameters(
+    data: &[u8],
+    pool: &[Slot<'_>],
+    historical: bool,
+    method: bool,
+    out: &mut Vec<crate::annotation::Annotation>,
+) -> Result<()> {
+    use crate::annotation::{TypeTarget, TypeUse};
+    let mut r = Reader(data);
+    for _ in 0..r.u2()? {
+        let tag = r.u1()?;
+        let (info, root) = skip_type_target(&mut r, tag)?;
+        let ty = usize::from(r.u2()?);
+        if tag == u8::from(method)
+            && root
+            && pool
+                .get(ty)
+                .is_some_and(|s| identity_descriptor(s, historical))
+        {
+            let target = TypeTarget::Parameter {
+                method,
+                index: info[0],
+            };
+            out.push(identity_annotation(Some(TypeUse {
+                target,
+                path: vec![],
+            })));
+        }
+        super::skip_annotation_values(&mut r)?;
+    }
+    Ok(())
+}
+
+pub(super) fn identity_parameters(
+    data: &[u8],
+    pool: &[Slot<'_>],
+    historical: bool,
+) -> Result<Vec<Vec<crate::annotation::Annotation>>> {
+    let mut r = Reader(data);
+    let count = usize::from(r.u1()?);
+    let mut parameters = Vec::new();
+    for index in 0..count {
+        for _ in 0..r.u2()? {
+            let ty = usize::from(r.u2()?);
+            if pool
+                .get(ty)
+                .is_some_and(|s| identity_descriptor(s, historical))
+            {
+                parameters.resize_with(count, Vec::new);
+                parameters[index].push(identity_annotation(None));
+            }
+            super::skip_annotation_values(&mut r)?;
+        }
+    }
+    Ok(parameters)
 }
 
 pub(super) fn walk_values(

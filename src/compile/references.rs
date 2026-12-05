@@ -3846,6 +3846,12 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         if self.pool.emitting {
+            crate::lint::identity::target(
+                self.classes,
+                target,
+                base.member_offset().unwrap_or(offset),
+            );
+            crate::lint::identity::invocation(self.classes, &method, types, &[], &[], false);
             if functional.serializable()
                 && (self.classes.lint_serial || self.classes.warn_serial_access)
             {

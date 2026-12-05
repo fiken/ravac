@@ -216,10 +216,7 @@ impl Context<'_, '_> {
             && let Some(offset) = offset
             && let Some(name) = ty.declared_name()
             && let Some(class) = self.classes.find(name)?
-            && class
-                .annotations
-                .iter()
-                .any(|a| a.name == "jdk/internal/ValueBased" && a.type_use.is_none())
+            && crate::lint::identity::value_based(class)
         {
             self.classes
                 .warnings
