@@ -2780,6 +2780,18 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn record_declaration_start(&mut self) -> bool {
+        if self.peek() != "record" {
+            return false;
+        }
+        let name = self.words[self.pos + 1].1;
+        if name == "_" || !identifier_token(name) {
+            return false;
+        }
+        self.require_feature("records", self.pos, 16);
+        self.release >= 16
+    }
+
     fn peek(&self) -> &'a str {
         self.words[self.pos].1
     }
@@ -4236,7 +4248,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.annotation_declaration()
-                || matches!(self.peek(), "class" | "interface" | "record" | "enum")
+                || matches!(self.peek(), "class" | "interface" | "enum")
+                || self.record_declaration_start()
             {
                 let annotation = self.annotation_declaration();
                 let (offset, keyword) = self.words[self.pos + usize::from(annotation)];
@@ -5414,10 +5427,8 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.declaration_annotations(&mut annotations)?;
         }
-        let local_record = matches!(self.words.get(self.pos..self.pos + 3),
-            Some([(_, "record"), (_, name), (_, "(" | "<")]) if type_identifier(name, self.release));
         if matches!(self.peek(), "class" | "enum" | "interface")
-            || local_record
+            || self.record_declaration_start()
             || self.annotation_declaration()
         {
             if let Some(name) = self.local_class(offset, flags, annotations)? {
