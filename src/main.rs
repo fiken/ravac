@@ -115,7 +115,7 @@ fn run() -> Result<ExitCode> {
     let mut stop = phases::StopPolicy::new(versions.latest);
     let mut policy = None;
     let mut explicit_system = false;
-    let mut null_check_outer_this = true;
+    let mut null_check_outer_this = None;
     let mut optimize_outer_this = false;
     let provider_system = env::var_os("RAVAC_PLATFORM_SYSTEM");
     let from_provider = provider_system.is_some();
@@ -182,7 +182,7 @@ fn run() -> Result<ExitCode> {
             .to_str()
             .and_then(|s| s.strip_prefix("-XDnullCheckOuterThis="))
         {
-            null_check_outer_this = value != "false";
+            null_check_outer_this = Some(value != "false");
         } else if let Some(value) = arg
             .to_str()
             .and_then(|s| s.strip_prefix("-XDoptimizeOuterThis="))
@@ -300,6 +300,8 @@ fn run() -> Result<ExitCode> {
             .is_some_and(|s| s.split('=').next() == Some("-XDwarnOnAccessToMembers"))
         {
             lint.warn_serial_access = true;
+        } else if arg == "-XDignore.symbol.file" || arg == "-XDignore.symbol.file=true" {
+            lint.ignore_symbol_file = true;
         } else if arg == "--enable-preview" {
             versions.preview = true;
         } else if let Some(mode) = arg.to_str().and_then(|s| s.strip_prefix("-Xpkginfo:")) {
@@ -835,7 +837,8 @@ fn run() -> Result<ExitCode> {
     libraries.lint_classfile = lint.enabled(lint::Category::Classfile, false);
     libraries.stop = stop;
     libraries.set_fail_complete(fail_complete);
-    libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
+    libraries.null_check_outer_this =
+        versions.latest >= 25 && null_check_outer_this.unwrap_or(versions.target >= 25);
     libraries.optimize_outer_this = optimize_outer_this || versions.target >= 18;
     libraries.policy = policy.or_else(|| stop.stops_at_warn().then(Default::default));
     libraries.package_info_always = package_info_always;
@@ -1048,11 +1051,15 @@ fn compile_sources(
     .then_some(!lint.disable_line_doc_comments);
     let names = elsa::sync::FrozenVec::new();
     let (mut sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
-        let mut source =
-            syntax::Source::with_doc_comments(&texts[i], release, &names, doc_comments)
-                .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
+        let mut source = syntax::Source::with_doc_comments(
+            &texts[i],
+            release,
+            compiler_release,
+            &names,
+            doc_comments,
+        )
+        .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         source.implicit_str = implicit_str;
-        source.compiler_release = compiler_release;
         source.preview = preview;
         if !duplicates.is_empty() {
             let spans: Vec<_> = duplicates
@@ -2325,7 +2332,11 @@ fn compile_sources(
     let mut body_preview = Vec::new();
     for (file, source) in warnings.iter_mut().enumerate() {
         source.annotation_members(&source_checks[file].annotations, &classes);
-        source.check_used_types(&classes, &source_checks[file].annotations);
+        source.check_used_types(
+            &classes,
+            &source_checks[file].annotations,
+            !lint.ignore_symbol_file,
+        );
         for error in preview_errors(file, &mut reported_positions) {
             let offset = error.1;
             if source

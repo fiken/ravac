@@ -57,7 +57,9 @@ impl<'a> Context<'a, '_> {
         let mut interfaces = vec![];
         for bound in bounds {
             let class = self.object(bound.clone())?;
-            if class.flags & INTERFACE != 0 {
+            if class.flags & INTERFACE != 0
+                && (self.classes.compiler_level < 23 || class.flags & ANNOTATION == 0)
+            {
                 interfaces.push(class);
             } else if class.name != "java/lang/Object" {
                 return Err("intersection type is not a functional interface".into());

@@ -107,7 +107,7 @@ impl Printer<'_, '_> {
                 }
                 Some(Printed::new(format!("!{}", v.render()), Type::Boolean))
             }
-            Expr::Lambda(lambda) => self.lambda_factory(lambda, method),
+            Expr::Lambda(lambda) => self.lambda_expression(lambda, method, tokens),
             Expr::This(_) => {
                 let mut value = Printed::new("this".into(), self.class.declaration_type());
                 value.nonnull = true;

@@ -651,7 +651,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         let wrong_count = components.len() != patterns.len();
-        if wrong_count {
+        if wrong_count && (self.classes.source_level >= 21 || self.classes.compiler_level < 22) {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
             let expected: Vec<_> = accessors
                 .iter()
@@ -667,6 +667,12 @@ impl<'a> Context<'a, '_> {
                         ..
                     }) => printer.print(ty),
                     Pattern::Bind(..) if i < accessors.len() => printer.print(&accessors[i].2),
+                    Pattern::Bind(local, _)
+                        if self.classes.compiler_level >= 22
+                            && local.name.starts_with("<error:") =>
+                    {
+                        "<any>".into()
+                    }
                     _ => "compiler.misc.type.none".into(),
                 })
                 .collect();

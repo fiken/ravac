@@ -771,7 +771,7 @@ fn inherited_generic_lambda_diagnostics_preserve_descriptor_variables() {
         )],
         &[],
     );
-    assert!(errors.contains("invalid.generic.lambda.target: <U>(U)U"));
+    assert!(errors.contains("(U)U, kindname.interface, Test.C"));
 }
 
 #[test]

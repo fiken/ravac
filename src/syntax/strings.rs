@@ -7,6 +7,8 @@ pub(super) fn length(
     tail: &str,
     template: bool,
     continuation: Option<bool>,
+    recover_char: bool,
+    previous_error: bool,
     mut report: impl FnMut(usize, LexicalError),
 ) -> usize {
     let bytes = tail.as_bytes();
@@ -23,11 +25,24 @@ pub(super) fn length(
         if newline {
             report(0, LexicalError::CharLineEnd);
         }
+        let mut invalid = previous_error || newline;
         at = if bytes.get(at) == Some(&b'\\') {
-            escape_end(bytes, at, false, &mut report)
+            escape_end(bytes, at, false, &mut |pos, error| {
+                invalid = true;
+                report(pos, error);
+            })
         } else {
             at + tail[at..].chars().next().map_or(0, char::len_utf8)
         };
+        if recover_char && invalid {
+            while at < bytes.len() && bytes[at] != 39 {
+                if bytes[at] == 92 {
+                    at += 1;
+                }
+                at += 1;
+            }
+            return (at + 1).min(bytes.len());
+        }
         if bytes.get(at) == Some(&b'\'') {
             return at + 1;
         }

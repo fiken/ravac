@@ -562,6 +562,11 @@ impl Context<'_, '_> {
         expr: &Expr,
         target: &Type,
     ) -> Option<String> {
+        if matches!(target, Type::Intersection(_))
+            && let Some(problem) = self.functional_target_problem(target).ok()?
+        {
+            return Some(problem);
+        }
         if !matches!(target, Type::Variable(..) | Type::Capture(_))
             && self.functional_signature(target).is_err()
             && let Ok(owner) = self.object(target.clone())

@@ -173,7 +173,7 @@ pub(crate) fn check(
     let Some(sites) = &class.hierarchy_sites else {
         return Ok(());
     };
-    if class.anonymous.is_some()
+    if class.anonymous.is_some() && !(class.flags & ENUM != 0 && classes.compiler_level >= 22)
         || class.flags & ANNOTATION != 0
         || !classes.is_subtype(&class.name, SERIALIZABLE)?
     {
@@ -360,7 +360,7 @@ impl Checker<'_> {
         if !matches!(name, "serialVersionUID" | "serialPersistentFields") {
             return;
         }
-        if self.class.is_enum_declaration() {
+        if self.class.flags & ENUM != 0 {
             self.warn(
                 "ineffectual.serial.field.enum",
                 &[name],
@@ -436,6 +436,31 @@ impl Checker<'_> {
 
     fn method(&mut self, m: &Method, span: MethodSpan) -> Result<()> {
         let name = m.name.as_str();
+        if self.external && self.classes.compiler_level >= 22 {
+            let external_param = match name {
+                "writeExternal" => "java/io/ObjectOutput",
+                "readExternal" => "java/io/ObjectInput",
+                _ => "",
+            };
+            if m.ret == Type::Void
+                && m.flags & PUBLIC != 0
+                && matches!(m.params.as_slice(), [(_, ty)] if ty.declared_name() == Some(external_param))
+            {
+                if self.class.flags & ENUM != 0 {
+                    self.warn(
+                        "ineffectual.extern.method.enum",
+                        &[name],
+                        format!("enum serialization ignores {name}"),
+                    );
+                } else if self.class.components.is_some() {
+                    self.warn(
+                        "ineffectual.externalizable.method.record",
+                        &[name],
+                        format!("record serialization ignores {name}"),
+                    );
+                }
+            }
+        }
         let (stream, returns_object, exceptions): (_, _, &[_]) = match name {
             "writeObject" => (
                 Some("java/io/ObjectOutputStream"),
@@ -451,7 +476,7 @@ impl Checker<'_> {
             "writeReplace" | "readResolve" => (None, true, &["java/io/ObjectStreamException"]),
             _ => return Ok(()),
         };
-        if self.class.is_enum_declaration() {
+        if self.class.flags & ENUM != 0 {
             self.warn(
                 "ineffectual.serial.method.enum",
                 &[name],

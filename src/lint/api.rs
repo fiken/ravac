@@ -286,6 +286,7 @@ impl SourceWarnings {
         &mut self,
         classes: &Classes<'_>,
         annotations: &[crate::annotation::UseSite],
+        warn_internal: bool,
     ) {
         let mut expression_sites = HashMap::new();
         if !self.expression_annotations.is_empty() {
@@ -313,6 +314,22 @@ impl SourceWarnings {
             let Ok(Some(class)) = classes.find(&name) else {
                 continue;
             };
+            if warn_internal
+                && classes.source_class(&name).is_none()
+                && let Some((package, _)) = name.rsplit_once('/')
+                && classes
+                    .system_modules()
+                    .ok()
+                    .and_then(|m| m.package_owner(package))
+                    == Some("jdk.unsupported")
+            {
+                for &offset in &offsets {
+                    self.events.push(Warning {
+                        offset,
+                        kind: WarningKind::Proprietary(classes.qualified_name(&name)),
+                    });
+                }
+            }
             if !class.annotations.is_empty() {
                 for &offset in &offsets {
                     preview_type(class, offset);

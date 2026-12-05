@@ -1229,6 +1229,10 @@ impl Context<'_, '_> {
             [_, second, ..] if group.labels.iter().any(binds) => {
                 Some((second, "flows.through.from.pattern"))
             }
+            [CaseLabel::Pattern(..), rest @ ..] => rest
+                .iter()
+                .find(|l| !matches!(l, CaseLabel::Pattern(..)))
+                .map(|l| (l, "invalid.case.label.combination")),
             _ => None,
         };
         if let Some((label, key)) = invalid {
@@ -1236,7 +1240,11 @@ impl Context<'_, '_> {
         }
         if !group.arrow
             && let Some(first) = group.labels.first()
-            && binds(first)
+            && (binds(first)
+                || group
+                    .guard
+                    .as_ref()
+                    .is_some_and(|(expr, _)| expr.any_binding(true, &|_| true)))
         {
             let key = if falls && !group.body.is_empty() {
                 Some("flows.through.to.pattern")

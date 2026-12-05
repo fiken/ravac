@@ -242,6 +242,7 @@ pub(super) struct SelectedCall<'m, 'a> {
     /// types instantiated without the target type.
     pub(super) unchecked: Option<(Type, Option<Vec<Type>>)>,
     actual: Vec<Type>,
+    recovered_actual: Option<Vec<Type>>,
     code: Vec<ArgumentCode>,
     pub(super) captured: Vec<infer::CapturedCall>,
     pub(super) errors: ArgumentErrors,
@@ -249,6 +250,10 @@ pub(super) struct SelectedCall<'m, 'a> {
 }
 
 impl SelectedCall<'_, '_> {
+    pub(super) fn recovered_names(&self) -> bool {
+        self.recovered_actual.is_some()
+    }
+
     pub(super) fn report_warnings(
         &self,
         classes: &Classes<'_>,
@@ -327,17 +332,24 @@ impl SelectedCall<'_, '_> {
         let method = self.method;
         if self.unchecked.is_some() && !(method.name == "<init>" && method.owner.flags & ENUM != 0)
         {
-            method.warn_unchecked_arguments(classes, &self.actual, offset, end, positions, |i| {
-                let params = &method.params;
-                if self.expand && i + 1 >= params.len() {
-                    if let Some(Type::Array(element)) = params.last() {
-                        return Some((element.as_ref(), true));
+            method.warn_unchecked_arguments(
+                classes,
+                self.recovered_actual.as_deref().unwrap_or(&self.actual),
+                offset,
+                end,
+                positions,
+                |i| {
+                    let params = &method.params;
+                    if self.expand && i + 1 >= params.len() {
+                        if let Some(Type::Array(element)) = params.last() {
+                            return Some((element.as_ref(), true));
+                        }
+                        None
+                    } else {
+                        params.get(i).map(|p| (p, false))
                     }
-                    None
-                } else {
-                    params.get(i).map(|p| (p, false))
-                }
-            });
+                },
+            );
         }
     }
 
@@ -669,6 +681,10 @@ impl<'a> Candidate<'a> {
     }
 
     pub(super) fn report_raw_call(&self, classes: &Classes<'_>, offset: usize) {
+        self.report_raw_call_at(classes, offset, offset);
+    }
+
+    pub(super) fn report_raw_call_at(&self, classes: &Classes<'_>, offset: usize, order: usize) {
         use crate::lint::{Warning, WarningKind};
         if self.raw_receiver
             && let Some(sig) = &self.binary_signature
@@ -678,6 +694,7 @@ impl<'a> Candidate<'a> {
             classes.warnings.borrow_mut().push(Warning {
                 offset,
                 kind: WarningKind::RawCall {
+                    order,
                     owner: self.owner.name.clone(),
                     name: self.name.clone(),
                     formals,
@@ -1360,6 +1377,9 @@ impl<'a> Context<'a, '_> {
             operand.polymorphic.set(true);
         }
         let result = match context {
+            CallContext::Cast(ty, _) if polymorphic_result && self.classes.source_level >= 24 => {
+                ty.erased()
+            }
             CallContext::Cast(ty, _) if polymorphic_result => ty.clone(),
             CallContext::Discard if polymorphic_result => Type::Void,
             _ => method.ret.clone(),
@@ -3297,6 +3317,26 @@ impl<'a> Context<'a, '_> {
                     (call.result.erased(), call.exceptions)
                 })
             });
+            let recovered_actual = (self.classes.compiler_level >= 25
+                && erroneous.iter().any(|&e| e))
+            .then(|| {
+                args.iter()
+                    .zip(&actual)
+                    .zip(&erroneous)
+                    .map(|((arg, ty), &bad)| {
+                        if !bad {
+                            return Some(ty.clone());
+                        }
+                        match arg {
+                            Expr::Name(name, _) | Expr::ScopedName(name, ..) => {
+                                Some(Type::Object(name.clone()))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten();
             let (mut actual, mut code) = (actual, code);
             for (i, (param, &erroneous)) in params.iter().zip(&erroneous).enumerate() {
                 if erroneous {
@@ -3365,6 +3405,7 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(Some(SelectedCall {
                 captured,
+                recovered_actual,
                 method: selected,
                 unchecked,
                 actual,

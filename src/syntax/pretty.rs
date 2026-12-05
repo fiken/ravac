@@ -170,7 +170,9 @@ impl Printer<'_, '_> {
         members.sort_by_key(|m| m.0);
         let mut body: String = members.into_iter().map(|(_, text)| text).collect();
         let owners = self.classes.source_output.as_ref()?.lambdas.borrow();
-        if let Some(lambdas) = owners.get(&c.name) {
+        if self.classes.compiler_level < 24
+            && let Some(lambdas) = owners.get(&c.name)
+        {
             // LambdaToMethod numbers bodies in source postorder; initializer copies can be emitted earlier.
             let order = |l: &crate::output::source::LoweredLambda| {
                 (

@@ -39,7 +39,7 @@ pub(super) fn is_literal(text: &str) -> bool {
     digit_width(text.strip_prefix('.').unwrap_or(text), 10).is_some()
 }
 
-pub(super) fn length(s: &str) -> usize {
+pub(super) fn length(s: &str, compiler_release: u8) -> usize {
     let b = s.as_bytes();
     let hex = matches!(b, [b'0', b'x' | b'X', ..]);
     let binary = matches!(b, [b'0', b'b' | b'B', ..]);
@@ -62,7 +62,7 @@ pub(super) fn length(s: &str) -> usize {
             first += 1;
         }
         let end = if let Some(width) = digit_width(&s[first..], 10) {
-            digits(first + width, 2)
+            digits(first + width, if compiler_release >= 23 { 10 } else { 2 })
         } else {
             first
         };
@@ -112,6 +112,7 @@ pub(super) fn decimal_integer(text: &str) -> bool {
 pub(super) fn literal(
     text: &str,
     negative: bool,
+    compiler_release: u8,
     mut report: impl FnMut(usize, NumberError),
 ) -> Expr {
     let raw = text;
@@ -176,6 +177,13 @@ pub(super) fn literal(
         Cow::Borrowed(digits)
     };
 
+    if binary
+        && compiler_release >= 23
+        && let Some(offset) = digits.find(|c: char| matches!(c, '2'..='9'))
+    {
+        report(offset, NumberError::BinaryDigit);
+        return Expr::Int(0);
+    }
     let value = if float {
         floating(&digits, hex, text.ends_with(['f', 'F']))
     } else {

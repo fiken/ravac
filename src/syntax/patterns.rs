@@ -54,7 +54,7 @@ impl Parser<'_> {
                 "<" => types += 1,
                 ">" => {
                     types -= 1;
-                    if types <= 0 {
+                    if types < 0 || types == 0 && next != "." {
                         return types == 0 && (name(next) || next == "(");
                     }
                 }
@@ -335,6 +335,7 @@ impl Parser<'_> {
         let erroneous_type = self.recover_local_type(type_start, first_issue);
         Ok(Pattern::Bind(
             LocalDecl {
+                type_offset: self.words[type_start].0,
                 identity_span: None,
                 erroneous_type,
                 name_in_initializer: false,

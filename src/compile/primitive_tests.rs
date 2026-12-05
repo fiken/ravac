@@ -104,13 +104,23 @@ impl Context<'_, '_> {
                 misses.push(self.code.jump(0x99, -1));
                 return Ok(());
             }
-            misses.push(self.code.jump(0xc6, -1));
+            self.code.indexed(
+                0xc1,
+                self.pool.class(
+                    conversions::wrapper(primitive)
+                        .ok_or("expected wrapper type")?
+                        .0,
+                ),
+                0,
+            );
+            misses.push(self.code.jump(0x99, -1));
         }
         if unconditionally_exact(self.classes, primitive, to)? {
             return Ok(());
         }
         self.code.load(slot, from)?;
         if from.reference() {
+            self.checkcast(from)?;
             self.convert(from, primitive)?;
         }
         let parameter = if primitive.int_subrange() {
@@ -148,6 +158,7 @@ impl Context<'_, '_> {
             return Ok(());
         }
         if conversions::unboxed(from).is_some() {
+            self.checkcast(from)?;
             return self.convert(from, to);
         }
         let (wrapper, _) = conversions::wrapper(to).ok_or("expected primitive pattern")?;

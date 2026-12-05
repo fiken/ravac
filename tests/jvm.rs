@@ -11100,17 +11100,22 @@ fn version_option_diagnostics_and_exit_codes() {
         "- compiler.warn.target.default.source.conflict: 1.8, {}\n",
         default_release()
     );
+    let (boot_detail, system_detail) = if default_release() >= 24 {
+        (
+            ", (compiler.misc.source.no.bootclasspath: 8)",
+            ", (compiler.misc.source.no.system.modules.path.with.target: 16, 16)",
+        )
+    } else {
+        ("", "")
+    };
+    let boot = format!(
+        "- compiler.warn.source.no.bootclasspath: 8{boot_detail}\n- compiler.err.warnings.and.werror\n1 error\n1 warning\nonly showing the first 1 warnings, of 3 total; use -Xmaxwarns if you would like to see more\n"
+    );
+    let system =
+        format!("- compiler.warn.source.no.system.modules.path: 16{system_detail}\n1 warning\n");
     for (args, status, message) in [
-        (
-            "--source=1.8 -Werror -Xmaxwarns 1",
-            1,
-            "- compiler.warn.source.no.bootclasspath: 8\n- compiler.err.warnings.and.werror\n1 error\n1 warning\nonly showing the first 1 warnings, of 3 total; use -Xmaxwarns if you would like to see more\n",
-        ),
-        (
-            "-source 16 --target=16",
-            0,
-            "- compiler.warn.source.no.system.modules.path: 16\n1 warning\n",
-        ),
+        ("--source=1.8 -Werror -Xmaxwarns 1", 1, boot.as_str()),
+        ("-source 16 --target=16", 0, system.as_str()),
         ("-source 1.8 -target 8 -Werror -Xlint:-options", 0, ""),
         ("--target=1.8", 2, conflict.as_str()),
         (

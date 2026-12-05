@@ -19,7 +19,9 @@ impl Context<'_, '_> {
         declared: &Type,
         site: Option<usize>,
     ) -> Result<()> {
-        if !self.defer_inaccessible_read(ty, declared, site)? {
+        if !(site.is_some() && site == self.type_test_read)
+            && !self.defer_inaccessible_read(ty, declared, site)?
+        {
             self.checkcast(ty)?;
         }
         Ok(())

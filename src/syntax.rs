@@ -730,6 +730,7 @@ pub struct SupertypeSite {
 pub struct HierarchySites {
     implicit_class: bool,
     pub start: usize,
+    static_boundary: usize,
     pub inner_depth: usize,
     pub unresolved_supertype: bool,
     pub invalid_parent: bool,
@@ -743,6 +744,7 @@ pub struct HierarchySites {
     pub end: usize,
     pub parent: Option<SupertypeSite>,
     pub interfaces: Vec<SupertypeSite>,
+    pub permits: Vec<usize>,
 }
 
 pub struct InitializerBlock {
@@ -814,6 +816,23 @@ impl Class {
         declaration
             .and_then(|range| source.erroneous_formals.range(range).next())
             .map_or(&[], |(_, indices)| indices)
+    }
+
+    pub fn local_crosses_static(&self, target: &Class, static_method: bool) -> bool {
+        if target.local.is_none() || target.flags & STATIC != 0 {
+            return false;
+        }
+        let boundary = if static_method {
+            self.imports.lexical_owners.len()
+        } else {
+            self.hierarchy_sites
+                .as_ref()
+                .map_or(0, |s| s.static_boundary)
+        };
+        self.imports
+            .local_types
+            .iter()
+            .any(|t| t.binary == target.name && t.owner_depth < boundary)
     }
 
     pub fn lexically_within(&self, owner: &Class) -> bool {
@@ -1594,6 +1613,7 @@ pub struct SwitchGroup {
 
 #[derive(Clone)]
 pub struct LocalDecl {
+    pub type_offset: usize,
     pub erroneous_type: bool,
     pub name_in_initializer: bool,
     pub identity_span: Option<Range<usize>>,
@@ -1711,6 +1731,7 @@ pub enum LambdaBody {
 #[derive(Clone)]
 pub struct Lambda {
     pub parameter_offsets: Vec<usize>,
+    pub parameter_type_offsets: Vec<usize>,
     pub offset: usize,
     pub statement_error: Option<usize>,
     pub body_offset: usize,
@@ -2483,9 +2504,17 @@ impl<'a> Source<'a> {
                     || byte == b'"'
                         && matches!(self.release, 21 | 22)
                         && self.words.last().is_some_and(|&(_, t)| t == ".");
-                let len = strings::length(tail, template, continuation, |offset, error| {
-                    self.lexical_errors.push((i, i + offset, error));
-                });
+                let previous_error = self.words.last().is_some_and(|w| w.1 == ILLEGAL_TOKEN);
+                let len = strings::length(
+                    tail,
+                    template,
+                    continuation,
+                    self.compiler_release >= 23,
+                    previous_error,
+                    |offset, error| {
+                        self.lexical_errors.push((i, i + offset, error));
+                    },
+                );
                 if template && tail[..len].ends_with(r"\{") {
                     templates.push((
                         continuation.unwrap_or_else(|| tail.starts_with("\"\"\"")),
@@ -2499,7 +2528,7 @@ impl<'a> Source<'a> {
                 }
                 len
             } else if numbers::is_literal(tail) {
-                let len = numbers::length(tail);
+                let len = numbers::length(tail, self.compiler_release);
                 let token = &tail[..len];
                 if !token.is_ascii() {
                     for (offset, ch) in token.char_indices() {
@@ -2755,12 +2784,13 @@ impl<'a> Source<'a> {
         release: u8,
         names: &'a elsa::sync::FrozenVec<Box<str>>,
     ) -> Result<Self> {
-        Self::with_doc_comments(translated, release, names, None)
+        Self::with_doc_comments(translated, release, release, names, None)
     }
 
     pub fn with_doc_comments(
         translated: &'a unicode::Translated,
         release: u8,
+        compiler_release: u8,
         names: &'a elsa::sync::FrozenVec<Box<str>>,
         doc_comments: Option<bool>,
     ) -> Result<Self> {
@@ -2768,7 +2798,7 @@ impl<'a> Source<'a> {
             release,
             base_imports: None,
             implicit_str: false,
-            compiler_release: release,
+            compiler_release,
             preview: false,
             text: &translated.text,
             unnamed_sites: Vec::new(),
@@ -2806,10 +2836,14 @@ impl<'a> Source<'a> {
         }
         if !self.lexical_errors.is_empty()
             && let DeclarationError::Number(error) = issue
-            && !matches!(error, crate::diagnostics::NumberError::Underscore)
+            && !matches!(
+                error,
+                crate::diagnostics::NumberError::Underscore
+                    | crate::diagnostics::NumberError::BinaryDigit
+            )
         {
             // javac melder feil i hele tallet etter at det har lest sifrene.
-            return offset + numbers::length(&self.text[offset..]) - 1;
+            return offset + numbers::length(&self.text[offset..], self.compiler_release) - 1;
         }
         offset
     }
@@ -4580,6 +4614,7 @@ impl<'a> Parser<'a> {
         self.inner_depths.push(depth);
         if let Some(sites) = &mut class.hierarchy_sites {
             sites.inner_depth = depth;
+            sites.static_boundary = self.static_boundary;
         }
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
@@ -4625,6 +4660,40 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.take(";") {
+                continue;
+            }
+            if self.source.compiler_release >= 24
+                && matches!(
+                    self.peek(),
+                    "switch"
+                        | "if"
+                        | "while"
+                        | "do"
+                        | "for"
+                        | "try"
+                        | "return"
+                        | "throw"
+                        | "break"
+                        | "continue"
+                        | "assert"
+                )
+            {
+                self.report_syntax_error(
+                    self.words[self.pos].0,
+                    DeclarationError::StatementNotExpected,
+                );
+                let start = self.words[self.pos].0;
+                let first = self.checks.enter_issues.len();
+                let statement = self.statement()?;
+                for issue in &mut self.checks.enter_issues[first..] {
+                    issue.phase = missing::Phase::Body;
+                }
+                class.initializer_blocks.push(InitializerBlock {
+                    before_field: class.fields.len(),
+                    offset: start,
+                    end: self.words[self.pos - 1].0,
+                    body: vec![statement],
+                });
                 continue;
             }
             if self.peek() == "import"
@@ -5136,7 +5205,13 @@ impl<'a> Parser<'a> {
                     }
                     name_offset = self.words[self.pos].0;
                     self.copy_type_arguments(first_name, name_offset);
-                    name = self.name()?;
+                    name = if self.release >= 22 && self.take("_") {
+                        self.declaration_errors
+                            .push((name_offset, DeclarationError::UnderscoreAsIdentifier(true)));
+                        "_".into()
+                    } else {
+                        self.name()?
+                    };
                 }
                 if invalid_record_field {
                     class.fields.truncate(field_start);
@@ -6702,6 +6777,12 @@ impl<'a> Parser<'a> {
         let next = tail[0].1;
         match next {
             "(" => {
+                if self
+                    .skip_type(self.pos + 2)
+                    .is_some_and(|end| self.words[end].1 == ")")
+                {
+                    return true;
+                }
                 let mut depth = 0;
                 let mut comma = false;
                 for (i, (_, token)) in tail.iter().enumerate() {
@@ -6725,6 +6806,7 @@ impl<'a> Parser<'a> {
             | "false" | "null" => true,
             _ => {
                 identifier(next)
+                    || primitive_keyword(next) && self.class_literal_suffix(self.pos + 2)
                     || numbers::is_literal(next)
                     || next.starts_with(['"', char::from(39)])
             }
@@ -6895,6 +6977,7 @@ impl<'a> Parser<'a> {
             offset..self.words[self.pos].0
         });
         Ok(Some(LocalDecl {
+            type_offset: type_start,
             identity_span,
             erroneous_type,
             name_in_initializer: false,
@@ -7276,6 +7359,7 @@ impl<'a> Parser<'a> {
         let offset = self.words[self.pos].0;
         let mut params = vec![];
         let mut parameter_offsets = vec![];
+        let mut parameter_type_offsets = vec![];
         let mut explicit_types = vec![];
         let mut parameter_annotations = vec![];
         if self.take("(") {
@@ -7367,6 +7451,14 @@ impl<'a> Parser<'a> {
                     }
                     let parameter = parameter.unwrap_or_else(|| format!("<error:{name}>"));
                     parameter_offsets.push(self.words[name].0);
+                    parameter_type_offsets.push(
+                        self.words[if kind == LambdaParameterKind::Var {
+                            name - 1
+                        } else {
+                            name
+                        }]
+                        .0,
+                    );
                     if explicit {
                         self.variable_annotations(
                             parameter_annotations.last().unwrap(),
@@ -7419,6 +7511,7 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
+            parameter_type_offsets.push(self.words[self.pos].0);
             parameter_offsets.push(self.words[self.pos].0);
             params.push(self.binding_name()?);
         }
@@ -7447,6 +7540,7 @@ impl<'a> Parser<'a> {
             body_end: self.words[self.pos - 1].0,
             parameter_annotations,
             parameter_offsets,
+            parameter_type_offsets,
             explicit_types,
             params,
             names,
@@ -7509,10 +7603,15 @@ impl<'a> Parser<'a> {
     fn number(&mut self, negative: bool) -> Expr {
         let (start, text) = self.words[self.pos];
         self.pos += 1;
-        numbers::literal(text, negative, |offset, err| {
-            self.declaration_errors
-                .push((start + offset, DeclarationError::Number(err)));
-        })
+        numbers::literal(
+            text,
+            negative,
+            self.source.compiler_release,
+            |offset, err| {
+                self.declaration_errors
+                    .push((start + offset, DeclarationError::Number(err)));
+            },
+        )
     }
 
     fn expr(&mut self, min: u8) -> Result<Expr> {
@@ -7977,6 +8076,8 @@ impl<'a> Parser<'a> {
                 };
                 self.checks.call_arguments.insert(*offset, args.positions);
                 Expr::Call(None, name, args.values, None, Some(site))
+            } else if name == "_" && self.release >= 22 {
+                Expr::erroneous(start)
             } else {
                 self.variable_use(&name);
                 if matches!(self.peek(), "." | "::")

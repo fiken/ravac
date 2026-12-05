@@ -46,7 +46,13 @@ impl Parser<'_> {
                 return Err("permits clause requires a sealed type".into());
             };
             loop {
+                let start = self.pos;
                 let name = self.type_name()?;
+                if let Some(sites) = &mut class.hierarchy_sites {
+                    sites
+                        .permits
+                        .push(self.type_tree_position(start, self.pos, false));
+                }
                 if names.contains(&name) {
                     return Err(format!("duplicate permitted subtype {name}"));
                 }

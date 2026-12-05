@@ -377,7 +377,7 @@ impl Parser<'_> {
             Some((Value::Array(vec![]), vec![]))
         };
         match items {
-            Some((value, items)) if matches!(self.peek(), "," | ")" | "}") => {
+            Some((value, items)) if matches!(self.peek(), "," | ")" | "}" | ";") => {
                 let site = ValueSite::Array {
                     offset: start,
                     new_type: Some(type_offset),
@@ -407,7 +407,7 @@ impl Parser<'_> {
     fn skip_annotation_value(&mut self) {
         while let Some(&(_, token)) = self.words.get(self.pos) {
             match token {
-                "," | ")" | "}" | "" => break,
+                "," | ")" | "}" | ";" | "" => break,
                 "(" | "[" | "{" => self.skip_balanced(),
                 _ => self.pos += 1,
             }

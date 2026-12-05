@@ -416,7 +416,7 @@ pub struct Libraries {
     pub fail_complete: Option<String>,
     pub concat_mode: crate::compile::ConcatMode,
     /// Null-check the enclosing instance in inner class constructors, as
-    /// javac does from target 25 unless `-XDnullCheckOuterThis=false`.
+    /// javac does by default from target 25.
     pub null_check_outer_this: bool,
     /// javac ≥ 18: `this$N` som aldri leses, skrives ikke.
     pub optimize_outer_this: bool,

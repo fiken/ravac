@@ -916,7 +916,10 @@ impl Parser<'_> {
         modifiers: bool,
     ) -> Result<()> {
         use crate::lint::{RawAnnotation, WarningKind};
-        if !self.warnings.rawtypes || items.is_empty() {
+        if !self.warnings.rawtypes
+            || items.is_empty()
+            || modifiers && self.source.compiler_release >= 23
+        {
             return Ok(());
         }
         let mut leaf = ty;

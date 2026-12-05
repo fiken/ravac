@@ -196,12 +196,35 @@ impl<'a> VersionOptions<'a> {
                 ("source.no.system.modules.path", "system modules path")
             };
             let s = name(source);
-            warning(
-                messages,
-                key,
-                &s,
-                &format!("{path} not set in conjunction with -source {s}"),
-            );
+            if self.latest >= 24 {
+                let path = if source <= 8 {
+                    path
+                } else {
+                    "location of system modules"
+                };
+                let (detail, options) = match self.target {
+                    Some(_) => (
+                        format!("{key}.with.target: {s}, {target}"),
+                        format!("-source {s} -target {target}"),
+                    ),
+                    None => (format!("{key}: {s}"), format!("-source {s}")),
+                };
+                warning(
+                    messages,
+                    key,
+                    &format!("{s}, (compiler.misc.{detail})"),
+                    &format!(
+                        "{path} is not set in conjunction with -source {s}\n  not setting the {path} may lead to class files that cannot run on JDK {s}\n    --release {s} is recommended instead of {options} because it sets the {path} automatically"
+                    ),
+                );
+            } else {
+                warning(
+                    messages,
+                    key,
+                    &s,
+                    &format!("{path} not set in conjunction with -source {s}"),
+                );
+            }
         }
         let mut errors = false;
         for (option, version) in [("source", source), ("target", target)] {

@@ -555,6 +555,7 @@ impl<'a> Context<'a, '_> {
             body,
             Lambda {
                 parameter_offsets: vec![body; method.params.len()],
+                parameter_type_offsets: vec![body; method.params.len()],
                 offset: body,
                 statement_error: None,
                 body_offset: body,

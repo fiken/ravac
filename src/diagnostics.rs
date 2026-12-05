@@ -126,6 +126,7 @@ impl LexicalError {
 pub enum NumberError {
     Underscore,
     InvalidBinary,
+    BinaryDigit,
     InvalidHex,
     MalformedFloat,
     FloatOverflow,
@@ -137,6 +138,10 @@ impl NumberError {
     fn message(&self, raw: bool) -> String {
         let (key, description) = match self {
             Self::Underscore => ("illegal.underscore", "illegal underscore"),
+            Self::BinaryDigit => (
+                "illegal.digit.in.binary.literal",
+                "illegal digit in a binary literal",
+            ),
             Self::InvalidBinary => ("invalid.binary.number", "invalid binary number"),
             Self::InvalidHex => ("invalid.hex.number", "invalid hexadecimal number"),
             Self::MalformedFloat => ("malformed.fp.lit", "malformed floating-point literal"),
@@ -238,6 +243,7 @@ pub enum DeclarationError {
     /// Token javac forventet, slik `JavacParser.accept` melder dem.
     Expected(Vec<String>),
     PrematureEof,
+    StatementNotExpected,
     ExpectedTopLevel(u8),
     ExpectedTypeOrMember,
     IllegalStartOfType,
@@ -293,6 +299,7 @@ impl DeclarationError {
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
+                | Self::StatementNotExpected
                 | Self::ParameterDelimiter
                 | Self::MissingType
                 | Self::RecordInstanceField
@@ -322,6 +329,7 @@ impl DeclarationError {
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
+                | Self::StatementNotExpected
                 | Self::ParameterDelimiter
                 | Self::MissingType
                 | Self::InvalidYield
@@ -405,6 +413,8 @@ impl DeclarationError {
                     ([], false) => unreachable!(),
                 }
             }
+            (Self::StatementNotExpected, true) => "compiler.err.statement.not.expected".into(),
+            (Self::StatementNotExpected, false) => "statement not expected here".into(),
             (Self::PrematureEof, true) => "compiler.err.premature.eof".into(),
             (Self::PrematureEof, false) => "reached end of file while parsing".into(),
             (Self::ExpectedTypeOrMember, true) => {
@@ -1081,6 +1091,7 @@ impl InvalidReferenceReceiver {
 }
 
 pub enum BodyError {
+    LocalInStatic(String),
     TypeArity(bounds::TypeArity),
     ExpectedVariable,
     AnnotationValue(crate::annotation::ValueError),
@@ -1381,6 +1392,7 @@ impl BodyError {
                 "no enclosing instance of type {} is in scope",
                 classes.qualified_name(class)
             ),
+            Self::LocalInStatic(name) => format!("local class {name} cannot be instantiated in this static context"),
             Self::EnclosingInstanceRequired(class) => format!(
                 "an enclosing instance that contains {} is required",
                 classes.qualified_name(class)
@@ -1466,6 +1478,7 @@ impl BodyError {
             BodyError::BadSource(binary) => {
                 return classes.bad_sources[binary].message(binary, true);
             }
+            BodyError::LocalInStatic(name) => return format!("compiler.err.local.cant.be.inst.static: kindname.class, {name}"),
             BodyError::StaticTypeVariable(name) => return static_type_variable(name, true),
             BodyError::InvalidCapture(kind, name) => return kind.message(name, true),
             BodyError::SwitchFlow(code) => return (*code).into(),

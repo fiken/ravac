@@ -1917,3 +1917,23 @@ class Main extends Parent {
     );
     assert_eq!(output, b"specific\ngeneric\n");
 }
+
+#[test]
+fn nested_wildcard_capture_keeps_constraints_from_other_type_arguments() {
+    let diagnostics = common::compare_diagnostics(
+        "nested-capture-sibling",
+        &[(
+            "C.java",
+            r#"
+import java.util.Map;
+class C {
+    static class Box<T> {}
+    static <S> Map<S, ? extends Box<S>> make(S value) { return null; }
+    static <T> void accept(Map<T, ? extends Box<T>> boxes) {}
+    void test() { accept(make("value")); }
+}"#,
+        )],
+        &[],
+    );
+    assert!(diagnostics.is_empty());
+}

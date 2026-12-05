@@ -360,7 +360,7 @@ impl SystemModules {
         let mut owners = HashMap::new();
         let mut base_exports = None;
         for desc in descriptors.into_values() {
-            if reader.is_some() {
+            if reader.is_some() || desc.name == "jdk.unsupported" {
                 owners.extend(desc.packages.iter().map(|p| (p.clone(), desc.name.clone())));
             }
             let read = reads.as_ref().unwrap_or(&resolved).contains(&desc.name);

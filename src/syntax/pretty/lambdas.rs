@@ -4,13 +4,56 @@ use crate::syntax::{Lambda, LambdaBody, Method, STATIC, Type};
 use std::fmt::Write;
 
 impl Printer<'_, '_> {
-    pub(super) fn lambda_factory(
+    pub(super) fn lambda_expression(
         &mut self,
         lambda: &Lambda,
         method: Option<&Method>,
+        tokens: &[(usize, &str)],
     ) -> Option<Printed> {
         let owners = self.classes.source_output.as_ref()?.lambdas.borrow();
         let plan = owners.get(&self.class.name)?.get(&lambda.offset)?;
+        if self.classes.compiler_level >= 24 {
+            let saved = self.locals.clone();
+            let mut params = Vec::new();
+            let mut start = lambda.offset;
+            for (i, (name, ty)) in plan.method.params[plan.captures..].iter().enumerate() {
+                let end = lambda.parameter_offsets[i];
+                let text = if lambda.explicit_types.is_empty() {
+                    name.clone()
+                } else {
+                    self.spelling = start..end;
+                    let modifier = if tokens
+                        .iter()
+                        .any(|&(pos, t)| (start..end).contains(&pos) && t == "final")
+                    {
+                        "final "
+                    } else {
+                        ""
+                    };
+                    format!("{modifier}{} {name}", self.ty(ty)?)
+                };
+                params.push(text);
+                self.locals.insert(name.clone(), ty.clone());
+                start = end;
+            }
+            let body = match &lambda.body {
+                LambdaBody::Block(stmts) => {
+                    format!("{{\n{}}}", indent(&self.statement_list(stmts, method)?))
+                }
+                LambdaBody::Value(value) => self
+                    .expression(
+                        &value.expr,
+                        method,
+                        &tokens[tokens.partition_point(|w| w.0 < lambda.body_offset)..],
+                    )?
+                    .render(),
+            };
+            self.locals = saved;
+            return Some(Printed::new(
+                format!("({})->{body}", params.join(", ")),
+                plan.target.clone(),
+            ));
+        }
         let mut args = Vec::new();
         if plan.method.flags & STATIC == 0 {
             args.push("this".to_owned());

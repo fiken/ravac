@@ -2175,6 +2175,26 @@ pub(super) fn functional_bound_error<'e>(
         {
             return None;
         }
+        if ctx.classes.compiler_level >= 23
+            && matches!(
+                arg,
+                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+            )
+            && let Some(variable) = ivar(&param).map(|i| &solver.vars[i])
+            && variable.declared_upper_count > 1
+        {
+            let bounds = &variable.upper[..variable.declared_upper_count];
+            if let Some(reason) = ctx.invalid_functional_component(bounds).ok()? {
+                return Some((
+                    true,
+                    argument_inference_error(
+                        &solver.vars,
+                        expanded && index + 1 >= method.params.len(),
+                        reason,
+                    ),
+                ));
+            }
+        }
         let deferred = match arg {
             _ if bare_branch && ivar(&param).is_some() && functional_result(arg) => true,
             Expr::Lambda(lambda) => {
@@ -3624,6 +3644,77 @@ pub(super) struct CaptureMismatch {
     pub variables: Vec<Type>,
     pub actual: Type,
     pub formal: Type,
+}
+
+/// A captured wildcard bounds the nested invocation without providing an equality
+/// constraint for variables inside a parameterized bound of the outer call.
+pub(super) fn nested_capture_error(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<String> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.infer_captures = true;
+    let sig = solver.method_type(method.owner, receiver, method)?;
+    if sig.params.len() != args.len() {
+        return None;
+    }
+    let outer = solver.vars.len();
+    for (index, (arg, formal)) in args.iter().zip(&sig.params).enumerate() {
+        let component = |ty: &Type| match ty {
+            Type::Extends(t) | Type::Super(t) => matches!(**t, Type::Parameterized(..)),
+            _ => matches!(ty, Type::Parameterized(..)),
+        };
+        if !matches!(arg, Expr::Call(_, _, _, None, _))
+            || !matches!(formal, Type::Parameterized(_, ts) if ts.iter().any(|t| !proper(t) && component(t)))
+        {
+            continue;
+        }
+        let mut check = solver.clone();
+        let Some((declared, actual, captures)) = check.lift_wildcard_result(ctx, arg) else {
+            continue;
+        };
+        if !matches!(&declared, Type::Parameterized(_, ts) if ts.iter().any(|t| wildcard(t) && !proper(t) && component(t)))
+        {
+            continue;
+        }
+        check.return_compatible(&actual, formal).ok()?;
+        for (i, (other, param)) in args.iter().zip(&sig.params).enumerate() {
+            if i != index {
+                check.operand(ctx, other, param)?;
+            }
+        }
+        if let Some(target) = target {
+            check.return_compatible(&sig.result, target).ok()?;
+        }
+        let values = check.clone().solve()?;
+        let required = Solver::apply(formal, &values);
+        let from = Solver::apply(&actual, &values);
+        if ctx.convertible(&from, &required, true).ok()? {
+            continue;
+        }
+        let names = (0..outer)
+            .chain(captures.clone())
+            .chain(outer..captures.start)
+            .map(|i| check.named(&Type::Variable(format!("{INFERENCE}{i}"), object().into())))
+            .collect::<Vec<_>>();
+        for c in &mut check.vars[captures] {
+            c.capture.as_mut()?.pass = crate::syntax::CapturePass::Applicability(
+                std::ptr::from_ref::<Method>(method) as usize,
+            );
+        }
+        let actual = check.named(&actual);
+        let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
+        let vars = printer.print_types(&names);
+        return Some(format!(
+            "(compiler.misc.infer.no.conforming.assignment.exists: {vars}, (compiler.misc.inconvertible.types: {}, {}))",
+            printer.print(&actual),
+            printer.print(&required)
+        ));
+    }
+    None
 }
 
 pub(super) fn cyclic_argument_mismatch(

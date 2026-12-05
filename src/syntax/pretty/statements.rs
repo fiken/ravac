@@ -30,7 +30,7 @@ impl Printer<'_, '_> {
         Some(self.convert(expr, ty)?.render())
     }
 
-    fn statement_list(
+    pub(super) fn statement_list(
         &mut self,
         statements: &[crate::syntax::Statement],
         method: Option<&Method>,

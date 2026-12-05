@@ -454,6 +454,21 @@ impl<'a> Context<'a, '_> {
     }
 
     /// Rå javac-diagnostikk når `target` ikke er et funksjonelt grensesnitt.
+    pub(super) fn invalid_functional_component(&self, bounds: &[Type]) -> Result<Option<String>> {
+        if self.classes.compiler_level >= 23 {
+            for bound in bounds {
+                let class = self.object(bound.clone())?;
+                if class.flags & (INTERFACE | ANNOTATION) != INTERFACE {
+                    let name = crate::diagnostics::TypePrinter::new(self.classes).print(bound);
+                    return Ok(Some(format!(
+                        "(compiler.misc.bad.intersection.target.for.functional.expr: (compiler.misc.not.an.intf.component: {name}))"
+                    )));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn functional_target_problem(&self, target: &Type) -> Result<Option<String>> {
         let not_functional = || {
             let name = match target {
@@ -467,7 +482,10 @@ impl<'a> Context<'a, '_> {
         if matches!(target, Type::Variable(..) | Type::Capture(_)) {
             return not_functional();
         }
-        if matches!(target, Type::Intersection(_)) {
+        if let Type::Intersection(bounds) = target {
+            if let Some(reason) = self.invalid_functional_component(bounds)? {
+                return Ok(Some(reason));
+            }
             return if self.functional_descriptor(target, None).is_ok() {
                 Ok(None)
             } else {
@@ -821,8 +839,13 @@ impl<'a> Context<'a, '_> {
             .map(|(n, _)| *n)
             .collect::<Vec<_>>()
             .join(",");
+        let prefix = if self.classes.compiler_level >= 24 {
+            String::new()
+        } else {
+            format!("<{names}>")
+        };
         let function = format!(
-            "<{names}>({}){}",
+            "{prefix}({}){}",
             printer.print_types(params),
             printer.print(result)
         );
@@ -1159,6 +1182,11 @@ impl<'a> Context<'a, '_> {
                 );
             } else {
                 descriptor_params = &[];
+            }
+        }
+        if lambda.explicit_types.is_empty() {
+            for (ty, &site) in params.iter().zip(&lambda.parameter_type_offsets) {
+                self.warn_inferred_type(ty, site)?;
             }
         }
         for (name, offset) in lambda.params.iter().zip(&lambda.parameter_offsets) {
@@ -1670,9 +1698,11 @@ impl<'a> Context<'a, '_> {
         let constructor = name == "<init>";
         if constructor
             && qualified
-            && let Some(message) = self
-                .instantiation_error(owner, owner_type)
-                .or_else(|| self.missing_enclosing_instance(owner, owner_type, params))
+            && let Some(message) = self.instantiation_error(owner, owner_type).or_else(|| {
+                (self.classes.compiler_level < 23)
+                    .then(|| self.missing_enclosing_instance(owner, owner_type, params))
+                    .flatten()
+            })
         {
             return Err(ReferenceError::Diagnostic(message));
         }
@@ -1761,6 +1791,12 @@ impl<'a> Context<'a, '_> {
         };
         match chosen {
             ReferenceSearch::Found(mut method, expand, _) => {
+                if constructor
+                    && self.classes.compiler_level >= 23
+                    && let Some(error) = self.missing_enclosing_instance(owner, owner_type, params)
+                {
+                    return Err(ReferenceError::Diagnostic(error));
+                }
                 if method.name == "getClass" && method.owner.name == "java/lang/Object" {
                     method.result = owner_type.runtime_class_type();
                     method.fixed_parameters = true;
@@ -2191,6 +2227,9 @@ impl<'a> Context<'a, '_> {
                 .is_ok()
         {
             return None;
+        }
+        if self.classes.compiler_level >= 23 {
+            return Some("compiler.err.non-static.cant.be.ref: kindname.variable, this".into());
         }
         let qualified = self.classes.qualified_name(&owner.name);
         let name = qualified.rsplit('.').next().unwrap_or(&qualified);

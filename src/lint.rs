@@ -34,6 +34,7 @@ pub(crate) struct Lint {
     pub quiet: bool,
     pub disable_line_doc_comments: bool,
     pub warn_forward_reference: bool,
+    pub ignore_symbol_file: bool,
     pub warn_serial_access: bool,
     pub analyzers: crate::compile::Analyzers,
     pub force_preview: bool,
@@ -113,7 +114,13 @@ impl Warning {
             processing_order.unwrap_or(usize::MAX),
             position,
         );
-        if flow
+        let analyzer = matches!(
+            self.kind,
+            WarningKind::RedundantDiamond
+                | WarningKind::PotentialLambda
+                | WarningKind::RedundantLocalType
+        );
+        if (flow || analyzer)
             && let Some((name, span)) = source
                 .top_levels
                 .iter()
@@ -141,7 +148,9 @@ impl Warning {
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::ThisEscape { order, .. } => (usize::MAX, *order, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
-            WarningKind::InexactVarargs(_, order) => (*order, *order, 0),
+            WarningKind::RawCall { order, .. } | WarningKind::InexactVarargs(_, order) => {
+                (*order, *order, 0)
+            }
             WarningKind::Assignment(_, _, end)
             | WarningKind::Array(_, end)
             | WarningKind::UncheckedCall { end, .. } => (*end, *end, 0),
@@ -161,6 +170,7 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
+    Proprietary(String),
     ProcessorMessage(bool, crate::diagnostics::keys::Message),
     UnusedResource(String, ResourceSite),
     ExplicitClose,
@@ -237,6 +247,7 @@ pub(crate) enum WarningKind {
         owner: String,
     },
     RawCall {
+        order: usize,
         name: String,
         owner: String,
         formals: String,
@@ -509,6 +520,15 @@ impl WarningKind {
         };
         let mut printer = TypePrinter::new(classes);
         let (source, target, key, label) = match self {
+            Self::Proprietary(name) => {
+                return Some(if raw {
+                    format!("compiler.warn.sun.proprietary: {name}")
+                } else {
+                    format!(
+                        "warning: {name} is internal proprietary API and may be removed in a future release"
+                    )
+                });
+            }
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
             Self::PrimitivePattern { .. } => {
                 return Some(if raw {
@@ -852,6 +872,7 @@ impl WarningKind {
                 formals,
                 params,
                 varargs,
+                ..
             } => {
                 let owner = classes.qualified_name(owner);
                 let name = if name == "<init>" {
@@ -992,6 +1013,9 @@ impl Lint {
 
     pub fn enabled(&self, category: Category, default: bool) -> bool {
         let bit = 1 << category as u32;
+        if category == Category::Options && self.disabled & bit != 0 {
+            return false;
+        }
         self.enabled & bit != 0
             || self.disabled & bit == 0
                 && (self.all || !self.quiet && !self.disable_default && default)
@@ -1009,7 +1033,10 @@ impl Lint {
         for option in names.split(',') {
             match option {
                 "all" => self.all = true,
-                "none" if compiler_release >= 25 => self.disable_default = true,
+                "none" if compiler_release >= 25 => {
+                    self.disable_default = true;
+                    self.disabled |= 1 << Category::Options as u32;
+                }
                 "none" => self.quiet = true,
                 _ => {
                     let name = option.strip_prefix('-').unwrap_or(option);
@@ -1156,7 +1183,8 @@ impl Lint {
                         Category::Varargs
                     }
                     WarningKind::StaticByExpression(..) => Category::Static,
-                    WarningKind::PotentialLambda
+                    WarningKind::Proprietary(_)
+                    | WarningKind::PotentialLambda
                     | WarningKind::RedundantDiamond
                     | WarningKind::RedundantLocalType => Category::Uncategorized,
                     _ => Category::Unchecked,
@@ -1219,7 +1247,10 @@ impl Lint {
                     deferred[k].insert(i);
                     continue;
                 }
-                if self.quiet && mandatory.is_none() {
+                if self.quiet
+                    && mandatory.is_none()
+                    && !matches!(event.kind, WarningKind::Proprietary(_))
+                {
                     continue;
                 }
                 if match category {

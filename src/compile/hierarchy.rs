@@ -94,6 +94,47 @@ pub(crate) fn check_inheritance(
             continue;
         }
         if !incomplete {
+            if let Sealing::Sealed(names) = &root.sealing {
+                for (name, offset) in names.iter().zip(&sites.permits) {
+                    let Some(child) = classes.find(name)? else {
+                        continue;
+                    };
+                    let display = classes.qualified_name(name);
+                    let (detail, description) = if name == &root.name {
+                        (
+                            "must.not.be.same.class".into(),
+                            "illegal self-reference in permits clause".into(),
+                        )
+                    } else if child.directly_extends(&root.name) {
+                        continue;
+                    } else if classes.compiler_level < 25 {
+                        (
+                            format!("doesnt.extend.sealed: {display}"),
+                            format!("{display} must extend sealed class"),
+                        )
+                    } else if root.flags & INTERFACE != 0 {
+                        let kind = child.diagnostic_kind();
+                        (
+                            format!("doesnt.implement.sealed: kindname.{kind}, {display}"),
+                            format!("{kind} {display} must implement sealed interface"),
+                        )
+                    } else {
+                        (
+                            format!("doesnt.extend.sealed: {display}"),
+                            format!("{display} must extend sealed class"),
+                        )
+                    };
+                    report(
+                        file,
+                        *offset,
+                        if raw {
+                            format!("compiler.err.invalid.permits.clause: (compiler.misc.{detail})")
+                        } else {
+                            format!("invalid permits clause\n  ({description})")
+                        },
+                    );
+                }
+            }
             check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                 report(file, offset, msg)
             })?;

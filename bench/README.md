@@ -66,7 +66,9 @@ Resultatmappen inneholder `report/html/report.html`, `report/text/summary.txt`, 
 
 Med ravac `ef721c0` besto alle 3 747 aktive OpenJDK 21-tester og alle 884 Cargo-tester på JDK 21. Ni jtreg-tester var merket `@ignore`. [Resultat for OpenJDK 21](openjdk-21-javac.json)
 
-På OpenJDK 25 besto 3 893 av 3 931 aktive tester med samme ravac. Det er 86 flere enn med `9193761`. Alle tidligere beståtte tester besto igjen. Av de 38 gjenværende feilene hadde 30 avvik i forventet utskrift. Fire tester var merket `@ignore`. For å gjenta kjøringen, bruk `jdk-25-ga`, JDK 25 og jtreg 7.5.1 i oppsettet over. Ta også med `make/langtools/src/classes/build/tools/symbolgenerator` i sparse-checkout. [Resultat for OpenJDK 25](openjdk-25-javac.json)
+Alle 3 931 aktive javac-tester i OpenJDK 25 GA besto 5. desember 2026, opp fra 3 893. Av disse hadde 3 916 minst ett registrert ravac-kall. Standardkjøringen rapporterte fire `Test ignored`. Én ekstra variant av `T7142086` krever en debug-JVM. Varianten for release-JVM besto. Bruk `jdk-25-ga`, JDK 25 og jtreg 7.5.1 i oppsettet over. Ta også med `make/langtools/src/classes/build/tools/symbolgenerator` i sparse-checkout. [Resultat for OpenJDK 25](openjdk-25-javac.json)
+
+Ved separat kjøring av de fire OpenJDK 25-testene merket `@ignore` besto `Paths/AbsolutePathTest` og `referenceinfos/Lambda` med både ravac og javac. `referenceinfos/NestedTypes` bruker JDK-ens kompilator-API, og 36 av 376 deltester feilet med begge. I `warnings/suppress/TypeAnnotations` viser referansefilen til linje 12 for en annotasjon som står på linje 17. Begge kompilatorene rapporterte linje 17.
 
 Med ravac `c176f58` bestod 3 366 av 3 756 tester fra OpenJDK 21 GA, 24 flere enn sist. Alle tidligere beståtte tester bestod igjen. 362 fikk `Failed` og 28 fikk `Error`. Av 3 732 tester med registrert ravac-kall bestod 3 351. Ni tester merket `@ignore` inngår i `Error`. Ravac skriver `EnclosingMethod` og linjetabeller som javac, og melder referanser før superkonstruktøren og kvalifisert `new` som javac.
 
