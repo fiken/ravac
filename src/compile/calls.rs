@@ -62,10 +62,17 @@ impl<'t> ArgumentCheck<'t> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ArgumentOrder {
+    Source,
+    Reverse,
+}
+
 #[derive(Default)]
 pub(super) struct ArgumentErrors {
     deferred: Vec<std::ops::Range<usize>>,
     pub(super) erroneous: bool,
+    failed_value: bool,
 }
 
 pub(super) fn deferred_argument(arg: &Expr) -> bool {
@@ -82,12 +89,31 @@ pub(super) fn deferred_argument(arg: &Expr) -> bool {
 }
 
 impl ArgumentErrors {
-    pub(super) fn record(&mut self, arg: &Expr, ty: &Type, start: usize, end: usize) {
+    pub(super) fn record(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        index: usize,
+        arg: &Expr,
+        ty: &Type,
+        start: usize,
+    ) {
+        let end = ctx.diagnostic_count();
         if start >= end {
             return;
         }
         self.erroneous |= erroneous_value(arg, ty);
-        if deferred_argument(arg) {
+        self.failed_value |= ctx.failed_value(arg);
+        let grouped = ctx
+            .class
+            .source
+            .as_ref()
+            .zip(
+                ctx.argument_positions
+                    .last()
+                    .and_then(|sites| sites.get(index)),
+            )
+            .is_some_and(|(source, pos)| source.grouped_arguments.contains(pos));
+        if deferred_argument(arg) || grouped {
             self.deferred.push(start..end);
         }
     }
@@ -105,17 +131,28 @@ impl ArgumentErrors {
             ctx.attribution_error(offset, error);
             return Ok(());
         };
-        // javac kontrollerer utsatte argumenter etter metodeoppslaget.
-        let mut deferred = Vec::new();
-        for range in self.deferred.iter().rev() {
-            deferred.extend(errors.drain(range.clone()).rev());
-        }
         errors.push(BodyDiagnostic {
             offset,
             kind: error,
         });
-        errors.extend(deferred.into_iter().rev());
+        self.finish(errors, ArgumentOrder::Source);
         Ok(())
+    }
+
+    fn finish(&self, errors: &mut Vec<BodyDiagnostic>, order: ArgumentOrder) {
+        // javac gjenattributterer utsatte argumenter baklengs etter mislykket overload-oppslag.
+        let mut deferred = Vec::new();
+        for range in self.deferred.iter().rev() {
+            let drained = errors.drain(range.clone());
+            match order {
+                ArgumentOrder::Reverse => deferred.extend(drained),
+                ArgumentOrder::Source => deferred.extend(drained.rev()),
+            }
+        }
+        if matches!(order, ArgumentOrder::Source) {
+            deferred.reverse();
+        }
+        errors.append(&mut deferred);
     }
 }
 
@@ -1680,7 +1717,7 @@ impl<'a> Context<'a, '_> {
                     && self.report_reference_argument_errors(arg)
                 {
                     self.code.op(0x01, 1);
-                    errors.record(arg, targets[0], first_error, self.diagnostic_count());
+                    errors.record(self, index, arg, targets[0], first_error);
                     actual.push(targets[0].clone());
                     code.push(ArgumentCode {
                         code: std::mem::take(&mut self.code),
@@ -2038,7 +2075,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.expr(arg)?
             };
-            errors.record(arg, &ty, first_error, self.diagnostic_count());
+            errors.record(self, index, arg, &ty, first_error);
             actual.push(
                 if (capture
                     || methods
@@ -2130,7 +2167,7 @@ impl<'a> Context<'a, '_> {
                         receiver,
                         check.rejected(methods),
                         args,
-                        Some(&actual),
+                        Some((&actual, &ArgumentErrors::default())),
                         offset,
                     )?)
             {
@@ -2346,7 +2383,7 @@ impl<'a> Context<'a, '_> {
                 receiver,
                 check.rejected(methods),
                 args,
-                Some(&actual),
+                Some((&actual, &errors)),
                 offset,
             )?
         {

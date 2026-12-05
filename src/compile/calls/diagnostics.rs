@@ -768,12 +768,13 @@ impl<'a> Context<'a, '_> {
         receiver: ReceiverType,
         candidates: RejectedCandidates<'_, 'a>,
         args: &[Expr],
-        known: Option<&[Type]>,
+        evaluated: Option<(&[Type], &ArgumentErrors)>,
         offset: Option<usize>,
     ) -> Result<bool> {
         let Some(pos) = offset.filter(|_| !self.probing_types) else {
             return Ok(false);
         };
+        let (known, recovery) = evaluated.unzip();
         if self.diagnostics.is_none() {
             if self.pool.emitting && matches!(candidates, RejectedCandidates::Explicit(..)) {
                 let Some(arguments) = self.diagnostic_arguments(args, known) else {
@@ -860,7 +861,7 @@ impl<'a> Context<'a, '_> {
                 void_argument = true;
             }
         }
-        if void_argument {
+        if void_argument || recovery.is_some_and(|errors| errors.failed_value) {
             return Ok(true);
         }
         let compact = self.classes.compact_method_diagnostics;
@@ -892,6 +893,12 @@ impl<'a> Context<'a, '_> {
                 BodyError::Invocation(text)
             },
         )?;
+        if let Some(recovery) = recovery {
+            recovery.finish(
+                self.diagnostics.as_deref_mut().unwrap(),
+                ArgumentOrder::Reverse,
+            );
+        }
         Ok(true)
     }
 
