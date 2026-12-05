@@ -299,6 +299,9 @@ impl SelectedCall<'_, '_> {
         args: &[Expr],
         positions: &[usize],
     ) {
+        if args.is_empty() || ctx.trusted_parameter().is_none() {
+            return;
+        }
         let method = self.method;
         let hidden = generics::hidden_parameters(method.owner, method);
         let params = method.params.get(hidden..).unwrap_or_default();

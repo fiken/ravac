@@ -944,6 +944,8 @@ pub struct Classes<'a> {
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
     /// Funksjonsmetoden etter grensesnitt: (grensesnittets adresse, eier, metodeindeks).
     pub(crate) functional_cache: Layered<HashMap<String, (usize, String, usize)>>,
+    /// Broene lambdafabrikken lager for et grensesnitt: ([grensesnitt, metode], deskriptorer).
+    pub(crate) bridge_cache: Layered<HashMap<String, KnownBridges>>,
     header_reads: HeaderReads,
     member_names: RefCell<HashMap<String, Option<Rc<MemberNames>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
@@ -1084,6 +1086,7 @@ impl<'a> Classes<'a> {
             subtype_cache: Layered::default(),
             super_cache: Layered::default(),
             functional_cache: Layered::default(),
+            bridge_cache: Layered::default(),
             header_reads: HeaderReads::default(),
             member_names: RefCell::default(),
             local_parents: FrozenMap::default(),
@@ -1604,6 +1607,7 @@ impl<'a> Classes<'a> {
         self.subtype_cache.clear();
         self.super_cache.clear();
         self.functional_cache.clear();
+        self.bridge_cache.clear();
         self.member_names.get_mut().clear();
         self.source = source;
         Ok(self)
@@ -2314,6 +2318,9 @@ impl<'a> Classes<'a> {
         Ok(None)
     }
 }
+
+/// Adressene til grensesnittet og funksjonsmetoden, og broenes deskriptorer.
+pub(crate) type KnownBridges = ([usize; 2], Vec<String>);
 
 /// Tabell i to lag: et fork-barn legger nye oppføringer i sitt eget lag, så de arvede
 /// tabellene ikke skrives.

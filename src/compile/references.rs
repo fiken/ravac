@@ -578,10 +578,31 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         site: usize,
     ) -> Result<(Vec<String>, bool)> {
+        let key = match interfaces {
+            [interface] if self.classes.hierarchy_bound() => Some((
+                &interface.name,
+                [
+                    std::ptr::from_ref(*interface) as usize,
+                    std::ptr::from_ref(sam) as usize,
+                ],
+            )),
+            _ => None,
+        };
+        let known = key.and_then(|(name, at)| {
+            self.classes.bridge_cache.find(name, |(known, bridges)| {
+                (*known == at).then(|| bridges.clone())
+            })
+        });
+        let check = self.pool.emitting && !self.probing_types;
+        if !check && let Some(bridges) = known {
+            return Ok((bridges, false));
+        }
         let closure = functional_closure(self.classes, interfaces)?;
-        let invalid = self.pool.emitting
-            && !self.probing_types
-            && self.check_object_implementation(&closure, target, Some(sam), site)?;
+        let invalid =
+            check && self.check_object_implementation(&closure, target, Some(sam), site)?;
+        if let Some(bridges) = known {
+            return Ok((bridges, invalid));
+        }
         let candidates = functional_candidates(self.classes, &closure, false)?.unwrap_or_default();
         let mut kept: Vec<(&Class, &Method)> = vec![];
         'candidates: for (owner, method, _) in candidates {
@@ -608,6 +629,11 @@ impl<'a> Context<'a, '_> {
             if descriptor != own && !bridges.contains(&descriptor) {
                 bridges.push(descriptor);
             }
+        }
+        if let Some((name, at)) = key {
+            self.classes.bridge_cache.update(name, |entry| {
+                *entry = (at, bridges.clone());
+            });
         }
         Ok((bridges, invalid))
     }

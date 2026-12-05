@@ -91,7 +91,7 @@ fn mentions_variable(ty: &Type) -> bool {
 impl Context<'_, '_> {
     /// Navnet på varargsparameteren når metoden som attribueres, har en gyldig `@SafeVarargs`
     /// og en ikke-reifiserbar parametertype (javacs `Check.method`).
-    fn trusted_parameter(&self) -> Option<&(String, Type)> {
+    pub(super) fn trusted_parameter(&self) -> Option<&(String, Type)> {
         let method = self.lexical_method;
         if !self.pool.emitting || self.probing_types || !trusted(self.classes, method) {
             return None;
