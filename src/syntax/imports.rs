@@ -2,9 +2,13 @@ use super::*;
 use crate::classpath::Classes;
 
 pub(super) struct Single {
-    pub(super) binary: String,
-    pub(super) offset: usize,
+    binary: String,
+    offset: usize,
     is_static: bool,
+}
+
+fn groups(singles: &[Single]) -> impl DoubleEndedIterator<Item = &[Single]> {
+    singles.chunk_by(|a, b| a.offset == b.offset)
 }
 
 pub enum Check {
@@ -98,61 +102,118 @@ pub(crate) fn ambiguous_type_message(
     })
 }
 
+impl FileImports {
+    fn add_single(
+        &mut self,
+        simple: &str,
+        types: impl IntoIterator<Item = String>,
+        offset: usize,
+        is_static: bool,
+    ) {
+        self.singles
+            .entry(simple.into())
+            .or_default()
+            .extend(types.into_iter().map(|binary| Single {
+                binary,
+                offset,
+                is_static,
+            }));
+    }
+
+    pub(super) fn check_singles(&self, classes: &[Class], checks: &mut Vec<(usize, Check)>) {
+        let declared: HashMap<_, _> = classes
+            .iter()
+            .filter_map(|c| {
+                let name = c.name.rsplit('/').next().unwrap();
+                (c.enclosing.is_none() && self.singles.contains_key(name))
+                    .then_some((name, &c.name))
+            })
+            .collect();
+        let mut conflicts = Vec::new();
+        for (name, singles) in &self.singles {
+            let local = declared.get(name.as_str());
+            if singles.len() == 1 && local.is_none() {
+                continue;
+            }
+            let mut ordinary = [None::<&Single>; 2];
+            let mut statics = ordinary;
+            for group in groups(singles) {
+                for candidate in group.iter().rev() {
+                    let clash = ordinary
+                        .iter()
+                        .chain(statics.iter().filter(|_| !candidate.is_static))
+                        .flatten()
+                        .find(|s| s.binary != candidate.binary);
+                    let check = if let Some(s) = clash {
+                        Check::Conflict(s.binary.clone(), s.is_static)
+                    } else if let Some(local) = local
+                        && **local != candidate.binary
+                    {
+                        Check::DeclaredHere(local.replace('/', "."))
+                    } else {
+                        continue;
+                    };
+                    conflicts.push((candidate.offset, check));
+                    break;
+                }
+                for candidate in group.iter().rev() {
+                    let recent = if candidate.is_static {
+                        &mut statics
+                    } else {
+                        &mut ordinary
+                    };
+                    if recent[0].is_none_or(|s| s.binary != candidate.binary) {
+                        *recent = [Some(candidate), recent[0]];
+                    }
+                }
+            }
+        }
+        conflicts.sort_unstable_by_key(|&(offset, _)| offset);
+        checks.extend(conflicts);
+    }
+
+    pub(super) fn resolve_single(
+        &self,
+        name: &str,
+        phase: ImportPhase,
+    ) -> std::result::Result<Option<String>, TypeLookupError> {
+        fn resolve<'a>(
+            name: &str,
+            mut types: impl Iterator<Item = &'a Single>,
+        ) -> std::result::Result<Option<String>, TypeLookupError> {
+            let first = &types.next().unwrap().binary;
+            if let Some(other) = types.find(|s| s.binary != *first) {
+                return Err(TypeLookupError::Ambiguous(
+                    name.into(),
+                    [first.clone(), other.binary.clone()],
+                ));
+            }
+            Ok(Some(first.clone()))
+        }
+
+        let Some(singles) = self.singles.get(name) else {
+            return Ok(None);
+        };
+        if singles.len() == 1 {
+            return Ok(Some(singles[0].binary.clone()));
+        }
+        match phase {
+            ImportPhase::Enter => resolve(name, groups(singles).flat_map(|g| g.iter().rev())),
+            ImportPhase::Attr => resolve(name, singles.iter()),
+        }
+    }
+}
+
 impl Imports {
     pub(crate) fn named_type_import(&self, simple: &str, binary: &str) -> bool {
         self.file
             .singles
             .get(simple)
-            .is_some_and(|s| !s.is_static && s.binary == binary)
+            .is_some_and(|singles| singles.iter().any(|s| !s.is_static && s.binary == binary))
     }
 }
 
 impl Parser<'_> {
-    fn single_import(
-        &mut self,
-        file: &mut FileImports,
-        simple: &str,
-        binary: String,
-        offset: usize,
-        is_static: bool,
-    ) {
-        if let Some(prior) = file.singles.get(simple) {
-            if prior.binary != binary {
-                if !(prior.is_static && is_static) {
-                    self.checks.imports.push((
-                        offset,
-                        Check::Conflict(prior.binary.clone(), prior.is_static),
-                    ));
-                }
-                file.ambiguous.entry(simple.into()).or_insert(binary);
-            }
-        } else {
-            file.singles.insert(
-                simple.into(),
-                Single {
-                    binary,
-                    offset,
-                    is_static,
-                },
-            );
-        }
-    }
-
-    pub(super) fn ambiguous_import(&mut self, start: usize, name: &str, resolved: &str) {
-        if let Some(other) = self.imports.file.ambiguous.get(name)
-            && let Some(first) = self.imports.file.singles.get(name)
-            && first.binary == resolved
-        {
-            self.checks.imports.push((
-                self.words[start].0,
-                Check::Ambiguous {
-                    simple: name.into(),
-                    first: resolved.into(),
-                    other: other.clone(),
-                },
-            ));
-        }
-    }
     pub(super) fn import_declarations(&mut self) -> Result<Option<usize>> {
         let annotated_package = if self.peek() == "@" {
             self.words.iter().position(|(_, word)| *word == "package")
@@ -333,11 +394,9 @@ impl Parser<'_> {
                     .push((self.words[last_dot].0, Check::Canonical(binary.clone())));
             }
             if let Some(member) = member {
-                if let Some(nested) = (self.lookup.member)(&binary, member)?
-                    && let Some(flags) = (self.lookup.flags)(&nested)?
-                    && statically_importable(flags, &nested, package)
-                {
-                    self.single_import(&mut file, member, nested, offset, true);
+                let types = (self.lookup.static_import_types)(&binary, member, package)?;
+                if !types.is_empty() {
+                    file.add_single(member, types, offset, true);
                 } else {
                     self.checks.imports.push((
                         offset,
@@ -365,13 +424,7 @@ impl Parser<'_> {
                     file.on_demand.push(import);
                 }
             } else {
-                self.single_import(
-                    &mut file,
-                    path.rsplit('/').next().unwrap(),
-                    binary,
-                    offset,
-                    false,
-                );
+                file.add_single(path.rsplit('/').next().unwrap(), [binary], offset, false);
             }
         }
         self.imports.file = Rc::new(file);
@@ -396,7 +449,19 @@ pub fn check(
         }
     }
     for (file, checks) in sources.iter().enumerate() {
-        for (offset, check) in &checks.imports {
+        let phase = |check: &Check| match check {
+            Check::Conflict(..) | Check::DeclaredHere(_) => 1,
+            Check::Static { .. } => 2,
+            Check::Package(_) => 3,
+            _ => 0,
+        };
+        let ordered = (0..=3).flat_map(|stage| {
+            checks
+                .imports
+                .iter()
+                .filter(move |(_, c)| phase(c) == stage)
+        });
+        for (offset, check) in ordered {
             let msg = match check {
                 Check::Package(p) => {
                     if packages[p.as_str()]
@@ -488,63 +553,35 @@ pub fn check(
 }
 
 fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -> Result<bool> {
-    if let Some(nested) = classes.member_type(&owner.name, name)?
-        && let Some(class) = classes.find(&nested)?
-        && statically_importable(class.flags, &nested, package)
+    if !classes
+        .static_import_types(&owner.name, name, package)?
+        .is_empty()
+        || !classes
+            .static_import_fields(owner, name, package)?
+            .is_empty()
     {
         return Ok(true);
     }
-    let mut pending = vec![(owner, true, true, true)];
+    let mut class = owner;
     let mut seen = HashSet::new();
-    while let Some((c, fields, methods, same_package)) = pending.pop() {
-        if !seen.insert((c.name.as_str(), fields, methods, same_package)) {
-            continue;
-        }
-        let field = if fields {
-            classes.entered_field(c, name, None)?
-        } else {
-            None
-        };
-        let importable = |flags| {
-            statically_importable(flags, &c.name, package)
-                && (same_package || flags & (PUBLIC | PROTECTED) != 0)
-        };
-        if field.is_some_and(|f| importable(f.flags))
-            || methods
-                && c.methods
-                    .iter()
-                    .any(|m| m.name == name && importable(m.flags))
-        {
+    let mut same_package_path = true;
+    while seen.insert(class.name.as_str()) {
+        if class.methods.iter().any(|m| {
+            m.name == name
+                && statically_importable(m.flags, &class.name, package)
+                && (same_package_path || m.flags & (PUBLIC | PROTECTED) != 0)
+        }) {
             return Ok(true);
         }
-        let fields = fields && field.is_none();
-        if fields {
-            for i in &c.interfaces {
-                if let Some(parent) = classes.find(i)? {
-                    pending.push((
-                        parent,
-                        true,
-                        false,
-                        same_package
-                            && c.name.rsplit_once('/').map(|p| p.0)
-                                == i.rsplit_once('/').map(|p| p.0),
-                    ));
-                }
-            }
-        }
-        if (fields || methods)
-            && let Some(p) = &c.parent
-            && p != "java/lang/Object"
-            && let Some(parent) = classes.find(p)?
-        {
-            pending.push((
-                parent,
-                fields,
-                methods,
-                same_package
-                    && c.name.rsplit_once('/').map(|p| p.0) == p.rsplit_once('/').map(|p| p.0),
-            ));
-        }
+        let Some(name) = class.parent.as_deref() else {
+            break;
+        };
+        let Some(parent) = classes.find(name)? else {
+            break;
+        };
+        same_package_path &=
+            class.name.rsplit_once('/').map(|p| p.0) == parent.name.rsplit_once('/').map(|p| p.0);
+        class = parent;
     }
     Ok(false)
 }

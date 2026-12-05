@@ -567,6 +567,10 @@ public class H {
     public static class R implements C, B, A {}
     public static class Parent { public class X {} }
     public static class OnlyStatic extends Parent implements A {}
+    public static class Instance { public Integer X; }
+    public interface F { Integer X = 1; }
+    public interface G { Integer X = 2; }
+    public static class Both extends Instance implements A, B, F {}
 }"#;
     let source = r#"import static defs.H.R.*;
 class Use {
@@ -575,13 +579,6 @@ class Use {
     void run() { X.value++; }
 }"#;
     let filtered = "import static defs.H.OnlyStatic.*; class Filtered { X x; int n = X.value; }";
-    let examples = [("Use.java", source), ("Filtered.java", filtered)];
-    let diagnostics = compare_diagnostics(
-        "inherited-static-type-source",
-        &[("defs/H.java", owner), examples[0], examples[1]],
-        &[],
-    );
-    assert!(diagnostics.ends_with("3 errors\n"));
     let library = Workspace::new("inherited-static-type-library");
     let file = library.0.join("H.java");
     fs::write(&file, owner).unwrap();
@@ -591,14 +588,78 @@ class Use {
             .arg(&library.0)
             .arg(file),
     );
-    assert_eq!(
-        compare_diagnostics(
-            "inherited-static-type-binary",
-            &examples,
-            &["-cp", library.0.to_str().unwrap()]
-        ),
-        diagnostics
+    common::compare_class_files(
+        "inherited-static-field-runtime",
+        &[
+            ("defs/H.java", owner),
+            (
+                "demo/Main.java",
+                "package demo; import static defs.H.Both.X; public class Main { public static void main(String[] args) { System.out.println(X); } }",
+            ),
+        ],
+        &["demo.Main"],
     );
+    for (name, import) in [("on-demand", "*"), ("single", "X")] {
+        let source = source.replace(".*;", &format!(".{import};"));
+        let filtered = filtered.replace(".*;", &format!(".{import};"));
+        let shadowed = format!(
+            "import static defs.H.R.{import}; class Shadowed {{ static class X {{}} X x; }}"
+        );
+        let value = format!("import static defs.H.Both.{import}; class Value {{ int n = X; }}");
+        let conflict = format!(
+            "import static defs.H.Both.{import}; import static defs.H.G.{import}; class Conflict {{ int n = X; }}"
+        );
+        let examples = [
+            ("Use.java", source.as_str()),
+            ("Filtered.java", filtered.as_str()),
+            ("Shadowed.java", shadowed.as_str()),
+            ("Value.java", value.as_str()),
+            ("Conflict.java", conflict.as_str()),
+        ];
+        let mut sources = vec![("defs/H.java", owner)];
+        sources.extend(examples);
+        let source_errors = compare_diagnostics(&format!("inherited-{name}-source"), &sources, &[]);
+        assert!(source_errors.ends_with("4 errors\n"));
+        assert_eq!(
+            compare_diagnostics(
+                &format!("inherited-{name}-binary"),
+                &examples,
+                &["-cp", library.0.to_str().unwrap()]
+            ),
+            source_errors
+        );
+    }
+}
+
+#[test]
+fn single_type_import_conflicts_follow_javac_phases() {
+    let sources = [
+        (
+            "p/A.java",
+            "package p; public class A { public static class X {} }",
+        ),
+        ("q/X.java", "package q; public class X {}"),
+        (
+            "X.java",
+            r#"import static p.A.X;
+import static p.A.absent;
+import q.X;
+class X {}"#,
+        ),
+        (
+            "Use.java",
+            r#"import q.X;
+import static p.A.X;
+class Use { X x; Class<?> c = X.class; }"#,
+        ),
+    ];
+    for unit in [sources[2], sources[3]] {
+        compare_diagnostics(
+            "single-type-import-conflicts",
+            &[sources[0], sources[1], unit],
+            &[],
+        );
+    }
 }
 
 #[test]

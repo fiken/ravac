@@ -668,7 +668,6 @@ impl Parser<'_> {
             }
             Err(TypeLookupError::Other(error)) => return Err(error),
         };
-        self.ambiguous_import(start, name, &binary);
         if found {
             let site = dots
                 .last()

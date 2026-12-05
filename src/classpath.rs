@@ -884,20 +884,29 @@ impl<'a> Classes<'a> {
         members.retain(|&(binary, flags)| {
             crate::syntax::statically_importable(flags, binary, package)
         });
+        self.order_static_imports(owner, &mut members, |(binary, _)| {
+            &binary[..binary.len() - name.len() - 1]
+        })?;
+        Ok(members
+            .into_iter()
+            .map(|(binary, _)| binary.to_owned())
+            .collect())
+    }
+
+    fn order_static_imports<T>(
+        &self,
+        owner: &str,
+        members: &mut [T],
+        declaring: impl Fn(&T) -> &str,
+    ) -> Result<()> {
         if members.len() > 1
             && let Some(class) = self.find(owner)?
         {
             let mut order = HashMap::new();
             self.static_import_order(class, &mut order, &mut 0)?;
-            members.sort_unstable_by_key(|&(binary, _)| {
-                let declaring = &binary[..binary.len() - name.len() - 1];
-                order.get(declaring).copied()
-            });
+            members.sort_unstable_by_key(|member| order.get(declaring(member)).copied());
         }
-        Ok(members
-            .into_iter()
-            .map(|(binary, _)| binary.to_owned())
-            .collect())
+        Ok(())
     }
 
     fn static_import_order<'b>(
@@ -1486,6 +1495,43 @@ impl<'a> Classes<'a> {
         Ok(best)
     }
 
+    pub fn static_import_fields<'b>(
+        &'b self,
+        owner: &'b Class,
+        name: &str,
+        package: &str,
+    ) -> Result<Vec<(&'b Class, &'b Field)>> {
+        let mut fields: Vec<(&Class, &Field)> = Vec::new();
+        let mut pending = vec![(owner, true)];
+        let mut seen = HashSet::new();
+        while let Some((class, same_package_path)) = pending.pop() {
+            if !seen.insert((class.name.as_str(), same_package_path)) {
+                continue;
+            }
+            if let Some(field) = self.entered_field(class, name, None)? {
+                if crate::syntax::statically_importable(field.flags, &class.name, package)
+                    && (same_package_path || field.flags & (PUBLIC | PROTECTED) != 0)
+                    && !fields.iter().any(|(_, f)| std::ptr::eq(*f, field))
+                {
+                    fields.push((class, field));
+                }
+            } else {
+                for parent in class.parent.iter().chain(&class.interfaces) {
+                    if let Some(parent) = self.find(parent)? {
+                        pending.push((
+                            parent,
+                            same_package_path
+                                && ArchiveIndex::package(&class.name)
+                                    == ArchiveIndex::package(&parent.name),
+                        ));
+                    }
+                }
+            }
+        }
+        self.order_static_imports(&owner.name, &mut fields, |(class, _)| &class.name)?;
+        Ok(fields)
+    }
+
     pub fn imported_field<'b>(
         &'b self,
         caller: &Class,
@@ -1502,6 +1548,18 @@ impl<'a> Classes<'a> {
         caller: &Class,
         name: &str,
     ) -> Result<FieldSearch<'b>> {
+        let (search, site) = self.imported_field_with_site(caller, name)?;
+        Ok(match (search, site) {
+            (FieldSearch::Found(_, field), Some(site)) => FieldSearch::Found(site, field),
+            (search, _) => search,
+        })
+    }
+
+    pub fn imported_field_with_site<'b>(
+        &'b self,
+        caller: &Class,
+        name: &str,
+    ) -> Result<(FieldSearch<'b>, Option<&'b Class>)> {
         let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
         let [single, wildcards] = caller.imports.static_sources(name);
         for (owners, latest_wins) in [
@@ -1509,41 +1567,29 @@ impl<'a> Classes<'a> {
             (wildcards.iter().rev().collect(), false),
         ] {
             let mut best: Option<(&Class, &Class, &Field)> = None;
-            let importable = |(declaring, field): &(&Class, &Field)| {
-                crate::syntax::statically_importable(field.flags, &declaring.name, package)
-            };
             for owner in owners {
                 let Some(import) = self.find(owner)? else {
                     continue;
                 };
-                let candidate = match self.search_package_field(import, name, caller)? {
-                    FieldSearch::Found(declaring, field) => (declaring, field),
-                    FieldSearch::Ambiguous([first, second]) if importable(&first) => {
-                        let pair = match best {
-                            Some((_, declaring, field)) => [(declaring, field), first],
-                            None => [first, second],
-                        };
-                        return Ok(FieldSearch::Ambiguous(pair));
+                for (declaring, field) in self.static_import_fields(import, name, package)? {
+                    if let Some((_, first, prior)) = best
+                        && !std::ptr::eq(prior, field)
+                    {
+                        return Ok((
+                            FieldSearch::Ambiguous([(first, prior), (declaring, field)]),
+                            None,
+                        ));
                     }
-                    _ => continue,
-                };
-                if !importable(&candidate) {
-                    continue;
-                }
-                if let Some((_, first, prior)) = best
-                    && !std::ptr::eq(prior, candidate.1)
-                {
-                    return Ok(FieldSearch::Ambiguous([(first, prior), candidate]));
-                }
-                if latest_wins || best.is_none() {
-                    best = Some((import, candidate.0, candidate.1));
+                    if latest_wins || best.is_none() {
+                        best = Some((import, declaring, field));
+                    }
                 }
             }
-            if let Some((import, _, field)) = best {
-                return Ok(FieldSearch::Found(import, field));
+            if let Some((import, declaring, field)) = best {
+                return Ok((FieldSearch::Found(declaring, field), Some(import)));
             }
         }
-        Ok(FieldSearch::Missing)
+        Ok((FieldSearch::Missing, None))
     }
 
     pub fn recover_supertype(&self, name: &str, interface: bool) -> bool {

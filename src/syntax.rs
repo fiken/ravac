@@ -899,8 +899,7 @@ impl TypeVariable {
 
 #[derive(Default)]
 struct FileImports {
-    singles: HashMap<String, imports::Single>,
-    ambiguous: HashMap<String, String>,
+    singles: HashMap<String, Vec<imports::Single>>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
     on_demand: Vec<OnDemand>,
@@ -1022,8 +1021,8 @@ impl Imports {
         if let Some(binary) = self.lexical_type(name, lookup, None)? {
             return Ok((binary, true));
         }
-        if let Some(binary) = self.file.singles.get(name) {
-            return Ok((binary.binary.clone(), true));
+        if let Some(binary) = self.file.resolve_single(name, phase)? {
+            return Ok((binary, true));
         }
         let local = if package.is_empty() {
             name.to_owned()
@@ -3202,19 +3201,13 @@ impl<'a> Parser<'a> {
             let Some(mut class) = self.top_level_type()? else {
                 continue;
             };
-            let simple = class.name.rsplit('/').next().unwrap();
-            if let Some(single) = self.imports.file.singles.get(simple)
-                && single.binary != class.name
-            {
-                self.checks.imports.push((
-                    single.offset,
-                    imports::Check::DeclaredHere(class.name.replace('/', ".")),
-                ));
-            }
             class.nested = self.generated.iter().map(|c| c.name.clone()).collect();
             result.append(&mut self.generated);
             result.push(class);
         }
+        imports
+            .file
+            .check_singles(&result, &mut self.checks.imports);
         sealed::infer_permits(&mut result)?;
         Ok(result)
     }

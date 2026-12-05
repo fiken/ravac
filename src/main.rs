@@ -1758,6 +1758,9 @@ fn compile_sources(
             if !module_constants {
                 compile::resolve_constants(&units, &classes)?;
             }
+            let import_count = import_errors.len();
+            recoverable |= diagnostics.is_empty() && errors.is_empty() && import_count > 0;
+            diagnostics.append(&mut import_errors);
             let before = diagnostics.len();
             annotation::attribute(
                 &source_checks,
@@ -1773,7 +1776,7 @@ fn compile_sources(
             let mut annotation_errors = diagnostics.len() - before;
             let start = diagnostics.len();
             recoverable |= missing_types
-                && diagnostics.len() == declaration_errors
+                && diagnostics.len() == declaration_errors + import_count
                 && errors.is_empty()
                 && !source_checks
                     .iter()
