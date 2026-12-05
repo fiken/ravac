@@ -1501,9 +1501,8 @@ impl<'a> Context<'a, '_> {
     fn needs_overload_target(&self, arg: &Expr) -> bool {
         match arg {
             Expr::Call(..) => self
-                .type_probe(&mut Pool::default())
-                .invocation_expr(arg, CallContext::Evidence)
-                .is_ok_and(|t| t.signature().contains("T#")),
+                .evidence(arg)
+                .is_some_and(|ty| ty.signature().contains("T#")),
             Expr::Conditional(..) | Expr::Switch(_) => {
                 let Some(scopes) = infer::BranchScopes::collect(self, arg) else {
                     return true;
@@ -2375,13 +2374,7 @@ impl<'a> Context<'a, '_> {
                             selected = Some(method);
                             target
                         }
-                        None if *nested_callback => None,
-                        None => {
-                            return Err(format!(
-                                "no applicable overload of '{}.{}'",
-                                owner.name, methods[0].name
-                            ));
-                        }
+                        None => None,
                     }
                 } else if methods
                     .iter()
@@ -2500,7 +2493,12 @@ impl<'a> Context<'a, '_> {
                         typed?
                     }
                 } else {
-                    self.invocation_expr(arg, CallContext::Infer)?
+                    let arg_context = if matches!(context, CallContext::Evidence) {
+                        CallContext::Evidence
+                    } else {
+                        CallContext::Infer
+                    };
+                    self.invocation_expr(arg, arg_context)?
                 }
             } else {
                 self.expr(arg)?

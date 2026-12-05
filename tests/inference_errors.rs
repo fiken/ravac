@@ -1008,3 +1008,23 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn nested_invocations_preserve_fixed_arity_ambiguity() {
+    let source = r#"class Test {
+    static <T> T id(T value) { return value; }
+    @SafeVarargs static <T> void use(T... xs) {}
+    static void use(String s) {}
+    void test() {
+        use(id(id(null)));
+        use(id(id(id(null))));
+        use(id(id("s")));
+        use(id(id(new String[2])));
+    }
+}"#;
+    compare_diagnostics(
+        "nested-fixed-arity-ambiguity",
+        &[("Test.java", source)],
+        &[],
+    );
+}
