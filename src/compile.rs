@@ -2321,10 +2321,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         None => None,
                     };
                     if let Some(reason) = reason {
-                        self.case_error(
-                            *offset,
-                            BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
-                        )?;
+                        self.case_error(*offset, BodyError::FunctionalTarget(reason))?;
                         self.code.op(0x01, 1);
                         return Ok(ty.clone());
                     }
@@ -2388,14 +2385,40 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
-    fn wrap_conditional_calls(&mut self, expr: &Expr, first: usize) {
+    fn wrap_poly_results(&mut self, expr: &Expr, first: usize, kind: &'static str) {
         match expr {
             Expr::Call(_, _, _, _, Some(site)) => {
-                self.wrap_arm_mismatches(first, Some(site.arguments), "conditional");
+                self.wrap_arm_mismatches(first, Some(site.arguments), kind);
             }
+            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
+                self.wrap_arm_mismatches(first, Some(*offset), kind);
+            }
+            Expr::ReferenceCast(_, value, ..)
+                if matches!(
+                    value.as_ref(),
+                    Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                ) =>
+            {
+                self.wrap_poly_results(value, first, kind);
+            }
+            Expr::Lambda(lambda) => match &lambda.body {
+                LambdaBody::Value(value) => self.wrap_poly_results(&value.expr, first, kind),
+                LambdaBody::Block(body) => {
+                    let mut results = Vec::new();
+                    specificity::return_expressions(body, &mut results);
+                    for value in results {
+                        self.wrap_poly_results(value, first, kind);
+                    }
+                }
+            },
             Expr::Conditional(_, yes, no, _) => {
-                self.wrap_conditional_calls(yes, first);
-                self.wrap_conditional_calls(no, first);
+                self.wrap_poly_results(yes, first, kind);
+                self.wrap_poly_results(no, first, kind);
+            }
+            Expr::Switch(switch) => {
+                for value in specificity::switch_results(switch) {
+                    self.wrap_poly_results(value, first, kind);
+                }
             }
             _ => {}
         }
@@ -2573,8 +2596,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 ConditionalContext::Assignment(_) | ConditionalContext::Argument(_)
             )
         {
-            self.wrap_conditional_calls(yes, first_error);
-            self.wrap_conditional_calls(no, first_error);
+            self.wrap_poly_results(yes, first_error, "conditional");
+            self.wrap_poly_results(no, first_error, "conditional");
         }
         Ok(ty)
     }
