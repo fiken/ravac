@@ -3,6 +3,28 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_generic_arguments_report_their_invocation_constraints() {
+    let source = r#"import java.util.Optional;
+import java.util.stream.Stream;
+class T {
+    interface In { String read(); }
+    interface Out { String read(); }
+    static <X extends In> In make(X x) { return x; }
+    static void take(Out x) {}
+    static class Box { Box(boolean x) {} }
+    String value() { return ""; }
+    void test(In in, Stream<String> values, Optional<String> item) {
+        take(make(this::value));
+        take(make(in));
+        take(this.<In>make(in));
+        take(true ? make(in) : in);
+        values.map(v -> { return new Box(item.map(v::equals)); });
+    }
+}"#;
+    compare_diagnostics("nested-argument-target", &[("T.java", source)], &[]);
+}
+
+#[test]
 fn nested_invocations_keep_the_variables_that_constrain_the_result() {
     let source = r#"import java.util.List;
 class T {
