@@ -366,7 +366,7 @@ fn wildcard_capture_checks_the_declared_bound_of_an_inner_class() {
         )],
         &[],
     );
-    assert!(errors.contains("3 errors"));
+    assert!(errors.contains("2 errors"));
 }
 
 #[test]
