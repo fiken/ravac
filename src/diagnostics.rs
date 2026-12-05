@@ -174,6 +174,7 @@ pub enum DeclarationError {
     VarargsNotLast,
     VarargsOldArray,
     RecordOldArray,
+    RecordInstanceField,
     NotStatement(usize),
     ParenthesizedQualifier,
     ConditionEnd,
@@ -290,6 +291,7 @@ impl DeclarationError {
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
+                | Self::RecordInstanceField
                 | Self::NotStatement(_)
                 | Self::InvalidYield
                 | Self::RestrictedType(_, RestrictedUse::Here)
@@ -321,6 +323,7 @@ impl DeclarationError {
                 | Self::MissingReturnType
                 | Self::MissingAnnotationElementValue
                 | Self::MissingExpression
+                | Self::RecordInstanceField
                 | Self::ErroneousExpression
                 | Self::NotStatement(_)
                 | Self::RepeatedModifier
@@ -354,7 +357,14 @@ impl DeclarationError {
         )
     }
 
-    /// Feil javac gir i `Check` og ikke i parseren; de stopper ikke attribueringen.
+    pub fn annotation_member_check(&self) -> bool {
+        matches!(
+            self,
+            Self::AnnotationMemberType | Self::AnnotationParameters | Self::AnnotationThrows
+        )
+    }
+
+    /// Feil javac gir ved semantisk kontroll.
     pub fn semantic(&self) -> bool {
         matches!(
             self,
@@ -367,7 +377,7 @@ impl DeclarationError {
                 | Self::ConflictingModifiers(..)
                 | Self::VoidParameter
                 | Self::StaticReceiver
-        )
+        ) || self.annotation_member_check()
     }
 
     pub fn message(&self, raw: bool) -> String {
@@ -443,6 +453,8 @@ impl DeclarationError {
             (Self::VarargsNotLast, false) => "varargs parameter must be last".into(),
             (Self::VarargsOldArray, true) => "compiler.err.varargs.and.old.array.syntax".into(),
             (Self::VarargsOldArray, false) => "array brackets after varargs parameter".into(),
+            (Self::RecordInstanceField, true) => "compiler.err.record.cannot.declare.instance.fields".into(),
+            (Self::RecordInstanceField, false) => "field declaration must be static\n  (consider replacing field with record component)".into(),
             (Self::RecordOldArray, true) => {
                 "compiler.err.record.component.and.old.array.syntax".into()
             }

@@ -1162,7 +1162,8 @@ fn compile_sources(
     let mut diagnostics = Vec::new();
     // Tidlige feil sperrer nye meldinger på samme posisjon.
     let mut reported_positions = std::collections::HashSet::new();
-    let mut recoverable = binary.stop.allows(Phase::Attr, true);
+    let attribute_after_error = binary.stop.allows(Phase::Attr, true);
+    let mut recoverable = attribute_after_error;
     let mut semantic_errors = 0;
     // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
     let mut checked = vec![];
@@ -1228,7 +1229,8 @@ fn compile_sources(
                         syntax_positions.insert((i, offset));
                     }
                     if issue.semantic() {
-                        checked.push(diagnostics.len());
+                        let after_parse = attribute_after_error && issue.annotation_member_check();
+                        checked.push((diagnostics.len(), after_parse));
                         if !member_enter {
                             attr_checks.insert((i, anchor));
                         }
@@ -1518,12 +1520,17 @@ fn compile_sources(
         return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
     }
     if syntax_errors || syntax_failed {
-        for index in checked.into_iter().rev() {
-            diagnostics.remove(index);
+        let mut after_parse = vec![];
+        for (index, report) in checked.into_iter().rev() {
+            let diagnostic = diagnostics.remove(index);
+            if report {
+                after_parse.push(diagnostic);
+            }
         }
         if has_lexical_errors {
             diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
         }
+        diagnostics.extend(after_parse.into_iter().rev());
     } else {
         if !parse_werror || binary.stop.allows(Phase::Attr, true) {
             let parse_count = lint.preview.warnings.len();
