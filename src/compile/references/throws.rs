@@ -23,7 +23,7 @@ impl<'a> Context<'a, '_> {
                 let interface = self.object(target.clone()).ok()?;
                 if interface.methods.iter().any(|m| std::ptr::eq(m, sam)) {
                     return Some((
-                        generics::receiver_throws(self.classes, interface, Some(target), sam)?,
+                        generics::declared_throws(self.classes, interface, Some(target), sam),
                         vec![],
                     ));
                 }
@@ -34,7 +34,7 @@ impl<'a> Context<'a, '_> {
         let candidates = functional_candidates(self.classes, &closure, false).ok()??;
         if let [(owner, method, _)] = candidates.as_slice() {
             return Some((
-                generics::receiver_throws(self.classes, owner, Some(target), method)?,
+                generics::declared_throws(self.classes, owner, Some(target), method),
                 vec![],
             ));
         }

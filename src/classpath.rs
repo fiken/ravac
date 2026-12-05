@@ -667,7 +667,7 @@ pub struct Classes<'a> {
     pub track_keys: bool,
     pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
-    pub plain_attr: RefCell<Vec<(usize, usize, crate::diagnostics::keys::Message)>>,
+    pub plain_attr: RefCell<Vec<(usize, Option<usize>, crate::diagnostics::keys::Message)>>,
     pub lower_errors: RefCell<Vec<crate::diagnostics::BodyDiagnostic>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
@@ -727,9 +727,11 @@ impl<'a> Classes<'a> {
     }
 
     pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {
-        self.plain_attr
-            .borrow_mut()
-            .push((offset, offset, self.diagnostic_message(text, raw)));
+        self.plain_attr.borrow_mut().push((
+            offset,
+            Some(offset),
+            self.diagnostic_message(text, raw),
+        ));
     }
 
     pub fn plain_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) -> String {

@@ -602,7 +602,7 @@ impl<'a> Context<'a, '_> {
             }
             self.classes.plain_attr.borrow_mut().push((
                 site.selector,
-                site.selector,
+                Some(site.selector),
                 crate::diagnostics::keys::Message::from(text).with_raw(&message),
             ));
         }

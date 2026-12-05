@@ -581,7 +581,7 @@ impl<'a> Context<'a, '_> {
                 self.classes
                     .plain_attr
                     .borrow_mut()
-                    .push((site, site, message.into()));
+                    .push((site, Some(site), message.into()));
             }
             return Ok(true);
         }
@@ -760,6 +760,31 @@ impl<'a> Context<'a, '_> {
             .map(Some)
     }
 
+    fn check_functional_access(
+        &mut self,
+        target: &Type,
+        params: &[Type],
+        result: &Type,
+        exceptions: &[Type],
+        offset: usize,
+        after: usize,
+    ) -> Result<()> {
+        if self.pool.emitting && !self.probing_types {
+            for ty in params
+                .iter()
+                .chain([result])
+                .chain(exceptions)
+                .chain([target])
+            {
+                if let Some(error) = self.type_access_error(ty, TypeAccess::Inferred)? {
+                    self.ordered_attribution_error(after, offset, error);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
         if lambda.names.contains("this") {
             return Ok(true);
@@ -869,6 +894,17 @@ impl<'a> Context<'a, '_> {
                 );
                 self.code.op(0x01, 1);
                 return Ok(());
+            }
+        }
+        let mut descriptor_params = params.as_slice();
+        if self.pool.emitting && !self.probing_types && lambda.explicit_types.is_empty() {
+            if let Some(error) = self.argument_access_error(&params, TypeAccess::Inferred)? {
+                self.attribution_error(
+                    lambda.offset,
+                    BodyError::ImplicitParameterType(Box::new(error)),
+                );
+            } else {
+                descriptor_params = &[];
             }
         }
         for (name, offset) in lambda.params.iter().zip(&lambda.parameter_offsets) {
@@ -1202,6 +1238,14 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
+        self.check_functional_access(
+            throws_target,
+            descriptor_params,
+            &result,
+            lambda_throws.as_deref().unwrap_or_default(),
+            lambda.offset,
+            lambda.body_end,
+        )?;
         let interface = self.class.flags & INTERFACE != 0;
         let sam_owner = functional.descriptor.owner;
         let serial = functional
@@ -2581,6 +2625,10 @@ impl<'a> Context<'a, '_> {
         {
             return Err("incompatible array constructor reference".into());
         }
+        if self.pool.emitting && !self.probing_types {
+            let exceptions = self.functional_throws(target, sam).unwrap_or_default();
+            self.check_functional_access(target, &params, &result, &exceptions, offset, offset)?;
+        }
         self.record_unchecked(array, &result, Some(offset), None, argument)?;
         check_type(array, self.classes)?;
         let method = Method {
@@ -3523,6 +3571,7 @@ impl<'a> Context<'a, '_> {
                 self.classes,
             )?;
         }
+        self.check_functional_access(target, &params, &result, &allowed, offset, offset)?;
         self.functional_factory(
             &functional,
             sam,

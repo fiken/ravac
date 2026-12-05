@@ -2071,6 +2071,29 @@ fn compile_sources(
                 draw_diagnostics,
             )
         });
+    let mut unpositioned_files = std::collections::HashSet::new();
+    let mut body_entry =
+        |file, anchor, position, message: String, reported: &mut std::collections::HashSet<_>| {
+            if let Some(pos) = position {
+                return reported
+                    .insert((file, pos))
+                    .then(|| located(file, pos, message));
+            }
+            unpositioned_files.insert(file).then(|| {
+                let mut diagnostic =
+                    diagnostics::keys::Message::from(if let Some(layout) = &layout {
+                        layout.format(None, &message)
+                    } else if draw_diagnostics {
+                        format!("- {message}")
+                    } else {
+                        format!("error: {message}")
+                    });
+                if track_keys && draw_diagnostics {
+                    diagnostic = diagnostic.with_raw(&message);
+                }
+                (file, anchor, diagnostic)
+            })
+        };
     let order = schedule.as_ref().map(phases::Schedule::attribute_order);
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
@@ -2121,8 +2144,9 @@ fn compile_sources(
         attr.sort_by_key(|(order, _, _)| *order);
         for (order, offset, message) in attr {
             flush(&mut diagnostics, &mut reported_positions, i, order);
-            if reported_positions.insert((file, offset)) {
-                let mut entry = located(file, offset, message.text);
+            if let Some(mut entry) =
+                body_entry(file, order, offset, message.text, &mut reported_positions)
+            {
                 entry.2.key = message.key;
                 diagnostics.push(entry);
             }
@@ -2210,22 +2234,28 @@ fn compile_sources(
             }
             sort_class_diagnostics |=
                 matches!(error.kind, diagnostics::BodyError::InitializerReference(_));
-            let (_, _, mut message) = located(file, error.offset, error.raw_message(&classes));
-            if track_keys
+            let raw = error.raw_message(&classes);
+            let rewrite_key = track_keys
                 && matches!(
                     error.kind,
                     diagnostics::BodyError::RewrittenInvocation(_)
                         | diagnostics::BodyError::AnonymousConstructor { .. }
-                )
-            {
-                message.key = Some("compiler.err.cant.apply.symbol".into());
-            }
+                );
             let attribution = !matches!(error.kind, diagnostics::BodyError::InvalidCapture(..))
                 && !error.requires_flow_analysis();
             if attribution {
                 flush(&mut diagnostics, &mut reported_positions, i, error.offset);
             }
-            if reported_positions.insert((file, error.offset)) {
+            if let Some((_, _, mut message)) = body_entry(
+                file,
+                error.offset,
+                error.kind.position(error.offset),
+                raw,
+                &mut reported_positions,
+            ) {
+                if rewrite_key {
+                    message.key = Some("compiler.err.cant.apply.symbol".into());
+                }
                 let sort_offset = match error.kind {
                     diagnostics::BodyError::AnonymousConstructor { after_super, .. } => after_super,
                     _ => error.offset,
