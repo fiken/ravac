@@ -1171,6 +1171,7 @@ fn compile_sources(
     // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
     let mut enter_errors = vec![];
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
+    let mut recover_lexical = recoverable;
 
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
     let mut source_checks = Vec::with_capacity(sources.len());
@@ -1193,6 +1194,9 @@ fn compile_sources(
         ));
         let path = &inputs[i];
         for (anchor, offset, issue) in &source.lexical_errors {
+            syntax_errors = true;
+            syntax_positions.insert((i, *offset));
+            recover_lexical &= matches!(issue, diagnostics::LexicalError::IllegalDot);
             let (_, _, mut message) = located(i, *offset, issue.message(draw_diagnostics));
             if track_keys && !draw_diagnostics {
                 message = message.with_raw(&issue.message(true));
@@ -1506,7 +1510,7 @@ fn compile_sources(
             && diagnostics.is_empty()
             && errors.is_empty();
     }
-    if has_lexical_errors {
+    if has_lexical_errors && !recover_lexical {
         if binary.discovering() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -1516,6 +1520,9 @@ fn compile_sources(
     if syntax_errors || syntax_failed {
         for index in checked.into_iter().rev() {
             diagnostics.remove(index);
+        }
+        if has_lexical_errors {
+            diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
         }
     } else {
         if !parse_werror || binary.stop.allows(Phase::Attr, true) {

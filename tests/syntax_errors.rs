@@ -7,6 +7,26 @@ fn compare(name: &str, file: &str, source: &str, flags: &[&str]) {
 }
 
 #[test]
+fn malformed_dots_keep_scanner_and_parser_diagnostics_in_order() {
+    let source = r#"class Dots {
+    double literal = .5 + 1.;
+    int x;
+    void call(int n) {}
+    void run(String... args) {
+        System.err\u002e\u002eprintln();
+        call(x..y,z);
+        double number = 1...5;
+        missing();
+    }
+}
+"#;
+    for flags in [&[][..], &["-XDshould-stop.at=FLOW"][..]] {
+        compare("malformed_dots", "Dots.java", source, flags);
+    }
+    compare("five_dots", "A.java", "class A { int x;..... int y; }", &[]);
+}
+
+#[test]
 fn orphan_clauses_are_reported_after_their_bodies() {
     compare(
         "orphans",

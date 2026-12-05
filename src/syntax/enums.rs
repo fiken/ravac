@@ -87,7 +87,7 @@ impl Parser<'_> {
                 Ok(args) => args,
                 Err(_)
                     if matches!(&self.syntax_error,
-                        Some((_, DeclarationError::Expected(tokens))) if tokens == &[")", ","]
+                        Some((_, _, DeclarationError::Expected(tokens))) if tokens == &[")", ","]
                     ) =>
                 {
                     self.recover_syntax_error();

@@ -78,6 +78,7 @@ impl DiagnosticLimit {
 
 pub enum LexicalError {
     IllegalChar(String),
+    IllegalDot,
     NonasciiDigit,
     IllegalEscape,
     EmptyChar,
@@ -98,6 +99,7 @@ impl LexicalError {
                     format!("illegal character: '{ch}'")
                 };
             }
+            Self::IllegalDot => ("illegal.dot", "illegal '.'"),
             Self::NonasciiDigit => ("illegal.nonascii.digit", "illegal non-ASCII digit"),
             Self::IllegalEscape => ("illegal.esc.char", "illegal escape character"),
             Self::EmptyChar => ("empty.char.lit", "empty character literal"),
@@ -172,7 +174,7 @@ pub enum DeclarationError {
     VarargsNotLast,
     VarargsOldArray,
     RecordOldArray,
-    NotStatement,
+    NotStatement(usize),
     ParenthesizedQualifier,
     ConditionEnd,
     MissingIdentifier,
@@ -288,7 +290,7 @@ impl DeclarationError {
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
-                | Self::NotStatement
+                | Self::NotStatement(_)
                 | Self::InvalidYield
                 | Self::RestrictedType(_, RestrictedUse::Here)
                 | Self::DefaultLabelNotAllowed
@@ -320,7 +322,7 @@ impl DeclarationError {
                 | Self::MissingAnnotationElementValue
                 | Self::MissingExpression
                 | Self::ErroneousExpression
-                | Self::NotStatement
+                | Self::NotStatement(_)
                 | Self::RepeatedModifier
                 | Self::ModifierNotAllowed(_)
                 | Self::Expected(_)
@@ -430,8 +432,8 @@ impl DeclarationError {
             (Self::ParenthesizedQualifier, false) => {
                 "illegal parenthesized type or package name".into()
             }
-            (Self::NotStatement, true) => "compiler.err.not.stmt".into(),
-            (Self::NotStatement, false) => "not a statement".into(),
+            (Self::NotStatement(_), true) => "compiler.err.not.stmt".into(),
+            (Self::NotStatement(_), false) => "not a statement".into(),
             (Self::ConditionEnd, _) => Self::Expected(vec![")".into()]).message(raw),
             (Self::ParameterDelimiter, true) => "compiler.err.expected3: ',', ')', '['".into(),
             (Self::ParameterDelimiter, false) => "expected ',', ')' or '['".into(),
