@@ -622,6 +622,14 @@ impl<'a> Candidate<'a> {
         }
     }
 
+    fn symbol_owner(&self) -> &Class {
+        if self.imported {
+            self.qualifier
+        } else {
+            self.owner
+        }
+    }
+
     pub(super) fn binary_owner(&self) -> &Class {
         if self.owner.name == "java/lang/Object" && self.qualifier.flags & INTERFACE == 0 {
             self.owner
@@ -738,7 +746,7 @@ impl<'a> Candidate<'a> {
         classes: &Classes<'_>,
         names: &mut crate::diagnostics::names::SimpleNames,
     ) {
-        names.add(classes, &self.owner.declaration_type());
+        names.add(classes, &self.symbol_owner().declaration_type());
         for ty in &self.params {
             names.add(classes, ty);
         }
@@ -855,10 +863,16 @@ impl<'a> Context<'a, '_> {
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
-        for owners in self.class.imports.static_sources(name) {
+        let [named, wildcard] = self.class.imports.static_sources(name);
+        for (owners, named) in [(named, true), (wildcard, false)] {
             let mut methods: Vec<Candidate<'a>> = vec![];
             let mut found_name = false;
-            for import in owners {
+            let mut imports = owners.iter();
+            while let Some(import) = if named {
+                imports.next()
+            } else {
+                imports.next_back()
+            } {
                 let Some(owner) = self.classes.find(import)? else {
                     continue;
                 };
@@ -872,7 +886,7 @@ impl<'a> Context<'a, '_> {
                     if statically_importable(m.flags, &m.owner.name, package)
                         && !methods
                             .iter()
-                            .any(|other| std::ptr::eq(other.method, m.method))
+                            .any(|prior| std::ptr::eq(prior.method, m.method))
                     {
                         m.imported = true;
                         methods.push(m);
@@ -880,6 +894,8 @@ impl<'a> Context<'a, '_> {
                 }
             }
             if found_name {
+                // Første import i javacs søkeorden eier symbolet. Løseren velger blant de siste kandidatene.
+                methods.reverse();
                 return Ok(methods);
             }
         }
@@ -1616,7 +1632,7 @@ impl<'a> Context<'a, '_> {
         second: &Candidate<'_>,
         usage: AmbiguousCall,
     ) -> Result<()> {
-        let (first, second) = if first.owner.name != second.owner.name {
+        let (first, second) = if !first.imported && first.owner.name != second.owner.name {
             (second, first)
         } else {
             (first, second)
@@ -1635,8 +1651,8 @@ impl<'a> Context<'a, '_> {
             second.collect_diagnostic_names(self.classes, names);
         });
         let symbol = |m: &Candidate<'_>| {
-            let owner =
-                crate::diagnostics::TypePrinter::new(self.classes).class_name(&m.owner.name);
+            let owner = crate::diagnostics::TypePrinter::new(self.classes)
+                .class_name(&m.symbol_owner().name);
             let (kind, name) = if m.name == "<init>" {
                 ("constructor", owner.rsplit('.').next().unwrap())
             } else {
@@ -3041,17 +3057,36 @@ impl<'a> Context<'a, '_> {
                 maximal.drain(..maximal.len() - 1);
             }
         }
-        let erased = |m: &Candidate<'_>| -> Vec<Type> {
-            m.method.params.iter().map(|(_, t)| t.erased()).collect()
-        };
         let [first, ..] = maximal.as_slice() else {
             return Ok(maximal);
         };
-        let signature = erased(applicable[*first].0);
+        let first_method = applicable[*first].0;
+        if maximal.len() > 1 && first_method.imported {
+            let mut visible = Vec::new();
+            'member: for &i in &maximal {
+                let m = applicable[i].0;
+                if m.qualifier.flags & INTERFACE == 0 {
+                    for &j in &maximal {
+                        let other = applicable[j].0;
+                        if other.qualifier.name != m.qualifier.name
+                            && other.same_erased_parameters(m)
+                            && self
+                                .classes
+                                .is_subtype(&other.qualifier.name, &m.qualifier.name)?
+                            && clashes::inherited_subsignature(self.classes, None, other, m)
+                        {
+                            continue 'member;
+                        }
+                    }
+                }
+                visible.push(i);
+            }
+            return Ok(visible);
+        }
         if maximal.len() < 2
             || maximal
                 .iter()
-                .any(|&i| erased(applicable[i].0) != signature)
+                .any(|&i| !first_method.same_erased_parameters(applicable[i].0))
         {
             return Ok(maximal);
         }

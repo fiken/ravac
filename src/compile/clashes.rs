@@ -143,13 +143,7 @@ impl<'a> Member<'a> {
         }
     }
     fn erased_matches(&self, other: &Self) -> bool {
-        self.method.params.len() == other.method.params.len()
-            && self
-                .method
-                .params
-                .iter()
-                .zip(&other.method.params)
-                .all(|((_, a), (_, b))| a == b || a.descriptor() == b.descriptor())
+        self.method.same_erased_parameters(other.method)
     }
     fn signature(&self, classes: &Classes<'_>, receiver: &Type) -> Option<&Signature> {
         self.signature

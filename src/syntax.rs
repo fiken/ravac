@@ -1480,6 +1480,14 @@ impl Method {
         format!("({params}){}", self.ret.signature())
     }
 
+    pub fn same_erased_parameters(&self, other: &Self) -> bool {
+        self.params.len() == other.params.len()
+            && self
+                .params
+                .iter()
+                .zip(&other.params)
+                .all(|((_, a), (_, b))| a == b || a.descriptor() == b.descriptor())
+    }
     pub fn descriptor(&self) -> String {
         let params: String = self.params.iter().map(|(_, ty)| ty.descriptor()).collect();
         format!("({params}){}", self.ret.descriptor())

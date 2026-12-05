@@ -2016,7 +2016,7 @@ impl<'a> Context<'a, '_> {
             self.inaccessible_call_candidates(owner, receiver, method_name)?
         } else if imported {
             let mut methods = self.imported_methods(method_name, None)?;
-            methods.reverse();
+            methods.sort_by_key(|m| std::ptr::eq(m.owner, m.qualifier));
             methods
         } else {
             let mut methods =
@@ -2220,7 +2220,7 @@ impl<'a> Context<'a, '_> {
                 None
             };
             let params = declared.as_deref().unwrap_or(&declaration.params);
-            let declaring = TypePrinter::new(self.classes).class_name(&m.owner.name);
+            let declaring = TypePrinter::new(self.classes).class_name(&m.symbol_owner().name);
             let _method_names = clauses.scope_for(self.classes, &|name| member_scope(m, name));
             let symbol = crate::diagnostics::instantiated_method_symbol(
                 self.classes,
@@ -2299,8 +2299,8 @@ impl<'a> Context<'a, '_> {
             };
             let _scope = clauses.scope(self.classes, Declaration(m.owner, None));
             let owner_type = TypePrinter::new(self.classes)
-                .print(&generics::instance_type(self.classes, m.owner)?);
-            let owner_kind = m.owner.diagnostic_kind();
+                .print(&generics::instance_type(self.classes, m.symbol_owner())?);
+            let owner_kind = m.symbol_owner().diagnostic_kind();
             let single = if noargs {
                 format!(
                     "cant.apply.symbol.noargs: kindname.{kind}, {name}, kindname.{owner_kind}, {owner_type}, {}",
@@ -2367,7 +2367,7 @@ impl<'a> Context<'a, '_> {
             if let Some(why) = plain_reason {
                 let owner = TypePrinter::new(self.classes)
                     .qualified(false)
-                    .class_name(&m.owner.name);
+                    .class_name(&m.symbol_owner().name);
                 plain_details.push(format!(
                     "    {kind} {owner}.{symbol} is not applicable\n      ({why})"
                 ));
