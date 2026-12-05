@@ -150,6 +150,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
     unchecked_bounds: bool,
     applicability_only: bool,
     infer_captures: bool,
+    captured_calls: Option<Vec<CapturedCall>>,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
     deferred: Vec<Deferred<'e>>,
@@ -208,6 +209,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             unchecked_bounds: false,
             applicability_only: false,
             infer_captures: false,
+            captured_calls: None,
             deferred: vec![],
             failure: None,
         }
@@ -2975,12 +2977,74 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Adds the inference variables and argument constraints of a nested generic
     /// method invocation, returning its return type in terms of those variables.
     fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<Type> {
-        let result = self.lift_call_result(ctx, call, |_| true)?;
-        if wildcarded(&result) && (!self.infer_captures || !proper(&result)) {
-            self.capture(ctx, result, call)
-        } else {
-            Some(result)
+        let first = self.captured_calls.as_ref().map_or(0, Vec::len);
+        let declared = self.lift_call_result(ctx, call, |_| true)?;
+        let capture = wildcarded(&declared) && (!self.infer_captures || !proper(&declared));
+        let Some(calls) = &self.captured_calls else {
+            return if capture {
+                self.capture(ctx, declared, call)
+            } else {
+                Some(declared)
+            };
+        };
+        if !capture && calls.len() == first {
+            return Some(declared);
         }
+        let actual = if capture {
+            self.capture(ctx, declared.clone(), call)?
+        } else {
+            declared.clone()
+        };
+        self.captured_calls.as_mut()?.push(CapturedCall {
+            site: std::ptr::from_ref(call) as usize,
+            target: declared,
+            actual: actual.clone(),
+        });
+        Some(actual)
+    }
+
+    fn result_captures(&self, ty: &Type) -> Vec<usize> {
+        let mut pending = vec![];
+        visit(ty, &mut |a| pending.push(a));
+        let mut seen = vec![false; self.vars.len()];
+        let mut captures = vec![];
+        while let Some(a) = pending.pop() {
+            if std::mem::replace(&mut seen[a], true) {
+                continue;
+            }
+            if self.vars[a].capture.is_some() {
+                captures.push(a);
+            } else {
+                pending.extend(self.depends(a));
+            }
+        }
+        captures
+    }
+
+    fn lift_captured_call(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        call: &'e Expr,
+        projected: &mut Vec<usize>,
+    ) -> Option<(Type, Type)> {
+        let first = self.captured_calls.as_ref()?.len();
+        let nested = matches!(call, Expr::Call(_, _, args, None, _) if args.iter().any(has_implicit_call_result));
+        let declared =
+            self.lift_call_result(ctx, call, |ty| !proper(ty) && (wildcarded(ty) || nested))?;
+        let actual = if wildcarded(&declared) {
+            self.capture(ctx, declared.clone(), call)?
+        } else {
+            if self.captured_calls.as_ref()?.len() == first {
+                return None;
+            }
+            let capture = self.result_captures(&declared);
+            if capture.is_empty() {
+                return None;
+            }
+            projected.extend(capture);
+            declared.clone()
+        };
+        Some((declared, actual))
     }
 
     fn lift_call_result(
@@ -3226,6 +3290,14 @@ pub(super) fn captured_call_argument<'e>(
 ) -> Option<(Type, Vec<CapturedCall>)> {
     let (previous, args) = args.split_at_checked(prefix.len())?;
     let (arg, tail) = args.split_first()?;
+    if let Some(captured) = ctx
+        .captured_calls
+        .iter()
+        .rev()
+        .find(|c| c.site == std::ptr::from_ref(arg) as usize)
+    {
+        return Some((captured.target.clone(), vec![]));
+    }
     let branch = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
     if branch
         && (ctx.deferred_result(arg)
@@ -3235,16 +3307,16 @@ pub(super) fn captured_call_argument<'e>(
     }
     let mut solver = Solver::new(ctx.classes);
     solver.infer_captures = true;
+    solver.captured_calls = Some(Vec::new());
     let mut calls = vec![];
+    let mut projected = vec![];
     let mut other = vec![];
     let scopes = BranchScopes::collect(ctx, arg)?;
     specificity::all_results(arg, &mut |expr| {
         let first = solver.deferred.len();
         scopes.with_scope(ctx, expr, |ctx| {
             let mut attempt = solver.clone();
-            if let Some(declared) =
-                attempt.lift_call_result(ctx, expr, |ty| wildcarded(ty) && !proper(ty))
-                && let Some(lifted) = attempt.capture(ctx, declared.clone(), expr)
+            if let Some((declared, lifted)) = attempt.lift_captured_call(ctx, expr, &mut projected)
             {
                 solver = attempt;
                 calls.push((expr, declared, lifted));
@@ -3258,6 +3330,7 @@ pub(super) fn captured_call_argument<'e>(
     if calls.is_empty() {
         return None;
     }
+    let nested_calls = solver.captured_calls.take()?;
     let first = solver.vars.len();
     let MethodType {
         mut params, result, ..
@@ -3326,6 +3399,13 @@ pub(super) fn captured_call_argument<'e>(
         } else {
             solver.solve()?
         };
+        if !projected.is_empty()
+            && projected
+                .iter()
+                .all(|&i| matches!(values[i], Type::Capture(_)))
+        {
+            return None;
+        }
         if deferred.iter().any(|d| {
             !scopes.with_scope(ctx, d.expr, |ctx| {
                 ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values))
@@ -3333,7 +3413,7 @@ pub(super) fn captured_call_argument<'e>(
         }) {
             return None;
         }
-        let inferred = calls
+        let mut inferred: Vec<_> = calls
             .iter()
             .map(|(expr, declared, lifted)| CapturedCall {
                 site: std::ptr::from_ref(*expr) as usize,
@@ -3341,6 +3421,11 @@ pub(super) fn captured_call_argument<'e>(
                 actual: Solver::apply(&lifted, &values),
             })
             .collect();
+        inferred.extend(nested_calls.iter().map(|call| CapturedCall {
+            site: call.site,
+            target: Solver::apply(&call.target, &values),
+            actual: Solver::apply(&call.actual, &values),
+        }));
         Some((Solver::apply(formal, &values), inferred))
     };
     if method.flags & VARARGS == 0 {
