@@ -861,7 +861,9 @@ pub(super) fn check(
                         || class.flags & INTERFACE != 0
                             && owner.name == "java/lang/Object"
                             && method.flags & PUBLIC == 0
-                        || !hierarchy::method_in_scope(method, owner, class)
+                        || !hierarchy::visible_method(method, owner, class, || {
+                            owner.name.rsplit_once('/').map(|p| p.0) == package
+                        })
                 }
             {
                 continue;

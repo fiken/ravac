@@ -130,8 +130,7 @@ fn method_groups<'a>(
         for method in owner.methods.iter().rev() {
             if !method.name.starts_with('<')
                 && method.flags & (SYNTHETIC | 0x0040) == 0
-                && (package_visible || method.flags & (PUBLIC | PROTECTED) != 0)
-                && hierarchy::method_in_scope(method, owner, class)
+                && hierarchy::visible_method(method, owner, class, || package_visible)
             {
                 groups
                     .entry(&method.name)

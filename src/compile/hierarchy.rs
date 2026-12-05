@@ -505,13 +505,36 @@ pub(super) fn inheritable_method(method: &Method, declaring: &Class) -> bool {
     method.flags & PRIVATE == 0 && !(declaring.flags & INTERFACE != 0 && method.flags & STATIC != 0)
 }
 
-pub(super) fn method_in_scope(method: &Method, declaring: &Class, receiver: &Class) -> bool {
+pub(super) fn method_in_scope(
+    method: &Method,
+    declaring: &Class,
+    receiver: &Class,
+    supers: &[&Class],
+) -> bool {
+    visible_method(method, declaring, receiver, || {
+        inherits_package_member(receiver, declaring, supers)
+    })
+}
+
+pub(super) fn visible_method(
+    method: &Method,
+    declaring: &Class,
+    receiver: &Class,
+    package_visible: impl FnOnce() -> bool,
+) -> bool {
     declaring.name == receiver.name
         || (inheritable_method(method, declaring)
             && !(receiver.flags & INTERFACE != 0 && method.flags & PROTECTED != 0)
-            && (method.flags & (PUBLIC | PROTECTED) != 0
-                || declaring.name.rsplit_once('/').map(|p| p.0)
-                    == receiver.name.rsplit_once('/').map(|p| p.0)))
+            && (method.flags & (PUBLIC | PROTECTED) != 0 || package_visible()))
+}
+
+fn inherits_package_member(receiver: &Class, declaring: &Class, supers: &[&Class]) -> bool {
+    let pkg = package(&receiver.name);
+    package(&declaring.name) == pkg
+        && supers
+            .iter()
+            .take_while(|s| s.name != declaring.name)
+            .all(|s| package(&s.name) == pkg)
 }
 
 pub(super) fn may_share_subtype<'a>(
@@ -648,7 +671,7 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
         let interfaces = interfaces(class, &supers, classes)?;
         let inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
         let mut pool = Pool::default();
-        let mut bridges = HashSet::new();
+        let mut bridges = Bridges::default();
         for method in &class.methods {
             overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
         }
@@ -677,11 +700,17 @@ pub(super) enum Implementations {
     Invalid(String),
 }
 
+#[derive(Default)]
+pub(super) struct Bridges<'a> {
+    pub(super) generated: HashSet<(String, String)>,
+    implemented_without_bridge: Vec<&'a Method>,
+}
+
 pub(super) fn check_implementations<'a>(
     class: &'a Class,
     supers: &[&'a Class],
     interfaces: &[&'a Class],
-    bridges: &mut HashSet<(String, String)>,
+    bridges: &mut Bridges<'_>,
     classes: &Classes<'_>,
     pool: &mut Pool,
     raw: bool,
@@ -710,7 +739,14 @@ pub(super) fn check_implementations<'a>(
             .filter(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
         {
             let signature = required.descriptor();
-            if bridges.contains(&(required.name.clone(), signature.clone())) {
+            if bridges
+                .generated
+                .contains(&(required.name.clone(), signature.clone()))
+                || bridges
+                    .implemented_without_bridge
+                    .iter()
+                    .any(|&m| std::ptr::eq(m, required))
+            {
                 continue;
             }
             let declared = std::iter::once(class)
@@ -768,7 +804,9 @@ pub(super) fn check_implementations<'a>(
                 continue;
             }
             if declared.is_none_or(|(_, method)| std::ptr::eq(method, required))
-                && method_in_scope(required, owner, class)
+                && visible_method(required, owner, class, || {
+                    package(&class.name) == package(&owner.name)
+                })
                 && let Some((declaring, target)) =
                     inherited_implementation(class, &receiver, owner, required, supers, classes)
             {
@@ -784,10 +822,7 @@ pub(super) fn check_implementations<'a>(
                 }
                 let parent = supers[0];
                 let inherited = required.flags & (PUBLIC | PROTECTED) != 0
-                    || supers
-                        .iter()
-                        .take_while(|p| p.name != owner.name)
-                        .all(|p| package(&p.name) == package(&owner.name));
+                    || inherits_package_member(class, owner, supers);
                 if inherited
                     && (!classes.is_subtype(&parent.name, &owner.name)?
                         || !clashes::adapted_return(
@@ -801,7 +836,7 @@ pub(super) fn check_implementations<'a>(
                 {
                     bridge(class, declaring, target, required, classes, pool)?;
                 }
-                bridges.insert((required.name.clone(), signature));
+                bridges.generated.insert((required.name.clone(), signature));
                 continue;
             }
             if class.is_enum_declaration()
@@ -817,7 +852,7 @@ pub(super) fn check_implementations<'a>(
         }
     }
     if class.flags & PUBLIC != 0 && pool.emitting {
-        visibility_bridges(class, supers, bridges, classes, pool)?;
+        visibility_bridges(class, supers, &mut bridges.generated, classes, pool)?;
     }
     Ok(Implementations::Complete(flags))
 }
@@ -983,13 +1018,13 @@ fn inherited_bridge<'a>(
     Ok(false)
 }
 
-pub(super) fn overrides(
+pub(super) fn overrides<'a>(
     class: &Class,
     method: &Method,
-    inherited: &[&Class],
+    inherited: &[&'a Class],
     classes: &Classes<'_>,
     pool: &mut Pool,
-    bridges: &mut HashSet<(String, String)>,
+    bridges: &mut Bridges<'a>,
 ) -> Result<bool> {
     if method.flags & (PRIVATE | STATIC) != 0 || method.name.starts_with('<') {
         return Ok(false);
@@ -1038,8 +1073,17 @@ pub(super) fn overrides(
                 ));
             }
             found = true;
+            if prior.flags & (PUBLIC | PROTECTED) == 0
+                && !inherits_package_member(class, owner, inherited)
+            {
+                if prior.flags & ABSTRACT != 0 {
+                    bridges.implemented_without_bridge.push(prior);
+                }
+                continue;
+            }
             let descriptor = prior.descriptor();
-            if method.descriptor() != descriptor && bridges.insert((prior.name.clone(), descriptor))
+            if method.descriptor() != descriptor
+                && bridges.generated.insert((prior.name.clone(), descriptor))
             {
                 if class
                     .methods

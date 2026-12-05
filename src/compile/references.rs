@@ -989,14 +989,14 @@ impl<'a> Context<'a, '_> {
         let parents = self.classes.superclasses(&scope.name)?;
         let interfaces = hierarchy::interfaces(scope, &parents, self.classes)?;
         Ok(std::iter::once(scope)
-            .chain(parents)
+            .chain(parents.iter().copied())
             .chain(interfaces)
             .chain(self.classes.find("java/lang/Object")?)
             .any(|owner| {
                 owner.methods.iter().any(|m| {
                     m.name == name
                         && m.flags & STATIC == 0
-                        && hierarchy::method_in_scope(m, owner, scope)
+                        && hierarchy::method_in_scope(m, owner, scope, &parents)
                 })
             }))
     }
