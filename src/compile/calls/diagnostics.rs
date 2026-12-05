@@ -126,7 +126,10 @@ impl Context<'_, '_> {
                         }
                         _ => None,
                     };
-                    (Some(ty), display)
+                    (
+                        Some(generics::capture_conversion(self.classes, ty, expr)),
+                        display,
+                    )
                 };
                 Some(Argument {
                     expr: Some(expr),
@@ -182,6 +185,49 @@ impl Context<'_, '_> {
             }),
             printer.print(to)
         )))
+    }
+
+    fn compact_argument_reason(
+        &self,
+        index: usize,
+        arg: &Argument,
+        param: &Type,
+        method: &Candidate,
+        mut why: String,
+        with_where: bool,
+    ) -> Result<String> {
+        let has_captures = self
+            .classes
+            .simple_names
+            .as_deref()
+            .is_some_and(|n| n.borrow().has_captures());
+        if !has_captures && !with_where {
+            return Ok(why);
+        }
+        let Some(from) = &arg.ty else { return Ok(why) };
+        let mut parts = WhereClauses::default();
+        parts.visit(
+            self.classes,
+            &shown_argument(from),
+            Declaration(self.class, Some(self.method)),
+        );
+        parts.visit(
+            self.classes,
+            param,
+            Declaration(method.owner, Some(method.method)),
+        );
+        let _scope = crate::diagnostics::names::NameScope::enter(self.classes, |n| {
+            n.use_captures(parts.captures())
+        });
+        if !parts.captures().is_empty()
+            && let Some((_, mismatch)) = self.argument_mismatch(index, arg, param)?
+        {
+            why = mismatch;
+        }
+        if with_where {
+            why.push_str(&parts.render(self.classes));
+        }
+        Ok(why)
     }
 
     /// Den første grenen i en poly-betinget som ikke passer målet, med javacs posisjon
@@ -370,6 +416,8 @@ impl Context<'_, '_> {
         receiver: Option<&Type>,
         args: &[Argument],
         clauses: &WhereClauses,
+        compact: bool,
+        with_where: bool,
     ) -> Result<Option<Inapplicable>> {
         let variables = method
             .binary_signature
@@ -490,10 +538,19 @@ impl Context<'_, '_> {
                     why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                         .any(|word| word == v)
                 });
-                let mismatch = (!varargs
+                let mismatch = if !varargs
                     && (!deferred || matches!(arg.expr, Some(Expr::Lambda(_))))
-                    && (vars.is_empty() || !mentions_variable))
-                    .then(|| (site, why.clone()));
+                    && (vars.is_empty() || !mentions_variable)
+                {
+                    let short = if compact && matches!(site, MismatchSite::Argument(_)) {
+                        self.compact_argument_reason(i, arg, &to, method, why.clone(), with_where)?
+                    } else {
+                        why.clone()
+                    };
+                    Some((site, short))
+                } else {
+                    None
+                };
                 let reason = if vars.is_empty() {
                     format!("(compiler.misc.{key}: {why})")
                 } else {
@@ -1181,6 +1238,11 @@ impl<'a> Context<'a, '_> {
             }
         }
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+            if !compact && let [method] = alternatives.as_slice() {
+                for param in &method.params {
+                    names.add(self.classes, param);
+                }
+            }
             for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
                 names.add(self.classes, arg);
             }
@@ -1279,7 +1341,7 @@ impl<'a> Context<'a, '_> {
             } else if fixed {
                 None
             } else {
-                self.applicability_reason(m, receiver, arguments, &clauses)?
+                self.applicability_reason(m, receiver, arguments, &clauses, compact, with_where)?
             };
             let declared = if declaration.generic() && !declaration.raw_receiver {
                 declaration
@@ -1385,23 +1447,8 @@ impl<'a> Context<'a, '_> {
                         "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  reason: {why}"
                     ));
                 }
-                if with_where {
-                    if let Some(MismatchSite::Argument(i)) = message.argument {
-                        let mut mismatch = WhereClauses::default();
-                        if let Some(ty) = &arguments[i].ty {
-                            mismatch.visit(self.classes, &shown_argument(ty), caller);
-                        }
-                        if let Some(param) = m.params.get(i) {
-                            mismatch.visit(
-                                self.classes,
-                                param,
-                                Declaration(m.owner, Some(m.method)),
-                            );
-                        }
-                        message.text.push_str(&mismatch.render(self.classes));
-                    } else {
-                        message.text.push_str(&clauses.render(self.classes));
-                    }
+                if with_where && !matches!(message.argument, Some(MismatchSite::Argument(_))) {
+                    message.text.push_str(&clauses.render(self.classes));
                 }
                 return Ok(Some(message));
             }
