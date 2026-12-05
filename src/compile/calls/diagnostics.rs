@@ -923,6 +923,84 @@ impl Context<'_, '_> {
 }
 
 impl<'a> Context<'a, '_> {
+    pub(in crate::compile) fn resource_close_error(
+        &self,
+        ty: &Type,
+        site: usize,
+    ) -> Result<Option<resources::CloseError>> {
+        let owner = self.object(ty.clone())?;
+        let mut methods = self.lookup_candidates(owner, Some(ty), "close", None)?;
+        if methods.iter().any(|m| m.params.is_empty()) {
+            return Ok(None);
+        }
+        let varargs = methods
+            .iter()
+            .filter(|m| m.flags & VARARGS != 0 && m.params.len() == 1)
+            .count();
+        if varargs == 1 {
+            return Ok(None);
+        }
+        let mut thrown = vec![];
+        let (raw, plain) = if varargs > 1 {
+            let mut pool = Pool::default();
+            let mut errors = vec![];
+            let mut probe = self.type_probe(&mut pool);
+            probe.probing_types = false;
+            probe.diagnostics = Some(&mut errors);
+            probe.thrown = Some(vec![]);
+            let call = probe.select(
+                owner,
+                ReceiverType::Explicit(Some(ty)),
+                &mut methods,
+                &[],
+                CallContext::ResourceClose,
+                Some(site),
+                ArgumentCheck::Invocation {
+                    unchecked: false,
+                    explicit: None,
+                },
+            )?;
+            if let Some(call) = call {
+                call.emit_arguments(&mut probe, None, None)?;
+            }
+            thrown = probe.thrown.take().unwrap();
+            let Some(error) = errors.first() else {
+                return Ok(None);
+            };
+            (
+                error.raw_message(self.classes),
+                "reference to close is ambiguous".into(),
+            )
+        } else if !methods.is_empty()
+            && let Some(error) = self.inapplicable_message(
+                owner,
+                ReceiverType::Explicit(Some(ty)),
+                RejectedCandidates::Overloads(&methods),
+                &[],
+                self.classes.compact_method_diagnostics,
+                None,
+                true,
+            )?
+        {
+            (
+                format!("compiler.err.{}", error.text),
+                error
+                    .plain
+                    .unwrap_or_else(|| "no suitable method found for close()".into()),
+            )
+        } else {
+            self.unresolved_call_messages(
+                owner,
+                Some(ty.member_lookup_bound()),
+                None,
+                "close",
+                &[],
+                &[],
+            )
+        };
+        Ok(Some(resources::CloseError { raw, plain, thrown }))
+    }
+
     pub(in crate::compile) fn missing_call(
         &mut self,
         (owner, ty): (&'a Class, Option<&Type>),
@@ -934,7 +1012,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<bool> {
         let intersection = ty.and_then(Type::intersection_bounds).is_some();
         let parents = self.classes.superclasses(&owner.name)?;
-        let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
+        let interfaces = hierarchy::method_interfaces(owner, &parents, self.classes)?;
         if self.probing_types
             || std::iter::once(owner)
                 .chain(parents)
@@ -972,6 +1050,35 @@ impl<'a> Context<'a, '_> {
             _ => (Some(ty.member_lookup_bound()), None),
         };
         let explicit = types.map_or(&[][..], |t| &t.args);
+        let (message, text) = self.unresolved_call_messages(
+            owner,
+            location_type,
+            variable.map(String::as_str),
+            name,
+            explicit,
+            &actual,
+        );
+        if self.diagnostics.is_some() {
+            self.case_error(site.selector, BodyError::Invocation(message))?;
+        } else {
+            self.classes.plain_attr.borrow_mut().push((
+                site.selector,
+                Some(site.selector),
+                crate::diagnostics::keys::Message::from(text).with_raw(&message),
+            ));
+        }
+        Ok(true)
+    }
+
+    fn unresolved_call_messages(
+        &self,
+        owner: &Class,
+        location_type: Option<&Type>,
+        variable: Option<&str>,
+        name: &str,
+        explicit: &[Type],
+        actual: &[Argument],
+    ) -> (String, String) {
         let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
             for ty in explicit
                 .iter()
@@ -983,7 +1090,7 @@ impl<'a> Context<'a, '_> {
         });
         let mut printer = TypePrinter::new(self.classes);
         let params = printer.print_types(explicit);
-        let actual_types = argument_types(&mut printer, &actual);
+        let actual_types = argument_types(&mut printer, actual);
         let location = location_type.map(|ty| {
             let printed = printer.print(ty);
             match variable {
@@ -1009,33 +1116,24 @@ impl<'a> Context<'a, '_> {
             message.push_str(", ");
             message.push_str(&location);
         }
-        if self.diagnostics.is_some() {
-            self.case_error(site.selector, BodyError::Invocation(message))?;
+        let mut printer = TypePrinter::new(self.classes).plain();
+        let params = printer.print_types(explicit);
+        let params = if params.is_empty() {
+            params
         } else {
-            let mut printer = TypePrinter::new(self.classes).plain();
-            let params = printer.print_types(explicit);
-            let params = if params.is_empty() {
-                params
-            } else {
-                format!("<{params}>")
+            format!("<{params}>")
+        };
+        let args = argument_types(&mut printer, actual);
+        let mut text = format!("cannot find symbol\n  symbol:   method {params}{name}({args})");
+        if let Some(ty) = location_type {
+            let ty = printer.print(ty);
+            let location = match variable {
+                Some(var) => format!("variable {var} of type {ty}"),
+                None => format!("{} {ty}", owner.diagnostic_kind()),
             };
-            let args = argument_types(&mut printer, &actual);
-            let mut text = format!("cannot find symbol\n  symbol:   method {params}{name}({args})");
-            if let Some(ty) = location_type {
-                let ty = printer.print(ty);
-                let location = match variable {
-                    Some(var) => format!("variable {var} of type {ty}"),
-                    None => format!("{} {ty}", owner.diagnostic_kind()),
-                };
-                text.push_str(&format!("\n  location: {location}"));
-            }
-            self.classes.plain_attr.borrow_mut().push((
-                site.selector,
-                Some(site.selector),
-                crate::diagnostics::keys::Message::from(text).with_raw(&message),
-            ));
+            text.push_str(&format!("\n  location: {location}"));
         }
-        Ok(true)
+        (message, text)
     }
 
     pub(in crate::compile) fn check_erased_anonymous_arguments(
@@ -2049,7 +2147,20 @@ impl<'a> Context<'a, '_> {
             };
             if alternatives.len() == 1 {
                 let mut message = Self::selected(single, &reason, compact);
-                if let Some(why) = plain_reason {
+                if self.diagnostics.is_none() && reason.arity && explicit.is_none() {
+                    let mut printer = TypePrinter::new(self.classes).qualified(false);
+                    let owner_type = generics::instance_type(self.classes, m.owner)?;
+                    let owner_type = printer.print(&owner_type);
+                    let required = printer.print_types(params);
+                    let found = if arguments.is_empty() {
+                        "no arguments".into()
+                    } else {
+                        argument_types(&mut printer, arguments)
+                    };
+                    message.plain = Some(format!(
+                        "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  required: {required}\n  found:    {found}\n  reason: actual and formal argument lists differ in length"
+                    ));
+                } else if let Some(why) = plain_reason {
                     let mut printer = TypePrinter::new(self.classes).qualified(false);
                     let owner_type =
                         printer.print(&generics::instance_type(self.classes, m.owner)?);
@@ -2068,7 +2179,10 @@ impl<'a> Context<'a, '_> {
                 "(compiler.misc.inapplicable.method: kindname.{kind}, {declaring}, {symbol}, {})",
                 reason.reason
             );
-            if self.diagnostics.is_none() && explicit.is_some() && plain_reason.is_none() {
+            if self.diagnostics.is_none()
+                && (explicit.is_some() || reason.arity)
+                && plain_reason.is_none()
+            {
                 if reason.arity {
                     plain_reason = Some("actual and formal argument lists differ in length".into());
                 } else if let Some((MismatchSite::Argument(index), _)) = &reason.mismatch
