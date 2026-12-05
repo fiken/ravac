@@ -2024,9 +2024,9 @@ pub(super) fn nested_callback_error<'a>(
     if let Some(target) = target {
         solver.return_compatible(&result, target).ok()?;
     }
-    let values = solver.solve()?;
-    for arg in &solver.deferred {
-        let formal = Solver::apply(&arg.formal, &values);
+    let values = solver.clone().solve()?;
+    for arg in std::mem::take(&mut solver.deferred) {
+        let mut formal = Solver::apply(&arg.formal, &values);
         let Expr::Lambda(lambda) = arg.expr else {
             if target.is_none()
                 && let Expr::MethodReference(base, name, _, _) = arg.expr
@@ -2050,12 +2050,19 @@ pub(super) fn nested_callback_error<'a>(
             continue;
         };
         // Errors in pertinent arguments and in the shape of a lambda belong to the inner call.
-        if ivar(&arg.formal).is_none()
-            && (target.is_none()
-                || !ctx.deferred_lambda(lambda)
-                || !ctx.compatible_lambda_shape(lambda, &formal))
-        {
-            continue;
+        if ivar(&arg.formal).is_none() {
+            if !ctx.deferred_lambda(lambda) || !ctx.compatible_lambda_shape(lambda, &formal) {
+                continue;
+            }
+            if target.is_none() {
+                if arg.variables.start != 0 {
+                    continue;
+                }
+                let Some(ground) = solver.dependent_lambda_target(ctx, &arg.formal) else {
+                    continue;
+                };
+                formal = ground;
+            }
         }
         if let Some(reason) = ctx.inferred_lambda_mismatch(arg.expr, &formal) {
             return Some(argument_inference_error(
@@ -2641,9 +2648,14 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     fn dependent_lambda_target(&mut self, ctx: &Context<'_, '_>, formal: &Type) -> Option<Type> {
-        let (_, _, result) = ctx.functional_signature(formal).ok()?;
+        let (_, inputs, result) = ctx.functional_signature(formal).ok()?;
         if proper(&self.instantiate(&result)) {
-            return None;
+            let inputs = input_variables(&inputs);
+            let mut dependent = false;
+            visit(&result, &mut |i| dependent |= inputs.contains(&i));
+            if !dependent {
+                return None;
+            }
         }
         let ground = self.resolve_function_inputs(ctx, formal, true)?;
         proper(&ground).then_some(ground)

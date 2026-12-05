@@ -1704,6 +1704,17 @@ impl<'a> Context<'a, '_> {
             self.diagnostics.as_deref_mut().unwrap().truncate(first);
             self.case_error(outer, error(reason))?;
         } else {
+            if !inferred
+                && result.is_none()
+                && self.classes.compact_method_diagnostics
+                && let Expr::Call(_, _, _, _, Some(site)) = &args[index]
+                && self.diagnostics.as_deref().unwrap()[first..]
+                    .iter()
+                    .any(|e| e.offset == site.arguments)
+            {
+                self.classes.compressed_diagnostics.set(true);
+                return Ok(true);
+            }
             let mut standalone = Vec::new();
             let mut arguments = Vec::with_capacity(args.len());
             for (i, arg) in args.iter().enumerate() {
@@ -1772,7 +1783,7 @@ impl<'a> Context<'a, '_> {
                     return Ok(false);
                 }
             }
-            if inferred
+            if result.is_none()
                 && self.classes.compact_method_diagnostics
                 && let Expr::Call(_, _, _, _, Some(site)) = &args[index]
             {
