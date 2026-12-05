@@ -727,9 +727,9 @@ impl Context<'_, '_> {
                                     local,
                                     crate::syntax::TypeTestSite {
                                         value: *pos,
+                                        target: *pos,
                                         operator: *pos,
                                     },
-                                    *pos,
                                 )?
                             };
                             // Som javacs feiltype dekker et feilaktig typemønster alt.
@@ -744,7 +744,8 @@ impl Context<'_, '_> {
                             (shape, vec![miss])
                         }
                         Pattern::Record(record) => {
-                            self.record_case(selector, record, record.span.start)?
+                            let source = self.expr(selector)?;
+                            self.record_case(&source, record, record.span.start)?
                         }
                     };
                     let label_bindings = self.locals.len() > scope;

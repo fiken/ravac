@@ -1082,6 +1082,9 @@ pub enum BodyError {
     InvalidFunctionalGround(Type),
     UnexpectedFunctional(&'static str),
     ExactTypeRequired(Type),
+    TypeTestOperand(Type),
+    PrimitivePatternTarget(Type),
+    PrimitivePatternsDisabled,
     NonGenericDiamond(Type),
     AnonymousDiamondSource(Type),
     BadClass(String),
@@ -1181,6 +1184,11 @@ pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> Str
 }
 
 impl BodyError {
+    pub(crate) fn source_feature(&self) -> Option<keys::SourceFeature> {
+        matches!(self, Self::PrimitivePatternsDisabled)
+            .then_some(keys::SourceFeature::PrimitivePatterns)
+    }
+
     pub(crate) fn position(&self, anchor: usize) -> Option<usize> {
         (!matches!(self, Self::ImplicitParameterType(_))).then_some(anchor)
     }
@@ -1253,6 +1261,17 @@ impl BodyError {
                     "cannot infer type arguments for {owner}\n  reason: cannot use '<>' with non-generic class {owner}"
                 )
             }
+            Self::TypeTestOperand(Type::Void) => DeclarationError::IllegalStartOfType.message(false),
+            Self::PrimitivePatternsDisabled => {
+                "primitive patterns are a preview feature and are disabled by default.\n  (use --enable-preview to enable primitive patterns)".into()
+            }
+            Self::PrimitivePatternTarget(ty) => DeclarationError::ReferenceTypeRequired(
+                TypePrinter::new(classes).print(ty)
+            ).message(false),
+            Self::TypeTestOperand(ty) => format!(
+                "unexpected type\n  required: reference\n  found:    {}",
+                TypePrinter::new(classes).print(ty)
+            ),
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
@@ -1384,6 +1403,15 @@ impl BodyError {
                 let owner = TypePrinter::new(classes).print(name);
                 return format!("compiler.err.cant.apply.diamond.1: {owner}, (compiler.misc.diamond.non.generic: {owner})");
             }
+            Self::TypeTestOperand(Type::Void) => return DeclarationError::IllegalStartOfType.message(true),
+            Self::PrimitivePatternsDisabled => return "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.primitive.patterns)".into(),
+            Self::PrimitivePatternTarget(ty) => return DeclarationError::ReferenceTypeRequired(
+                TypePrinter::new(classes).print(ty)
+            ).message(true),
+            Self::TypeTestOperand(ty) => return format!(
+                "compiler.err.type.found.req: {}, (compiler.misc.type.req.ref)",
+                TypePrinter::new(classes).print(ty)
+            ),
             Self::ExactTypeRequired(ty) => {
                 return format!(
                     "compiler.err.type.found.req: {}, (compiler.misc.type.req.exact)",

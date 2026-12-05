@@ -1843,6 +1843,7 @@ pub struct TypeApplication {
 #[derive(Clone, Copy)]
 pub struct TypeTestSite {
     pub value: usize,
+    pub target: usize,
     pub operator: usize,
 }
 
@@ -7883,7 +7884,8 @@ impl<'a> Parser<'a> {
             self.pos += width;
             if op == "instanceof" {
                 let site = TypeTestSite {
-                    value: left_offset,
+                    value: if left_grouped { start } else { left_offset },
+                    target: self.words[self.pos].0,
                     operator: *offset,
                 };
                 expr = self.instanceof_operand(Box::new(expr), site)?;

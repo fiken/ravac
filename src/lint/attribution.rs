@@ -99,6 +99,35 @@ impl Order {
     }
 }
 
+pub(crate) fn retain_first_source_features(
+    diagnostics: &mut Vec<super::Located>,
+    sources: &[SourceWarnings],
+    classes: &Classes<'_>,
+) {
+    let mut sites = diagnostics
+        .iter()
+        .filter_map(|(file, pos, message)| {
+            message
+                .source_feature
+                .map(|feature| ((*file, feature), *pos))
+        })
+        .peekable();
+    if sites.peek().is_none() {
+        return;
+    }
+    let order = Order::new(sources, classes);
+    let mut first = HashMap::new();
+    for ((file, feature), pos) in sites {
+        let key = (order.key(file, pos, false), pos);
+        let entry = first.entry((file, feature)).or_insert(key);
+        *entry = (*entry).min(key);
+    }
+    diagnostics.retain(|(file, pos, msg)| {
+        msg.source_feature
+            .is_none_or(|f| first[&(*file, f)].1 == *pos)
+    });
+}
+
 struct Node<'a> {
     class: &'a Class,
     file: usize,

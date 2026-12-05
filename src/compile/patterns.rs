@@ -119,7 +119,8 @@ impl<'a> Context<'a, '_> {
         when_true: bool,
     ) -> Result<Vec<usize>> {
         let scope = self.locals.len();
-        let (_, misses) = self.record_case(value, record, outer)?;
+        let source = self.type_test_value(value, outer)?.unwrap_or(Type::Null);
+        let (_, misses) = self.record_case(&source, record, outer)?;
         if when_true {
             let yes = self.code.jump(0xa7, 0);
             self.truncate_locals(scope);
@@ -213,18 +214,17 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn record_case(
         &mut self,
-        value: &Expr,
+        source: &Type,
         record: &RecordPattern,
         outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
-        let source = self.expr(value)?;
         let mut pattern = RecordMatch {
             next_temp: self.local_slots()
                 + self.record_binding_slots(record.ty.declared(), &record.components),
             ..RecordMatch::default()
         };
-        let shape = self.deconstruct(&source, record, outer, &mut pattern)?;
+        let shape = self.deconstruct(source, record, outer, &mut pattern)?;
         for binding in pattern.bindings {
             self.code.load(binding.value, &binding.ty)?;
             self.store_declared_local(
@@ -715,8 +715,8 @@ impl<'a> Context<'a, '_> {
     pub(super) fn erroneous_type_pattern(
         &mut self,
         value: &Expr,
+        site: TypeTestSite,
         local: &LocalDecl,
-        at: usize,
     ) -> Result<bool> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         let primitive = !ty.reference();
@@ -724,17 +724,30 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         let source = self.expr(value)?;
+        if !source.reference() {
+            self.primitive_pattern_error(site.value, BodyError::TypeTestOperand(source.clone()))?;
+        }
         self.discard(&source);
         // javac attribuerer bindingen før typen sjekkes.
         self.check_binding(local)?;
         if primitive {
-            let name = crate::diagnostics::TypePrinter::new(self.classes).print(ty);
-            self.pattern_error(
-                at,
-                format!(
-                    "compiler.err.type.found.req: {name}, (compiler.misc.type.req.class.array)"
-                ),
+            self.primitive_pattern_error(
+                site.target,
+                BodyError::PrimitivePatternTarget(ty.clone()),
             )?;
+            if self.classes.compiler_level >= 23
+                && self.classes.source_level < 21
+                && !source.reference()
+                && source != Type::Void
+                && assignable(self.classes, &source, ty)?
+            {
+                self.legacy_pattern_feature(
+                    2,
+                    "unconditional.patterns.in.instanceof",
+                    21,
+                    site.operator,
+                )?;
+            }
         }
         Ok(true)
     }

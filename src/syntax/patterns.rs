@@ -117,7 +117,7 @@ impl Parser<'_> {
     pub(super) fn instanceof_operand(
         &mut self,
         value: Box<Expr>,
-        site: TypeTestSite,
+        mut site: TypeTestSite,
     ) -> Result<Expr> {
         if self.peek() == "(" {
             self.require_feature("pattern.switch", self.pos, 21);
@@ -126,6 +126,9 @@ impl Parser<'_> {
         if self.instanceof_pattern_follows() {
             let modifiers = self.pattern_modifiers()?;
             let type_start = self.pos;
+            if self.source.compiler_release < 23 {
+                site.target = self.words[type_start].0;
+            }
             if self.peek() == "(" {
                 let pattern = self.pattern_after_modifiers(modifiers, false)?;
                 return Ok(Expr::Matches(value, pattern, site));
@@ -137,36 +140,26 @@ impl Parser<'_> {
                     self.require_feature("pattern.matching.instanceof", end, 16);
                 }
                 let pattern = self.pattern_after_modifiers(modifiers, false)?;
-                if let Pattern::Bind(LocalDecl { ty: Some(ty), .. }, _) = &pattern {
-                    self.require_reference_type(type_start, ty);
-                }
                 return Ok(Expr::Matches(value, pattern, site));
             }
             if modifiers.flags & !FINAL == 0 {
                 self.reject_modifiers(modifiers.flags);
             }
         }
-        let type_start = self.pos;
+        let first_issue = self.checks.enter_issues.len();
         let mut annotations = vec![];
         let ty = self.locate_type_arguments(Some(TypeUseSite::At(site.operator)), |p| {
             p.positioned_type(&mut annotations, TypeTarget::InstanceOf, false)
         })?;
-        self.require_reference_type(type_start, &ty);
+        for issue in &mut self.checks.enter_issues[first_issue..] {
+            issue.recover_missing_type();
+        }
         Ok(Expr::InstanceOf(
             value,
             ty,
             annotations.into_boxed_slice(),
             site,
         ))
-    }
-
-    fn require_reference_type(&mut self, start: usize, ty: &Type) {
-        if !ty.reference() {
-            self.declaration_errors.push((
-                self.words[start].0,
-                DeclarationError::ReferenceTypeRequired(self.words[start].1.into()),
-            ));
-        }
     }
 
     fn binding_start(&self, pos: usize) -> bool {

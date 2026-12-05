@@ -65,10 +65,16 @@ impl ExpectedKeys {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub(crate) enum SourceFeature {
+    PrimitivePatterns,
+}
+
 #[derive(Clone, Eq, PartialEq, Hash)]
 pub(crate) struct Message {
     pub text: String,
     pub key: Option<Box<str>>,
+    pub source_feature: Option<SourceFeature>,
 }
 
 impl Message {
@@ -88,7 +94,11 @@ impl Message {
 
 impl From<String> for Message {
     fn from(text: String) -> Self {
-        Self { text, key: None }
+        Self {
+            text,
+            key: None,
+            source_feature: None,
+        }
     }
 }
 impl fmt::Display for Message {

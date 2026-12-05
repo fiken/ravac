@@ -3,6 +3,29 @@ mod common;
 use common::*;
 
 #[test]
+fn primitive_instanceof_operands_are_checked_in_every_condition() {
+    compare_diagnostics(
+        "primitive-instanceof-operands",
+        &[(
+            "Operands.java",
+            r#"class Operands {
+    record R(String value) {}
+    void skip() {}
+    boolean check(long wide, boolean flag) {
+        if ((wide + 1) instanceof Number number) return number != null;
+        if (skip() instanceof R(String text)) return text != null;
+        return (flag ? wide : 2) instanceof java.util.List<String>;
+    }
+    void loop(int i) {
+        do { break; } while (i instanceof Object);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn record_accessors_wrap_only_component_failures() {
     let work = Workspace::new("record-accessor-failures");
     std::fs::write(work.0.join("Main.java"), r#"package demo;

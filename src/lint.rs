@@ -1,6 +1,7 @@
 use crate::syntax::ResourceSite;
 pub(crate) mod api;
 mod attribution;
+pub(crate) use attribution::retain_first_source_features;
 pub(crate) mod preview;
 mod rawtypes;
 pub(crate) mod this_escape;
@@ -1159,6 +1160,7 @@ impl Lint {
                             pos,
                             crate::diagnostics::keys::Message {
                                 key,
+                                source_feature: None,
                                 text: if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
                                     layout.format(Some((path, &texts[i], event.offset)), &message)
                                 } else {
