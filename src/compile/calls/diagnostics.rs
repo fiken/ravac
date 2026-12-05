@@ -846,6 +846,14 @@ impl<'a> Context<'a, '_> {
         if unknown {
             return Ok(true);
         }
+        if args.iter().any(|arg| {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            probe.expr(arg).is_ok() && probe.failed_value(arg)
+        }) {
+            self.diagnose_argument_expressions(args, false);
+            return Ok(true);
+        }
         let mut branch_errors = vec![];
         for arg in args
             .iter()

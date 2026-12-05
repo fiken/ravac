@@ -98,11 +98,13 @@ impl ArgumentErrors {
         start: usize,
     ) {
         let end = ctx.diagnostic_count();
+        let failed_value = ctx.failed_value(arg);
         if start >= end {
+            self.erroneous |= failed_value;
             return;
         }
         self.erroneous |= erroneous_value(arg, ty);
-        self.failed_value |= ctx.failed_value(arg);
+        self.failed_value |= failed_value;
         let grouped = ctx
             .class
             .source

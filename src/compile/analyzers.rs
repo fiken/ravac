@@ -94,7 +94,7 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
             visit(base, f);
             args(a, f);
         }
-        Expr::Index(a, b)
+        Expr::Index(a, b, _)
         | Expr::Compound(a, _, b, _)
         | Expr::And(a, b, _)
         | Expr::Or(a, b, _)

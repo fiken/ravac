@@ -380,6 +380,38 @@ fn local_type_conflicts_follow_block_scope() {
 }
 
 #[test]
+fn missing_local_type_preserves_independent_attribution_errors() {
+    compare_diagnostics(
+        "missing-local-type",
+        &[(
+            "C.java",
+            r#"class C {
+    static class NumberBox<T extends Number> { NumberBox(T x) {} }
+    void use(String s) {}
+    void use(String s, int n) {}
+    void test(boolean cond) {
+        Missing<?> a = new NumberBox<>("");
+        Missing b = b;
+        b.call(badArg);
+        b[0]++;
+        b = use("");
+        int r = use(b);
+        int s = use(b, cond ? 1 : 2);
+        int t = b[0] + 1;
+        int u = use(b, cond ? 1 : "");
+        int v = use("" + b, cond ? 1 : 2);
+        Object ref = b[0]::call;
+        new Object() { void run() { b.call(); b++; } };
+        try (b) {}
+        int later = missingInt;
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn duplicate_variables_follow_declaration_and_initializer_scopes() {
     compare_diagnostics(
         "duplicate-variable-scopes",

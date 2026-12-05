@@ -87,7 +87,7 @@ impl Tree {
             And(l, r, _) => op("&&", vec![child(l)?, child(r)?]),
             Or(l, r, _) => op("||", vec![child(l)?, child(r)?]),
             Conditional(c, y, n, _) => op("?:", vec![child(c)?, child(y)?, child(n)?]),
-            Index(a, i) => op("index", vec![child(a)?, child(i)?]),
+            Index(a, i, _) => op("index", vec![child(a)?, child(i)?]),
             Increment(v, inc, prefix, _) => op(
                 match (inc, prefix) {
                     (true, true) => "++x",

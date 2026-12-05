@@ -411,7 +411,7 @@ impl<'a> Analyzer<'a> {
             }
             Expr::MemberNew(base, new) => self.allocation(&new.args, Some(base)),
             Expr::ReferenceCast(_, value, ..) => self.expr(value),
-            Expr::Index(array, index) => {
+            Expr::Index(array, index, _) => {
                 let array = self.expr(array);
                 self.expr(index);
                 if array & INDIRECT != 0 {

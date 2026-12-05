@@ -92,6 +92,9 @@ impl<'a> Context<'a, '_> {
             }
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
+                    if self.erroneous_local(name) {
+                        return Ok(None);
+                    }
                     self.guard_reference(name, place.member_offset())?;
                     if self.finals.unassigned.remove(name) {
                         self.assignment_error(
@@ -107,8 +110,10 @@ impl<'a> Context<'a, '_> {
                 (None, name)
             }
             Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
-            Expr::Index(base, index) => {
-                return Ok(Some((UpdateTarget::Array, self.array_index(base, index)?)));
+            Expr::Index(base, index, _) => {
+                return Ok(self
+                    .array_index(base, index)?
+                    .map(|ty| (UpdateTarget::Array, ty)));
             }
             _ => return Err("expected a variable to update".into()),
         };
@@ -120,6 +125,10 @@ impl<'a> Context<'a, '_> {
         let capture = member.capture();
         if let Some(c) = capture {
             self.capture_access(c, place.member_offset(), true, true);
+            if c.erroneous {
+                self.code.op(0x57, -1);
+                return Ok(None);
+            }
         }
         let (index, field, owner, ty) = member.writable()?;
         let offset = place.member_offset();
