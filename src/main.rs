@@ -58,6 +58,46 @@ fn note_projection(
     None
 }
 
+/// `None` når filen ikke finnes, og utenfor unix.
+fn inode(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Kildefilene som er med, etter kanonisk sti. Like kanoniske stier har samme inode, så
+/// kanoniseringen utsettes til en inode kommer igjen.
+#[derive(Default)]
+struct KnownSources {
+    paths: crate::hash::HashSet<PathBuf>,
+    inodes: crate::hash::HashSet<(u64, u64)>,
+    deferred: Vec<PathBuf>,
+}
+
+impl KnownSources {
+    fn insert(&mut self, path: &Path, inode: Option<(u64, u64)>) -> bool {
+        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let Some(inode) = inode else {
+            return self.paths.insert(canonical(path));
+        };
+        if self.inodes.insert(inode) {
+            self.deferred.push(path.to_owned());
+            return true;
+        }
+        for earlier in self.deferred.drain(..) {
+            self.paths.insert(canonical(&earlier));
+        }
+        self.paths.insert(canonical(path))
+    }
+}
+
 fn parallel_reads(count: usize) -> bool {
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     count >= 64 && count.div_ceil(workers).max(32) < count
@@ -633,19 +673,17 @@ fn run() -> Result<ExitCode> {
         }
     }
 
-    let source_identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let mut known_paths =
-        crate::hash::HashSet::with_capacity_and_hasher(inputs.len(), Default::default());
+    let mut known_paths = KnownSources::default();
     let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
-    let mut identities = map_source_files(inputs.len(), |i| {
-        Ok(is_source(&inputs[i]).then(|| source_identity(&inputs[i])))
+    let mut inodes = map_source_files(inputs.len(), |i| {
+        Ok(is_source(&inputs[i]).then(|| inode(&inputs[i])))
     })?
     .into_iter();
-    inputs.retain(|_| {
-        identities
+    inputs.retain(|path| {
+        inodes
             .next()
             .flatten()
-            .is_none_or(|identity| known_paths.insert(identity))
+            .is_none_or(|inode| known_paths.insert(path, inode))
     });
     if !processing.plugins.is_empty() {
         if let Some(file) = inputs.iter().find(|path| is_source(path) && !path.exists()) {
@@ -696,7 +734,7 @@ fn run() -> Result<ExitCode> {
             scratch
                 .sources()?
                 .into_iter()
-                .filter(|path| known_paths.insert(source_identity(path))),
+                .filter(|path| known_paths.insert(path, inode(path))),
         );
         if inputs.is_empty() {
             return Ok(ExitCode::SUCCESS);
@@ -1002,7 +1040,7 @@ fn run() -> Result<ExitCode> {
         }
         qualified_parents.retain(|_, parent| parent.is_some());
         for (path, bytes) in pending {
-            if known_paths.insert(source_identity(&path)) {
+            if known_paths.insert(&path, inode(&path)) {
                 texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
                 inputs.push(path);
             }
