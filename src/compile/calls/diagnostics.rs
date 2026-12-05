@@ -102,7 +102,30 @@ impl Context<'_, '_> {
         &self,
         args: &'e [Expr],
         known: Option<&[Type]>,
+        diagnostic: usize,
     ) -> Option<Vec<Argument<'e>>> {
+        let mut diagnostic_line = None;
+        let mut position = |offset| {
+            let offset = self
+                .class
+                .source
+                .as_ref()
+                .and_then(|source| source.grouped_arguments.get(&offset))
+                .copied()
+                .unwrap_or(offset);
+            let source = self
+                .classes
+                .diagnostic_sources
+                .get(self.class.name.as_str())?;
+            let line = *diagnostic_line
+                .get_or_insert_with(|| source.position_with_tabs(diagnostic, false).0);
+            let (expr_line, column) = source.position_with_tabs(offset, false);
+            Some(if expr_line == line {
+                format!("@{column}")
+            } else {
+                format!("@{expr_line}:{column}")
+            })
+        };
         args.iter()
             .enumerate()
             .map(|(i, expr)| {
@@ -113,22 +136,8 @@ impl Context<'_, '_> {
                     }
                     _ => None,
                 };
-                let column = |pos: usize| {
-                    let pos = self
-                        .class
-                        .source
-                        .as_ref()
-                        .and_then(|source| source.grouped_arguments.get(&pos))
-                        .copied()
-                        .unwrap_or(pos);
-                    let text = self
-                        .classes
-                        .diagnostic_sources
-                        .get(self.class.name.as_str())?;
-                    Some(format!("@{}", text.position(pos).1))
-                };
                 let (ty, display) = if let Some(pos) = offset {
-                    (None, Some(ArgumentDisplay::Text(column(pos)?)))
+                    (None, Some(ArgumentDisplay::Text(position(pos)?)))
                 } else {
                     let ty = known
                         .and_then(|types| types.get(i))
@@ -142,7 +151,7 @@ impl Context<'_, '_> {
                         Expr::Conditional(_, yes, no, site)
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
-                            Some(ArgumentDisplay::Text(column(site.question)?))
+                            Some(ArgumentDisplay::Text(position(site.question)?))
                         }
                         _ if known.is_some() => self
                             .diagnostic_standalone_type(expr)
@@ -1029,7 +1038,7 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(false);
         }
-        let Some(actual) = self.diagnostic_arguments(args, None) else {
+        let Some(actual) = self.diagnostic_arguments(args, None, site.selector) else {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
         let ty = ty.cloned().unwrap_or_else(|| {
@@ -1200,7 +1209,7 @@ impl<'a> Context<'a, '_> {
             )
         } else {
             let actual = self
-                .diagnostic_arguments(&args.values, Some(&actual))
+                .diagnostic_arguments(&args.values, Some(&actual), args.offset)
                 .map(|a| argument_types(&mut TypePrinter::new(self.classes), &a))
                 .unwrap_or_default();
             let enclosing = enclosing
@@ -1416,7 +1425,7 @@ impl<'a> Context<'a, '_> {
                         standalone.push((site.arguments, error));
                     }
                 } else if let Some(typed) =
-                    self.diagnostic_arguments(std::slice::from_ref(arg), None)
+                    self.diagnostic_arguments(std::slice::from_ref(arg), None, outer)
                 {
                     arguments.extend(typed);
                 } else {
@@ -1493,7 +1502,7 @@ impl<'a> Context<'a, '_> {
         }
         if self.diagnostics.is_none() {
             if self.pool.emitting && matches!(candidates, RejectedCandidates::Explicit(..)) {
-                let Some(arguments) = self.diagnostic_arguments(args, known) else {
+                let Some(arguments) = self.diagnostic_arguments(args, known, pos) else {
                     return Ok(false);
                 };
                 let Some(message) = self.inapplicable_message(
@@ -1526,7 +1535,7 @@ impl<'a> Context<'a, '_> {
                     })
                     .map(|(at, _)| *at);
                 if failed.is_some_and(|at| args.iter().any(|arg| matches!(arg, Expr::Lambda(l) if (l.offset..=l.body_end).contains(&at))))
-                    && let Some(arguments) = self.diagnostic_arguments(args, known)
+                    && let Some(arguments) = self.diagnostic_arguments(args, known, pos)
                     && let Some(message) = self.inapplicable_message(owner, receiver, candidates, &arguments, false, None, true)?
                     && let Some((_, failure)) = self.classes.plain_failure.borrow_mut().as_mut()
                 {
@@ -1554,7 +1563,7 @@ impl<'a> Context<'a, '_> {
                 .append(&mut branch_errors);
             return Ok(true);
         }
-        let Some(arguments) = self.diagnostic_arguments(args, known) else {
+        let Some(arguments) = self.diagnostic_arguments(args, known, pos) else {
             return Ok(false);
         };
         let mut void_argument = false;

@@ -661,6 +661,8 @@ fn rejected_invocations_display_poly_arguments_without_a_target() {
     let source = r#"import java.util.*;
 class Test {
     static <X> void take(String key, List<String> values) {}
+    static void many(int n) {}
+    static void many(int n, int m, int k) {}
     static <E> List<E> list() { return null; }
     static class Outer<X> { class Inner<Y> {} }
     static void member(String s, Outer<String>.Inner<Integer> i) {}
@@ -669,6 +671,11 @@ class Test {
         take(1, new ArrayList<>() {});
         take(1, list());
         take(1, new ArrayList<>(List.of("value")));
+        many(x -> x,
+		(java.util.List::size));
+        many(
+            (true ? String::new : String::new),
+		String[]::new);
         Outer<String> outer = new Outer<>();
         member(1, outer.new Inner<>());
     }
