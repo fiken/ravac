@@ -1212,38 +1212,137 @@ fn compile_sources(
             classes.package_type_flags(n, mode)
         }
     };
+    // Det direkte passet er første navnerunde for filene der alle svarene som kan bli
+    // annerledes med arvede medlemstyper og kildeheaderne på plass, holder.
+    enum HeaderFact {
+        Member(String, String, Option<String>),
+        StaticTypes(String, String, String, Vec<String>),
+        InnerDepth(String, usize),
+        NoProjection(syntax::Type, String),
+        NoPackage(String),
+        BadClass(String),
+        Failed,
+    }
+    let facts: std::cell::RefCell<Vec<HeaderFact>> = Default::default();
+    let note = |fact| facts.borrow_mut().push(fact);
+    let direct_projections = Default::default();
+    let bad_classes = libraries.bad_class_count();
     let direct = syntax::Lookup {
         historical_signatures: libraries.historical_signatures(),
         verify_builtins: binary.fail_complete.is_some(),
-        bad_class: &|n| libraries.is_bad_class(n),
+        bad_class: &|n| {
+            let bad = libraries.is_bad_class(n);
+            if bad {
+                note(HeaderFact::BadClass(n.into()));
+            }
+            bad
+        },
         bad_sources: &libraries.bad_sources,
         print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
         arity: &|_| Ok(None),
         parameters: &|_| Ok(syntax::ClassParameters::None),
-        has_package: &|p| libraries.has_package(p, true),
+        has_package: &|p| {
+            let found = libraries.has_package(p, true);
+            match found {
+                Ok(true) => {}
+                Ok(false) => note(HeaderFact::NoPackage(p.into())),
+                Err(_) => note(HeaderFact::Failed),
+            }
+            found
+        },
         check_package: &|p| libraries.check_package(p),
         package_type: &|n, mode| package_type(&libraries, n, mode),
-        project: &|_, _, _| Ok(None),
+        project: &|ty, owner, entering| match entering {
+            Some((decl, _)) => Ok(note_projection(&direct_projections, decl, ty)),
+            None => {
+                note(HeaderFact::NoProjection(ty.clone(), owner.into()));
+                Ok(None)
+            }
+        },
         flags: &|name| type_flags(&libraries, name),
-        inner_depth: &|name| inner_depth(&libraries, name),
+        inner_depth: &|name| {
+            let depth = inner_depth(&libraries, name);
+            if !flags.contains_key(name) {
+                note(match depth {
+                    Ok(depth) => HeaderFact::InnerDepth(name.into(), depth),
+                    Err(_) => HeaderFact::Failed,
+                });
+            }
+            depth
+        },
         static_import_types: &|owner, name, package| {
             let binary = format!("{owner}${name}");
-            Ok(type_flags(&libraries, &binary)?
+            let flags =
+                type_flags(&libraries, &binary).inspect_err(|_| note(HeaderFact::Failed))?;
+            let types: Vec<_> = flags
                 .filter(|&flags| syntax::statically_importable(flags, &binary, package))
                 .map(|_| binary)
                 .into_iter()
-                .collect())
+                .collect();
+            note(HeaderFact::StaticTypes(
+                owner.into(),
+                name.into(),
+                package.into(),
+                types.clone(),
+            ));
+            Ok(types)
         },
         member: &|owner, name| {
             let binary = format!("{owner}${name}");
-            Ok(type_flags(&libraries, &binary)?.map(|_| binary))
+            let flags =
+                type_flags(&libraries, &binary).inspect_err(|_| note(HeaderFact::Failed))?;
+            let member = flags.map(|_| binary);
+            note(HeaderFact::Member(
+                owner.into(),
+                name.into(),
+                member.clone(),
+            ));
+            Ok(member)
         },
     };
     let mut headers = crate::hash::HashMap::default();
+    let mut file_facts = Vec::with_capacity(sources.len());
     for (source, decls) in sources.iter().zip(&declarations) {
         source.hierarchy(decls, &direct, &mut headers);
+        file_facts.push(facts.take());
     }
     libraries.index_sources(&declarations, headers);
+    // I navnerundene tar en ny runde bare filene som leste en header forrige runde byttet ut.
+    // Feilsøking: `RAVAC_CHECK_INCREMENTAL=1` kjører de andre filene også og stopper ved avvik.
+    let mut stale: Option<Vec<usize>> = None;
+    let mut projected = direct_projections.into_inner();
+    if !duplicate_names && libraries.bad_class_count() == bad_classes {
+        let mut differing = vec![];
+        for (i, facts) in file_facts.iter().enumerate() {
+            libraries.track_header_reads(Some(i));
+            let holds = facts.iter().all(|fact| match fact {
+                HeaderFact::Member(owner, name, member) => libraries
+                    .member_type(owner, name)
+                    .is_ok_and(|m| m == *member),
+                HeaderFact::StaticTypes(owner, name, package, types) => libraries
+                    .static_import_types(owner, name, package)
+                    .is_ok_and(|t| t == *types),
+                HeaderFact::InnerDepth(name, depth) => {
+                    inner_depth(&libraries, name).is_ok_and(|d| d == *depth)
+                }
+                HeaderFact::NoProjection(ty, owner) => matches!(
+                    compile::as_super_in_header(&libraries, ty, owner, None),
+                    Ok(None)
+                ),
+                HeaderFact::NoPackage(package) => {
+                    matches!(libraries.has_package(package, true), Ok(false))
+                }
+                HeaderFact::BadClass(name) => libraries.is_bad_class(name),
+                HeaderFact::Failed => false,
+            });
+            if !holds {
+                differing.push(i);
+            }
+        }
+        libraries.track_header_reads(None);
+        stale = Some(differing);
+    }
+    drop(file_facts);
     #[derive(PartialEq)]
     enum HeaderPass {
         Names,
@@ -1252,12 +1351,7 @@ fn compile_sources(
     }
     let mut files = (0..sources.len()).collect::<Vec<_>>();
     let mut recursive = false;
-    // I navnerundene tar en ny runde bare filene som leste en header forrige runde byttet ut.
-    // Feilsøking: `RAVAC_CHECK_INCREMENTAL=1` kjører de andre filene også og stopper ved avvik.
-    let mut stale: Option<Vec<usize>> = None;
-    let mut projected = crate::hash::HashMap::default();
     let check_incremental = env::var_os("RAVAC_CHECK_INCREMENTAL").is_some();
-    let bad_classes = libraries.bad_class_count();
     for pass in [
         HeaderPass::Names,
         HeaderPass::CompletionOrder,
