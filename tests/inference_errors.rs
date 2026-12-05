@@ -13,6 +13,7 @@ fn lambda_results_constrain_inference_after_overload_resolution() {
     interface G<V> { V apply(Integer value); }
     static <V extends CharSequence> void one(F<V> f, V value) {}
     static <V extends Number> void two(F<V> f, int value) {}
+    static <V> F<V> adapt(F<V> f, V value) { return f; }
     static <V extends Number> V choose(F<V> f) { return null; }
     static <V extends CharSequence> V choose(G<V> f) { return null; }
     void test() {
@@ -20,6 +21,9 @@ fn lambda_results_constrain_inference_after_overload_resolution() {
         one((Integer i) -> i, "ok");
         two(i -> "text", null);
         choose(i -> { return choose(j -> j); });
+        F<Integer> valid = adapt(i -> i, 0);
+        F<Integer> wrong = adapt(i -> "", 0);
+        F<? extends Number> wildcard = adapt((Integer i) -> "", null);
     }
 }"#,
         )],
