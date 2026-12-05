@@ -464,3 +464,22 @@ class Calls {
         );
     }
 }
+
+#[test]
+fn branching_call_reports_errors_in_its_arguments() {
+    compare_diagnostics(
+        "branching-call-arguments",
+        &[(
+            "C.java",
+            r#"class C {
+                int get() { return 1; }
+                void f(Object... args) {}
+                void check(boolean b) {
+                    f(missing(), b ? get() : null);
+                    f(missing(), b ? get()++ : null);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

@@ -3554,6 +3554,13 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 return Ok(None);
             }
+            if result.is_err() {
+                let before = self.diagnostic_count();
+                self.diagnose_argument_expressions(args, false);
+                if self.diagnostic_count() > before {
+                    return Ok(None);
+                }
+            }
         }
         result.map(Some)
     }
