@@ -109,6 +109,31 @@ class C<T> {
 }
 
 #[test]
+fn primitive_arrays_do_not_take_constructor_type_arguments() {
+    compare_diagnostics(
+        "primitive-array-constructor-type-arguments",
+        &[(
+            "C.java",
+            r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class C {
+    Object field = new <String> int[1];
+    Object array = new <String> @A byte[]{};
+    Object result() { return new <Missing> long[2]; }
+    void use(Object x) {}
+    void commas() { use(1 2 3); }
+    void test() {
+        use(new <String> double[2]);
+        Object b = new <String> boolean[]{true};
+        Object[] a = { new <String> float[1] };
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn construction_requires_exact_arguments_on_the_instantiated_class() {
     compare_diagnostics(
         "constructor-exact-arguments",
