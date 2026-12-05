@@ -105,6 +105,13 @@ impl Context<'_, '_> {
                     _ => None,
                 };
                 let column = |pos: usize| {
+                    let pos = self
+                        .class
+                        .source
+                        .as_ref()
+                        .and_then(|source| source.grouped_arguments.get(&pos))
+                        .copied()
+                        .unwrap_or(pos);
                     let text = self
                         .classes
                         .diagnostic_sources
@@ -117,7 +124,7 @@ impl Context<'_, '_> {
                     let ty = known
                         .and_then(|types| types.get(i))
                         .cloned()
-                        .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok())?;
+                        .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok());
                     // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
                     let display = match expr {
                         Expr::Switch(_) => Some("compiler.misc.type.none".into()),
@@ -128,8 +135,15 @@ impl Context<'_, '_> {
                         }
                         _ => None,
                     };
+                    if ty.is_none()
+                        && !(matches!(expr, Expr::Conditional(..))
+                            && display.is_some()
+                            && self.deferred_functional_arm(expr) == Some(true))
+                    {
+                        return None;
+                    }
                     (
-                        Some(generics::capture_conversion(self.classes, ty, expr)),
+                        ty.map(|ty| generics::capture_conversion(self.classes, ty, expr)),
                         display,
                     )
                 };
@@ -141,6 +155,29 @@ impl Context<'_, '_> {
                 })
             })
             .collect()
+    }
+
+    /// En betinget kan utsettes når bare de funksjonelle grenene mangler måltype.
+    fn deferred_functional_arm(&self, expr: &Expr) -> Option<bool> {
+        match expr {
+            Expr::Lambda(_) => Some(true),
+            Expr::MethodReference(..) | Expr::ArrayConstructor(..) => self
+                .reference_argument_errors(expr)
+                .is_empty()
+                .then_some(true),
+            Expr::Conditional(condition, yes, no, _) => {
+                self.type_probe(&mut Pool::default())
+                    .condition_jumps(condition, false)
+                    .ok()?;
+                let left = self.deferred_functional_arm(yes)?;
+                let right = self.deferred_functional_arm(no)?;
+                Some(left || right)
+            }
+            _ => self
+                .probe_value_type(expr)
+                .filter(|t| *t != Type::Void)
+                .map(|_| false),
+        }
     }
 
     /// Hvorfor `T[]::new` ikke tar parametrene til funksjonstypen; javac ser den som en
@@ -256,26 +293,53 @@ impl Context<'_, '_> {
 
     /// Den første grenen i en poly-betinget som ikke passer målet, med javacs posisjon
     /// for grenen og årsaken. Nøstede betingede meldes ved den innerste grenen.
-    fn conditional_mismatch(&self, expr: &Expr, to: &Type) -> Result<Option<(usize, String)>> {
+    fn conditional_mismatch(
+        &self,
+        expr: &Expr,
+        to: &Type,
+    ) -> Result<Option<(MismatchSite, String)>> {
         let Expr::Conditional(_, yes, no, site) = expr else {
             return Ok(None);
         };
         if super::super::infer::standalone_conditional(self, yes, no) {
             return Ok(None);
         }
-        for (branch, pos) in [(yes, site.arms[0].value), (no, site.arms[1].value)] {
+        for (branch, pos) in [
+            (yes.as_ref(), site.arms[0].value),
+            (no.as_ref(), site.arms[1].value),
+        ] {
             let found = match self.conditional_mismatch(branch, to)? {
                 Some(found) => Some(found),
+                None if matches!(
+                    branch,
+                    Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                ) =>
+                {
+                    let mut site = if matches!(branch, Expr::Lambda(_)) {
+                        MismatchSite::Call
+                    } else {
+                        MismatchSite::Branch(pos)
+                    };
+                    self.plain_argument_mismatch(
+                        &Argument {
+                            expr: Some(branch),
+                            ..Default::default()
+                        },
+                        to,
+                        &mut site,
+                    )?
+                    .map(|why| (site, why))
+                }
                 None => match self.type_probe(&mut Pool::default()).expr(branch) {
                     Ok(ty) => self
                         .expression_conversion_reason(Some(branch), &ty, to)?
-                        .map(|why| (pos, why)),
+                        .map(|why| (MismatchSite::Branch(pos), why)),
                     Err(_) => return Ok(None),
                 },
             };
-            if let Some((pos, why)) = found {
+            if let Some((site, why)) = found {
                 return Ok(Some((
-                    pos,
+                    site,
                     format!("(compiler.misc.incompatible.type.in.conditional: {why})"),
                 )));
             }
@@ -290,9 +354,9 @@ impl Context<'_, '_> {
         to: &Type,
     ) -> Result<Option<(MismatchSite, String)>> {
         if let Some(expr) = arg.expr
-            && let Some((pos, why)) = self.conditional_mismatch(expr, to)?
+            && let Some(mismatch) = self.conditional_mismatch(expr, to)?
         {
-            return Ok(Some((MismatchSite::Branch(pos), why)));
+            return Ok(Some(mismatch));
         }
         let mut site = if matches!(arg.expr, Some(Expr::Lambda(_))) {
             MismatchSite::Call

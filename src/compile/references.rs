@@ -1871,7 +1871,7 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    pub(super) fn report_reference_argument_errors(&mut self, expr: &Expr) -> bool {
+    pub(super) fn reference_argument_errors(&self, expr: &Expr) -> Vec<BodyDiagnostic> {
         let mut errors = Vec::new();
         let single = match expr {
             Expr::ArrayConstructor(array, site) if !array.reifiable() => {
@@ -1890,6 +1890,11 @@ impl<'a> Context<'a, '_> {
         if let Some((offset, kind)) = single {
             errors.push(BodyDiagnostic { offset, kind });
         }
+        errors
+    }
+
+    pub(super) fn report_reference_argument_errors(&mut self, expr: &Expr) -> bool {
+        let errors = self.reference_argument_errors(expr);
         if errors.is_empty()
             || self.diagnostics.is_none()
                 && errors.iter().any(|error| {
