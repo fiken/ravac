@@ -139,6 +139,7 @@ tools/javac/AnonStaticMember_2.java
 tools/javac/AnonStaticMember_3.java
 tools/javac/AnonymousClass/AnonymousClassFlags.java
 tools/javac/AnonymousClass/AnonymousCtorExceptionTest.java
+tools/javac/AnonymousClass/AnonymousInSuperCallNegTest.java
 tools/javac/AnonymousClass/AnonymousInSuperCallTest.java
 tools/javac/AnonymousClass/CtorAccessBypassTest.java
 tools/javac/AnonymousConstructorExceptions.java
@@ -301,6 +302,7 @@ tools/javac/EnclosingAccessCheck.java
 tools/javac/Enum1.java
 tools/javac/ExceptionalFinally.java
 tools/javac/ExceptionalFinally2.java
+tools/javac/ExprQualifiedType.java
 tools/javac/ExtDirs/ExtDirTest.java
 tools/javac/ExtendArray.java
 tools/javac/ExtendsAccess/ExtendsAccess.java
@@ -468,6 +470,7 @@ tools/javac/ShiftExpressionTest.java
 tools/javac/StandaloneQualifiedSuper.java
 tools/javac/StaticBlockScope.java
 tools/javac/StdoutCloseTest.java
+tools/javac/StoreClass.java
 tools/javac/StrictAbstract.java
 tools/javac/StringAppendAccessMethodOnLHS.java
 tools/javac/StringConcat/StringAppendEvaluatesInOrder.java
@@ -2654,6 +2657,7 @@ tools/javac/lambda/methodReference/MethodRefToInnerWithoutOuter.java
 tools/javac/lambda/methodReference/MethodRefToLocalClassMethodTest.java
 tools/javac/lambda/methodReference/MethodRef_neg.java
 tools/javac/lambda/methodReference/MethodReferenceComplexNullCheckTest.java
+tools/javac/lambda/methodReference/MethodReferenceInConstructorInvocation.java
 tools/javac/lambda/methodReference/ProtectedInaccessibleMethodRefTest.java
 tools/javac/lambda/methodReference/ProtectedInaccessibleMethodRefTest2.java
 tools/javac/lambda/methodReference/SamConversion.java
@@ -2812,6 +2816,8 @@ tools/javac/miranda/T4528315.java
 tools/javac/miranda/T4666866.java
 tools/javac/miranda/T4711325.java
 tools/javac/missingClass/A.java
+tools/javac/missingSuperRecovery/MissingInterfaceTest.java
+tools/javac/missingSuperRecovery/MissingSuperRecovery.java
 tools/javac/mixedTarget/ExtendCovariant1.java
 tools/javac/mixedTarget/ExtendCovariant2.java
 tools/javac/modules/AbstractOrInnerClassServiceImplTest.java
@@ -2923,6 +2929,7 @@ tools/javac/nativeHeaders/NativeHeaderTest.java
 tools/javac/nested/4903103/T4903103.java
 tools/javac/nested/5009484/X.java
 tools/javac/nested/5009484/Y.java
+tools/javac/nested/StaticNestedNonStaticSuper.java
 tools/javac/nestmates/CheckNestmateAttrs.java
 tools/javac/newlines/NewLineTest.java
 tools/javac/optimizeOuterThis/DontOptimizeOuterThis.java
@@ -3530,6 +3537,7 @@ tools/javac/varargs/6313164/T7175433.java
 tools/javac/varargs/6569633/T6569633.java
 tools/javac/varargs/6730476/T6730476a.java
 tools/javac/varargs/6730476/T6730476b.java
+tools/javac/varargs/6806876/T6806876.java
 tools/javac/varargs/6993978/T6993978neg.java
 tools/javac/varargs/7042566/T7042566.java
 tools/javac/varargs/7043922/T7043922.java
