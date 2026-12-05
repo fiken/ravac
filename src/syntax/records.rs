@@ -4,42 +4,70 @@ impl Parser<'_> {
     pub(super) fn record_components(&mut self) -> Result<Vec<RecordComponent>> {
         let mut components = vec![];
         let mut names = HashSet::new();
-        self.need("(")?;
-        if !self.take(")") {
-            loop {
-                let mut annotations = self.annotations()?;
-                let mut positioned = vec![];
-                let leaf = self.declared_prefix(&mut positioned)?;
-                let (dims, varargs) =
-                    self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
-                let site = self.words[self.pos].0;
-                let name = self.name()?;
-                let after_name = self.parameter_dimensions(&mut positioned, varargs, true)?;
-                let ty = leaf.with_dimensions(dims + after_name)?;
-                annotations.extend(positioned);
-                for a in &mut annotations {
-                    a.from_component = true;
-                }
-                if !names.insert(name.clone()) {
-                    return Err(format!("duplicate record component {name}"));
-                }
-                components.push(RecordComponent {
-                    name,
-                    ty,
-                    annotations,
-                    varargs,
-                });
-                if self.take(")") {
+        if !self.take("(") {
+            let error = self.expected(&["("]);
+            if !self.recover_syntax_error() {
+                return Err(error);
+            }
+        }
+        if self.take(")") {
+            return Ok(components);
+        }
+        loop {
+            let (site, component) = match self.record_component() {
+                Ok(component) => component,
+                Err(error) if !self.recover_syntax_error() => return Err(error),
+                Err(_) if self.take(",") => continue,
+                Err(_) => {
+                    self.take(")");
                     break;
                 }
-                if varargs {
-                    self.declaration_errors
-                        .push((site, DeclarationError::VarargsNotLast));
+            };
+            if !names.insert(component.name.clone()) {
+                return Err(format!("duplicate record component {}", component.name));
+            }
+            let varargs = component.varargs;
+            components.push(component);
+            if self.take(")") {
+                break;
+            }
+            if !self.take(",") {
+                let error = self.expected(&[",", ")", "["]);
+                if !self.recover_syntax_error() {
+                    return Err(error);
                 }
-                self.need(",")?;
+                break;
+            }
+            if varargs {
+                self.declaration_errors
+                    .push((site, DeclarationError::VarargsNotLast));
             }
         }
         Ok(components)
+    }
+
+    fn record_component(&mut self) -> Result<(usize, RecordComponent)> {
+        let mut annotations = self.annotations()?;
+        let mut positioned = vec![];
+        let leaf = self.declared_prefix(&mut positioned)?;
+        let (dims, varargs) = self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
+        let site = self.words[self.pos].0;
+        let name = self.name()?;
+        let after_name = self.parameter_dimensions(&mut positioned, varargs, true)?;
+        let ty = leaf.with_dimensions(dims + after_name)?;
+        annotations.extend(positioned);
+        for annotation in &mut annotations {
+            annotation.from_component = true;
+        }
+        Ok((
+            site,
+            RecordComponent {
+                name,
+                ty,
+                annotations,
+                varargs,
+            },
+        ))
     }
 }
 

@@ -1176,7 +1176,9 @@ impl Parser<'_> {
         let end = self.end_of_name();
         let var_allowed = std::mem::take(&mut self.allow_restricted_type);
         if self.words[end - 1].1 != "yield" {
-            self.restricted_type_warning(end - 1);
+            if self.words[end].1 != "<" {
+                self.restricted_type_warning(end - 1);
+            }
         } else if end == start + 1 && self.words[end].1 != "<" && !var_allowed {
             if self.release < 14 {
                 self.restricted_type_warning(start);

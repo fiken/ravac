@@ -137,6 +137,29 @@ fn void_parameters_and_varargs_are_diagnosed() {
 }
 
 #[test]
+fn records_resume_after_invalid_headers() {
+    compare(
+        "record_headers",
+        "T.java",
+        r#"record Missing {}
+class T {
+    record Nested<T> { static int k = ; }
+    void f() { record Local {} record NoBody; }
+}
+record Compact{}
+"#,
+        &[],
+    );
+    compare("record_header_eof", "T.java", "record T(int x", &[]);
+    compare(
+        "record_as_type",
+        "T.java",
+        "class record<T> {} class T { record<Integer> value; }",
+        &["--release", "11"],
+    );
+}
+
+#[test]
 fn void_arrays_recover_at_the_next_member() {
     compare(
         "void_arrays",
