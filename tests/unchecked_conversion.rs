@@ -28,6 +28,32 @@ class Test {
 }
 
 #[test]
+fn raw_type_arguments_can_satisfy_dependent_method_bounds() {
+    let source = r#"import java.util.*;
+class Capture<T> {
+    static <U,S extends U> Capture<U> forClass(Class<S> c) { return null; }
+    static <U,S extends U> U value(Class<S> c) { return null; }
+    static <U,S extends U> Capture<U> both(Class<S> c, Class<U> target) { return null; }
+    void read(Class<List<String>> typed) {
+        Capture<List<String>> list = forClass(List.class);
+        Capture<List<String>> explicit = Capture.<List<String>,List>forClass(List.class);
+        Capture<List<? extends Number>> sub = forClass(ArrayList.class);
+        Capture<List<String>[]> array = forClass(List[].class);
+        Capture<List<?>> any = forClass(List.class);
+        Capture<List<String>> args = both(List.class, typed);
+        List<String> bare = value(List.class);
+        Capture<List<String>> checked = forClass(typed);
+    }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "raw-dependent-method-bounds",
+        &[("Capture.java", source)],
+        &["-Xlint:unchecked"],
+    );
+    assert!(diagnostics.contains("compiler.warn.unchecked.meth.invocation.applied"));
+}
+
+#[test]
 fn callback_throws_preserves_the_callers_type_variable() {
     compare_diagnostics(
         "callback-throws-variable",

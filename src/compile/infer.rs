@@ -122,6 +122,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
     trace: Option<Box<BoundTrace<'c>>>,
     /// Set when applicability needed an unchecked conversion (JLS 18.5.2.1).
     unchecked: bool,
+    unchecked_bounds: bool,
     applicability_only: bool,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
@@ -169,6 +170,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             steps: 0,
             trace: None,
             unchecked: false,
+            unchecked_bounds: false,
             applicability_only: false,
             deferred: vec![],
             failure: None,
@@ -584,6 +586,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     // Incorporation (JLS 18.3.1).
 
+    fn bound_subtype(&mut self, from: &Type, to: &Type) -> Outcome {
+        self.subtype(from, to).or_else(|()| {
+            if proper(from)
+                && proper(to)
+                && let Some(warn) = conversions::unchecked_bound(self.classes, from, to)
+            {
+                self.unchecked |= warn;
+                self.unchecked_bounds |= warn;
+                Ok(())
+            } else {
+                Err(())
+            }
+        })
+    }
+
     fn add_eq(&mut self, a: usize, t: Type) -> Outcome {
         if ivar(&t) == Some(a) || self.vars[a].eq.contains(&t) {
             return Ok(());
@@ -605,11 +622,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         for l in &var.lower {
-            self.subtype(l, &t)
+            self.bound_subtype(l, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
         }
         for u in &var.upper {
-            self.subtype(&t, u)
+            self.bound_subtype(&t, u)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
         if let Some(b) = ivar(&t) {
@@ -642,11 +659,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             var.lower.reverse();
         }
         for e in &var.eq {
-            self.subtype(e, &t)
+            self.bound_subtype(e, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
         for l in &var.lower {
-            self.subtype(l, &t)
+            self.bound_subtype(l, &t)
                 .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
         // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
@@ -692,11 +709,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars[a].lower.push(t.clone());
         let var = self.vars[a].clone();
         for e in &var.eq {
-            self.subtype(&t, e)
+            self.bound_subtype(&t, e)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
         }
         for u in &var.upper {
-            self.subtype(&t, u)
+            self.bound_subtype(&t, u)
                 .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
         if let Some(b) = ivar(&t) {
@@ -1329,6 +1346,7 @@ fn invocation(
     let declarations = solver;
     let (mut solver, expanded) = applicable?;
     let unchecked = solver.unchecked;
+    let mut unchecked_bounds = solver.unchecked_bounds;
     let mut target_error = None;
     let mut target_values = None;
     if let Some(target) = target
@@ -1341,25 +1359,30 @@ fn invocation(
         if attempt.return_compatible(&result_type, target).is_err() {
             target_error = Some(attempt.result_mismatch(&result_type, target));
         } else if let Some(values) = attempt.solve() {
+            unchecked_bounds |= attempt.unchecked_bounds;
             target_values = Some(values);
         } else {
             let mut retry = solver.clone();
             retry.return_compatible(&result_type, target).ok()?;
             target_values = retry.solve_all(true);
-            if target_values.is_none() {
+            if target_values.is_some() {
+                unchecked_bounds |= retry.unchecked_bounds;
+            } else {
                 target_error =
                     Some(attempt.resolution_error(declarations, &params, actual, expanded)?);
             }
         }
     }
     let values = target_values.or_else(|| solver.solve())?;
-    if unchecked {
+    unchecked_bounds |= solver.unchecked_bounds;
+    if unchecked || unchecked_bounds {
         let mut inferred: Vec<Type> = method.params.iter().map(|(_, t)| t.clone()).collect();
         for (slot, p) in inferred[hidden..].iter_mut().zip(&params) {
             *slot = Solver::apply(p, &values);
         }
         // javac erases the instantiated return type (JDK-8174249), not the declared one.
         return Some(generics::InferredCall {
+            unchecked: true,
             expanded,
             params: inferred,
             result: Solver::apply(&result_type, &values).erased(),
@@ -1379,6 +1402,7 @@ fn invocation(
     inferred.extend(params.iter().map(|p| Solver::apply(p, &values)));
     let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
     Some(generics::InferredCall {
+        unchecked: false,
         expanded,
         params: inferred,
         result: Solver::apply(&result_type, &values),
