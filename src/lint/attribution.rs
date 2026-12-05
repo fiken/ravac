@@ -1,11 +1,11 @@
 use super::SourceWarnings;
 use crate::classpath::Classes;
 use crate::syntax::Class;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Default)]
-pub(super) struct Order(Vec<Vec<Segment>>);
+pub(crate) struct Order(Vec<Vec<Segment>>);
 
 struct Segment {
     range: Range<usize>,
@@ -14,7 +14,7 @@ struct Segment {
 }
 
 impl Order {
-    pub(super) fn new(sources: &[SourceWarnings], classes: &Classes<'_>) -> Self {
+    pub(crate) fn new(sources: &[SourceWarnings], classes: &Classes<'_>) -> Self {
         let mut nodes = vec![];
         let mut indices = HashMap::new();
         let mut roots = vec![];
@@ -96,6 +96,46 @@ impl Order {
             return (s.at.0, s.at.1, s.sequence);
         }
         (file, pos, usize::MAX)
+    }
+
+    pub(crate) fn order_body_errors(
+        &self,
+        diagnostics: &mut Vec<super::Located>,
+        start: usize,
+        flow_ends: &HashSet<(usize, usize)>,
+        stop: crate::phases::StopPolicy,
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut early = Vec::new();
+        for (file, pos, mut message) in diagnostics.extract_if(start.., |(file, pos, _)| {
+            !flow_ends.contains(&(*file, *pos)) && self.key(*file, *pos, false).2 != usize::MAX
+        }) {
+            let (file, anchor, sequence) = self.key(file, pos, false);
+            message.attribution_order = Some((sequence, pos));
+            early.push((file, anchor, message));
+        }
+        if early.is_empty() {
+            return;
+        }
+        early.sort_by_key(|(file, pos, message)| (*file, *pos, message.attribution_key().0));
+        let mut early = early.into_iter().peekable();
+        let mut attributed_error = false;
+        for entry in diagnostics.split_off(start) {
+            while let Some(lifted) = early.next_if(|e| (e.0, e.1) <= (entry.0, entry.1)) {
+                diagnostics.push(lifted);
+                attributed_error = true;
+            }
+            if attributed_error
+                && flow_ends.contains(&(entry.0, entry.1))
+                && !stop.allows(crate::phases::Phase::Flow, true)
+            {
+                continue;
+            }
+            diagnostics.push(entry);
+        }
+        diagnostics.extend(early);
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::syntax::ResourceSite;
 pub(crate) mod api;
 mod attribution;
-pub(crate) use attribution::retain_first_source_features;
+pub(crate) use attribution::{Order as AttributionOrder, retain_first_source_features};
 pub(crate) mod preview;
 mod rawtypes;
 pub(crate) mod this_escape;
@@ -971,6 +971,7 @@ impl Lint {
         classes: &Classes<'_>,
         raw: bool,
         scheduled: bool,
+        attribution: Option<AttributionOrder>,
     ) -> Report {
         let mut result = Report::default();
         let mut deferred: [BTreeSet<usize>; 3] = Default::default();
@@ -987,11 +988,13 @@ impl Lint {
             .enumerate()
             .flat_map(|(file, s)| s.events.iter().map(move |e| (file, e)))
             .collect();
-        let attribution = if events.len() > 1 {
-            attribution::Order::new(sources, classes)
-        } else {
-            Default::default()
-        };
+        let attribution = attribution.unwrap_or_else(|| {
+            if events.len() > 1 {
+                attribution::Order::new(sources, classes)
+            } else {
+                Default::default()
+            }
+        });
         events.sort_by_cached_key(|&(file, event)| {
             let key = event.scheduled_order(&sources[file], classes);
             (attribution.key(file, key.0, key.1), key)
@@ -1167,12 +1170,12 @@ impl Lint {
                         if !visible {
                             continue;
                         }
-                        let (file, pos, _) = attribution.key(i, pos, flow);
+                        let (file, anchor, sequence) = attribution.key(i, pos, flow);
                         if matches!(
                             event.kind,
                             WarningKind::FunctionalThrows { .. } | WarningKind::RawCall { .. }
                         ) {
-                            result.before_errors.insert((file, pos));
+                            result.before_errors.insert((file, anchor));
                         }
                         let (line, col) = texts[i].position(event.offset);
                         let warnings = if flow && scheduled {
@@ -1182,10 +1185,12 @@ impl Lint {
                         };
                         warnings.push((
                             file,
-                            pos,
+                            anchor,
                             crate::diagnostics::keys::Message {
                                 key,
                                 source_feature: None,
+                                attribution_order: (sequence != usize::MAX)
+                                    .then_some((sequence, pos)),
                                 text: if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
                                     layout.format(Some((path, &texts[i], event.offset)), &message)
                                 } else {

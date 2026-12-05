@@ -290,7 +290,7 @@ impl<'a> Schedule<'a> {
             diagnosticln!("[{label} {}]", unit.top.name.replace('/', "."));
         }
         if diagnostics.iter().any(|d| !d.error) {
-            diagnostics.sort_by_key(|d| d.pos);
+            diagnostics.sort_by_key(|d| (d.pos, d.text.attribution_key()));
         }
         for message in std::mem::take(diagnostics) {
             self.report(message);
