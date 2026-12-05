@@ -330,10 +330,14 @@ impl Context<'_, '_> {
                             _ => false,
                         } =>
                     {
-                        error.kind = BodyError::Inference(
-                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {reason})"),
-                            String::new(),
-                        );
+                        error.kind = BodyError::TargetMismatch {
+                            site: self.lambda_site.unwrap_or(error.offset),
+                            order: error.offset,
+                            reason: format!(
+                                "(compiler.misc.incompatible.ret.type.in.lambda: {reason})"
+                            ),
+                            clauses: String::new(),
+                        };
                     }
                     BodyError::MissingLambdaReturn(result, _) => {
                         let why = crate::diagnostics::missing_lambda_return(self.classes, result);
@@ -397,7 +401,10 @@ impl Context<'_, '_> {
                 | BodyError::IncompatibleLambdaParameters(_) => Some(error.offset),
                 _ => continue,
             };
-            if site != target {
+            if site != target
+                && !matches!(expr, Expr::ReferenceCast(_, value, ..)
+                    if matches!(value.as_ref(), Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos) if Some(*pos) == site))
+            {
                 continue;
             }
             let (reason, clauses) = match &error.kind {
