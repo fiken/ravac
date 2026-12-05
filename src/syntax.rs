@@ -618,6 +618,7 @@ struct InitializerContext {
     field: Option<usize>,
 }
 
+#[derive(Default)]
 pub struct LocalClass {
     pub name_conflict: Option<LocalNameConflict>,
     pub initializer: Option<LocalInitializer>,
@@ -816,6 +817,11 @@ impl Class {
     pub fn has_instance_initializers(&self) -> bool {
         !self.initializer_blocks.is_empty() || self.fields.iter().any(|f| f.initializer.is_some())
     }
+    pub fn enclosing_member_type(&self) -> Option<&str> {
+        self.member_name.as_ref()?;
+        self.outer_instance()
+    }
+
     pub fn outer_instance(&self) -> Option<&str> {
         if self.flags & STATIC == 0
             && (self.member_name.is_some()
