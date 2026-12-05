@@ -2721,9 +2721,12 @@ fn compile_sources(
             }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
-        warnings[file]
-            .events
-            .append(&mut classes.warnings.borrow_mut());
+        // Tom liste røres ikke: skriving til `warnings` skitner arvede sider i fork-barn.
+        if !classes.warnings.borrow().is_empty() {
+            warnings[file]
+                .events
+                .append(&mut classes.warnings.borrow_mut());
+        }
         diagnostics.extend(preview_errors(file, &mut reported_positions));
         for error in classes.lower_errors.take() {
             schedule.get_or_insert_with(|| create_schedule(Default::default(), lint));
