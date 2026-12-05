@@ -2630,8 +2630,17 @@ impl<'e> Solver<'_, '_, 'e> {
             None => ctx.argument_methods(receiver.as_deref(), name, args),
         }
         .ok()??;
-        let [method] = methods.as_slice() else {
-            return None;
+        let method = match methods.as_slice() {
+            [method] => method,
+            _ => {
+                // Fixed arity precedes variable arity in overload resolution.
+                let mut fixed = methods.iter().filter(|m| m.params.len() == args.len());
+                let method = fixed.next()?;
+                if method.flags & VARARGS != 0 || fixed.next().is_some() {
+                    return None;
+                }
+                method
+            }
         };
         if method.fixed_parameters {
             return None;
@@ -2901,17 +2910,29 @@ fn argument_target_uncached(
         }
     }
     if !diamond && !nested.is_empty() {
-        // A bare result variable can use the parameterized target once its type arguments
-        // are resolved. Other unconstrained nested call variables must wait for the enclosing call.
         let determined = solver.determined();
         let contextual_result = lifted
             .as_ref()
             .and_then(ivar)
             .filter(|_| matches!(f, Type::Parameterized(..)));
-        if nested
-            .into_iter()
-            .any(|i| !determined[i] && Some(i) != contextual_result)
-        {
+        // An invocation bound such as E <: Iterator<O> already supplies a
+        // parameterized type even when O defaults to Object.
+        if nested.into_iter().any(|i| {
+            let var = &solver.vars[i];
+            let mut bounds = var
+                .eq
+                .iter()
+                .chain(&var.lower)
+                .chain(var.upper.iter().skip(var.declared_upper_count));
+            !determined[i]
+                && Some(i) != contextual_result
+                && !bounds.any(|ty| {
+                    matches!(
+                        ty,
+                        Type::Parameterized(..) | Type::Member(..) | Type::Array(_)
+                    )
+                })
+        }) {
             return None;
         }
     }

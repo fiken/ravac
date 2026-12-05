@@ -1039,6 +1039,86 @@ class Main {
 }
 
 #[test]
+fn sibling_generic_invocations_share_their_result_constraints() {
+    let work = common::Workspace::new("sibling-generic-calls");
+    let api = work.0.join("Api.java");
+    std::fs::write(
+        &api,
+        r#"import java.util.*;
+import java.util.function.*;
+class Api {
+    static <I,O> Iterator<O> join(Iterable<I> xs, Function<I,Iterator<O>> f) {
+        Iterator<I> items = xs.iterator();
+        return items.hasNext() ? f.apply(items.next()) : Collections.emptyIterator();
+    }
+    static <I,O> Iterator<O> wide(Iterable<? extends I> xs, Function<? super I, ? extends Iterator<? extends O>> f) {
+        return Collections.emptyIterator();
+    }
+}"#,
+    )
+    .unwrap();
+    common::success(
+        common::jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&work.0)
+            .arg(api),
+    );
+    let client = work.0.join("Client.java");
+    let prelude = r#"import java.util.*;
+import java.util.function.*;
+class Client {
+    static String pick(Iterator<?> x) { return "iterator"; }
+    static String pick(Object x) { return "object"; }
+    public static void main(String[] args) {"#;
+    for (body, valid) in [
+        (
+            r#"Iterator<?> x = Api.join(List.of(), Function.identity());
+            var y = Api.join(Collections.emptyList(), Function.identity());
+            var wide = Api.wide(List.of(), Function.identity());
+            System.out.println(pick(x) + pick(y) + pick(wide));
+            System.out.println(Api.join(List.of(Collections.emptyIterator()), Function.identity()).hasNext());
+            System.out.println(Api.join(List.of(List.of("ok").iterator()), Function.identity()).next());"#,
+            true,
+        ),
+        (
+            "Object x = Api.join(List.of(1), Function.identity());",
+            false,
+        ),
+        (
+            "Object x = Api.join(List.of(), Function.<String>identity());",
+            false,
+        ),
+    ] {
+        std::fs::write(&client, format!("{prelude}{body} }} }}")).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let result = compiler
+                .args(["--release", "21", "-cp"])
+                .arg(&work.0)
+                .arg("-d")
+                .arg(&work.0)
+                .arg(&client)
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.code(),
+                Some(if valid { 0 } else { 1 }),
+                "{body}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            if valid {
+                let output = common::success(
+                    common::jdk("java")
+                        .args(["-Xverify:all", "-cp"])
+                        .arg(&work.0)
+                        .arg("Client"),
+                );
+                assert_eq!(output.stdout, b"iteratoriteratoriterator\nfalse\nok\n");
+            }
+        }
+    }
+}
+
+#[test]
 fn binary_callback_keeps_its_checked_exception_bound() {
     let work = common::Workspace::new("binary-callback-throws");
     let api = work.0.join("Api.java");
