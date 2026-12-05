@@ -6888,6 +6888,35 @@ impl<'a> Parser<'a> {
         false
     }
 
+    fn lambda_name_end(&self, mut name: usize) -> usize {
+        while self.words[name + 1].1 == "."
+            && self.words.get(name + 2).is_some_and(|t| identifier(t.1))
+        {
+            name += 2;
+        }
+        name + 1
+    }
+
+    fn lambda_binding_name(&mut self, explicit: bool) -> Result<Option<String>> {
+        let start = self.pos;
+        if !explicit && self.words[start + 1].1 == "." {
+            self.report_syntax_error(self.words[start].0, DeclarationError::MissingBindingName);
+            self.declared_prefix(&mut vec![])?;
+            return Ok(Some(format!("<error:{start}>")));
+        }
+        let name = self.binding_name()?;
+        if self.peek() == "." {
+            let end = self.lambda_name_end(start);
+            if matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "this")])) {
+                self.declaration_errors
+                    .push((self.words[end + 1].0, DeclarationError::ThisAsIdentifier));
+                self.pos = end + 2;
+                return Ok(None);
+            }
+        }
+        Ok(Some(name))
+    }
+
     fn lambda(&mut self) -> Result<Expr> {
         let offset = self.words[self.pos].0;
         let mut params = vec![];
@@ -6898,18 +6927,23 @@ impl<'a> Parser<'a> {
             if !self.take(")") {
                 let mut next = self.pos;
                 let explicit = loop {
-                    let (name, delimiter) = (self.words[next].1, self.words[next + 1].1);
-                    match delimiter {
+                    let name = self.words[next].1;
+                    let end = self.lambda_name_end(next);
+                    match self.words[end].1 {
                         _ if name != "_" && !identifier(name) => break true,
-                        "," => next += 2,
+                        "," => next = end + 1,
                         ")" => break false,
                         _ => break true,
                     }
                 };
                 let mut kinds = LambdaParameterKinds::default();
+                let first = self.pos;
+                let enter = self.checks.enter_issues.len();
                 loop {
+                    let start = self.pos;
                     let mut kind = LambdaParameterKind::Implicit;
                     let mut varargs = false;
+                    let mut missing_name = false;
                     if explicit {
                         let mut annotations = self.annotations()?;
                         self.take("final");
@@ -6924,14 +6958,14 @@ impl<'a> Parser<'a> {
                         } else {
                             kind = LambdaParameterKind::Explicit;
                             let mut positioned = Vec::new();
-                            let start = self.pos;
+                            let type_start = self.pos;
                             let void = self.take_void_parameter(offset);
                             let ty = if void {
                                 Type::Void
                             } else {
                                 self.declared_prefix(&mut positioned)?
                             };
-                            self.scoping_annotations(start, &ty, &annotations, true)?;
+                            self.scoping_annotations(type_start, &ty, &annotations, true)?;
                             let (dims, spread) = if void && self.peek() != "..." {
                                 (0, false)
                             } else {
@@ -6939,13 +6973,45 @@ impl<'a> Parser<'a> {
                             };
                             annotations.extend(positioned);
                             varargs = spread;
-                            explicit_types.push(self.array_type(ty, dims, self.words[self.pos].0));
+                            missing_name = start == type_start
+                                && self.pos > start + 1
+                                && self.lambda_name_end(start) == self.pos
+                                && matches!(self.peek(), "," | ")");
+                            if missing_name {
+                                kind = LambdaParameterKind::Implicit;
+                            } else {
+                                explicit_types.push(self.array_type(
+                                    ty,
+                                    dims,
+                                    self.words[self.pos].0,
+                                ));
+                            }
                         }
                         parameter_annotations.push(annotations);
                     }
                     let name = self.pos;
-                    parameter_offsets.push(self.words[self.pos].0);
-                    let parameter = self.binding_name()?;
+                    let parameter = if missing_name {
+                        Some(format!("<error:{name}>"))
+                    } else {
+                        self.lambda_binding_name(explicit)?
+                    };
+                    if parameter.is_none() {
+                        if kind == LambdaParameterKind::Explicit {
+                            explicit_types.pop();
+                        }
+                        if start == first {
+                            self.checks.enter_issues.truncate(enter);
+                            parameter_annotations.pop();
+                            if self.take(")") {
+                                break;
+                            }
+                            self.need(",")?;
+                            continue;
+                        }
+                        kind = LambdaParameterKind::Implicit;
+                    }
+                    let parameter = parameter.unwrap_or_else(|| format!("<error:{name}>"));
+                    parameter_offsets.push(self.words[name].0);
                     if explicit {
                         self.variable_annotations(
                             parameter_annotations.last().unwrap(),

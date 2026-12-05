@@ -50,6 +50,31 @@ fn malformed_receivers_are_reported_like_javac() {
 }
 
 #[test]
+fn qualified_lambda_parameters_recover_at_the_next_parameter() {
+    let source = r#"class Unit {
+    enum Kind { VALUE }
+    interface F { void run(Kind k); }
+    Runnable r = (Missing Outer.Inner.this) -> {};
+    F missing = (Kind.VALUE) -> {};
+}"#;
+    for flags in [&[][..], &["-XDshould-stop.at=FLOW"][..]] {
+        compare_diagnostics(
+            "qualified-lambda-parameters",
+            &[("Unit.java", source)],
+            flags,
+        );
+    }
+    compare_diagnostics(
+        "mixed-qualified-lambda-parameter",
+        &[(
+            "Unit.java",
+            "class Unit { Runnable r = (String x, java.lang.String) -> {}; }",
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn mismatched_receivers_are_reported_like_javac() {
     compare_diagnostics(
         "mismatched-receivers",
