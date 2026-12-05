@@ -1018,6 +1018,9 @@ fn nested_invocations_preserve_fixed_arity_ambiguity() {
     void test() {
         use(id(id(null)));
         use(id(id(id(null))));
+        use(id(true ? null : null));
+        use(id(switch (0) { default -> null; }));
+        use(id(switch (0) { default -> (String) null; }));
         use(id(id("s")));
         use(id(id(new String[2])));
     }

@@ -4409,7 +4409,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let mut saved = SavedCallArguments::default();
         let input_args = args;
-        let args = if args.iter().any(Expr::branches) {
+        let args = if !matches!(context, CallContext::Evidence) && args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
                 owner,
                 selection_receiver,
