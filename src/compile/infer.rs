@@ -93,6 +93,11 @@ fn boxed(t: &Type) -> Option<Type> {
     conversions::wrapper(t).map(|(name, _)| Type::Object(name.into()))
 }
 
+enum ReturnError {
+    Incompatible,
+    Instantiated(usize, Vec<Type>),
+}
+
 #[derive(Clone, Default)]
 struct Var {
     diamond_parameter: bool,
@@ -560,7 +565,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// ‹R → T› for an invocation's return type, resolving R first where JLS 18.5.2.1
     /// requires it.
-    fn return_compatible(&mut self, r: &Type, t: &Type) -> Outcome {
+    fn return_compatible(&mut self, r: &Type, t: &Type) -> std::result::Result<(), ReturnError> {
         if let Some(a) = ivar(r) {
             let var = self.vars[a].clone();
             let sources: Vec<&Type> = var.eq.iter().chain(&var.lower).collect();
@@ -597,12 +602,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .any(|b| conversions::wrapper_primitive(b).is_some());
             }
             if eager {
-                let value = self.clone().solve().ok_or(())?.swap_remove(a);
-                self.add_eq(a, value.clone())?;
-                return self.compatible(&value, t);
+                let values = self.clone().solve().ok_or(ReturnError::Incompatible)?;
+                self.add_eq(a, values[a].clone())
+                    .map_err(|_| ReturnError::Incompatible)?;
+                return self
+                    .compatible(&values[a], t)
+                    .map_err(|_| ReturnError::Instantiated(a, values));
             }
         }
-        self.compatible(r, t)
+        self.compatible(r, t).map_err(|_| ReturnError::Incompatible)
     }
 
     fn generic_supertypes(&self, t: &Type) -> Vec<String> {
@@ -820,11 +828,6 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn format_failure(&self, declared_first: bool) -> Option<String> {
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
-        let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
-            for ty in var.bounds(first).iter().chain(var.bounds(second)) {
-                names.add(self.classes, ty);
-            }
-        });
         let list = |kind: Bound| {
             let mut shown = Vec::new();
             for bound in var.diagnostic_bounds(kind, declared_first) {
@@ -856,6 +859,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         } else {
             vec![]
         };
+        let _names = crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+            for ty in first_bounds.iter().chain(&second_bounds) {
+                names.add(self.classes, ty);
+            }
+        });
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
         let key = |kind: Bound| match kind {
             Bound::Eq => "eq",
@@ -951,15 +959,51 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
-    fn result_mismatch(&self, result: &Type, target: &Type) -> String {
-        self.failure_message().unwrap_or_else(|| {
-            let vars = variable_names(&self.vars);
-            format!(
-                "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
-                self.show(result),
-                self.show(target)
-            )
-        })
+    fn result_mismatch(&self, error: ReturnError, result: &Type, target: &Type) -> String {
+        if let Some(reason) = self.failure_message() {
+            return reason;
+        }
+        if let ReturnError::Instantiated(i, values) = error {
+            let mut bounds = self.vars[i]
+                .diagnostic_bounds(Bound::Upper, false)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut at = 0;
+            while at < bounds.len() {
+                if let Some(var) = ivar(&bounds[at]) {
+                    for inherited in self.vars[var].diagnostic_bounds(Bound::Upper, false) {
+                        if !bounds.contains(inherited) {
+                            bounds.push(inherited.clone());
+                        }
+                    }
+                }
+                at += 1;
+            }
+            let (deps, mut upper): (Vec<_>, Vec<_>) = bounds.into_iter().partition(|b| !proper(b));
+            for dep in deps {
+                let bound = Self::apply(&dep, &values);
+                if !upper.contains(&bound) {
+                    upper.insert(0, bound);
+                }
+            }
+            let target = boxed(target).unwrap_or_else(|| self.named(target));
+            if !upper.contains(&target) {
+                upper.insert(0, target);
+            }
+            let value = &values[i];
+            let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+            return format!(
+                "(compiler.misc.inferred.do.not.conform.to.upper.bounds: {}, {})",
+                printer.print(value),
+                printer.print_types(&upper)
+            );
+        }
+        let vars = variable_names(&self.vars);
+        format!(
+            "(compiler.misc.infer.no.conforming.instance.exists: {vars}, {}, {})",
+            self.show(result),
+            self.show(target)
+        )
     }
 
     /// `t` as javac prints it, with inference variables named after their type parameters.
@@ -1554,8 +1598,8 @@ fn invocation(
                 ));
             }
             target_values = Some(values);
-        } else if attempt.return_compatible(&result_type, target).is_err() {
-            target_error = Some(attempt.result_mismatch(&result_type, target));
+        } else if let Err(error) = attempt.return_compatible(&result_type, target) {
+            target_error = Some(attempt.result_mismatch(error, &result_type, target));
         } else if let Some(values) = attempt.solve() {
             unchecked_bounds |= attempt.unchecked_bounds;
             target_values = Some(values);
@@ -4011,8 +4055,11 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn diagnostic_standalone_type(&self, arg: &Expr) -> Option<Type> {
-        if matches!(arg, Expr::Call(..)) && !self.standalone_call(arg).ok()? {
-            return self.type_probe(&mut Pool::default()).expr(arg).ok();
+        if let Expr::Call(_, _, _, _, Some(site)) = arg
+            && !self.standalone_call(arg).ok()?
+        {
+            let ty = self.type_probe(&mut Pool::default()).expr(arg).ok()?;
+            return Some(generics::capture_at(self.classes, ty, site.arguments));
         }
         let allocation = self.diamond_allocation(arg)?;
         diamond(
@@ -4035,8 +4082,8 @@ impl Context<'_, '_> {
         let allocation = self.diamond_allocation(arg)?;
         let mut solver = Solver::new(self.classes);
         let result = solver.lift_diamond(self, &allocation)?;
-        solver.return_compatible(&result, target).err()?;
-        let reason = solver.result_mismatch(&result, target);
+        let error = solver.return_compatible(&result, target).err()?;
+        let reason = solver.result_mismatch(error, &result, target);
         let name =
             crate::diagnostics::TypePrinter::new(self.classes).class_name(&allocation.owner.name);
         Some((
