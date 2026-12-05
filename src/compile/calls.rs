@@ -199,6 +199,21 @@ struct EvaluatedArguments {
     captured: Vec<infer::CapturedCall>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct VarargsSite {
+    pub offset: usize,
+    pub order: usize,
+}
+
+impl From<usize> for VarargsSite {
+    fn from(offset: usize) -> Self {
+        Self {
+            offset,
+            order: offset,
+        }
+    }
+}
+
 pub(super) struct SelectedCall<'m, 'a> {
     pub(super) method: &'m Candidate<'a>,
     /// Return type and thrown types after an unchecked argument conversion: javac erases the
@@ -395,7 +410,11 @@ impl SelectedCall<'_, '_> {
         }
     }
 
-    pub(super) fn warn_inexact(&self, classes: &Classes<'_>, offset: usize) -> Result<()> {
+    pub(super) fn warn_inexact(
+        &self,
+        classes: &Classes<'_>,
+        VarargsSite { offset, order }: VarargsSite,
+    ) -> Result<()> {
         if self.expand || self.errors.last_failed || self.method.flags & VARARGS == 0 {
             return Ok(());
         }
@@ -408,7 +427,7 @@ impl SelectedCall<'_, '_> {
         {
             classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
-                kind: crate::lint::WarningKind::InexactVarargs((**element).clone()),
+                kind: crate::lint::WarningKind::InexactVarargs((**element).clone(), order),
             });
         }
         Ok(())
@@ -418,7 +437,7 @@ impl SelectedCall<'_, '_> {
         self,
         ctx: &mut Context<'_, '_>,
         offset: Option<usize>,
-        last: Option<usize>,
+        last: Option<VarargsSite>,
     ) -> Result<Vec<Type>> {
         if ctx.pool.emitting
             && let Some(last) = last

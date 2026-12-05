@@ -131,6 +131,7 @@ impl Warning {
             WarningKind::Serial(w) => (w.class_end, w.member, 0),
             WarningKind::ThisEscape { order, .. } => (usize::MAX, *order, 0),
             WarningKind::UnusedResource(_, site) => (site.body_end, self.offset, 0),
+            WarningKind::InexactVarargs(_, order) => (*order, *order, 0),
             WarningKind::Assignment(_, _, end)
             | WarningKind::Array(_, end)
             | WarningKind::UncheckedCall { end, .. } => (*end, *end, 0),
@@ -171,7 +172,7 @@ pub(crate) enum WarningKind {
     },
     SerializableAccess(serial::AccessScope, String),
     UnreachableCatch(Vec<Type>),
-    InexactVarargs(Type),
+    InexactVarargs(Type, usize),
     Overload {
         class: usize,
         methods: [(String, String); 2],
@@ -704,7 +705,7 @@ impl WarningKind {
                     )
                 });
             }
-            Self::InexactVarargs(ty) => {
+            Self::InexactVarargs(ty, _) => {
                 let ty = printer.print(ty);
                 return Some(if raw {
                     format!("compiler.warn.inexact.non-varargs.call: {ty}, {ty}[]")
@@ -1020,7 +1021,7 @@ impl Lint {
                         Category::Deprecation
                     }
                     WarningKind::InitializerReference(..) => Category::InitializerReference,
-                    WarningKind::InexactVarargs(_) => Category::InexactVarargs,
+                    WarningKind::InexactVarargs(..) => Category::InexactVarargs,
                     WarningKind::UnreachableCatch(_) => Category::UnreachableCatch,
                     WarningKind::YieldReference | WarningKind::RestrictedType(_) => {
                         Category::RestrictedType
