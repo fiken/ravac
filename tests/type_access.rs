@@ -520,6 +520,24 @@ fn missing_binary_supertypes_are_completed_at_their_first_use() {
 }
 
 #[test]
+fn unobservable_on_demand_imports_report_the_package_selection() {
+    compare_diagnostics(
+        "unobservable-imports",
+        &[
+            ("p/Lib.java", LIBRARY),
+            (
+                "Client.java",
+                "import absent.*;
+import absent.deep /* selection */ . leaf.*;
+import p.Hidden.*;
+class Client {}",
+            ),
+        ],
+        &[],
+    );
+}
+
+#[test]
 fn on_demand_type_conflicts_follow_import_order_and_scope() {
     let sources = [
         (

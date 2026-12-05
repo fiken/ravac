@@ -268,12 +268,14 @@ impl Parser<'_> {
             let is_static = self.take("static");
             let start = self.pos;
             let mut name = self.name()?;
+            let mut qualifier_offset = self.words[start].0;
             let mut wildcard = false;
             while self.take(".") {
                 if self.take("*") {
                     wildcard = true;
                     break;
                 }
+                qualifier_offset = self.words[self.pos - 1].0;
                 name.push('/');
                 name.push_str(&self.name()?);
             }
@@ -283,6 +285,11 @@ impl Parser<'_> {
                 continue;
             }
             self.need(";")?;
+            let package_offset = if self.source.compiler_release >= 23 {
+                qualifier_offset
+            } else {
+                offset
+            };
             let (path, member) = if is_static && !wildcard {
                 let (owner, member) = name.rsplit_once('/').unwrap();
                 (owner, Some(member))
@@ -318,7 +325,7 @@ impl Parser<'_> {
                     (self.lookup.check_package)(path)?;
                     self.checks
                         .imports
-                        .push((offset, Check::Package(path.into())));
+                        .push((package_offset, Check::Package(path.into())));
                     let import = OnDemand::Package(path.into());
                     if path != "java/lang" && !file.on_demand.contains(&import) {
                         file.on_demand.push(import);
@@ -398,7 +405,7 @@ impl Parser<'_> {
                 if index == 0 && wildcard && !is_static {
                     self.checks
                         .imports
-                        .push((offset, Check::Package(path.into())));
+                        .push((package_offset, Check::Package(path.into())));
                 } else if q != &binary {
                     self.checks.imports.push((
                         self.words[last_dot].0,
