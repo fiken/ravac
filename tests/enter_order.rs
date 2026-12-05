@@ -378,3 +378,30 @@ fn local_type_conflicts_follow_block_scope() {
         &[],
     );
 }
+
+#[test]
+fn duplicate_variables_follow_declaration_and_initializer_scopes() {
+    compare_diagnostics(
+        "duplicate-variable-scopes",
+        &[(
+            "C.java",
+            r#"package p;
+class C {
+    int x, x;
+    C(int x, long x) {}
+    void f(String x) { int x = missing; }
+    static { int i; int i = missing; }
+    void g() { { int n; } { int n; } }
+    { int i; int i = missing; }
+    class N { int x, x; N(int n, String n) { int n; } }
+    class D { int x; static final int x=2; static int y=x; }
+}
+enum E { X, X; }
+interface I { int x = 0, x = 1; }
+@interface A { int x = 0, x = 1; }
+record R(int a) { static long x; static Object x; }
+"#,
+        )],
+        &[],
+    );
+}

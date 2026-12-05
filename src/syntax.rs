@@ -545,6 +545,7 @@ pub struct HierarchySites {
     pub start: usize,
     pub inner_depth: usize,
     pub unresolved_supertype: bool,
+    pub duplicate_fields: bool,
     pub implicit_enum_abstract: std::cell::Cell<bool>,
     pub parameterized: bool,
     strict_context: bool,
@@ -3876,7 +3877,7 @@ impl<'a> Parser<'a> {
                 // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
                 return Err(self.expected(&["}"]));
             }
-            if is_enum && self.enum_item(&mut enum_body, &class.name, simple, &mut fields)? {
+            if is_enum && self.enum_item(&mut enum_body, &mut class, simple, &mut fields)? {
                 continue;
             }
             if self.take(";") {
@@ -4262,7 +4263,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                     if !fields.insert(name.clone()) {
-                        return Err(format!("duplicate field '{name}'"));
+                        self.duplicate_field(name_offset, &name, &mut class);
                     }
                     self.warnings.scope(
                         &field_annotations,
@@ -4452,6 +4453,7 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     first_parameter.get_or_insert(param_site);
+                    let method_name = &name;
                     let mut name = self.name()?;
                     // Første parameter kan være en mottaker; et kvalifisert navn uten `this` er feil.
                     let dotted = params.is_empty() && self.peek() == ".";
@@ -4481,6 +4483,16 @@ impl<'a> Parser<'a> {
                         self.words[self.pos - 1].0,
                         "variable",
                     );
+                    if let Some((_, previous)) =
+                        params.iter().rev().find(|(prior, _)| prior == &name)
+                    {
+                        self.duplicate_variable(
+                            param_site,
+                            &name,
+                            &class.name,
+                            Some((method_name, previous)),
+                        );
+                    }
                     if is_final {
                         final_params.insert(name.clone());
                     }

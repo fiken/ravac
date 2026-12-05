@@ -2013,9 +2013,13 @@ fn compile_sources(
         let mut mismatches = Vec::new();
         let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
         let failure = classes.plain_failure.take();
-        for (offset, message) in classes.plain_attr.take() {
+        let mut attr = classes.plain_attr.take();
+        attr.sort_by_key(|(offset, _)| *offset);
+        for (offset, message) in attr {
             if reported_positions.insert((file, offset)) {
-                diagnostics.push(located(file, offset, message));
+                let mut entry = located(file, offset, message.text);
+                entry.2.key = message.key;
+                diagnostics.push(entry);
             }
         }
         match output {

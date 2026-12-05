@@ -630,7 +630,7 @@ pub struct Classes<'a> {
     pub track_keys: bool,
     pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
-    pub plain_attr: RefCell<Vec<(usize, String)>>,
+    pub plain_attr: RefCell<Vec<(usize, crate::diagnostics::keys::Message)>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
     pub plain_flow: RefCell<Vec<(usize, String)>>,
     pub rawtypes: bool,
@@ -675,12 +675,28 @@ impl<'a> Classes<'a> {
             .copied()
     }
 
-    pub fn plain_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) -> String {
-        let mut message = crate::diagnostics::keys::Message::from(text.clone());
+    fn diagnostic_message(
+        &self,
+        text: String,
+        raw: impl FnOnce() -> String,
+    ) -> crate::diagnostics::keys::Message {
+        let message = crate::diagnostics::keys::Message::from(text);
         if self.track_keys {
-            message = message.with_raw(&raw());
+            message.with_raw(&raw())
+        } else {
+            message
         }
-        self.plain_failure.replace(Some((offset, message)));
+    }
+
+    pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {
+        self.plain_attr
+            .borrow_mut()
+            .push((offset, self.diagnostic_message(text, raw)));
+    }
+
+    pub fn plain_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) -> String {
+        self.plain_failure
+            .replace(Some((offset, self.diagnostic_message(text.clone(), raw))));
         text
     }
 
@@ -1071,6 +1087,27 @@ impl<'a> Classes<'a> {
         sources.has_package(entries, package)
     }
 
+    pub fn resolved_type(&self, ty: &Type) -> Result<bool> {
+        match ty {
+            Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
+                self.resolved_type(inner)
+            }
+            Type::Object(name) => Ok(self.find(name)?.is_some()),
+            Type::Parameterized(name, args) => {
+                if self.find(name)?.is_none() {
+                    return Ok(false);
+                }
+                for arg in args {
+                    if !self.resolved_type(arg)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(true),
+        }
+    }
+
     pub fn qualified_name(&self, binary: &str) -> String {
         self.display_name(binary, true)
     }
@@ -1260,6 +1297,34 @@ impl<'a> Classes<'a> {
         self.search_inherited_field(owner, name, host, Some(host), true, 0)
     }
 
+    pub fn entered_field<'b>(
+        &self,
+        class: &'b Class,
+        name: &str,
+        before: Option<usize>,
+    ) -> Result<Option<&'b Field>> {
+        if before.is_none()
+            && !class
+                .hierarchy_sites
+                .as_ref()
+                .is_some_and(|s| s.duplicate_fields)
+        {
+            return Ok(class.fields.iter().find(|f| f.name == name));
+        }
+        let mut selected = None;
+        for field in class.fields.iter().filter(|f| {
+            f.name == name && before.is_none_or(|limit| f.offset.is_some_and(|p| p < limit))
+        }) {
+            if selected.is_none()
+                || field.flags & (PRIVATE | FINAL) != 0
+                || !self.resolved_type(&field.ty)?
+            {
+                selected = Some(field);
+            }
+        }
+        Ok(selected)
+    }
+
     fn search_inherited_field<'b>(
         &'b self,
         class: &'b Class,
@@ -1272,7 +1337,7 @@ impl<'a> Classes<'a> {
         if depth > 1000 {
             return Err(format!("cyclic inheritance involving {}", class.name));
         }
-        if let Some(field) = class.fields.iter().find(|f| f.name == name) {
+        if let Some(field) = self.entered_field(class, name, None)? {
             let visible = match field.flags & (PUBLIC | PROTECTED | PRIVATE) {
                 PRIVATE if depth > 0 => false,
                 PROTECTED => {

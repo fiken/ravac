@@ -511,7 +511,10 @@ impl<'a> Context<'a, '_> {
             if self.diagnostics.is_some() {
                 self.case_error(site, BodyError::MethodDeclaration(message))?;
             } else {
-                self.classes.plain_attr.borrow_mut().push((site, message));
+                self.classes
+                    .plain_attr
+                    .borrow_mut()
+                    .push((site, message.into()));
             }
             return Ok(true);
         }

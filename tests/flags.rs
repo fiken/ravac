@@ -214,6 +214,11 @@ fn diagnostic_layout_uses_original_source_positions_and_javac_messages() {
             false,
         ),
         (
+            "class T { int a, a; { int x; int x = missing; } void f(int n, long n) {} }",
+            vec!["--diags=layout=%b:%l:%c:%m"],
+            false,
+        ),
+        (
             "strictfp class T {}",
             vec!["--diags=layout=%b:%l:%p%L%m|no position: %p%m", "-Werror"],
             false,

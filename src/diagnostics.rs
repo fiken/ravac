@@ -1143,6 +1143,47 @@ impl BodyError {
     }
 }
 
+pub(crate) fn variable_owner(
+    classes: &Classes<'_>,
+    class: &crate::syntax::Class,
+    raw: bool,
+) -> (&'static str, String) {
+    let kind = if class.definition.is_some() {
+        "class"
+    } else {
+        class.diagnostic_kind()
+    };
+    let name = if class.anonymous.is_some() {
+        anonymous_class_name(&class.name, raw)
+    } else {
+        classes.display_name(&class.name, raw)
+    };
+    (kind, name)
+}
+
+pub(crate) fn duplicate_variable(
+    name: &str,
+    kind: &str,
+    owner: &str,
+    initializer: Option<bool>,
+    raw: bool,
+) -> String {
+    if let Some(is_static) = initializer {
+        let init = if is_static { "static" } else { "instance" };
+        if raw {
+            format!(
+                "compiler.err.already.defined.in.clinit: kindname.variable, {name}, kindname.{init}.init, kindname.{kind}, {owner}"
+            )
+        } else {
+            format!("variable {name} is already defined in {init} initializer of {kind} {owner}")
+        }
+    } else if raw {
+        format!("compiler.err.already.defined: kindname.variable, {name}, kindname.{kind}, {owner}")
+    } else {
+        format!("variable {name} is already defined in {kind} {owner}")
+    }
+}
+
 pub fn method_symbol(classes: &Classes<'_>, method: &crate::syntax::Method, name: &str) -> String {
     display_method_symbol(classes, method, name, true)
 }

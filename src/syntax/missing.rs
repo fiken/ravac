@@ -50,6 +50,11 @@ enum Problem {
         location: Location,
         context: Vec<String>,
     },
+    DuplicateVariable {
+        name: String,
+        owner: String,
+        method: Option<(String, Type)>,
+    },
     DuplicateTypeParameter {
         name: String,
         owner: String,
@@ -392,6 +397,39 @@ impl EnterIssue {
             } => (name, location, context),
             Problem::BadClass(name) => {
                 return Ok(Some(classes.bad_class_message(name, raw)));
+            }
+            Problem::DuplicateVariable {
+                name,
+                owner,
+                method,
+            } => {
+                let class = classes.get(owner)?;
+                let class_symbol = || crate::diagnostics::variable_owner(classes, class, raw);
+                let (kind, symbol) = match method {
+                    Some((m, previous)) => {
+                        if !classes.resolved_type(previous)? {
+                            return Ok(None);
+                        }
+                        if m == "<init>" {
+                            ("constructor", class_symbol().1)
+                        } else {
+                            ("method", m.clone())
+                        }
+                    }
+                    None => {
+                        let prior = classes.entered_field(class, name, Some(self.offset))?;
+                        let current = class.fields.iter().find(|f| f.offset == Some(self.offset));
+                        for field in prior.into_iter().chain(current) {
+                            if !classes.resolved_type(&field.ty)? {
+                                return Ok(None);
+                            }
+                        }
+                        class_symbol()
+                    }
+                };
+                return Ok(Some(crate::diagnostics::duplicate_variable(
+                    name, kind, &symbol, None, raw,
+                )));
             }
             Problem::DuplicateTypeParameter {
                 name,
@@ -876,6 +914,30 @@ impl Parser<'_> {
 
     pub(super) fn warn_yield_reference(&mut self, offset: usize) {
         self.record_enter_issue(offset, Problem::YieldWarning);
+    }
+
+    pub(super) fn duplicate_field(&mut self, offset: usize, name: &str, class: &mut Class) {
+        if let Some(sites) = &mut class.hierarchy_sites {
+            sites.duplicate_fields = true;
+        }
+        self.duplicate_variable(offset, name, &class.name, None);
+    }
+
+    pub(super) fn duplicate_variable(
+        &mut self,
+        offset: usize,
+        name: &str,
+        owner: &str,
+        method: Option<(&str, &Type)>,
+    ) {
+        self.record_enter_issue(
+            offset,
+            Problem::DuplicateVariable {
+                name: name.into(),
+                owner: owner.into(),
+                method: method.map(|(name, previous)| (name.to_owned(), previous.clone())),
+            },
+        );
     }
 
     pub(super) fn duplicate_type_parameter(
