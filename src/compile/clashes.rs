@@ -417,6 +417,22 @@ pub(super) fn inherited_subsignature(
     inherited_signatures_match(classes, receiver, a, b, Signature::subsignature)
 }
 
+pub(super) fn declared_subsignature(
+    classes: &Classes<'_>,
+    class: &Class,
+    method: &Method,
+    owner: &Class,
+    inherited: &Method,
+) -> bool {
+    let Ok(site) = generics::instance_type(classes, class) else {
+        return false;
+    };
+    Member::new(class, method)
+        .signature(classes, &site)
+        .zip(Member::new(owner, inherited).signature(classes, &site))
+        .is_some_and(|(a, b)| a.subsignature(b))
+}
+
 pub(super) fn adapted_return(
     classes: &Classes<'_>,
     receiver: &Type,
