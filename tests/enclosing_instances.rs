@@ -456,3 +456,61 @@ class Example<T> {
         &[],
     );
 }
+
+#[test]
+fn anonymous_superclasses_are_attributed_at_their_first_subclass() {
+    let sources = [
+        (
+            "Host.java",
+            r#"class Host {
+    String before = 1;
+    Parent nested = new Parent() { String inner = 2; };
+    Parent again = new Parent() { String second = 3; };
+    String after = 4;
+}"#,
+        ),
+        (
+            "Parent.java",
+            "class Parent extends Base { String parent = 5; }",
+        ),
+        ("Base.java", "class Base { String base = 6; }"),
+    ];
+    for options in [&[][..], &["-Xmaxerrs", "3"], &["-XDcompilePolicy=byfile"]] {
+        compare_diagnostics("anonymous-superclass-attribution", &sources, options);
+    }
+}
+
+#[test]
+fn superclass_attribution_errors_stop_the_subclass_hosts_flow() {
+    let sources = [(
+        "Host.java",
+        r#"class Host {
+    Parent nested = new Parent() {};
+    int missing(boolean b) { if (b) return 1; }
+}
+class Parent { String bad = 1; }"#,
+    )];
+    for options in [&[][..], &["-XDshould-stop.ifError=FLOW"]] {
+        compare_diagnostics("anonymous-superclass-flow", &sources, options);
+    }
+}
+
+#[test]
+fn attributed_superclass_lint_interleaves_with_errors() {
+    let source = r#"class Host { Parent nested = new Parent() {}; }
+class Parent {
+    java.util.List before;
+    String bad = 1;
+    java.util.Map after;
+}"#;
+    for options in [
+        &["-Xlint:rawtypes"][..],
+        &["-Xlint:rawtypes", "-XDcompilePolicy=byfile"],
+    ] {
+        compare_diagnostics(
+            "anonymous-superclass-lint",
+            &[("Host.java", source)],
+            options,
+        );
+    }
+}

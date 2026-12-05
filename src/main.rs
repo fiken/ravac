@@ -1067,6 +1067,7 @@ fn compile_sources(
                 text,
                 key,
                 source_feature: None,
+                attribution_order: None,
             },
         )
     };
@@ -2162,6 +2163,7 @@ fn compile_sources(
             &classes,
             draw_diagnostics,
             false,
+            None,
         );
         return Ok(print_diagnostics(
             &diagnostics,
@@ -2342,6 +2344,7 @@ fn compile_sources(
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
     let mut scheduled_flow = vec![];
+    let mut flow_ends = std::collections::HashSet::new();
     let mut escape_hosts = std::collections::HashSet::new();
     let mut erasure_errors = vec![];
     let mut lower_errors = vec![];
@@ -2603,6 +2606,9 @@ fn compile_sources(
                 capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                 // Flow follows attribution of the entire top-level class, including lint warnings.
                 if let Some(site) = &class.hierarchy_sites {
+                    if !flow_errors.is_empty() || !capture_errors.is_empty() {
+                        flow_ends.insert((file, site.end));
+                    }
                     for (_, order, _) in flow_errors.iter_mut().chain(&mut capture_errors) {
                         *order = site.end;
                     }
@@ -2649,6 +2655,11 @@ fn compile_sources(
         }
         diagnostics.extend(headers);
     }
+    let attribution = (diagnostics.len() > body_start).then(|| {
+        let order = lint::AttributionOrder::new(&warnings, &classes);
+        order.order_body_errors(&mut diagnostics, body_start, &flow_ends, binary.stop);
+        order
+    });
     if let Some(calls) = &classes.this_escape {
         let count = emit_count.min(warnings.len());
         lint::this_escape::check(
@@ -2727,6 +2738,7 @@ fn compile_sources(
         &classes,
         draw_diagnostics,
         schedule.is_some(),
+        attribution,
     );
     // Ved fortsatt attribuering etter -Werror kommer Enter-varslene før de posisjonerte kroppsvarslene.
     report.warnings.splice(
@@ -2869,7 +2881,8 @@ fn compile_sources(
     }
     if error_count > lint.error_limit.0 {
         if count > 0 || has_bound_errors || has_paren_errors {
-            diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
+            diagnostics[attr_start..]
+                .sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
         }
         diagnostics.truncate(lint.error_limit.0);
         errors.truncate(lint.error_limit.0 - diagnostics.len());
@@ -2880,7 +2893,8 @@ fn compile_sources(
         diagnostics.extend(report.warnings);
     }
     if count > 0 || has_bound_errors || has_paren_errors {
-        diagnostics[attr_start..].sort_by_key(|(file, offset, _)| (*file, *offset));
+        diagnostics[attr_start..]
+            .sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
     }
     lint.preview.flush_warnings();
     // javac sjekker moduldeklarasjonen etter klassehodene og før kroppene.

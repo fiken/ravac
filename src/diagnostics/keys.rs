@@ -75,9 +75,14 @@ pub(crate) struct Message {
     pub text: String,
     pub key: Option<Box<str>>,
     pub source_feature: Option<SourceFeature>,
+    pub attribution_order: Option<(usize, usize)>,
 }
 
 impl Message {
+    pub fn attribution_key(&self) -> (usize, usize) {
+        self.attribution_order.unwrap_or((usize::MAX, 0))
+    }
+
     pub fn is_error(&self) -> bool {
         self.key
             .as_deref()
@@ -109,6 +114,7 @@ impl From<String> for Message {
             text,
             key: None,
             source_feature: None,
+            attribution_order: None,
         }
     }
 }
