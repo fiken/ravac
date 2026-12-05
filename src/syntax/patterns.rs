@@ -48,6 +48,7 @@ impl Parser<'_> {
                         pattern = true;
                     }
                 }
+                "final" if parens > 0 && self.source.compiler_release >= 22 => return true,
                 "," if parens == 0 && types == 0 => return pattern,
                 "." | "?" | "extends" | "super" | "," => {}
                 "<" => types += 1,
@@ -253,7 +254,8 @@ impl Parser<'_> {
         if inferred && self.peek() == "var" {
             self.pos += 1;
         }
-        let missing_type = self.peek() == "(";
+        let missing_type =
+            self.peek() == "(" || nested && !inferred && matches!(self.peek(), "," | ")");
         let ty = if missing_type {
             self.report_syntax_error(
                 self.words[type_start].0,
@@ -280,11 +282,22 @@ impl Parser<'_> {
             if !missing_type {
                 self.require_feature("deconstruction.patterns", self.pos - 1, 21);
             }
-            let leading = annotations.iter().find(|a| a.type_use.is_none());
-            let nested_types = annotations.iter().filter(|a| a.type_use.is_some());
-            for offset in leading
-                .into_iter()
-                .chain(nested_types)
+            let components = self.component_patterns();
+            if let Some(offset) = annotations
+                .iter()
+                .find(|a| a.type_use.is_none())
+                .and_then(|a| a.offset)
+            {
+                self.declaration_errors
+                    .push((offset, DeclarationError::RecordPatternAnnotation));
+            }
+            if self.source.compiler_release >= 22 && flags & FINAL != 0 {
+                self.declaration_errors
+                    .push((offset, DeclarationError::ModifierNotAllowed("final".into())));
+            }
+            for offset in annotations
+                .iter()
+                .filter(|a| a.type_use.is_some())
                 .filter_map(|a| a.offset)
             {
                 self.declaration_errors
@@ -299,7 +312,7 @@ impl Parser<'_> {
             };
             return Ok(Pattern::Record(RecordPattern {
                 ty,
-                components: self.component_patterns()?,
+                components: components?,
                 span: offset..self.previous_end(),
             }));
         }
@@ -310,7 +323,9 @@ impl Parser<'_> {
         let name = if self.take_unnamed(self.pos + usize::from(bare)) {
             "_".into()
         } else if nested && matches!(self.peek(), ")" | ",") {
-            self.expected_after_token(DeclarationError::MissingBindingName);
+            if !missing_type {
+                self.expected_after_token(DeclarationError::MissingBindingName);
+            }
             format!("<error:{}>", self.pos)
         } else {
             self.name()?
