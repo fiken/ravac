@@ -1108,6 +1108,49 @@ class Main {
 }
 
 #[test]
+fn lambda_results_use_instantiated_inputs_across_callbacks() {
+    let source = r#"import java.util.function.*;
+class Test {
+    static <T> T fold(T seed, UnaryOperator<T> step, UnaryOperator<T> combine) { return seed; }
+    static <P,R> R map(P p, R r, Function<R,R> step, Function<P,R> map) { return r; }
+    static <T> T id(T value) { return value; }
+    static void take(Object o) {}
+    static void take(double d) {}
+    void test() {
+        Object valid = map("a", 0.0, x -> 2.0, s -> 1);
+        Number wrong = fold(0.0, x -> x, y -> 0);
+        take(fold(0.0, x -> x, y -> 0));
+        take(id(fold(0.0, x -> x, y -> 0)));
+        take(fold(0.0, x -> x, y -> 2.0));
+    }
+}"#;
+    for flags in [&[][..], &["-Xdiags:compact"]] {
+        compare_diagnostics(
+            "lambda-instantiated-inputs",
+            &[("Test.java", source)],
+            flags,
+        );
+    }
+}
+
+#[test]
+fn compact_nested_inference_preserves_unrelated_callback_errors() {
+    compare_diagnostics(
+        "compact-nested-callback-errors",
+        &[(
+            "Test.java",
+            r#"import java.util.function.*;
+class Test {
+    static <P,R> R map(P p, Class<R> r, Function<P,R> f, Function<P,R> g) { return null; }
+    static void take(Object o) {}
+    void test() { take(map("a", Double.class, s -> missing(), s -> 1)); }
+}"#,
+        )],
+        &["-Xdiags:compact"],
+    );
+}
+
+#[test]
 fn deferred_arguments_show_their_own_wildcard_captures() {
     let source = r#"class Box<T> {
     Box<T> field;

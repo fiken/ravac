@@ -104,6 +104,11 @@ pub(super) fn deferred_argument(arg: &Expr) -> bool {
     ) || matches!(arg, Expr::MemberNew(_, new) if new.args.diamond.is_some())
 }
 
+fn call_argument_at(expr: &Expr, pos: usize) -> bool {
+    matches!(expr, Expr::Call(_, _, args, None, Some(site)) if site.arguments == pos
+        || args.iter().any(|arg| call_argument_at(arg, pos)))
+}
+
 impl ArgumentErrors {
     pub(super) fn invalid_value(&self) -> bool {
         self.erroneous || self.failed_value
@@ -2712,7 +2717,23 @@ impl<'a> Context<'a, '_> {
                     } else {
                         CallContext::Infer
                     };
-                    self.invocation_expr(arg, arg_context)?
+                    let before = self.diagnostic_count();
+                    let typed = self.invocation_expr(arg, arg_context);
+                    if let Some(method) = selected
+                        && let Some(param) = method.params.get(index)
+                        && self.diagnostics.as_deref().is_some_and(|errors| {
+                            errors[before..]
+                                .iter()
+                                .any(|e| call_argument_at(arg, e.offset))
+                        })
+                        && self.has_nested_callback(arg)
+                        && self.report_nested_argument_error(
+                            owner, receiver, method, args, index, param, before, None,
+                        )?
+                    {
+                        return Ok(None);
+                    }
+                    typed?
                 }
             } else {
                 self.expr(arg)?
