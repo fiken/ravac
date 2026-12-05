@@ -477,7 +477,7 @@ pub struct Libraries {
     modules: OnceCell<SystemModules>,
     system_count: usize,
     platform_level: u8,
-    missing: RefCell<HashSet<String>>,
+    missing: Layered<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
     loaded: FxFrozenMap<String, Box<Class>>,
     unknown_target_classes: RefCell<Vec<String>>,
@@ -601,7 +601,7 @@ impl Libraries {
             target_level: versions.target,
             preview: versions.preview,
             legacy_packages: Default::default(),
-            missing: RefCell::new(HashSet::default()),
+            missing: Layered::default(),
             loaded: FrozenMap::default(),
             unknown_target_classes: Default::default(),
             lint_classfile: false,
@@ -888,7 +888,7 @@ pub struct Classes<'a> {
     header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
     missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
-    member_type_cache: RefCell<HashMap<String, HashMap<String, Option<String>>>>,
+    member_type_cache: Layered<HashMap<String, HashMap<String, Option<String>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
@@ -1023,7 +1023,7 @@ impl<'a> Classes<'a> {
             header_order: HashMap::default(),
             local_members: FrozenMap::default(),
             missing_member_types: RefCell::default(),
-            member_type_cache: RefCell::default(),
+            member_type_cache: Layered::default(),
             local_parents: FrozenMap::default(),
             source: HashMap::default(),
         }
@@ -1034,7 +1034,7 @@ impl<'a> Classes<'a> {
         declarations: &[Vec<Declaration>],
         mut classes: HashMap<String, Class>,
     ) {
-        self.member_type_cache.get_mut().clear();
+        self.member_type_cache.clear();
         for decl in declarations.iter().flatten() {
             self.headers.entry(decl.name.clone()).or_default().class = classes.remove(&decl.name);
             if let Some(owner) = &decl.owner {
@@ -1060,7 +1060,7 @@ impl<'a> Classes<'a> {
             {
                 let parents = old.parent != class.parent || old.interfaces != class.interfaces;
                 if parents {
-                    self.member_type_cache.get_mut().clear();
+                    self.member_type_cache.clear();
                 }
                 changed |= signatures || parents;
                 header.class = Some(class);
@@ -1128,13 +1128,10 @@ impl<'a> Classes<'a> {
     }
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
-        if let Some(hit) = self
-            .member_type_cache
-            .borrow()
-            .get(owner)
-            .and_then(|names| names.get(name))
-        {
-            return Ok(hit.clone());
+        for cache in self.member_type_cache.layers() {
+            if let Some(hit) = cache.borrow().get(owner).and_then(|names| names.get(name)) {
+                return Ok(hit.clone());
+            }
         }
         let mut local = false;
         let mut matches = self.member_types_with(owner, name, &mut local)?;
@@ -1145,7 +1142,7 @@ impl<'a> Classes<'a> {
         // Lokale klasser kommer til underveis; bare faste eiere bufres.
         if !local && (self.headers.contains_key(owner) || self.loaded.get(owner).is_some()) {
             self.member_type_cache
-                .borrow_mut()
+                .write()
                 .entry(owner.to_owned())
                 .or_default()
                 .insert(name.to_owned(), result.clone());
@@ -1430,7 +1427,7 @@ impl<'a> Classes<'a> {
             h.class.take();
         }
         self.local_parents = FrozenMap::default();
-        self.member_type_cache.get_mut().clear();
+        self.member_type_cache.clear();
         self.source = source;
         Ok(self)
     }
@@ -2027,7 +2024,7 @@ impl<'a> Classes<'a> {
         if let Some(class) = self.loaded.get(name) {
             return Ok(Some(class));
         }
-        if self.missing.borrow().contains(name) {
+        if self.missing.contains(name) {
             return Ok(None);
         }
         if name
@@ -2083,7 +2080,7 @@ impl<'a> Classes<'a> {
                         self.bad_classes
                             .insert(name.to_owned(), Box::new(BadClassFile::CompletionFailure));
                     } else {
-                        self.missing.borrow_mut().insert(name.into());
+                        self.missing.write().insert(name.into());
                         return Ok(None);
                     }
                 }
@@ -2107,8 +2104,41 @@ impl<'a> Classes<'a> {
             }
             return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
         }
-        self.missing.borrow_mut().insert(name.into());
+        self.missing.write().insert(name.into());
         Ok(None)
+    }
+}
+
+/// Tabell i to lag: et fork-barn legger nye oppføringer i sitt eget lag, så de arvede
+/// tabellene ikke skrives.
+#[derive(Default)]
+struct Layered<T> {
+    base: RefCell<T>,
+    child: RefCell<T>,
+}
+
+impl<T: Default> Layered<T> {
+    fn layers(&self) -> [&RefCell<T>; 2] {
+        [&self.base, &self.child]
+    }
+
+    fn write(&self) -> std::cell::RefMut<'_, T> {
+        if crate::parallel::in_child() {
+            self.child.borrow_mut()
+        } else {
+            self.base.borrow_mut()
+        }
+    }
+
+    fn clear(&mut self) {
+        *self.base.get_mut() = T::default();
+        *self.child.get_mut() = T::default();
+    }
+}
+
+impl Layered<HashSet<String>> {
+    fn contains(&self, name: &str) -> bool {
+        self.layers().iter().any(|set| set.borrow().contains(name))
     }
 }
 

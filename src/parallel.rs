@@ -15,6 +15,13 @@ pub fn key((group, position, sub): Order) -> u64 {
     (u64::from(group) << 62) | (position.min((1 << 54) - 1) << 8) | u64::from(sub)
 }
 
+static IN_CHILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sant i et fork-barn, der arvede tabeller helst ikke skal skrives.
+pub fn in_child() -> bool {
+    IN_CHILD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Under dette antallet kildefiler lønner det seg ikke å forke.
 const MIN_FILES: usize = 100;
 /// Flere barn enn dette gir lite.
@@ -614,6 +621,7 @@ mod unix {
                 close(commit_write);
                 silence();
                 crate::alloc::use_fresh_heap();
+                super::IN_CHILD.store(true, Ordering::Relaxed);
                 let mut ends: Vec<_> = ends
                     .iter()
                     .enumerate()

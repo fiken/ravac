@@ -15,7 +15,7 @@ impl Completion {
     fn read(&mut self, name: &str, classes: &Classes<'_>) -> Result<()> {
         let mut name = name;
         while classes.loaded.get(name).is_none() {
-            if classes.source_class(name).is_none() && !classes.missing.borrow().contains(name) {
+            if classes.source_class(name).is_none() && !classes.missing.contains(name) {
                 let mut path = classes.path.borrow_mut();
                 if let Some(sigs) = &mut path.signatures
                     && sigs.file_name(name)?.is_some()
