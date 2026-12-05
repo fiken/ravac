@@ -3,6 +3,29 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn inferred_upper_bounds_precede_declared_bounds_in_source_order() {
+    compare_diagnostics(
+        "inference-upper-bound-order",
+        &[(
+            "T.java",
+            r#"import java.util.List;
+class T {
+    interface Left {}
+    interface Right {}
+    static <V extends Number & Right & Left> List<V> values() { return null; }
+    static <V extends Object & Left & Right> void accept(V value) {}
+    void test() {
+        List<? extends String> upper = values();
+        List<? super String> lower = values();
+        accept("wrong");
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn dependent_result_bounds_preserve_array_subtyping() {
     compare_diagnostics(
         "inference-array-targets",
