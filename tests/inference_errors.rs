@@ -966,3 +966,39 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn deferred_arguments_show_their_own_wildcard_captures() {
+    let source = r#"class Box<T> {
+    Box<T> field;
+    Box<T> get() { return this; }
+    <U> Box<T> generic() { return this; }
+    void put(Box<T> other) {}
+    void both(Box<T> one, Box<T> two) {}
+    void first(Object one, Box<T> two) {}
+    void split(Object one, Box<T> two) {}
+    void split(Box<T> one, Object two) {}
+    static void test(Box<? extends String> box) {
+        box.put(box.get());
+        box.put(box.field);
+        box.put((box.field));
+        box.put(box.<Integer>generic());
+        box.both(box.get(), box.get());
+        box.first(box.get(), box.get());
+        box.split(box.get(), box.get());
+    }
+}"#;
+    for flags in [
+        vec!["-Xdiags:verbose"],
+        vec![
+            "-Xdiags:verbose",
+            "--diags=formatterOptions=disambiguateTvars,where",
+        ],
+    ] {
+        compare_diagnostics(
+            "deferred-argument-captures",
+            &[("Box.java", source)],
+            &flags,
+        );
+    }
+}

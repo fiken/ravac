@@ -14,6 +14,35 @@ struct Argument<'e> {
 enum ArgumentDisplay {
     Text(String),
     Standalone(Type),
+    Speculative(Type),
+}
+
+impl Argument<'_> {
+    fn argument_list_type(&self) -> Option<&Type> {
+        match &self.display {
+            Some(ArgumentDisplay::Speculative(ty)) => Some(ty),
+            _ => self.ty.as_ref(),
+        }
+    }
+}
+
+fn speculative_captures(ty: &mut Type) {
+    match ty {
+        Type::Capture(c) => {
+            c.speculative = true;
+            speculative_captures(&mut c.upper);
+            speculative_captures(&mut c.wildcard);
+        }
+        Type::Parameterized(_, args) | Type::Intersection(args) => {
+            args.iter_mut().for_each(speculative_captures)
+        }
+        Type::Member(owner, inner) => {
+            speculative_captures(owner);
+            speculative_captures(inner);
+        }
+        Type::Array(t) | Type::Super(t) | Type::Extends(t) => speculative_captures(t),
+        _ => {}
+    }
 }
 
 fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) -> String {
@@ -21,7 +50,9 @@ fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) 
         .iter()
         .map(|arg| match &arg.display {
             Some(ArgumentDisplay::Text(text)) => text.clone(),
-            Some(ArgumentDisplay::Standalone(ty)) => printer.print(ty),
+            Some(ArgumentDisplay::Standalone(ty) | ArgumentDisplay::Speculative(ty)) => {
+                printer.print(ty)
+            }
             None => printer.print(arg.ty.as_ref().unwrap()),
         })
         .collect::<Vec<_>>()
@@ -175,10 +206,25 @@ impl Context<'_, '_> {
                     {
                         return None;
                     }
-                    (
-                        ty.map(|ty| generics::capture_conversion(self.classes, ty, expr)),
-                        display,
-                    )
+                    let ty = ty.map(|t| generics::capture_conversion(self.classes, t, expr));
+                    let speculative =
+                        known.is_some() && (deferred_argument(expr) || self.grouped_argument(i));
+                    let display = if speculative
+                        && let Some(t) = &ty
+                        && !matches!(t, Type::Capture(_))
+                        && t.contains_capture()
+                        && !matches!(display, Some(ArgumentDisplay::Text(_)))
+                    {
+                        let mut t = match display {
+                            Some(ArgumentDisplay::Standalone(t)) => t,
+                            _ => t.clone(),
+                        };
+                        speculative_captures(&mut t);
+                        Some(ArgumentDisplay::Speculative(t))
+                    } else {
+                        display
+                    };
+                    (ty, display)
                 };
                 Some(Argument {
                     expr: Some(expr),
@@ -691,12 +737,12 @@ impl Context<'_, '_> {
         self.generic_lambda_reason(formal, sam, &inputs, &result)
     }
 
-    fn applicability_reason(
-        &self,
+    fn applicability_reason<'a>(
+        &'a self,
         method: &Candidate,
         receiver: Option<&Type>,
         args: &[Argument],
-        clauses: &WhereClauses,
+        clauses: &mut WhereClauses<'a>,
         raw_constructor: bool,
         overloaded: bool,
         compact: bool,
@@ -806,6 +852,25 @@ impl Context<'_, '_> {
                     }
                 }
             }
+            let previous_captures = clauses.captures().len();
+            let _captures = if let Some(ArgumentDisplay::Speculative(_)) = &arg.display
+                && let Some(checked) = &arg.ty
+            {
+                clauses.visit(
+                    self.classes,
+                    checked,
+                    Declaration(self.class, Some(self.lexical_method)),
+                );
+                crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+                    if with_where {
+                        names.where_captures(clauses.captures());
+                    } else {
+                        names.extend_captures(clauses.captures());
+                    }
+                })
+            } else {
+                None
+            };
             if let Some((mut site, mut why)) = self.argument_mismatch(i, arg, &to)? {
                 if let MismatchSite::GenericLambda { wrong_arity } = site
                     && let Some(Expr::Lambda(lambda)) = arg.expr
@@ -933,6 +998,7 @@ impl Context<'_, '_> {
                     mismatch,
                 }));
             }
+            clauses.truncate_captures(previous_captures);
         }
         Ok(None)
     }
@@ -1974,9 +2040,10 @@ impl<'a> Context<'a, '_> {
                     clauses.visit_in(self.classes, param, &|name| member_scope(m, name));
                 }
             }
-            for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
+            for arg in arguments.iter().filter_map(Argument::argument_list_type) {
                 clauses.visit(self.classes, arg, caller);
             }
+
             for m in &alternatives {
                 let declared = Declaration(m.owner, Some(m.method));
                 if single {
@@ -2005,9 +2072,10 @@ impl<'a> Context<'a, '_> {
                     names.add(self.classes, param);
                 }
             }
-            for arg in arguments.iter().filter_map(|arg| arg.ty.as_ref()) {
+            for arg in arguments.iter().filter_map(Argument::argument_list_type) {
                 names.add(self.classes, arg);
             }
+
             let visible = |m: &Candidate<'_>| {
                 m.generic() && !m.fixed_parameters
                     || m.parameters_for(arguments.len(), m.flags & VARARGS != 0)
@@ -2116,7 +2184,7 @@ impl<'a> Context<'a, '_> {
                     m,
                     receiver,
                     arguments,
-                    &clauses,
+                    &mut clauses,
                     raw_constructor,
                     alternatives.len() > 1,
                     compact,
