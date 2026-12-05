@@ -1155,6 +1155,12 @@ impl<'a> Context<'a, '_> {
         inner.in_initializer_block = self.in_initializer_block;
         if inner.initializer_static.is_some() {
             inner.finals.definite.clone_from(&self.finals.definite);
+            // A lambda may run repeatedly, even when created before a blank final is assigned.
+            for field in &self.class.fields {
+                if inner.tracks_final(field) {
+                    inner.finals.possible.insert(field.name.clone());
+                }
+            }
         }
         for (name, _) in &method.params[..capture_count] {
             inner.lambda_inputs.insert(name.clone(), Vec::new());

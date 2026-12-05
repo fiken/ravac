@@ -538,7 +538,7 @@ impl<'a> Context<'a, '_> {
                     .fields
                     .iter()
                     .filter(|f| {
-                        self.initializes_final(f)
+                        self.tracks_final(f)
                             && !self.finals.definite.contains(&f.name)
                             && self.class.field_initializer(f).is_none()
                     })
@@ -580,7 +580,7 @@ impl<'a> Context<'a, '_> {
             if let Some((_, remaining)) = anon.unassigned_fields.get() {
                 let remaining = remaining.borrow();
                 for field in self.class.fields.iter() {
-                    if self.initializes_final(field)
+                    if self.tracks_final(field)
                         && !self.finals.definite.contains(&field.name)
                         && !remaining.contains(&field.name)
                     {

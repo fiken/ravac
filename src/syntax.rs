@@ -1209,6 +1209,7 @@ pub struct Field {
 
 #[derive(Clone, Copy)]
 pub struct MethodSpan {
+    pub compact_constructor: bool,
     pub start: usize,
     pub first_parameter: Option<usize>,
     pub name: usize,
@@ -5055,6 +5056,7 @@ impl<'a> Parser<'a> {
                 ),
                 binary_metadata: None,
                 source_span: Some(MethodSpan {
+                    compact_constructor: compact,
                     start: declaration_start,
                     first_parameter,
                     name: name_offset,

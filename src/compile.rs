@@ -999,6 +999,7 @@ struct LoopWrites {
 }
 
 struct FinalWriteSite {
+    field: bool,
     name: String,
     offset: Option<usize>,
     first_repeating_loop: usize,
@@ -1734,7 +1735,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.initialized_this_at = self.code.position();
             if delegating {
                 for f in &self.class.fields {
-                    if self.initializes_final(f) {
+                    if self.tracks_final(f) {
                         if self.finals.possible.contains(&f.name) {
                             return Err(format!(
                                 "cannot assign final field '{}' before this(...)",
@@ -1896,7 +1897,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn check_finals(&mut self, offset: Option<usize>) -> Result<()> {
         for field in &self.class.fields {
-            if self.initializes_final(field) && !self.finals.definite.contains(&field.name) {
+            if self.tracks_final(field) && !self.finals.definite.contains(&field.name) {
                 let error = if self.method.name == "<init>" && self.method.source_span.is_none() {
                     AssignmentError::DefaultConstructor
                 } else {
@@ -1907,15 +1908,30 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    fn initializes_final(&self, f: &Field) -> bool {
+    fn tracks_final(&self, f: &Field) -> bool {
         f.flags & FINAL != 0
             && f.constant.get().is_none()
             && f.initializer.is_none()
-            && match self.method.name.as_str() {
-                "<init>" => f.flags & STATIC == 0,
-                "<clinit>" => f.flags & STATIC != 0,
-                _ => false,
-            }
+            && self.initializer_static == Some(f.flags & STATIC != 0)
+    }
+    fn blank_final_target(
+        &self,
+        field: &Field,
+        receiver: Option<&Expr>,
+        offset: Option<usize>,
+    ) -> bool {
+        self.tracks_final(field)
+            && matches!(receiver, None | Some(Expr::This(_)))
+            && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
+            && self.class.field_initializer(field).is_none()
+            && !(offset.is_some()
+                && self
+                    .lexical_method
+                    .source_span
+                    .is_some_and(|s| s.compact_constructor))
+            && !(field.flags & STATIC != 0
+                && self.initializing_field.is_some()
+                && self.lambda_site.is_some())
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
         let index = self.locals.iter().rposition(|(n, _)| n == name)?;
@@ -2407,7 +2423,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .class
                 .fields
                 .iter()
-                .filter(|f| self.initializes_final(f))
+                .filter(|f| self.tracks_final(f))
                 .map(|f| f.name.clone())
                 .collect::<Vec<_>>();
             let unreachable = if value == reverse {
@@ -6234,6 +6250,24 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_write(name, offset)
         }
     }
+    fn check_blank_field_write(
+        &mut self,
+        name: &str,
+        offset: Option<usize>,
+        conditional: bool,
+    ) -> Result<()> {
+        if self.finals.possible.contains(name) || (conditional && self.lambda_site.is_none()) {
+            self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
+        } else if self.lambda_site.is_some() {
+            self.final_write_sites.push(FinalWriteSite {
+                field: true,
+                name: name.into(),
+                offset,
+                first_repeating_loop: self.finals.first_repeating_loop,
+            });
+        }
+        Ok(())
+    }
     fn record_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         let blank_final = matches!(
             self.final_locals.get(name),
@@ -6243,6 +6277,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.finals.local_writes.insert(name.to_owned());
         if blank_final && first {
             self.final_write_sites.push(FinalWriteSite {
+                field: false,
                 name: name.into(),
                 offset,
                 first_repeating_loop: self.finals.first_repeating_loop,
@@ -6456,26 +6491,15 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             target.writable()?
         };
-        if !captured
-            && field.flags & FINAL != 0
-            && !(self.initializes_final(field)
-                && !self.conditional
-                && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
-                && field.initializer.is_none()
-                && matches!(receiver, None | Some(Expr::This(_)))
-                && !self.finals.possible.contains(name))
-        {
-            let error = if self.initializes_final(field)
-                && matches!(receiver, None | Some(Expr::This(_)))
-                && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
-            {
-                AssignmentError::AlreadyAssigned
-            } else if field.flags & STATIC != 0 {
+        let offset = lhs.member_offset();
+        let blank_final = !captured && self.blank_final_target(field, receiver, offset);
+        if !captured && field.flags & FINAL != 0 && !blank_final {
+            let error = if field.flags & STATIC != 0 {
                 AssignmentError::FinalStatic
             } else {
                 AssignmentError::FinalLocal
             };
-            self.assignment_error(error, name, lhs.member_offset())?;
+            self.assignment_error(error, name, offset)?;
         }
         if early_field.is_some() {
             self.field_assignment_value(rhs, &value_type, &field.ty)?;
@@ -6493,6 +6517,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.field_assignment_value(rhs, &value_type, &field.ty)?;
         }
         if field.flags & FINAL != 0 {
+            if blank_final {
+                self.check_blank_field_write(name, offset, self.conditional)?;
+            }
             self.finals.record(name);
             for writes in &mut self.protected_writes {
                 writes.possible.insert(name.clone());
@@ -6646,6 +6673,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(falls)
         }
     }
+    fn impossible_loop_exit(&mut self) {
+        if self.lambda_site.is_some() && self.initializer_static.is_some() {
+            self.finals = self.enter_condition_arm(Some(true), false);
+        }
+    }
     fn begin_loop_writes(&mut self) -> LoopWrites {
         let id = self.next_loop;
         self.next_loop += 1;
@@ -6671,15 +6703,21 @@ impl<'a, 'p> Context<'a, 'p> {
         for i in writes.first_site..self.final_write_sites.len() {
             let site = &self.final_write_sites[i];
             let name = &site.name;
-            if writes.id >= site.first_repeating_loop
-                && !before.contains(name)
-                && self.finals.local_writes.contains(name)
-                && self.slot(name).is_some()
-                && self
-                    .final_locals
-                    .get(name)
-                    .is_some_and(|(depth, _)| *depth <= self.loops.len())
-            {
+            if writes.id < site.first_repeating_loop {
+                continue;
+            }
+            let repeats = if site.field {
+                self.finals.possible.contains(name)
+            } else {
+                !before.contains(name)
+                    && self.finals.local_writes.contains(name)
+                    && self.slot(name).is_some()
+                    && self
+                        .final_locals
+                        .get(name)
+                        .is_some_and(|(depth, _)| *depth <= self.loops.len())
+            };
+            if repeats {
                 let name = name.clone();
                 self.assignment_error(AssignmentError::AssignedInLoop, &name, site.offset)?;
             }
@@ -7947,8 +7985,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 let writes_before = self.finals.local_writes.clone();
                 let reaches_test = self.loop_body(body)?;
                 let mut falls = reaches_test;
+                let constant = if reaches_test
+                    || (self.lambda_site.is_some() && self.initializer_static.is_some())
+                {
+                    self.constant(condition)?
+                } else {
+                    None
+                };
                 if reaches_test {
-                    match self.constant(condition)? {
+                    match constant {
                         Some(crate::constant::Constant::Bool(true)) => {
                             self.check_loop_backedge(&writes_before, &writes)?;
                             let edge = self.code.jump(0xa7, 0);
@@ -7972,6 +8017,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !self.loop_breaks() {
                         self.recover_bindings(condition, false, scope, false);
                     }
+                }
+                if matches!(constant, Some(crate::constant::Constant::Bool(true))) {
+                    self.impossible_loop_exit();
                 }
                 if self.loop_breaks() {
                     self.truncate_locals(scope);
@@ -8016,6 +8064,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some(exit) = end {
                     self.land_all(exit.jumps)?;
                     self.finals = exit.taken;
+                } else {
+                    self.impossible_loop_exit();
                 }
                 return self.finish_break_target(falls);
             }
@@ -8028,12 +8078,25 @@ impl<'a, 'p> Context<'a, 'p> {
                 let yes_continues = self.scoped(scope, |s| s.block(yes))?;
                 self.code.close_locals(scope);
                 let bindings = self.hide_bindings(scope);
-                let yes_finals = std::mem::replace(&mut self.finals, before);
+                let mut yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
                 self.land_all(otherwise.jumps)?;
                 let no_continues = self.scoped(scope, |s| s.block(no))?;
                 if yes_continues && !no_continues {
                     self.restore_bindings(scope, bindings);
+                }
+                // An abrupt exit from a lambda only marks its own locals dead.
+                if self.lambda_site.is_some()
+                    && self.initializer_static.is_some()
+                    && yes_continues != no_continues
+                {
+                    let (live, abrupt) = if yes_continues {
+                        (&mut yes_finals, &mut self.finals)
+                    } else {
+                        (&mut self.finals, &mut yes_finals)
+                    };
+                    live.definite.retain(|f| abrupt.definite.contains(f));
+                    live.possible.extend(abrupt.possible.drain());
                 }
                 if yes_continues {
                     if no_continues {

@@ -2244,6 +2244,30 @@ fn blank_final_field_can_be_initialized_in_a_returning_catch() {
 }
 
 #[test]
+fn blank_final_lambda_writes_on_impossible_paths() {
+    let source = r#"package demo; class Main {
+        final int value;
+        static final int counter;
+        static {
+            Runnable r = () -> { if (false) counter++; };
+            r.run();
+            counter = 7;
+        }
+        Main() {
+            Runnable r = () -> { if (false) this.value = 99; };
+            r.run();
+            Runnable loops = () -> { if (true) do { return; } while (true); this.value++; };
+            loops.run();
+            value = 11;
+        }
+        public static void main(String[] args) {
+            System.out.println(new Main().value + counter);
+        }
+    }"#;
+    assert_eq!(compare_program("blank-final-lambda", source), b"18\n");
+}
+
+#[test]
 fn blank_static_finals_are_assigned_on_every_path() {
     let s = r#"package demo; public class Main {
         static final int result;
