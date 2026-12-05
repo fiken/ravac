@@ -1733,7 +1733,7 @@ pub(super) fn nested_callback_applicability(
         });
     }
     solver
-        .resolve_some(&required)
+        .resolve_some(&required, false)
         .ok_or("incompatible nested invocation bounds")?;
     for arg in switches {
         let target = solver.instantiate(&arg.formal);
@@ -1906,13 +1906,18 @@ pub(super) fn nested_callback_error<'a>(
     None
 }
 
+pub(super) enum InvocationPhase {
+    BeforeDeferred,
+    Selected { expanded: bool },
+}
+
 pub(super) fn nested_target_error(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     args: &[Expr],
-    expanded: bool,
     target: &Type,
+    phase: InvocationPhase,
 ) -> Option<(String, String)> {
     if args.iter().all(|arg| {
         specificity::all_results(arg, &mut |e| {
@@ -1928,15 +1933,30 @@ pub(super) fn nested_target_error(
         mut params, result, ..
     } = solver.method_type(method.owner, receiver, method)?;
     let own = solver.vars.len();
-    if expanded {
-        calls::expand_varargs(&mut params, args.len())?;
+    match phase {
+        InvocationPhase::BeforeDeferred => solver.lift_method_arguments(
+            ctx,
+            args,
+            &params,
+            0..own,
+            method.flags & VARARGS != 0,
+            |_, _, _| {},
+        )?,
+        InvocationPhase::Selected { expanded } => {
+            if expanded {
+                calls::expand_varargs(&mut params, args.len())?;
+            }
+            solver.lift_arguments(ctx, args, &params)?;
+        }
     }
-    solver.lift_arguments(ctx, args, &params)?;
     solver.incorporate_declared(0..own)?;
     if solver.vars.len() == own && solver.deferred.is_empty() || solver.unchecked {
         return None;
     }
     if solver.return_compatible(&result, target).is_ok() {
+        if matches!(phase, InvocationPhase::BeforeDeferred) {
+            return None;
+        }
         solver.reduce_deferred(ctx);
         if solver.solve().is_some() {
             return None;
@@ -2063,7 +2083,7 @@ pub(super) fn functional_bound_error<'e>(
                     {
                         return None;
                     }
-                    let formal = solver.resolve_function_inputs(ctx, param)?;
+                    let formal = solver.resolve_function_inputs(ctx, param, false)?;
                     if let Some(reason) = ctx.functional_branch_mismatch(arg, &formal) {
                         let vararg =
                             method.flags & VARARGS != 0 && index + 1 >= method.params.len();
@@ -2075,7 +2095,7 @@ pub(super) fn functional_bound_error<'e>(
                     continue;
                 }
                 if phase && has_branch_lambda(arg) {
-                    let formal = solver.resolve_function_inputs(ctx, param)?;
+                    let formal = solver.resolve_function_inputs(ctx, param, false)?;
                     if solver.branch_operands(ctx, arg, &formal).is_none() {
                         let reason = ctx.functional_branch_mismatch(arg, &solver.named(&formal))?;
                         let vararg =
@@ -2086,6 +2106,14 @@ pub(super) fn functional_bound_error<'e>(
                         ));
                     }
                     continue;
+                }
+                if phase
+                    && implicit_lambda(arg)
+                    && let Some(ground) = solver.dependent_lambda_target(ctx, param)
+                    && let Some(reason) = ctx.inferred_lambda_mismatch(arg, &ground)
+                {
+                    let vararg = method.flags & VARARGS != 0 && index + 1 >= method.params.len();
+                    return Some((true, argument_inference_error(&solver.vars, vararg, reason)));
                 }
                 if solver.pertinent_argument(ctx, arg, param).is_none() {
                     if phase
@@ -2265,6 +2293,10 @@ pub(super) fn has_implicit_call_result(arg: &Expr) -> bool {
     })
 }
 
+fn implicit_lambda(arg: &Expr) -> bool {
+    matches!(arg, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty())
+}
+
 fn poly(arg: &Expr) -> bool {
     matches!(
         arg,
@@ -2275,21 +2307,22 @@ fn poly(arg: &Expr) -> bool {
 impl<'e> Solver<'_, '_, 'e> {
     /// Resolves the given variables (JLS 18.5.2.2 input variables) and records
     /// their instantiations as equality bounds.
-    fn resolve_some(&mut self, wanted: &[usize]) -> Option<()> {
-        let mut set: Vec<usize> = wanted
-            .iter()
-            .copied()
-            .filter(|&a| !self.vars[a].eq.iter().any(proper))
-            .collect();
+    fn resolve_some(&mut self, wanted: &[usize], through_fixed: bool) -> Option<()> {
+        let mut set = wanted.to_vec();
         let mut i = 0;
         while i < set.len() {
-            for d in self.depends(set[i]) {
-                if !set.contains(&d) && !self.vars[d].eq.iter().any(proper) {
+            let variable = set[i];
+            i += 1;
+            if !through_fixed && self.vars[variable].eq.iter().any(proper) {
+                continue;
+            }
+            for d in self.depends(variable) {
+                if !set.contains(&d) {
                     set.push(d);
                 }
             }
-            i += 1;
         }
+        set.retain(|&a| !self.vars[a].eq.iter().any(proper));
         if set.is_empty() {
             return Some(());
         }
@@ -2357,11 +2390,25 @@ impl<'e> Solver<'_, '_, 'e> {
         substitute(t, &values)
     }
 
-    fn resolve_function_inputs(&mut self, ctx: &Context<'_, '_>, formal: &Type) -> Option<Type> {
+    fn dependent_lambda_target(&mut self, ctx: &Context<'_, '_>, formal: &Type) -> Option<Type> {
+        let (_, _, result) = ctx.functional_signature(formal).ok()?;
+        if proper(&self.instantiate(&result)) {
+            return None;
+        }
+        let ground = self.resolve_function_inputs(ctx, formal, true)?;
+        proper(&ground).then_some(ground)
+    }
+
+    fn resolve_function_inputs(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        formal: &Type,
+        through_fixed: bool,
+    ) -> Option<Type> {
         if let Some(variable) = ivar(formal) {
-            self.resolve_some(&[variable])?;
+            self.resolve_some(&[variable], false)?;
         } else if let Ok((_, inputs, _)) = ctx.functional_signature(formal) {
-            self.resolve_some(&input_variables(&inputs))?;
+            self.resolve_some(&input_variables(&inputs), through_fixed)?;
         }
         Some(self.instantiate(formal))
     }
@@ -2459,7 +2506,7 @@ impl<'e> Solver<'_, '_, 'e> {
         // are resolved only to look the method up.
         let mut lookup = self.clone();
         let resolved = if exact { &mut lookup } else { &mut *self };
-        resolved.resolve_some(&inputs)?;
+        resolved.resolve_some(&inputs, implicit_lambda(arg))?;
         let params: Vec<Type> = params.iter().map(|p| resolved.instantiate(p)).collect();
         if params.iter().any(|p| !proper(p)) {
             return None;
@@ -3498,7 +3545,7 @@ fn argument_target_uncached(
     }
     solver.reduce_deferred(ctx);
     if bare_branch || branch_lambda {
-        let formal = solver.resolve_function_inputs(ctx, &f)?;
+        let formal = solver.resolve_function_inputs(ctx, &f, false)?;
         if bare_branch {
             return Some(formal);
         }
@@ -3510,7 +3557,12 @@ fn argument_target_uncached(
         }
     }
     if poly(arg) {
-        solver.functional(ctx, arg, &f)?;
+        let ground = implicit_lambda(arg)
+            .then(|| solver.dependent_lambda_target(ctx, &f))
+            .flatten();
+        if solver.functional(ctx, arg, &f).is_none() {
+            return ground;
+        }
     }
     for (k, later) in args.iter().enumerate().skip(1) {
         if poly(later) {

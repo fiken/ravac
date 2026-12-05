@@ -2102,6 +2102,28 @@ impl<'a> Context<'a, '_> {
                     match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
                         Ok(ty) => ty,
                         Err(error) => {
+                            if let Some(target) = invocation_target
+                                && !self.probing_types
+                                && self.diagnostics.is_some()
+                                && let Some(&Some(paren)) = self.call_parens.last()
+                                && let Some(method) = selected.or_else(|| match &*methods {
+                                    [only] => Some(only),
+                                    _ => None,
+                                })
+                                && !method.fixed_parameters
+                                && method.generic()
+                                && let Some((reason, clauses)) = infer::nested_target_error(
+                                    self,
+                                    method,
+                                    receiver_type,
+                                    args,
+                                    target,
+                                    infer::InvocationPhase::BeforeDeferred,
+                                )
+                            {
+                                self.case_error(paren, BodyError::Inference(reason, clauses))?;
+                                return Ok(None);
+                            }
                             if let Some(method) = selected.filter(|_| deferred)
                                 && self.report_inapplicable(
                                     owner,
@@ -2893,8 +2915,8 @@ impl<'a> Context<'a, '_> {
                                         } => source,
                                         _ => args,
                                     },
-                                    expand,
                                     target,
+                                    infer::InvocationPhase::Selected { expanded: expand },
                                 )
                             }
                             _ => None,
