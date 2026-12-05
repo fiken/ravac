@@ -1021,3 +1021,28 @@ class Main {
     );
     assert_eq!(output, b"Integer\n");
 }
+
+#[test]
+fn explicit_type_arguments_target_nested_generic_calls() {
+    let output = compare_program(
+        "explicit-nested-invocations",
+        r#"package demo;
+import java.util.function.UnaryOperator;
+class Main {
+    static class B { B self() { return this; } }
+    static <T> T id(T x) { return x; }
+    static <T> T single(UnaryOperator<T> f) { return null; }
+    static Object mix(Object x) { return x; }
+    static B mix(B x) { return x; }
+    static String pick(Object x) { return "Object"; }
+    static String pick(B x) { return "B"; }
+    static <Q extends B> String run() { return pick(Main.<Q>id(single(x -> x))); }
+    public static void main(String[] args) {
+        System.out.println(pick(Main.<B>id(single(x -> x.self()))));
+        System.out.println(pick(Main.<B>id(single(Main::mix))));
+        System.out.println(run());
+    }
+}"#,
+    );
+    assert_eq!(output, b"B\nB\nB\n");
+}

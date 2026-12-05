@@ -1665,13 +1665,13 @@ impl<'a> Context<'a, '_> {
         context: CallContext,
         evidence: &mut HashMap<usize, Vec<Type>>,
     ) -> Option<Type> {
+        if method.fixed_parameters {
+            return None;
+        }
         let index = prefix.len();
         let arg = args.get(index)?;
         let diamond = matches!(arg, Expr::New(..));
         let solve = || {
-            if method.fixed_parameters {
-                return None;
-            }
             infer::argument_target(
                 self,
                 method,
@@ -1701,7 +1701,7 @@ impl<'a> Context<'a, '_> {
                 self.argument_evidence(argument, &mut types);
                 types
             });
-            if diamond && !method.fixed_parameters {
+            if diamond {
                 if matches!(argument, Expr::New(_, _, true, _)) {
                     lifted_capture |= types.iter().any(Type::contains_capture);
                 } else if !matches!(argument, Expr::Conditional(..) | Expr::Switch(_))
@@ -2073,6 +2073,7 @@ impl<'a> Context<'a, '_> {
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))
+                            || m.fixed_parameters && matches!(t, Type::Variable(..) | Type::Member(..))
                             || matches!(t, Type::Object(name) if name != "java/lang/Object")
                             || matches!(t, Type::Array(_) if m.flags & VARARGS == 0 || index + 1 < m.params.len())
                             || t.numeric()
