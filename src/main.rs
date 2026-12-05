@@ -111,7 +111,7 @@ fn run() -> Result<ExitCode> {
     let mut versions = versions::VersionOptions::new(
         env::var_os("JAVA_HOME").and_then(|home| classpath::platform_version(Path::new(&home))),
     );
-    let mut stop = phases::StopPolicy::default();
+    let mut stop = phases::StopPolicy::new(versions.latest);
     let mut policy = None;
     let mut explicit_system = false;
     let mut null_check_outer_this = true;
@@ -818,7 +818,7 @@ fn run() -> Result<ExitCode> {
     libraries.set_fail_complete(fail_complete);
     libraries.null_check_outer_this = null_check_outer_this && versions.target >= 25;
     libraries.optimize_outer_this = optimize_outer_this || versions.target >= 18;
-    libraries.policy = policy;
+    libraries.policy = policy.or_else(|| stop.stops_at_warn().then(Default::default));
     libraries.package_info_always = package_info_always;
     libraries.dump_modifiers = dump_modifiers;
     libraries.deduplicate_lambdas = deduplicate_lambdas && !debug.lines && !debug.vars;
@@ -2591,11 +2591,18 @@ fn compile_sources(
                     });
                 }
             }
-            let flow_allowed = binary.stop.allows(
-                Phase::Flow,
-                !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty(),
-            );
-            if classes.this_escape.is_some() && (schedule.is_some() || flow_allowed) {
+            let attr_failed =
+                !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty();
+            let flow_allowed = binary.stop.allows(Phase::Flow, attr_failed);
+            if classes.this_escape.is_some()
+                && (schedule.is_some() || {
+                    let flow_failed = !flow_errors.is_empty() || !capture_errors.is_empty();
+                    binary.stop.allows(
+                        binary.stop.warning_phase,
+                        attr_failed || binary.stop.warning_phase == Phase::Warn && flow_failed,
+                    )
+                })
+            {
                 escape_hosts.insert(class.name.as_str());
             }
             if schedule.is_some() {
@@ -2834,10 +2841,12 @@ fn compile_sources(
             .iter()
             .filter(|((_, _, m), _)| !m.is_error() && !m.is_note())
             .count();
-        lint.warning_count -= count + report.flow_warnings.len() + listener_warnings;
+        lint.warning_count -=
+            count + report.flow_warnings.len() + report.warn_warnings.len() + listener_warnings;
         schedule.listeners(report.listeners, &warnings);
         schedule.messages(report.warnings, &warnings, Phase::Attr, false);
         schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
+        schedule.messages(report.warn_warnings, &warnings, Phase::Warn, false);
         if let Some(report) = module_report {
             report.print(lint);
         }

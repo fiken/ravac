@@ -6,7 +6,7 @@ pub(crate) const CURRENT: u8 = 25;
 pub(crate) struct VersionOptions<'a> {
     /// Highest release the emulated javac accepts: the version of the JDK in
     /// `JAVA_HOME`, capped at `CURRENT`, or `CURRENT` without a readable JDK.
-    latest: u8,
+    pub latest: u8,
     source: Option<(u8, &'a str)>,
     target: Option<(u8, &'a str)>,
     release: Option<u8>,

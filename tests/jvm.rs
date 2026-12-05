@@ -10882,6 +10882,10 @@ fn stop_policies_match_javac_diagnostics_and_output() {
         ),
     ]
     .into_iter()
+    .chain((default_release() >= 25).then_some((
+        "class Unit {} class Bad { void f(){return; System.out.println();} }",
+        vec!["--release", "21", "--should-stop=ifError=WARN"],
+    )))
     .enumerate()
     {
         fs::write(w.0.join("Unit.java"), text).unwrap();

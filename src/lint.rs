@@ -895,6 +895,7 @@ pub(crate) struct Report {
     pub listeners: Vec<(Located, bool)>,
     pub before_errors: HashSet<(usize, usize)>,
     pub flow_warnings: Vec<Located>,
+    pub warn_warnings: Vec<Located>,
     pub notes: Vec<String>,
 }
 
@@ -1025,7 +1026,11 @@ impl Lint {
                 if flow
                     && !scheduled
                     && !classes.stop.allows(
-                        crate::phases::Phase::Flow,
+                        if matches!(event.kind, WarningKind::ThisEscape { .. }) {
+                            classes.stop.warning_phase
+                        } else {
+                            crate::phases::Phase::Flow
+                        },
                         classes.entered_with_errors || self.werror && attr_warned,
                     )
                 {
@@ -1185,7 +1190,12 @@ impl Lint {
                             result.before_errors.insert((file, anchor));
                         }
                         let (line, col) = texts[i].position(event.offset);
-                        let warnings = if flow && scheduled {
+                        let warnings = if scheduled
+                            && category == Category::ThisEscape
+                            && classes.stop.warning_phase == crate::phases::Phase::Warn
+                        {
+                            &mut result.warn_warnings
+                        } else if flow && scheduled {
                             &mut result.flow_warnings
                         } else {
                             &mut result.warnings

@@ -522,7 +522,7 @@ impl Libraries {
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {
             source_output: None,
-            stop: Default::default(),
+            stop: crate::phases::StopPolicy::new(versions.latest),
             null_check_outer_this: false,
             optimize_outer_this: false,
             policy: None,
