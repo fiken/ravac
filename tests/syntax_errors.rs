@@ -250,6 +250,24 @@ fn annotation_arrays_report_missing_values_at_the_delimiter() {
 }
 
 #[test]
+fn missing_array_operands_keep_the_dimension_and_initializer() {
+    compare(
+        "array_operands",
+        "Arrays.java",
+        r#"class Arrays {
+    int x;
+    int[] valid = new int[x = 2];
+    int[] missing = new int[=] { 1 };
+    int[] partial = new int[x + = x] { 2 };
+    int[][] nested = new int[2][*3] {};
+    int[] extraBracket = new int[[];
+}
+"#,
+        &[],
+    );
+}
+
+#[test]
 fn array_brackets_recover_before_the_next_member() {
     compare(
         "array_bracket_recovery",
