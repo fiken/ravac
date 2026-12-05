@@ -91,6 +91,7 @@ fn run() -> Result<ExitCode> {
     let mut emit_parameters = false;
     let mut package_info_always = false;
     let mut dump_modifiers = None;
+    let mut verbose_resolution = compile::resolution::Options::default();
     let mut deduplicate_lambdas = true;
     let mut dump_lambda_deduplication = false;
     let mut debug = classfile::DebugOptions::default();
@@ -408,6 +409,11 @@ fn run() -> Result<ExitCode> {
             .and_then(|s| s.strip_prefix("--debug=dumpmodifiers="))
         {
             dump_modifiers = Some(kinds.to_owned());
+        } else if let Some(modes) = arg.to_str().and_then(|s| {
+            s.strip_prefix("--debug=verboseResolution=")
+                .or_else(|| s.strip_prefix("-XDdebug.verboseResolution="))
+        }) {
+            verbose_resolution = compile::resolution::Options::parse(modes);
         } else if let Some(value) = arg.to_str().and_then(|s| {
             s.strip_prefix("-XDexpectKeys=")
                 .or_else(|| (s == "-XDexpectKeys").then_some("expectKeys"))
@@ -821,6 +827,7 @@ fn run() -> Result<ExitCode> {
     libraries.policy = policy;
     libraries.package_info_always = package_info_always;
     libraries.dump_modifiers = dump_modifiers;
+    libraries.verbose_resolution = verbose_resolution;
     libraries.deduplicate_lambdas = deduplicate_lambdas && !debug.lines && !debug.vars;
     libraries.dump_lambda_deduplication = dump_lambda_deduplication;
     let mut graph = module::Report::default();
@@ -1727,6 +1734,9 @@ fn compile_sources(
         );
     }
     let mut classes = libraries.bind(&units)?;
+    if !lint.quiet || lint.expected.active() {
+        classes.resolution_notes = binary.verbose_resolution.notes(draw_diagnostics);
+    }
     let mut name_errors = vec![];
     let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
     for duplicate in duplicates {
@@ -2344,6 +2354,7 @@ fn compile_sources(
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
     let mut scheduled_flow = vec![];
+    let mut resolution_notes = Vec::new();
     let mut flow_ends = std::collections::HashSet::new();
     let mut escape_hosts = std::collections::HashSet::new();
     let mut erasure_errors = vec![];
@@ -2389,6 +2400,25 @@ fn compile_sources(
         let before_class = diagnostics.len();
         let mut mismatches = Vec::new();
         let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
+        if let Some(notes) = &classes.resolution_notes {
+            for (root, order, offset, message) in notes.take() {
+                if lint.quiet {
+                    lint.expected.report(Some(compile::resolution::KEY));
+                    continue;
+                }
+                let mut entry = if draw_diagnostics {
+                    located(file, offset, message).2
+                } else {
+                    lint.layout
+                        .clone()
+                        .unwrap_or(diagnostics::layout::Layout::parse("OLD")?)
+                        .format(Some((path, &texts[file], offset)), &message)
+                        .into()
+                };
+                entry.key = Some(compile::resolution::KEY.into());
+                resolution_notes.push((root, (file, order, entry)));
+            }
+        }
         for (offset, end, name, types) in classes.lambda_notes.take() {
             let params = diagnostics::TypePrinter::new(&classes)
                 .qualified(draw_diagnostics)
@@ -2827,6 +2857,7 @@ fn compile_sources(
             );
         }
         schedule.messages(leading_warnings, &warnings, Phase::Attr, false);
+        compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
         schedule.messages(diagnostics, &warnings, Phase::Attr, true);
         schedule.messages(scheduled_flow, &warnings, Phase::Flow, true);
         let listener_warnings = report
@@ -2899,6 +2930,10 @@ fn compile_sources(
     lint.preview.flush_warnings();
     // javac sjekker moduldeklarasjonen etter klassehodene og før kroppene.
     let module_position = entered_issues.min(diagnostics.len());
+    if !resolution_notes.is_empty() {
+        lint.expected.report(Some(compile::resolution::KEY));
+    }
+    compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
     for (i, (_, _, message)) in diagnostics.iter().enumerate() {
         if let Some(report) = module_report.filter(|_| i == module_position) {
             report.print(lint);

@@ -42,6 +42,7 @@ impl<'a> ReceiverType<'a> {
 #[derive(Clone, Copy)]
 pub(super) enum ArgumentCheck<'t> {
     Applicability,
+    TraceSuper,
     Invocation {
         originals: Option<&'t [Expr]>,
         unchecked: bool,
@@ -183,11 +184,11 @@ enum OverloadTarget {
 
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
-    method: &'a Method,
+    pub(super) method: &'a Method,
     pub(super) raw_receiver: bool,
     pub(super) unchecked_inference: bool,
     abstract_arity: AbstractArity,
-    imported: bool,
+    pub(super) imported: bool,
     pub(super) fixed_parameters: bool,
     pub(super) capture_mismatch: Option<Box<infer::CaptureMismatch>>,
     pub(super) inferred_exceptions: Option<Vec<Type>>,
@@ -1697,6 +1698,13 @@ impl<'a> Context<'a, '_> {
         if self.recover_ambiguous_calls && offset.is_some() {
             return Ok(());
         }
+        if !self.probing_types
+            && self.trace_resolution
+            && let Some(notes) = &self.classes.resolution_notes
+            && let Some(at) = offset
+        {
+            notes.ambiguous(at);
+        }
         if self.branch_call_errors.is_some()
             && usage == AmbiguousCall::Invocation
             && let Some(at) = offset
@@ -2016,6 +2024,15 @@ impl<'a> Context<'a, '_> {
         let mut evidence = HashMap::new();
         let mut poly_inputs = None;
         for (index, arg) in args.iter().enumerate() {
+            let _tracing = if self.trace_resolution && !self.probing_types {
+                self.classes
+                    .resolution_notes
+                    .as_ref()
+                    .zip(offset)
+                    .map(|(notes, site)| notes.argument(site, index, arg))
+            } else {
+                None
+            };
             let first_error = self.diagnostic_count();
             let independent_diamond = arg.uses_diamond() && {
                 let (first, second) = poly_inputs.get_or_insert_with(|| {
@@ -3078,6 +3095,7 @@ impl<'a> Context<'a, '_> {
             if applicable.is_empty() {
                 continue;
             }
+            let mut ambiguous = false;
             let selected_index = if applicable.len() == 1 {
                 0
             } else {
@@ -3092,6 +3110,7 @@ impl<'a> Context<'a, '_> {
                         .zip(&actual)
                         .any(|(arg, ty)| erroneous_value(arg, ty))
                 {
+                    ambiguous = true;
                     self.ambiguous_call(
                         offset,
                         applicable[*previous].0,
@@ -3111,6 +3130,55 @@ impl<'a> Context<'a, '_> {
                     maximal[0]
                 }
             };
+            if !ambiguous
+                && let Some(notes) = &self.classes.resolution_notes
+                && let Some(offset) = offset
+            {
+                let inputs = match check {
+                    ArgumentCheck::Invocation {
+                        originals,
+                        explicit,
+                        ..
+                    } if !self.probing_types && self.trace_resolution => {
+                        Some((originals.unwrap_or(args), explicit))
+                    }
+                    ArgumentCheck::TraceSuper => Some((args, None)),
+                    _ => None,
+                };
+                if let Some((args, explicit)) = inputs {
+                    let phase = if expand {
+                        "VARARITY"
+                    } else if loose {
+                        "BOX"
+                    } else {
+                        "BASIC"
+                    };
+                    let implicit_super = matches!(check, ArgumentCheck::Invocation { .. })
+                        && matches!(receiver, ReceiverType::Lexical(_))
+                        && applicable[selected_index].0.name == "<init>"
+                        && self.method.name == "<init>"
+                        && !self
+                            .method
+                            .body
+                            .first()
+                            .is_some_and(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)));
+                    let offset = self
+                        .method
+                        .source_span
+                        .filter(|_| implicit_super)
+                        .map_or(offset, |s| s.body);
+                    let invocation = resolution::Invocation {
+                        owner,
+                        offset,
+                        receiver,
+                        args,
+                        actual: &actual,
+                        explicit,
+                        phase,
+                    };
+                    notes.selected(self, invocation, &applicable, selected_index);
+                }
+            }
             let (selected, params) = &applicable[selected_index];
             let mut unchecked = matches!(
                 check,

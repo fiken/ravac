@@ -1954,6 +1954,19 @@ impl<'a> Context<'a, '_> {
                 BodyError::Invocation(text)
             },
         )?;
+        if self.trace_resolution && methods.len() > 1 {
+            for arg in args {
+                if let Expr::Lambda(lambda) = arg {
+                    let mut pool = Pool::default();
+                    let mut probe = self.type_probe(&mut pool);
+                    probe.probing_types = false;
+                    probe.trace_resolution = true;
+                    let mut discard = vec![];
+                    probe.diagnostics = Some(&mut discard);
+                    probe.recover_lambda_body(lambda, &[]);
+                }
+            }
+        }
         if let [method] = methods {
             for (i, arg) in args.iter().enumerate().rev() {
                 if let Expr::Lambda(lambda) = arg

@@ -29,6 +29,7 @@ use patterns::PatternSite;
 mod probes;
 mod protected;
 mod references;
+pub(crate) mod resolution;
 mod resources;
 mod safe_varargs;
 mod serialization;
@@ -1311,6 +1312,7 @@ struct Context<'a, 'p> {
     final_locals: HashMap<String, (usize, AssignmentError)>,
     local_constants: HashMap<String, Literal>,
     probing_types: bool,
+    trace_resolution: bool,
     recover_ambiguous_calls: bool,
     /// javacs posisjoner for argumentene i kallene som løses, innerst sist.
     argument_positions: Vec<std::rc::Rc<[usize]>>,
@@ -1402,6 +1404,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_locals: HashMap::new(),
             local_constants: HashMap::new(),
             probing_types: false,
+            trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             recover_ambiguous_calls: false,
             argument_positions: vec![],
             call_parens: vec![],
