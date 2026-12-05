@@ -268,6 +268,22 @@ fn missing_array_operands_keep_the_dimension_and_initializer() {
 }
 
 #[test]
+fn missing_rhs_keeps_the_assignment_target_during_attribution() {
+    let source = r#"class Test {
+        int i;
+        void run() {
+            int a = 1 + i = ;
+            int b = -;
+            int c = ++;
+            int d = missing = ;
+        }
+    }"#;
+    for flags in [&[][..], &["-XDshould-stop.at=FLOW"][..]] {
+        compare("missing_rhs", "Test.java", source, flags);
+    }
+}
+
+#[test]
 fn array_brackets_recover_before_the_next_member() {
     compare(
         "array_bracket_recovery",

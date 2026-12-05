@@ -191,6 +191,7 @@ impl Context<'_, '_> {
         site: OperatorSite,
     ) -> Result<Type> {
         let declared = self.expr(value)?;
+        let operand_failed = self.failed_value(value);
         let (ty, stacked) = if op == UnaryOp::Complement {
             let unboxed = conversions::unboxed(&declared).unwrap_or_else(|| declared.clone());
             (unboxed, declared.clone())
@@ -205,7 +206,7 @@ impl Context<'_, '_> {
         };
         if !valid {
             let result = self.reject_unary(op, site, &declared, &stacked)?;
-            if op == UnaryOp::Not {
+            if operand_failed || op == UnaryOp::Not {
                 self.failed_value_site = Some(site.operator);
             }
             return Ok(result);

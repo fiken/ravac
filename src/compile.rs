@@ -2900,9 +2900,10 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::Compare(.., site)
             | Expr::And(.., site)
             | Expr::Or(.., site)
-            | Expr::Unary(UnaryOp::Not, _, site) => Some(site.operator),
+            | Expr::Unary(_, _, site) => Some(site.operator),
             Expr::Increment(.., offset) | Expr::Erroneous(offset) => Some(*offset),
             Expr::InvalidWrite(.., site) => Some(site.operator),
+            Expr::Assign(_, _, offset) => Some(*offset),
             Expr::Lambda(lambda) => Some(lambda.offset),
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
@@ -6444,6 +6445,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             if matches!(target, Member::Missing) {
                 let ty = self.expr(&rhs.expr)?;
+                self.failed_value_site = site;
                 if !keep && ty.width() > 0 {
                     self.code
                         .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());

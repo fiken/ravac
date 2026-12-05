@@ -6686,8 +6686,8 @@ impl<'a> Parser<'a> {
         let start = self.words[first].0;
         *offset = start;
         if self.peek() == ";" {
-            self.report_syntax_error(start, DeclarationError::MissingExpression);
-            return Ok(Expr::Int(0));
+            self.report_syntax_error(start, DeclarationError::ErroneousExpression);
+            return Ok(Expr::Erroneous(start));
         }
         // Like javac, a lambda is a primary that operators may follow; only a
         // block body leaves anything for them.
