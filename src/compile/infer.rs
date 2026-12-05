@@ -1568,7 +1568,7 @@ pub(super) fn nested_target_error(
 ) -> Option<(String, String)> {
     if !args
         .iter()
-        .any(|arg| matches!(arg, Expr::Call(_, _, _, None, _)))
+        .any(|arg| poly(arg) || matches!(arg, Expr::Call(_, _, _, None, _)))
     {
         return None;
     }
@@ -1583,11 +1583,14 @@ pub(super) fn nested_target_error(
     }
     solver.lift_arguments(ctx, args, &params)?;
     solver.incorporate_declared(0..own)?;
-    if solver.vars.len() == own || solver.unchecked {
+    if solver.vars.len() == own && solver.deferred.is_empty() || solver.unchecked {
         return None;
     }
-    if solver.return_compatible(&result, target).is_ok() && solver.solve().is_some() {
-        return None;
+    if solver.return_compatible(&result, target).is_ok() {
+        solver.reduce_deferred(ctx);
+        if solver.solve().is_some() {
+            return None;
+        }
     }
     let clauses = solver.failure_clauses()?;
     let suffix = if ctx.classes.where_clauses {

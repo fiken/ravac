@@ -74,6 +74,7 @@ enum ArgumentOrder {
 pub(super) struct ArgumentErrors {
     // Candidates with an exact reference typed without a jointly inferred target.
     reference_bound_checks: Vec<usize>,
+    functional_arguments: Vec<usize>,
     deferred: Vec<std::ops::Range<usize>>,
     pub(super) erroneous: bool,
     failed_value: bool,
@@ -1849,6 +1850,10 @@ impl<'a> Context<'a, '_> {
         let mut evidence = HashMap::new();
         for (index, arg) in args.iter().enumerate() {
             let first_error = self.diagnostic_count();
+            let functional = self.function_argument(arg);
+            if functional {
+                errors.functional_arguments.push(index);
+            }
             let mut inferred_branch_target = false;
             let ty = if matches!(
                 arg,
@@ -1862,19 +1867,24 @@ impl<'a> Context<'a, '_> {
                         .is_some_and(|param| *param == method.method.params[param_index].1);
                     // A parameter guessed from the target alone yields only to the solver.
                     let guessed = !declared && method.inference_target.is_some();
-                    if !method.fixed_parameters
-                        && (declared || guessed)
-                        && let Some(target) = infer::argument_target(
+                    let infer_target = |target| {
+                        infer::argument_target(
                             self,
                             method,
                             receiver_type,
                             &actual,
                             &args[index..],
-                            match context {
-                                CallContext::Target(t) => Some(t),
-                                _ => None,
-                            },
+                            target,
                         )
+                    };
+                    if !method.fixed_parameters
+                        && (declared || guessed)
+                        && let Some(target) = match context {
+                            CallContext::Target(target) if method.generic() => {
+                                infer_target(Some(target)).or_else(|| infer_target(None))
+                            }
+                            _ => infer_target(None),
+                        }
                         .map(|target| {
                             // A variable-arity argument's target is the element type.
                             if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
@@ -2330,7 +2340,7 @@ impl<'a> Context<'a, '_> {
                         .iter()
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
                     && !inferred_branch_target
-                    && !self.function_argument(arg)
+                    && !functional
                 {
                     generics::capture_conversion(self.classes, ty, arg)
                 } else {
@@ -2535,7 +2545,12 @@ impl<'a> Context<'a, '_> {
                     .zip(&erroneous)
                     .map(|((ty, param), &erroneous)| if erroneous { param } else { ty }.clone())
                     .collect();
-                if !self.compatible(&checked, &params, loose)? {
+                if !self.compatible(&checked, &params, loose)?
+                    || errors.functional_arguments.iter().any(|&i| {
+                        params[i] != actual[i]
+                            && self.functional_descriptor(&params[i], None).is_err()
+                    })
+                {
                     continue;
                 }
                 if errors.reference_bound_checks.contains(&candidate) {
