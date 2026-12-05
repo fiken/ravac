@@ -1778,6 +1778,7 @@ tools/javac/generics/7034511/T7041019.java
 tools/javac/generics/7151070/T7151070.java
 tools/javac/generics/7151802/T7151802.java
 tools/javac/generics/8004094/T8004094.java
+tools/javac/generics/8016640/T8016640.java
 tools/javac/generics/8064803/T8064803.java
 tools/javac/generics/ArrayClone.java
 tools/javac/generics/ArrayTypearg.java
@@ -1888,6 +1889,7 @@ tools/javac/generics/diamond/6996914/T6996914b.java
 tools/javac/generics/diamond/7002837/T7002837.java
 tools/javac/generics/diamond/7030150/GenericConstructorAndDiamondTest.java
 tools/javac/generics/diamond/7030687/ParserTest.java
+tools/javac/generics/diamond/7030687/T7030687.java
 tools/javac/generics/diamond/7046778/DiamondAndInnerClassTest.java
 tools/javac/generics/diamond/7057297/T7057297.java
 tools/javac/generics/diamond/8065986/T8065986a.java
@@ -2540,6 +2542,7 @@ tools/javac/lambda/SE5AnnotationsOnLambdaParameters.java
 tools/javac/lambda/SerializableObjectMethods.java
 tools/javac/lambda/SerializedLambdaInInit.java
 tools/javac/lambda/SingleLocalTest.java
+tools/javac/lambda/StaticMethodNegTest.java
 tools/javac/lambda/T8024947/PotentiallyAmbiguousWarningTest.java
 tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
@@ -2887,6 +2890,7 @@ tools/javac/meth/VarargsWarn.java
 tools/javac/meth/XlintWarn.java
 tools/javac/miranda/4686148/Test.java
 tools/javac/miranda/4686811/Tryit.java
+tools/javac/miranda/4711056/T1.java
 tools/javac/miranda/T4279316a.java
 tools/javac/miranda/T4279316b.java
 tools/javac/miranda/T4279316c.java
