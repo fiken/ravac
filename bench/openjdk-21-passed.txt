@@ -1773,6 +1773,7 @@ tools/javac/generics/7034511/T7034511a.java
 tools/javac/generics/7034511/T7034511b.java
 tools/javac/generics/7034511/T7041019.java
 tools/javac/generics/7151070/T7151070.java
+tools/javac/generics/7151802/T7151802.java
 tools/javac/generics/8004094/T8004094.java
 tools/javac/generics/8064803/T8064803.java
 tools/javac/generics/ArrayClone.java
@@ -2035,10 +2036,12 @@ tools/javac/generics/inference/8157149/T8157149c.java
 tools/javac/generics/inference/8158355/T8158355.java
 tools/javac/generics/inference/8159680/T8159680.java
 tools/javac/generics/inference/8164399/T8164399.java
+tools/javac/generics/inference/8164399/T8164399b.java
 tools/javac/generics/inference/8168134/T8168134.java
 tools/javac/generics/inference/8170410/T8170410.java
 tools/javac/generics/inference/8174249/T8174249a.java
 tools/javac/generics/inference/8174249/T8174249b.java
+tools/javac/generics/inference/8176534/T8176534.java
 tools/javac/generics/inference/8176534/TestUncheckedCalls.java
 tools/javac/generics/inference/8177097/T8177097a.java
 tools/javac/generics/inference/8177097/T8177097b.java
@@ -2260,6 +2263,7 @@ tools/javac/lambda/8023558/T8023558a.java
 tools/javac/lambda/8023558/T8023558b.java
 tools/javac/lambda/8023558/T8023558c.java
 tools/javac/lambda/8024497/CrashUsingReturningThisRefLambdaFromDefaultMetTest.java
+tools/javac/lambda/8043179/LambdaMutateFinalField.java
 tools/javac/lambda/8043179/LambdaMutateFinalVar.java
 tools/javac/lambda/8051958/T8051958.java
 tools/javac/lambda/8063054/T8063054a.java
@@ -2349,6 +2353,7 @@ tools/javac/lambda/LambdaConv21.java
 tools/javac/lambda/LambdaConv22.java
 tools/javac/lambda/LambdaConv23.java
 tools/javac/lambda/LambdaConv24.java
+tools/javac/lambda/LambdaConv25.java
 tools/javac/lambda/LambdaConv26.java
 tools/javac/lambda/LambdaConv27.java
 tools/javac/lambda/LambdaConv28.java
@@ -2387,6 +2392,7 @@ tools/javac/lambda/LambdaInterfaceStaticField.java
 tools/javac/lambda/LambdaLambdaSerialized.java
 tools/javac/lambda/LambdaLocalTest.java
 tools/javac/lambda/LambdaMultiCatchTest.java
+tools/javac/lambda/LambdaNoFuncIntfFlow.java
 tools/javac/lambda/LambdaOuterLocalTest.java
 tools/javac/lambda/LambdaParameterNeedsNoInitTest.java
 tools/javac/lambda/LambdaParenGeneric.java
@@ -2577,16 +2583,19 @@ tools/javac/lambda/TargetType23.java
 tools/javac/lambda/TargetType24.java
 tools/javac/lambda/TargetType25.java
 tools/javac/lambda/TargetType26.java
+tools/javac/lambda/TargetType27.java
 tools/javac/lambda/TargetType28.java
 tools/javac/lambda/TargetType29.java
 tools/javac/lambda/TargetType30.java
 tools/javac/lambda/TargetType31.java
 tools/javac/lambda/TargetType32.java
+tools/javac/lambda/TargetType33.java
 tools/javac/lambda/TargetType34.java
 tools/javac/lambda/TargetType35.java
 tools/javac/lambda/TargetType36.java
 tools/javac/lambda/TargetType37.java
 tools/javac/lambda/TargetType38.java
+tools/javac/lambda/TargetType39.java
 tools/javac/lambda/TargetType40.java
 tools/javac/lambda/TargetType42.java
 tools/javac/lambda/TargetType44.java
@@ -2605,6 +2614,7 @@ tools/javac/lambda/TargetType56.java
 tools/javac/lambda/TargetType57.java
 tools/javac/lambda/TargetType58.java
 tools/javac/lambda/TargetType59.java
+tools/javac/lambda/TargetType60.java
 tools/javac/lambda/TargetType61.java
 tools/javac/lambda/TargetType62.java
 tools/javac/lambda/TargetType63.java
@@ -2704,6 +2714,7 @@ tools/javac/lambda/methodReference/MethodRefQualifier1.java
 tools/javac/lambda/methodReference/MethodRefSingleRefEvalBridge.java
 tools/javac/lambda/methodReference/MethodRefStuck.java
 tools/javac/lambda/methodReference/MethodRefStuck2.java
+tools/javac/lambda/methodReference/MethodRefStuck8249261.java
 tools/javac/lambda/methodReference/MethodRefStuckParenthesized.java
 tools/javac/lambda/methodReference/MethodRefToInner.java
 tools/javac/lambda/methodReference/MethodRefToInnerWithoutOuter.java
