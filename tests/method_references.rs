@@ -353,6 +353,48 @@ fn array_and_inner_class_constructor_references_report_javac_errors() {
 }
 
 #[test]
+fn inner_constructor_references_before_super_use_an_initialized_receiver() {
+    compare_diagnostics(
+        "mref-before-super",
+        &[(
+            "Main.java",
+            r#"import java.util.function.Supplier;
+            class Base { Base(Supplier<?> s) {} Base(java.util.function.IntFunction<?> f) {} }
+            class Main extends Base {
+                class Own {}
+                Main() { super(Own::new); }
+                Main(int n) { this(Own::new); }
+                Main(long n) { super((java.util.function.IntFunction<?>) Own::new); }
+                Main(Supplier<?> s) { super(s); }
+            }"#,
+        )],
+        &[],
+    );
+    let output = compare_program(
+        "mref-before-super-enclosing",
+        r#"package demo;
+        import java.util.function.IntFunction;
+        public class Main {
+            class Inner { final int n; Inner(int n) { this.n = n; } }
+            static class Base {
+                final Inner value;
+                Base(IntFunction<Inner> f) { value = f.apply(7); }
+            }
+            class Child extends Base { Child() { super(Inner::new); } }
+            public static void main(String[] args) throws Exception {
+                System.out.println(new Main().new Child().value.n);
+                try {
+                    Child.class.getDeclaredConstructor(Main.class).newInstance((Main)null);
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    System.out.println(e.getCause().getClass().getSimpleName());
+                }
+            }
+        }"#,
+    );
+    assert_eq!(output, b"7\nNullPointerException\n");
+}
+
+#[test]
 fn inexact_method_references_do_not_pick_overloads() {
     compare_diagnostics(
         "mref-inexact-overloads",

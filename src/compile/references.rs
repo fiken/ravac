@@ -1936,10 +1936,11 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         let outer = owner.outer_instance()?;
-        if self
-            .type_probe(&mut Pool::default())
-            .load_enclosing_instance(owner)
-            .is_ok()
+        if self.uninitialized_enclosing_instance(owner).ok()?
+            || self
+                .type_probe(&mut Pool::default())
+                .load_enclosing_instance(owner)
+                .is_ok()
         {
             return None;
         }
@@ -2865,6 +2866,7 @@ impl<'a> Context<'a, '_> {
                 inner.load_enclosing_instance(target.qualifier)?;
             } else if outer {
                 inner.code.load(0, &inputs[0])?;
+                inner.check_not_null(None);
             }
         } else if let Some(receiver) = super_target {
             if !from_this {
@@ -3402,6 +3404,12 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
+        let early_receiver = name == "<init>" && self.uninitialized_enclosing_instance(receiver)?;
+        if early_receiver && !self.probing_types {
+            self.reference_receiver_error(offset, BodyError::BeforeConstructor("this".into()))?;
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         if let Some(name) = method.bad_signature(self.classes)? {
             self.case_error(offset, BodyError::BadClass(name))?;
         }
@@ -3509,6 +3517,10 @@ impl<'a> Context<'a, '_> {
             None,
             usage != FunctionalUse::Assignment,
         )?;
+        if early_receiver {
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         let allowed = self
             .checked_functional_throws(target, sam, offset)?
             .unwrap_or_else(|| sam.exceptions.iter().cloned().map(Type::Object).collect());

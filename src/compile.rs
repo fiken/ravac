@@ -5429,13 +5429,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("cannot instantiate {}", owner.name));
         }
         // javacs `resolveImplicitThis`: den ytre instansen er objektet som ennå ikke er konstruert.
-        if self.before_super
-            && outer_slot.is_none()
-            && owner.outer_instance().is_some()
-            && self
-                .enclosing_instance_from(owner, false)?
-                .is_some_and(|(scope, _)| scope.name == self.class.name)
-        {
+        if outer_slot.is_none() && self.uninitialized_enclosing_instance(owner)? {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
             self.code.op(0x01, 1);
             return Ok(Type::Object(owner.name.clone()));

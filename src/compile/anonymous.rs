@@ -956,6 +956,14 @@ impl<'a> Context<'a, '_> {
         self.load_lexical_this_at(scope, site)
     }
 
+    pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {
+        Ok(self.before_super
+            && class.outer_instance().is_some()
+            && self
+                .enclosing_instance_from(class, false)?
+                .is_some_and(|(scope, _)| scope.name == self.class.name))
+    }
+
     /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs
     /// `resolveSelfContaining`.
     pub(super) fn enclosing_instance(&self, class: &Class) -> Result<Option<&'a Class>> {
