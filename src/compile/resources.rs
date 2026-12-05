@@ -108,7 +108,7 @@ impl Context<'_, '_> {
     pub(super) fn check_return_finals(&mut self, offset: Option<usize>) {
         if self.method.name == "<init>" {
             for field in &self.class.fields {
-                if self.initializes_final(field) && !self.finals.definite.contains(&field.name) {
+                if self.tracks_final(field) && !self.finals.definite.contains(&field.name) {
                     self.missing_return_field(&field.name, offset);
                 }
             }

@@ -137,17 +137,11 @@ impl<'a> Context<'a, '_> {
             && capture.is_none()
             && field.flags & FINAL != 0
         {
-            if self.initializes_final(field)
-                && matches!(receiver, None | Some(Expr::This(_)))
-                && self.class.fields.iter().any(|f| std::ptr::eq(f, field))
-                && self.class.field_initializer(field).is_none()
-            {
+            if self.blank_final_target(field, receiver, offset) {
                 if !self.finals.definite.contains(name) {
                     self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
                 }
-                if self.finals.possible.contains(name) {
-                    self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
-                }
+                self.check_blank_field_write(name, offset, false)?;
                 self.finals.record(name);
             } else {
                 let kind = if field.flags & STATIC != 0 {

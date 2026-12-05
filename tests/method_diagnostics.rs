@@ -540,3 +540,25 @@ class C {
         );
     }
 }
+
+#[test]
+fn blank_final_writes_inside_constructor_lambdas() {
+    compare_diagnostics(
+        "lambda-blank-final",
+        &[(
+            "C.java",
+            r#"class C {
+            final int field;
+            C() {
+                Runnable first = () -> this.field++;
+                Runnable second = () -> { Runnable nested = () -> field = 2; };
+                Runnable abrupt = () -> { if (true) return; this.field = 5; };
+                Runnable loop = () -> { if (false) for (int i = 0; i < 2; i++) field++; };
+                field = 1;
+                Runnable third = () -> field += 3;
+            }
+        }"#,
+        )],
+        &[],
+    );
+}
