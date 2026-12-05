@@ -497,6 +497,12 @@ impl HeaderReads {
 /// Medlemstypen og headerne som ga svaret.
 type CachedMemberType = (Option<String>, Box<[u32]>);
 
+/// Navnene på medlemstypene i en klasse og supertypene, og headerne som ga dem.
+struct MemberNames {
+    names: HashSet<String>,
+    read: Box<[u32]>,
+}
+
 pub struct Libraries {
     pub source_output: Option<crate::output::source::Options>,
     pub stop: crate::phases::StopPolicy,
@@ -942,6 +948,7 @@ pub struct Classes<'a> {
     missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
     header_reads: HeaderReads,
+    member_names: RefCell<HashMap<String, Option<Rc<MemberNames>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
@@ -1078,6 +1085,7 @@ impl<'a> Classes<'a> {
             missing_member_types: RefCell::default(),
             member_type_cache: Layered::default(),
             header_reads: HeaderReads::default(),
+            member_names: RefCell::default(),
             local_parents: FrozenMap::default(),
             source: HashMap::default(),
         }
@@ -1089,6 +1097,7 @@ impl<'a> Classes<'a> {
         mut classes: HashMap<String, Class>,
     ) {
         self.member_type_cache.clear();
+        self.member_names.get_mut().clear();
         for decl in declarations.iter().flatten() {
             self.headers.entry(decl.name.clone()).or_default().class = classes.remove(&decl.name);
             if let Some(owner) = &decl.owner {
@@ -1130,6 +1139,7 @@ impl<'a> Classes<'a> {
                 let parents = old.parent != class.parent || old.interfaces != class.interfaces;
                 if parents {
                     self.member_type_cache.clear();
+                    self.member_names.get_mut().clear();
                 }
                 changed |= signatures || parents;
                 let readers = &mut self.header_reads.readers.get_mut()[header.id as usize];
@@ -1227,6 +1237,18 @@ impl<'a> Classes<'a> {
                 return Ok(hit.clone());
             }
         }
+        // De fleste oppslagene gjelder navn som verken eieren eller supertypene har.
+        if self.source.is_empty()
+            && self.local_members.is_empty()
+            && let Some(names) = self.member_names(owner)
+        {
+            for &id in &names.read {
+                self.header_reads.record(id);
+            }
+            if !names.names.contains(name) {
+                return Ok(None);
+            }
+        }
         let mut local = false;
         let (matches, read) = self
             .header_reads
@@ -1245,6 +1267,58 @@ impl<'a> Classes<'a> {
                 .insert(name.to_owned(), (result.clone(), read));
         }
         Ok(result)
+    }
+
+    /// Navnene `collect_members` kan finne fra `owner`. `None` når en lokal eller ukjent klasse
+    /// er med.
+    fn member_names(&self, owner: &str) -> Option<Rc<MemberNames>> {
+        if let Some(known) = self.member_names.borrow().get(owner) {
+            return known.clone();
+        }
+        let collect = || {
+            let mut names = HashSet::default();
+            let mut read = vec![];
+            let mut seen = HashSet::default();
+            let mut pending = vec![owner];
+            while let Some(current) = pending.pop() {
+                if !seen.insert(current) {
+                    continue;
+                }
+                let class = if let Some(header) = self.headers.get(current) {
+                    read.push(header.id);
+                    names.extend(header.members.keys().cloned());
+                    header.class.as_ref()
+                } else if self.local_parents.get(current).is_some() {
+                    return None;
+                } else {
+                    let class = self.find(current).ok()??;
+                    let nested = class.nested.iter();
+                    let simple = nested.filter_map(|n| n.get(current.len() + 1..));
+                    names.extend(simple.map(str::to_owned));
+                    Some(class)
+                };
+                if let Some(class) = class {
+                    pending.extend(
+                        class
+                            .parent
+                            .iter()
+                            .chain(&class.interfaces)
+                            .map(String::as_str),
+                    );
+                }
+            }
+            read.sort_unstable();
+            read.dedup();
+            Some(Rc::new(MemberNames {
+                names,
+                read: read.into(),
+            }))
+        };
+        let names = collect();
+        self.member_names
+            .borrow_mut()
+            .insert(owner.to_owned(), names.clone());
+        names
     }
 
     pub fn member_types<'b>(&'b self, owner: &'b str, name: &str) -> Result<Vec<(&'b str, u16)>> {
@@ -1526,6 +1600,7 @@ impl<'a> Classes<'a> {
         }
         self.local_parents = FrozenMap::default();
         self.member_type_cache.clear();
+        self.member_names.get_mut().clear();
         self.source = source;
         Ok(self)
     }
