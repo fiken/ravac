@@ -2815,17 +2815,19 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Member::Field(reference, field, address_type, ty, capture));
         }
         let mut receiver_type = None;
+        let mut imported = None;
         let (owner, qualified, loaded) = match receiver {
-            None => match self.classes.search_imported_field(self.class, name)? {
-                FieldSearch::Missing => {
+            None => match self.classes.imported_field_with_site(self.class, name)? {
+                (FieldSearch::Missing, _) => {
                     if let Some((declaring, field)) = denied {
                         return self.inaccessible_field(declaring, field, offset);
                     }
                     (self.class, false, false)
                 }
-                search => {
-                    let (owner, _) = self.unique_field(search, name, offset)?.unwrap();
-                    (owner, true, false)
+                (search, site) => {
+                    let (declaring, field) = self.unique_field(search, name, offset)?.unwrap();
+                    imported = Some(FieldSearch::Found(declaring, field));
+                    (site.unwrap_or(declaring), true, false)
                 }
             },
             Some(base) => match self.materialized_qualifier(base, CallContext::Infer)? {
@@ -2878,7 +2880,10 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
-        let search = self.qualified_field(owner, name, receiver_type.as_ref())?;
+        let search = match imported {
+            Some(selected) => selected,
+            None => self.qualified_field(owner, name, receiver_type.as_ref())?,
+        };
         if let Some(site) = offset
             && let Some(name) = self.classes.bad_member_owner(owner)?
         {
