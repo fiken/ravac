@@ -878,21 +878,18 @@ fn inherited_default(
     interfaces: &[&Class],
     classes: &Classes<'_>,
 ) -> Result<bool> {
-    let descriptor = required.descriptor();
     let mut declarations: Vec<(&Class, bool)> = Vec::new();
     for &interface in interfaces {
         if !classes.is_subtype(&interface.name, &owner.name)? {
             continue;
         }
         let receiver = interface.declaration_type();
-        let specialized = generics::method_types(classes, owner, Some(&receiver), required)?;
         if let Some(method) = interface.methods.iter().find(|m| {
             m.name == required.name
                 && m.flags & (STATIC | PRIVATE | 0x0040) == 0
-                && (m.descriptor() == descriptor
-                    || specialized
-                        .as_ref()
-                        .is_some_and(|(params, _)| m.params.iter().map(|(_, t)| t).eq(params)))
+                && m.params.len() == required.params.len()
+                && (std::ptr::eq(*m, required)
+                    || clashes::adapted_return(classes, &receiver, interface, m, owner, required))
         }) {
             declarations.push((interface, method.flags & ABSTRACT == 0));
         }
