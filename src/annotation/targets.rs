@@ -132,62 +132,118 @@ impl super::ScopingAnnotations {
         classes: &Classes<'_>,
         raw: bool,
     ) -> crate::syntax::Result<Option<String>> {
-        let scope = match &site.scope {
+        let host = match &site.scope {
             Some(name) => classes.find(name)?,
             None => host,
-        }
-        .map(|c| crate::classfile::AnnotationScope::new(c, 0));
-        let mut names = Vec::new();
+        };
+        let scope = host.map(|c| crate::classfile::AnnotationScope::new(c, 0));
+        let modern = classes.compiler_level >= 23;
+        let mut annotations = Vec::new();
         for (index, annotation) in self.annotations.iter().enumerate() {
-            if self.modifiers {
+            let mut only_type = true;
+            if self.modifiers || modern {
                 let Some(def) = classes
                     .find(&annotation.name)?
                     .and_then(|c| c.definition.as_ref())
                 else {
                     continue;
                 };
-                let target = annotation.offset.and_then(|p| sites.get(&p));
-                if !def.targets.as_ref().is_some_and(|t| {
-                    t.contains("TYPE_USE")
-                        && target.is_none_or(|s| match s.symbol {
-                            Some(Symbol::Component(_, accessor, parameter)) => {
-                                !(t.contains("FIELD") || t.contains("RECORD_COMPONENT"))
-                                    || accessor && !t.contains("METHOD")
-                                    || parameter && !t.contains("PARAMETER")
-                            }
-                            _ if s.kind == "RECEIVER" => !t.contains("PARAMETER"),
-                            _ => !t.contains(s.kind),
-                        })
-                }) {
+                let Some(targets) = def.targets.as_ref().filter(|t| t.contains("TYPE_USE")) else {
                     continue;
-                }
-                let same = |a: &Annotation| a.name == annotation.name;
-                if self.annotations[..index].iter().any(same) {
-                    continue;
-                }
-                if self.annotations[index + 1..].iter().any(same) {
-                    if let Some(container) = &def.container {
-                        let repeated = self.annotations[index..]
-                            .iter()
-                            .filter(|a| same(a))
-                            .map(|a| a.display(classes, scope))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        names.push(format!(
-                            "@{}({{{repeated}}})",
-                            classes.qualified_name(container)
-                        ));
+                };
+                if self.modifiers {
+                    only_type =
+                        annotation
+                            .offset
+                            .and_then(|p| sites.get(&p))
+                            .is_none_or(|s| match s.symbol {
+                                Some(Symbol::Component(_, accessor, parameter)) => {
+                                    !(targets.contains("FIELD")
+                                        || targets.contains("RECORD_COMPONENT"))
+                                        || accessor && !targets.contains("METHOD")
+                                        || parameter && !targets.contains("PARAMETER")
+                                }
+                                _ if s.kind == "RECEIVER" => !targets.contains("PARAMETER"),
+                                _ => !targets.contains(s.kind),
+                            });
+                    if !only_type && !modern {
+                        continue;
                     }
-                    continue;
+                    let same = |a: &Annotation| a.name == annotation.name;
+                    if self.annotations[..index].iter().any(same) {
+                        continue;
+                    }
+                    if self.annotations[index + 1..].iter().any(same) {
+                        if let Some(container) = &def.container {
+                            let repeated = self.annotations[index..]
+                                .iter()
+                                .filter(|a| same(a))
+                                .map(|a| a.display(classes, scope))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            annotations.push((
+                                format!("@{}({{{repeated}}})", classes.qualified_name(container)),
+                                only_type,
+                            ));
+                        }
+                        continue;
+                    }
                 }
             }
-            names.push(annotation.display(classes, scope));
+            annotations.push((annotation.display(classes, scope), only_type));
         }
+        let names: Vec<_> = annotations
+            .iter()
+            .filter(|(_, only_type)| *only_type)
+            .map(|(name, _)| name.as_str())
+            .collect();
         if names.is_empty() {
             return Ok(None);
         }
         let single = names.len() == 1;
         let names = names.join(",");
+        if modern {
+            let suffix = if single { ".1" } else { "" };
+            let marks = annotations
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let (owner, annotated) = self.ty.suggestion(&marks, self.modifiers, raw, classes)?;
+            let mut message = if raw {
+                format!(
+                    "compiler.err.type.annotation.inadmissible: (compiler.misc.type.annotation{suffix}: {names}), {owner}, {annotated}"
+                )
+            } else {
+                let description = if single {
+                    format!("type annotation {names} is")
+                } else {
+                    format!("type annotations {names} are")
+                };
+                format!(
+                    "{description} not expected here\n  (to annotate a qualified type, write {owner}.{annotated})"
+                )
+            };
+            if (classes.where_clauses || !raw)
+                && let super::ScopingType::Resolved(ty) = &self.ty
+                && let Some(host) = host
+            {
+                use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
+                let method = host.methods.iter().find(|m| {
+                    m.source_span
+                        .is_some_and(|span| (span.start..=span.end).contains(&site.offset))
+                });
+                let mut clauses = WhereClauses::default();
+                clauses.visit(classes, ty, Declaration(host, method));
+                let details = if raw {
+                    clauses.render(classes)
+                } else {
+                    clauses.render_plain(classes)
+                };
+                message.push_str(&details);
+            }
+            return Ok(Some(message));
+        }
         Ok(Some(if raw {
             let suffix = if single { ".1" } else { "" };
             format!("compiler.err.cant.type.annotate.scoping{suffix}: {names}")
@@ -198,6 +254,106 @@ impl super::ScopingAnnotations {
             )
         }))
     }
+}
+
+impl super::ScopingType {
+    fn suggestion(
+        &self,
+        marks: &str,
+        on_outer: bool,
+        raw: bool,
+        classes: &Classes<'_>,
+    ) -> crate::syntax::Result<(String, String)> {
+        Ok(match self {
+            super::ScopingType::Resolved(ty) => {
+                let name = ty.declared_name().unwrap();
+                let class = classes.get(name)?;
+                let owner = if let Some(outer) = &class.enclosing {
+                    annotated_scoping_type(
+                        &Type::Object(outer.clone()),
+                        classes.get(outer)?,
+                        "",
+                        false,
+                        raw,
+                        classes,
+                    )?
+                } else {
+                    name.rsplit_once('/')
+                        .map_or_else(String::new, |(package, _)| package.replace('/', "."))
+                };
+                (
+                    owner,
+                    annotated_scoping_type(ty, class, marks, on_outer, raw, classes)?,
+                )
+            }
+            super::ScopingType::Unresolved(name) => {
+                let (owner, leaf) = name.rsplit_once('/').unwrap_or(("", name));
+                let owner = if raw {
+                    owner.replace('/', ".")
+                } else {
+                    owner.rsplit('/').next().unwrap().to_owned()
+                };
+                (owner, leaf.to_owned())
+            }
+        })
+    }
+}
+
+fn simple_type_name(class: &Class) -> &str {
+    class
+        .member_name
+        .as_deref()
+        .unwrap_or_else(|| class.name.rsplit('/').next().unwrap())
+}
+
+fn annotated_scoping_type(
+    ty: &Type,
+    class: &Class,
+    annotations: &str,
+    on_outer: bool,
+    raw: bool,
+    classes: &Classes<'_>,
+) -> crate::syntax::Result<String> {
+    let mut name = String::new();
+    if let Some(outer) = class.outer_instance() {
+        let owner = classes.get(outer)?;
+        let outer_ty;
+        let enclosing = if let Type::Member(enclosing, _) = ty {
+            enclosing.as_ref()
+        } else {
+            outer_ty = Type::Object(outer.into());
+            &outer_ty
+        };
+        name = annotated_scoping_type(
+            enclosing,
+            owner,
+            if on_outer { annotations } else { "" },
+            on_outer,
+            raw,
+            classes,
+        )?;
+        name.push('.');
+    }
+    if !annotations.is_empty() && (!on_outer || name.is_empty()) {
+        name.push_str(annotations);
+        name.push(' ');
+    }
+    if raw && class.outer_instance().is_none() {
+        name.push_str(&classes.qualified_name(&class.name));
+    } else {
+        name.push_str(simple_type_name(class));
+    }
+    let args = ty.direct_arguments();
+    if !args.is_empty() {
+        name.push('<');
+        name.push_str(
+            &crate::diagnostics::TypePrinter::new(classes)
+                .qualified(raw)
+                .print_types(args),
+        );
+        name.push('>');
+    }
+    Ok(name)
 }
 
 pub(super) fn placement<'a>(site: &UseSite, sites: &HashMap<usize, Site<'a>>) -> Option<Site<'a>> {

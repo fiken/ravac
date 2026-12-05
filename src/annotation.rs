@@ -23,7 +23,13 @@ impl Annotation {
     }
 }
 
+pub enum ScopingType {
+    Resolved(crate::syntax::Type),
+    Unresolved(String),
+}
+
 pub struct ScopingAnnotations {
+    pub ty: ScopingType,
     pub offset: usize,
     pub annotations: Vec<Annotation>,
     pub modifiers: bool,

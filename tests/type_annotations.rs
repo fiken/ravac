@@ -558,3 +558,45 @@ class Test<@A @A T> {
         &[],
     );
 }
+
+#[test]
+fn invalid_scoping_annotations_identify_the_qualified_type() {
+    compare_diagnostics(
+        "type-annotation-qualified-scoping",
+        &[(
+            "Host.java",
+            r#"
+import java.lang.annotation.*;
+import java.util.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+@Target({ElementType.FIELD, ElementType.TYPE_USE}) @interface Both {}
+@Target(ElementType.FIELD) @interface Decl {}
+class Host<T> {
+    static class Owner<X> { class Inner<Y> {} }
+    @Both @Decl @A java.util.Map.Entry<String, T>[] entries;
+    Map<String, @A @Decl Host.Owner<String>.Inner<T>> inner;
+    java.@A lang.@A missing.X unknown;
+    @A Map.Entry<String, Integer>.Missing unresolved;
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn annotated_scoping_diagnostics_explain_method_type_variables() {
+    compare_diagnostics(
+        "type-annotation-scoping-variable",
+        &[(
+            "Example.java",
+            r#"
+import java.lang.annotation.*;
+class Example {
+    @Target(ElementType.TYPE_USE) @interface A {}
+    static class Outer { static class Inner<T> {} }
+    <T> @A Outer.Inner<T> value() { return null; }
+}"#,
+        )],
+        &["--diags=formatterOptions=where"],
+    );
+}

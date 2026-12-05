@@ -514,6 +514,14 @@ impl Parser<'_> {
                     return Ok(());
                 }
             }
+            if self.checks.enter_issues.iter().any(|issue| {
+                issue.unresolved()
+                    && segments
+                        .iter()
+                        .any(|&(dot, _)| issue.offset == self.words[dot].0)
+            }) {
+                return Ok(());
+            }
             let offset = if modifiers {
                 let &(last_dot, last_name) = segments.last().unwrap();
                 if self.words[last_name + 1].1 == "<" {
@@ -529,6 +537,7 @@ impl Parser<'_> {
             self.checks
                 .scoping_annotations
                 .push(crate::annotation::ScopingAnnotations {
+                    ty: crate::annotation::ScopingType::Resolved(leaf.clone()),
                     offset,
                     annotations: group,
                     modifiers,
