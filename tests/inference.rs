@@ -1005,3 +1005,19 @@ class Main {
     );
     assert_eq!(output, b"B\nString\n");
 }
+
+#[test]
+fn varargs_use_the_element_type_for_erased_method_results() {
+    let output = compare_program(
+        "varargs-erased-result",
+        r#"package demo;
+import java.util.List;
+class Main {
+    @SuppressWarnings("unchecked")
+    static <T> List<T> list(T hint) { return (List<T>) List.of(42); }
+    static void print(Object... values) { System.out.println(values[1].getClass().getSimpleName()); }
+    public static void main(String[] args) { print("first", list("").get(0)); }
+}"#,
+    );
+    assert_eq!(output, b"Integer\n");
+}
