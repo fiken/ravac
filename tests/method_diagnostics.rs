@@ -519,6 +519,24 @@ class Calls {
 }
 
 #[test]
+fn nested_inference_reports_the_failing_call_and_independent_lambda_errors() {
+    let source = r#"import java.util.List;
+import java.util.function.*;
+class Test {
+    <A> void take(List<A> x, Supplier<String> s) {}
+    void fixed(List<String> x) {}
+    <B,C> C get(C x, Function<B,C> f) {return x;}
+    void run() {
+        take(get("x", t -> { class L { void bad() { missing(); } } return "x"; }), () -> unknown);
+        fixed(get("x", t -> "x"));
+    }
+}"#;
+    for options in [vec![], vec!["-Xdiags:compact"]] {
+        compare_diagnostics("nested-applicability", &[("Test.java", source)], &options);
+    }
+}
+
+#[test]
 fn branching_call_reports_errors_in_its_arguments() {
     compare_diagnostics(
         "branching-call-arguments",

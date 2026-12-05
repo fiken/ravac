@@ -2216,12 +2216,6 @@ impl<'a> Context<'a, '_> {
                         && (matches!(element.as_ref(), Type::Parameterized(..))
                             || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
                             || matches!(arg, Expr::Call(_, _, _, None, _)))
-                        && (m.fixed_parameters
-                            || !m
-                                .binary_signature
-                                .as_ref()
-                                .is_some_and(|s| s.starts_with('<'))
-                            || m.method.params.last().is_some_and(|(_, t)| t != array))
                     {
                         let accepts = |target: &Type| {
                             self.type_probe(&mut Pool::default())
@@ -2230,23 +2224,50 @@ impl<'a> Context<'a, '_> {
                                     self.convertible(&actual, target, true).unwrap_or(false)
                                 })
                         };
-                        if args.len() == m.params.len() && accepts(array) {
+                        let generic_call = m.generic()
+                            && !m.fixed_parameters
+                            && matches!(arg, Expr::Call(_, _, _, None, _));
+                        let specialized = m.fixed_parameters
+                            || !m
+                                .binary_signature
+                                .as_ref()
+                                .is_some_and(|s| s.starts_with('<'))
+                            || m.method.params.last().is_some_and(|(_, t)| t != array);
+                        if args.len() == m.params.len()
+                            && (generic_call || specialized)
+                            && accepts(array)
+                        {
+                            if generic_call {
+                                let target = infer::fixed_argument_target(
+                                    self,
+                                    m,
+                                    receiver_type,
+                                    &actual,
+                                    &args[index..],
+                                    invocation_target,
+                                );
+                                if let Some(target @ Type::Array(_)) = target {
+                                    return Some(target);
+                                }
+                            }
                             return Some(array.clone());
                         }
-                        if accepts(element) {
-                            return Some((**element).clone());
+                        if specialized {
+                            if accepts(element) {
+                                return Some((**element).clone());
+                            }
+                            if m.fixed_parameters || !infer::functional_branch(arg) {
+                                return None;
+                            }
+                            return infer::argument_target(
+                                self,
+                                m,
+                                receiver_type,
+                                &actual,
+                                &args[index..],
+                                invocation_target,
+                            );
                         }
-                        if m.fixed_parameters || !infer::functional_branch(arg) {
-                            return None;
-                        }
-                        return infer::argument_target(
-                            self,
-                            m,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            invocation_target,
-                        );
                     }
                     // Trailing variable-arity arguments take the element type.
                     let (param, declared) = match (m.params.get(index), m.method.params.get(index))
@@ -2423,6 +2444,30 @@ impl<'a> Context<'a, '_> {
                     let before = self.diagnostic_count();
                     let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
                     self.own_result = false;
+                    if let (Some(method), Some(pos)) = (selected, offset)
+                        && let Expr::Call(_, _, _, None, Some(site)) = arg
+                        && let Some(error) = self.diagnostics.as_deref().and_then(|ds| {
+                            ds[before..].iter().position(|d| {
+                                d.offset == site.arguments
+                                    && matches!(
+                                        d.kind,
+                                        BodyError::Inference(..)
+                                            | BodyError::Invocation(_)
+                                            | BodyError::RewrittenInvocation(_)
+                                    )
+                            })
+                        })
+                    {
+                        self.report_poly_applicability(
+                            owner,
+                            receiver,
+                            method,
+                            args,
+                            index,
+                            pos,
+                            before..=before + error,
+                        )?;
+                    }
                     if let Some(method) = selected
                         && let Expr::Call(_, _, _, None, Some(site)) = arg
                         && let Some(diagnostics) = self.diagnostics.as_deref_mut()
