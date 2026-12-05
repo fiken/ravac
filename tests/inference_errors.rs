@@ -281,6 +281,59 @@ fn raw_references_do_not_infer_inputs_without_other_constraints() {
 }
 
 #[test]
+fn member_references_inherit_the_rawness_of_the_enclosing_type() {
+    let output = compare_program(
+        "inference-raw-member-reference",
+        r#"package demo;
+class Outer<T> {
+    class Inner { static void take(long x) { System.out.println(x); } }
+    class Middle { class Deep { static void take(long x) { System.out.println(-x); } } }
+}
+class Main extends Outer<String> {
+    interface Sink<T> { void take(T x); }
+    static <T> void run(Sink<T> sink, T x) { sink.take(x); }
+    public static void main(String[] args) {
+        run(Outer.Inner::take, 1);
+        run(Outer.Middle.Deep::take, 2);
+        run(Inner::take, 3L);
+    }
+}"#,
+    );
+    assert_eq!(output, b"1\n-2\n3\n");
+    compare_diagnostics(
+        "inference-parameterized-member-reference",
+        &[(
+            "T.java",
+            r#"class T<X> {
+    class Inner { static void take(long x) {} }
+    class Middle { class Deep { static void take(long x) {} } }
+    class Implicit extends Middle {
+        void use() { infer(Deep::take); run(Deep::take, 1); }
+    }
+    static class Fixed extends T<String>.Middle { Fixed(T<String> outer) { outer.super(); } }
+    static class Derived<Y> extends T<Y> { class Via extends Middle {} }
+    static class StaticMember { static void take(long x) {} }
+    interface Sink<A> { void take(A a); }
+    static <A> void run(Sink<A> sink, A a) {}
+    static <A> void infer(Sink<A> sink) {}
+    void test() {
+        run(T.Inner::take, 1);
+        run(Inner::take, 1);
+        run(T.StaticMember::take, 1);
+        infer(Fixed.Deep::take);
+        run(Fixed.Deep::take, 1);
+        infer(T<String>.Implicit.Deep::take);
+        run(T<String>.Implicit.Deep::take, 1);
+        infer(Derived<String>.Via.Deep::take);
+        run(Derived<String>.Via.Deep::take, 1);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn dependent_result_bounds_preserve_array_subtyping() {
     compare_diagnostics(
         "inference-array-targets",

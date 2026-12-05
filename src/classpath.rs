@@ -827,7 +827,9 @@ impl<'a> Classes<'a> {
         for (name, class) in classes {
             if let Some(header) = self.headers.get_mut(&name)
                 && let Some(old) = &header.class
-                && (old.parent != class.parent || old.interfaces != class.interfaces)
+                && (old.parent != class.parent
+                    || old.interfaces != class.interfaces
+                    || old.signature != class.signature)
             {
                 header.class = Some(class);
                 changed = true;

@@ -2183,6 +2183,79 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn raw_reference_qualifier(&self, base: &Expr, ty: &Type, qualified: bool) -> bool {
+        let Type::Object(name) = ty else { return false };
+        if !qualified {
+            return false;
+        }
+        let Ok(class) = self.classes.get(name) else {
+            return false;
+        };
+        if raw_use(ty, class) {
+            return true;
+        }
+        let mut member = class;
+        while member.member_name.is_some() {
+            let Some(outer) = member
+                .outer_instance()
+                .and_then(|n| self.classes.find(n).ok().flatten())
+            else {
+                break;
+            };
+            if outer
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+            {
+                return self.reference_class_site(base, class).is_none();
+            }
+            member = outer;
+        }
+        false
+    }
+
+    // Recover the enclosing instantiation of a member selected by a class name (JLS 4.8).
+    fn reference_class_site(&self, base: &Expr, class: &Class) -> Option<Type> {
+        let outer = class.outer_instance()?;
+        if class.member_name.is_none()
+            || class
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+        {
+            return None;
+        }
+        let project = |site: Type| {
+            if site.class_name().as_deref() == Some(outer) {
+                Some(site)
+            } else {
+                generics::as_super(self.classes, &site, outer)
+                    .ok()
+                    .flatten()
+            }
+        };
+        let enclosing = if let Expr::Field(parent, ..) = base
+            && let Some(qualifier) = self.class_qualifier(parent).ok()?
+        {
+            let site = self
+                .reference_class_site(parent, qualifier)
+                .unwrap_or_else(|| Type::Object(qualifier.name.clone()));
+            project(site)?
+        } else {
+            std::iter::successors(Some(self.class), |scope| {
+                self.classes.get(scope.enclosing.as_deref()?).ok()
+            })
+            .find_map(|scope| project(generics::instance_type(self.classes, scope).ok()?))?
+        };
+        if matches!(enclosing, Type::Object(_)) {
+            return None;
+        }
+        Some(Type::Member(
+            Box::new(enclosing),
+            Box::new(Type::Object(class.name.clone())),
+        ))
+    }
+
     /// Om referansen er ueksakt (JLS 15.13.1), så javac bare sjekker formen ved valg av metode.
     pub(super) fn inexact_reference(&self, base: &Expr, name: &str) -> bool {
         let Some(ReferenceCandidates {
@@ -2197,11 +2270,7 @@ impl<'a> Context<'a, '_> {
         if !accessible {
             return true;
         }
-        let raw = qualified
-            && matches!(&owner_type, Type::Object(n)
-            if self.classes.get(n).is_ok_and(|c| {
-                c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
-            }));
+        let raw = self.raw_reference_qualifier(base, &owner_type, qualified);
         match methods.as_slice() {
             [method] => method.generic() || method.flags & VARARGS != 0 || raw,
             _ => true,
@@ -2713,7 +2782,7 @@ impl<'a> Context<'a, '_> {
             .reference_receiver(base, name)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
-        if qualified && raw_use(&ty, owner) {
+        if self.raw_reference_qualifier(base, &ty, qualified) {
             return None;
         }
         let methods = if matches!(ty, Type::Array(_)) {
@@ -2773,7 +2842,7 @@ impl<'a> Context<'a, '_> {
             .reference_receiver(base, name)
             .ok()?;
         let owner = self.reference_class(&ty).ok()?;
-        if qualified && raw_use(&ty, owner) {
+        if self.raw_reference_qualifier(base, &ty, qualified) {
             return None;
         }
         let mut found = None;
@@ -2826,7 +2895,7 @@ impl<'a> Context<'a, '_> {
         let Ok(owner) = self.reference_class(&ty) else {
             return false;
         };
-        if qualified && raw_use(&ty, owner) {
+        if self.raw_reference_qualifier(base, &ty, qualified) {
             return false;
         }
         match self.lookup_candidates(owner, Some(&ty), name, None) {
