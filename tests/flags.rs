@@ -727,7 +727,11 @@ fn printsource_protects_inputs_and_existing_output_when_generation_fails() {
     assert_eq!(errors[0], errors[1]);
     fs::create_dir(w.0.join("out")).unwrap();
     fs::write(w.0.join("out/A.java"), "previous").unwrap();
-    fs::write(w.0.join("src/B.java"), "class B { Runnable r = () -> {}; }").unwrap();
+    fs::write(
+        w.0.join("src/B.java"),
+        "class B { void run(Object x) { synchronized (x) {} } }",
+    )
+    .unwrap();
     let run = common::ravac()
         .current_dir(&w.0)
         .args(["-printsource", "-d", "out", "src/A.java", "src/B.java"])
@@ -882,5 +886,60 @@ class Run {
         jdk("java")
             .current_dir(&w.0)
             .args(["-Xverify:all", "-cp", "classes", "Run"]),
+    );
+}
+
+#[test]
+fn printsource_uses_attributed_calls_and_enclosing_lambda_receivers() {
+    let w = Workspace::new("printsource-enclosing-calls");
+    fs::write(
+        w.0.join("Suite.java"),
+        r#"package example;
+import java.util.function.Supplier;
+class Holder<T> { T value; }
+class Suite extends Holder<String> {
+    String root() {return "r";}
+    String fromField() {return value.trim();}
+    class Middle {
+        String part = "m";
+        class Item {
+            static final String expected = "r" + "m" + "!";
+            Item(String text, Supplier<String> message) {
+                if (!message.get().equals(text)) throw new AssertionError(text);
+            }
+            Item(String suffix) {
+                this(expected, () -> {
+                    String body = root() + Middle.this.part;
+                    return body + suffix;
+                });
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [("jdk", jdk("javac")), ("native", common::ravac())] {
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-printsource", "-d", name, "Suite.java"]),
+        );
+        for file in ["example/Holder.java", "example/Suite.java"] {
+            assert_eq!(
+                fs::read_to_string(w.0.join(name).join(file)).unwrap(),
+                fs::read_to_string(w.0.join("jdk").join(file)).unwrap()
+            );
+        }
+    }
+    fs::write(w.0.join("Run.java"), "package example; class Run { public static void main(String[] args){ Suite root = new Suite(); root.new Middle().new Item(\"!\"); } }").unwrap();
+    success(
+        common::ravac()
+            .current_dir(&w.0)
+            .args(["-d", "classes", "Suite.java", "Run.java"]),
+    );
+    success(
+        jdk("java")
+            .current_dir(&w.0)
+            .args(["-Xverify:all", "-cp", "classes", "example.Run"]),
     );
 }

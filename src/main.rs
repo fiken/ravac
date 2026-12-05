@@ -851,6 +851,7 @@ fn run() -> Result<ExitCode> {
         roots: inputs.len(),
         bridge_owners: Default::default(),
         lambdas: Default::default(),
+        calls: Default::default(),
     });
     let emit_count = if emit_implicit {
         usize::MAX

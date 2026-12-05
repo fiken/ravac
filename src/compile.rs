@@ -1688,6 +1688,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         else {
                             return Ok(None);
                         };
+                        if last_arg.is_some() {
+                            self.source_call(access_site, &call, &Type::Void);
+                        }
                         let method = call.method;
                         call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
                         call.warn_unsafe_varargs(
@@ -3619,6 +3622,33 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         result
     }
+    fn source_call(&self, site: Option<usize>, call: &calls::SelectedCall<'_, '_>, result: &Type) {
+        if let Some(output) = &self.classes.source_output
+            && self.pool.emitting
+            && !self.probing_types
+            && let Some(site) = site
+            && !call.expand
+            && call.unchecked.is_none()
+        {
+            let method = call.method;
+            output
+                .calls
+                .borrow_mut()
+                .entry(self.class.name.clone())
+                .or_default()
+                .insert(
+                    site,
+                    crate::output::source::Invocation {
+                        owner: method.qualifier.name.clone(),
+                        params: method.params.iter().map(Type::erased).collect(),
+                        result: result.clone(),
+                        erased: method.ret.erased(),
+                        static_member: method.flags & STATIC != 0,
+                    },
+                );
+        }
+    }
+
     fn target_call(
         &mut self,
         receiver: Option<&Expr>,
@@ -4165,6 +4195,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             method.result.clone().read_type()
         };
+        self.source_call(site.map(|s| s.selector), &call, &result);
         let is_static = method.flags & STATIC != 0;
         match (has_instance, is_static) {
             (Some(false) | None, false) => {
@@ -4470,6 +4501,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(None);
         };
+        self.source_call(Some(allocation_args.offset), &call, &Type::Void);
         let method = call.method;
         if self.pool.emitting {
             crate::lint::api::constructor(

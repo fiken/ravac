@@ -1,5 +1,7 @@
 use super::{Class, Field, Method, Source, Stmt, Type};
 mod expressions;
+mod lambdas;
+mod statements;
 use crate::classpath::Classes;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -29,6 +31,7 @@ impl Source<'_> {
             source: self,
             classes,
             imports: Vec::new(),
+            locals: Default::default(),
             spelling: 0..0,
         };
         let declaration = printer.declaration(simple)?;
@@ -44,6 +47,7 @@ struct Printer<'a, 'b> {
     source: &'a Source<'a>,
     classes: &'a Classes<'b>,
     imports: Vec<String>,
+    locals: HashMap<String, Type>,
     spelling: Range<usize>,
 }
 
@@ -127,6 +131,9 @@ impl Printer<'_, '_> {
         for m in &c.methods {
             if m.name == "<clinit>" {
                 for s in &m.body {
+                    if matches!(s.kind, Stmt::InitStatic(..)) {
+                        continue;
+                    }
                     let Stmt::StaticBlock(start, _, statements) = &s.kind else {
                         return None;
                     };
@@ -150,6 +157,7 @@ impl Printer<'_, '_> {
                 source: self.source,
                 classes: self.classes,
                 imports: vec![],
+                locals: Default::default(),
                 spelling: 0..0,
             };
             let decl = child.declaration(nested.member_name.as_deref()?)?;
@@ -331,9 +339,6 @@ impl Printer<'_, '_> {
     }
 
     fn field(&mut self, f: &Field) -> Option<String> {
-        if self.class.field_initializer(f).is_some() {
-            return None;
-        }
         let pos = f.offset?;
         let words = &self.source.words;
         let before = &words[..words.partition_point(|w| w.0 < pos)];
@@ -346,9 +351,16 @@ impl Printer<'_, '_> {
         let mods = self.modifiers(start, pos);
         let doc = self.doc(start, "    ");
         let blank = if doc.is_empty() { "" } else { "    \n" };
+        let ty = self.ty(&f.ty)?;
+        let initializer = if let Some(value) = self.class.field_initializer(f) {
+            let tokens = &words[words.partition_point(|w| w.0 <= pos)..];
+            let expr = self.initializer(value, &f.ty, tokens)?;
+            format!(" = {expr}")
+        } else {
+            String::new()
+        };
         Some(format!(
-            "{blank}    {doc}{mods}{} {};\n",
-            self.ty(&f.ty)?,
+            "{blank}    {doc}{mods}{ty} {}{initializer};\n",
             f.name
         ))
     }
@@ -453,7 +465,12 @@ impl Printer<'_, '_> {
             return Some(out);
         }
         out.push_str(" {\n");
-        if ctor {
+        if ctor
+            && !method
+                .body
+                .first()
+                .is_some_and(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
+        {
             out.push_str("        super();\n");
         }
         let body = self.statements(&method.body, Some(method))?;
