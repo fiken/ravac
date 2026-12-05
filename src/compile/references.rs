@@ -1014,6 +1014,59 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    pub(super) fn recover_lambda_body(&mut self, lambda: &Lambda, inputs: &[Type]) {
+        if self.probing_types || self.diagnostics.is_none() {
+            return;
+        }
+        let mut errors = vec![];
+        let mut pool = Pool::default();
+        // A recovery descriptor has no return constraint and permits any thrown exception.
+        let mut method = lambda_method(
+            "<lambda>".into(),
+            self.method.flags & STATIC != 0,
+            Type::Null,
+            self.method,
+        );
+        method.exceptions = vec!["java/lang/Throwable".into()];
+        let mut probe = self.type_probe(&mut pool);
+        probe.method = &method;
+        probe.lexical_method = self.lexical_method;
+        probe.probing_types = false;
+        probe.diagnostics = Some(&mut errors);
+        probe.capture_context = CaptureKind::Lambda;
+        probe.lambda_site = Some(lambda.offset);
+        let inputs = if lambda.explicit_types.is_empty() {
+            inputs
+        } else {
+            &lambda.explicit_types
+        };
+        for (i, name) in lambda.params.iter().enumerate() {
+            let index = probe.locals.len();
+            if probe
+                .declare_validated_at(
+                    name,
+                    inputs.get(i).unwrap_or(&Type::Null),
+                    Some(lambda.parameter_offsets[i]),
+                )
+                .is_err()
+            {
+                break;
+            }
+            if i >= inputs.len() {
+                probe.erroneous_locals.insert(index);
+            }
+        }
+        match &lambda.body {
+            LambdaBody::Value(body) => {
+                let _ = probe.check_erroneous_initializer(&body.expr);
+            }
+            LambdaBody::Block(stmts) => {
+                let _ = probe.block(stmts);
+            }
+        }
+        self.diagnostics.as_deref_mut().unwrap().append(&mut errors);
+    }
+
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
         if self.report_functional_target(target, lambda.offset, None)? {
             return Ok(());

@@ -1198,6 +1198,11 @@ impl<'a> Context<'a, '_> {
                 crate::diagnostics::keys::Message::from(text).with_raw(&message),
             ));
         }
+        for arg in args {
+            if let Expr::Lambda(lambda) = arg {
+                self.recover_lambda_body(lambda, &[]);
+            }
+        }
         Ok(true)
     }
 
@@ -1910,6 +1915,17 @@ impl<'a> Context<'a, '_> {
                 BodyError::Invocation(text)
             },
         )?;
+        if let [method] = methods {
+            for (i, arg) in args.iter().enumerate().rev() {
+                if let Expr::Lambda(lambda) = arg
+                    && let Some(target) = method.functional_parameter(i)
+                    && let Ok((_, params, _)) = self.functional_signature(target)
+                    && params.len() != lambda.params.len()
+                {
+                    self.recover_lambda_body(lambda, &params);
+                }
+            }
+        }
         if !methods.is_empty() {
             self.report_branch_resolution_errors(args, methods);
         }
