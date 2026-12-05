@@ -810,12 +810,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     shown.push(bound);
                 }
             }
-            shown
-                .iter()
-                .map(|b| self.show(b))
-                .collect::<Vec<_>>()
-                .join(",")
+            shown.into_iter().map(|b| self.named(b)).collect::<Vec<_>>()
         };
+        let first_bounds = list(first);
+        let second_bounds = if first != second {
+            list(second)
+        } else {
+            vec![]
+        };
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
         let key = |kind: Bound| match kind {
             Bound::Eq => "eq",
             Bound::Upper => "upper",
@@ -826,16 +829,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 "(compiler.misc.incompatible.{}.bounds: {}, {})",
                 key(first),
                 var.name,
-                list(first)
+                printer.print_types(&first_bounds)
             )
         } else {
             format!(
                 "(compiler.misc.incompatible.bounds: {}, (compiler.misc.{}.bounds: {}), (compiler.misc.{}.bounds: {}))",
                 var.name,
                 key(first),
-                list(first),
+                printer.print_types(&first_bounds),
                 key(second),
-                list(second)
+                printer.print_types(&second_bounds)
             )
         })
     }
@@ -927,7 +930,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let i: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
             let var = self.vars.get(i)?;
             Some(match &var.capture {
-                Some(capture) => Type::Capture(capture.clone()),
+                Some(capture) => {
+                    let mut capture = capture.clone();
+                    capture.wildcard = self.named(&capture.wildcard);
+                    capture.upper = self.named(&capture.upper);
+                    Type::Capture(capture)
+                }
                 None => Type::Variable(var.name.clone(), object().into()),
             })
         })
@@ -950,6 +958,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             });
         }
         out
+    }
+
+    fn cyclic(&self, variable: usize) -> bool {
+        let mut pending = self.depends(variable);
+        let mut seen = vec![false; self.vars.len()];
+        while let Some(next) = pending.pop() {
+            if next == variable {
+                return true;
+            }
+            if !seen[next] {
+                seen[next] = true;
+                pending.extend(self.depends(next));
+            }
+        }
+        false
     }
 
     /// Which variables something other than `Object` determines: a capture, or a
@@ -1718,10 +1741,11 @@ pub(super) fn nested_target_error(
     expanded: bool,
     target: &Type,
 ) -> Option<(String, String)> {
-    if !args
-        .iter()
-        .any(|arg| poly(arg) || matches!(arg, Expr::Call(_, _, _, None, _)))
-    {
+    if args.iter().all(|arg| {
+        specificity::all_results(arg, &mut |e| {
+            !poly(e) && !matches!(e, Expr::Call(_, _, _, None, _))
+        })
+    }) {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
@@ -2545,7 +2569,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Expr::Switch(switch) = arg {
             let mut attempt = self.clone();
             let results = specificity::switch_results(switch);
-            if results.iter().any(|r| poly(r))
+            if (results.iter().any(|r| poly(r)) || self.infer_captures)
                 && results.iter().all(|r| attempt.operand(ctx, r, f).is_some())
             {
                 *self = attempt;
@@ -2617,9 +2641,18 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Reduces the deferred functional arguments, dropping those that do not fit.
     fn reduce_deferred(&mut self, ctx: &Context<'_, '_>) {
+        self.reduce_deferred_in(ctx, &BranchScopes::default());
+    }
+
+    fn reduce_deferred_in(&mut self, ctx: &Context<'_, '_>, scopes: &BranchScopes) {
         for arg in std::mem::take(&mut self.deferred) {
             let mut attempt = self.clone();
-            if attempt.functional(ctx, arg.expr, &arg.formal).is_some() {
+            if scopes
+                .with_scope(ctx, arg.expr, |ctx| {
+                    attempt.functional(ctx, arg.expr, &arg.formal)
+                })
+                .is_some()
+            {
                 *self = attempt;
             }
         }
@@ -2796,7 +2829,122 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
-/// The nested invocation's attribution target and its capture-converted type in the enclosing inference.
+#[derive(Clone)]
+pub(super) struct CapturedCall {
+    pub site: usize,
+    pub target: Type,
+    pub actual: Type,
+}
+
+#[derive(Clone, Default)]
+pub(super) enum BranchScopes {
+    #[default]
+    Outer,
+    Arms(std::rc::Rc<std::cell::RefCell<HashMap<usize, std::rc::Rc<BranchScope>>>>),
+}
+
+pub(super) struct BranchScope {
+    locals: Vec<(String, Type)>,
+    constants: HashMap<String, Literal>,
+    bindings: HashSet<usize>,
+    binding_scope: usize,
+    erroneous_locals: HashSet<usize>,
+    finals: FinalAssignments,
+    catches: Vec<String>,
+}
+
+impl BranchScopes {
+    pub(super) fn record(&self, ctx: &Context<'_, '_>, expr: &Expr) {
+        let Self::Arms(scopes) = self else { return };
+        scopes.borrow_mut().insert(
+            std::ptr::from_ref(expr) as usize,
+            std::rc::Rc::new(BranchScope {
+                locals: ctx.locals.clone(),
+                constants: ctx.local_constants.clone(),
+                bindings: ctx.match_bindings.clone(),
+                binding_scope: ctx.binding_scope,
+                erroneous_locals: ctx.erroneous_locals.clone(),
+                finals: ctx.finals.clone(),
+                catches: ctx.catches.clone(),
+            }),
+        );
+    }
+
+    fn collect(ctx: &Context<'_, '_>, arg: &Expr) -> Option<Self> {
+        if !scoped_branch(arg) {
+            return Some(Self::Outer);
+        }
+        let scopes = Self::Arms(Default::default());
+        ctx.type_probe(&mut Pool::default())
+            .conditional_arm(arg, ConditionalContext::BranchScopes(&scopes))
+            .ok()?;
+        Some(scopes)
+    }
+
+    fn inherit(&self, expr: &Expr, deferred: &[Deferred<'_>]) {
+        let Self::Arms(scopes) = self else { return };
+        if deferred.is_empty() {
+            return;
+        }
+        let mut scopes = scopes.borrow_mut();
+        if let Some(parent) = scopes.get(&(std::ptr::from_ref(expr) as usize)).cloned() {
+            for arg in deferred {
+                scopes
+                    .entry(std::ptr::from_ref(arg.expr) as usize)
+                    .or_insert_with(|| parent.clone());
+            }
+        }
+    }
+
+    fn with_scope<T>(
+        &self,
+        ctx: &Context<'_, '_>,
+        expr: &Expr,
+        reduce: impl FnOnce(&Context<'_, '_>) -> T,
+    ) -> T {
+        let Self::Arms(scopes) = self else {
+            return reduce(ctx);
+        };
+        let slots = scopes.borrow();
+        let Some(at) = slots.get(&(std::ptr::from_ref(expr) as usize)) else {
+            return reduce(ctx);
+        };
+        let mut pool = Pool::default();
+        let mut probe = ctx.type_probe(&mut pool);
+        probe.locals.clone_from(&at.locals);
+        probe.local_constants.clone_from(&at.constants);
+        probe.match_bindings.clone_from(&at.bindings);
+        probe.binding_scope = at.binding_scope;
+        probe.erroneous_locals.clone_from(&at.erroneous_locals);
+        probe.finals.clone_from(&at.finals);
+        probe.catches.clone_from(&at.catches);
+        reduce(&probe)
+    }
+}
+
+// Simple expression arms share the invocation's lexical scope.
+fn scoped_branch(expr: &Expr) -> bool {
+    match expr {
+        Expr::Conditional(c, a, b, _) => {
+            c.any_binding(true, &|_| true)
+                || c.any_binding(false, &|_| true)
+                || scoped_branch(a)
+                || scoped_branch(b)
+        }
+        Expr::Switch(s) => s.groups.iter().any(|g| {
+            !g.arrow
+                || g.block
+                || g.guard.is_some()
+                || g.labels.iter().any(|l| matches!(l, CaseLabel::Pattern(..)))
+                || g.body
+                    .iter()
+                    .any(|s| matches!(&s.kind, Stmt::Yield{value,..} if scoped_branch(&value.expr)))
+        }),
+        _ => false,
+    }
+}
+
+/// Infer all result expressions against the same invocation parameter, retaining each capture for attribution.
 pub(super) fn captured_call_argument(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -2804,12 +2952,40 @@ pub(super) fn captured_call_argument(
     prefix: &[Type],
     args: &[Expr],
     target: Option<&Type>,
-) -> Option<(Type, Type)> {
+) -> Option<(Type, Vec<CapturedCall>)> {
     let (arg, tail) = args.split_first()?;
+    let branch = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
+    if branch
+        && (ctx.deferred_result(arg)
+            || specificity::all_results(arg, &mut |e| !matches!(e, Expr::Call(_, _, _, None, _))))
+    {
+        return None;
+    }
     let mut solver = Solver::new(ctx.classes);
     solver.infer_captures = true;
-    let declared = solver.lift_call_result(ctx, arg, |ty| wildcarded(ty) && !proper(ty))?;
-    let lifted = solver.capture(ctx, declared.clone(), arg)?;
+    let mut calls = vec![];
+    let mut other = vec![];
+    let scopes = BranchScopes::collect(ctx, arg)?;
+    specificity::all_results(arg, &mut |expr| {
+        let first = solver.deferred.len();
+        scopes.with_scope(ctx, expr, |ctx| {
+            let mut attempt = solver.clone();
+            if let Some(declared) =
+                attempt.lift_call_result(ctx, expr, |ty| wildcarded(ty) && !proper(ty))
+                && let Some(lifted) = attempt.capture(ctx, declared.clone(), expr)
+            {
+                solver = attempt;
+                calls.push((expr, declared, lifted));
+            } else {
+                other.push(expr);
+            }
+        });
+        scopes.inherit(expr, &solver.deferred[first..]);
+        true
+    });
+    if calls.is_empty() {
+        return None;
+    }
     let first = solver.vars.len();
     let MethodType {
         mut params, result, ..
@@ -2828,9 +3004,15 @@ pub(super) fn captured_call_argument(
     for (ty, p) in prefix.iter().zip(&params) {
         solver.compatible(ty, p).ok()?;
     }
-    solver
-        .return_compatible(&lifted, &params[prefix.len()])
-        .ok()?;
+    let formal = &params[prefix.len()];
+    for (_, _, ty) in &calls {
+        solver.return_compatible(ty, formal).ok()?;
+    }
+    for expr in other {
+        let first = solver.deferred.len();
+        scopes.with_scope(ctx, expr, |arm| solver.operand(arm, expr, formal))?;
+        scopes.inherit(expr, &solver.deferred[first..]);
+    }
     solver.lift_arguments(ctx, tail, &params[prefix.len() + 1..])?;
     // Dependent declarations must keep the original capture when checking the other arguments.
     if solver.dependent_declarations() {
@@ -2838,8 +3020,14 @@ pub(super) fn captured_call_argument(
     }
     solver.incorporate_declared(outer)?;
     let deferred = solver.deferred.clone();
-    solver.reduce_deferred(ctx);
-    let values = if let Some(target) = target.filter(|t| **t != Type::Void) {
+    solver.reduce_deferred_in(ctx, &scopes);
+    if branch && (0..first).any(|i| solver.vars[i].capture.is_some() && solver.cyclic(i)) {
+        return None;
+    }
+    let values = if let Some(target) = target
+        .or(method.inference_target.as_ref())
+        .filter(|t| **t != Type::Void)
+    {
         let mut attempt = solver.clone();
         if let Some(values) = attempt
             .return_compatible(&result, target)
@@ -2857,15 +3045,22 @@ pub(super) fn captured_call_argument(
     } else {
         solver.solve()?
     };
-    if deferred
-        .iter()
-        .any(|d| !ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values)))
-    {
+    if deferred.iter().any(|d| {
+        !scopes.with_scope(ctx, d.expr, |ctx| {
+            ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values))
+        })
+    }) {
         return None;
     }
-    let declared = Solver::apply(&declared, &values);
-    let actual = Solver::apply(&lifted, &values);
-    Some((declared, actual))
+    let inferred = calls
+        .into_iter()
+        .map(|(expr, declared, lifted)| CapturedCall {
+            site: std::ptr::from_ref(expr) as usize,
+            target: Solver::apply(&declared, &values),
+            actual: Solver::apply(&lifted, &values),
+        })
+        .collect();
+    Some((Solver::apply(formal, &values), inferred))
 }
 
 /// The target type for the argument expression `args[0]`, passed to `method` after

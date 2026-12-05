@@ -1041,6 +1041,7 @@ enum FunctionalUse {
 
 #[derive(Clone, Copy)]
 enum ConditionalContext<'a> {
+    BranchScopes(&'a infer::BranchScopes),
     Standalone,
     AnonymousQualifier,
     ReturnEvidence,
@@ -1210,6 +1211,7 @@ struct Context<'a, 'p> {
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
     own_result: bool,
+    captured_calls: Vec<infer::CapturedCall>,
     erased_read: Option<Box<erasure::ErasedRead>>,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
@@ -1299,6 +1301,7 @@ impl<'a, 'p> Context<'a, 'p> {
             failed_value_site: None,
             assignment_value_site: None,
             own_result: false,
+            captured_calls: vec![],
             erased_read: None,
             resources: vec![],
             resource_uses: HashMap::new(),
@@ -1652,6 +1655,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             return Ok(None);
                         };
                         let mut saved = SavedCallArguments::default();
+                        let input_args = args;
                         let args = if args.iter().any(Expr::branches) {
                             let Some(params) =
                                 self.with_argument_positions((positions.clone(), None), |this| {
@@ -1691,6 +1695,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                     CallContext::Infer,
                                     constructor_site.or(access_site),
                                     calls::ArgumentCheck::Invocation {
+                                        originals: Some(input_args),
                                         unchecked: saved.unchecked,
                                         explicit: None,
                                     },
@@ -2384,7 +2389,30 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     fn conditional_arm(&mut self, expr: &Expr, context: ConditionalContext<'_>) -> Result<Type> {
+        if matches!(context, ConditionalContext::Argument(_))
+            && matches!(expr, Expr::Call(..))
+            && let Some(call) = self
+                .captured_calls
+                .iter()
+                .rev()
+                .find(|c| c.site == std::ptr::from_ref(expr) as usize)
+        {
+            let (target, actual) = (call.target.clone(), call.actual.clone());
+            self.checked_expr(expr, &target)?;
+            return Ok(actual);
+        }
         match (context, expr) {
+            (ConditionalContext::BranchScopes(scopes), Expr::Switch(switch)) => {
+                self.switch_value(switch, YieldContext::BranchScopes(scopes.clone()))
+            }
+            (ConditionalContext::BranchScopes(_), Expr::Conditional(c, a, b, site)) => {
+                self.conditional_value(c, a, b, Some(site), context)
+            }
+            (ConditionalContext::BranchScopes(scopes), _) => {
+                scopes.record(self, expr);
+                self.code.default_value(&Type::Null);
+                Ok(Type::Null)
+            }
             (ConditionalContext::Applicability(target), _) => {
                 self.applicability_argument(expr, target)
             }
@@ -3576,8 +3604,9 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         (offset, last): (Option<usize>, Option<usize>),
         explicit: Option<&[Type]>,
-    ) -> Result<Option<Vec<Type>>> {
+    ) -> Result<Option<BranchParameters>> {
         let check = calls::ArgumentCheck::Invocation {
+            originals: None,
             unchecked: false,
             explicit,
         };
@@ -3595,11 +3624,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 || self.class.local_captures().any(|capture| capture.erroneous))
         {
             let fails = result.as_ref().map_or(true, |params| {
-                params.len() < args.len()
-                    || args.iter().zip(params).any(|(expr, ty)| {
-                        self.type_probe(&mut Pool::default())
-                            .checked_argument(expr, ty, None)
-                            .is_err()
+                params.params.len() < args.len()
+                    || args.iter().zip(&params.params).any(|(expr, ty)| {
+                        let mut pool = Pool::default();
+                        let mut ctx = self.type_probe(&mut pool);
+                        ctx.captured_calls.extend(params.captured.iter().cloned());
+                        ctx.checked_argument(expr, ty, None).is_err()
                     })
             });
             if fails
@@ -3633,7 +3663,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         (offset, last): (Option<usize>, Option<usize>),
         check: calls::ArgumentCheck,
-    ) -> Result<Vec<Type>> {
+    ) -> Result<BranchParameters> {
         if candidates.iter().all(|m| {
             m.params.len() == args.len()
                 && m.flags & VARARGS == 0
@@ -3645,7 +3675,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         .as_ref()
                         .is_some_and(|s| s.starts_with('<')))
         }) {
-            return Ok(candidates[0].params.clone());
+            return Ok(BranchParameters {
+                params: candidates[0].params.clone(),
+                captured: vec![],
+            });
         }
         let mut pool = Pool::default();
         let mut diagnostics = vec![];
@@ -3673,9 +3706,14 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(errors) = &mut self.diagnostics {
             errors.extend(diagnostics);
         }
-        call.method
+        let params = call
+            .method
             .parameters_for(args.len(), call.expand)?
-            .ok_or_else(|| "inconsistent invocation arity".into())
+            .ok_or("inconsistent invocation arity")?;
+        Ok(BranchParameters {
+            params,
+            captured: call.captured,
+        })
     }
 
     fn checked_argument(&mut self, arg: &Expr, ty: &Type, offset: Option<usize>) -> Result<Type> {
@@ -3706,6 +3744,18 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn save_call_arguments(
+        &mut self,
+        args: &[Expr],
+        parameters: &BranchParameters,
+    ) -> Result<SavedCallArguments> {
+        let start = self.captured_calls.len();
+        self.captured_calls
+            .extend(parameters.captured.iter().cloned());
+        let result = self.spill_call_arguments(args, &parameters.params);
+        self.captured_calls.truncate(start);
+        result
+    }
+    fn spill_call_arguments(
         &mut self,
         args: &[Expr],
         parameter_types: &[Type],
@@ -4231,6 +4281,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let mut saved = SavedCallArguments::default();
+        let input_args = args;
         let args = if args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
                 owner,
@@ -4275,6 +4326,7 @@ impl<'a, 'p> Context<'a, 'p> {
             context,
             site.map(|s| s.selector),
             calls::ArgumentCheck::Invocation {
+                originals: Some(input_args),
                 unchecked: saved.unchecked,
                 explicit: types.map(|t| t.args.as_slice()),
             },
@@ -4668,6 +4720,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 CallContext::Infer,
                 Some(allocation_args.offset),
                 calls::ArgumentCheck::Invocation {
+                    originals: None,
                     unchecked: saved.unchecked,
                     explicit: None,
                 },
@@ -8192,6 +8245,11 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
     } else {
         crate::diagnostics::TypePrinter::new(classes).print(&owner.declaration_type())
     }
+}
+
+struct BranchParameters {
+    params: Vec<Type>,
+    captured: Vec<infer::CapturedCall>,
 }
 
 #[derive(Default)]
