@@ -788,3 +788,27 @@ fn primitive_casts_give_functional_operands_a_target() {
         &["-Xlint:cast"],
     );
 }
+
+#[test]
+fn rejected_lambdas_recover_body_errors_with_partial_parameter_types() {
+    compare_diagnostics(
+        "lambda-partial-descriptor",
+        &[(
+            "Rejected.java",
+            r#"class Rejected {
+            interface F { int apply(String value); }
+            void use(F f) {}
+            void pair(F first, F second) {}
+            void test(int local) {
+                pair((a, b) -> a.first(), (a, b) -> a.second());
+                undefined(local -> local);
+                use((a, b) -> { a.missing(() -> { Object x = lost; }); b.missing(); return 1; });
+                use((int a, String b) -> { return b.absent(); });
+                use((a, b) -> { b.missing(() -> unknown()); return "ignored"; });
+                undefined(v -> { v.missing(); throw new Exception(); });
+            }
+        }"#,
+        )],
+        &[],
+    );
+}

@@ -2298,7 +2298,8 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn check_erroneous_initializer(&mut self, expr: &Expr) -> Result<()> {
         match expr {
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => (),
+            Expr::Lambda(lambda) => self.recover_lambda_body(lambda, &[]),
+            Expr::MethodReference(..) | Expr::ArrayConstructor(..) => (),
             Expr::Conditional(test, yes, no, _) => {
                 self.checked_expr(test, &Type::Boolean)?;
                 self.discard(&Type::Boolean);
@@ -5528,7 +5529,11 @@ impl<'a, 'p> Context<'a, 'p> {
             probe.probing_types = probing_types;
             probe.diagnostics = raw.then_some(&mut diagnostics);
             if raw {
-                let _ = probe.expr(arg);
+                if let Expr::Lambda(lambda) = arg {
+                    probe.recover_lambda_body(lambda, &[]);
+                } else {
+                    let _ = probe.expr(arg);
+                }
             } else {
                 let saved = self.classes.plain_failure.take();
                 let result = probe.expr(arg);
@@ -8272,6 +8277,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.check_return_finals(stmt.offset);
                 let ty = &self.method.ret;
                 match (ty, value) {
+                    (Type::Null, value) if self.lambda_site.is_some() => {
+                        if let Some(expr) = value {
+                            self.check_erroneous_initializer(&expr.expr)?;
+                        }
+                        return Ok(false);
+                    }
                     (Type::Void, None) => {}
                     (Type::Void, Some(expr)) => {
                         let Some(offset) = parenthesized.or(expr.offset).or(stmt.offset) else {
