@@ -390,7 +390,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                             .message(self.raw),
                     );
                 }
-                if !literal_errors.is_empty() && matches!(expr.as_ref(), Expr::ClassLiteral(_)) {
+                if !literal_errors.is_empty() && matches!(expr.as_ref(), Expr::ClassLiteral(..)) {
                     return Ok(());
                 }
                 self.expression(expected, *offset, expr, scope)
@@ -455,7 +455,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     || !crate::compile::assignable(self.classes, found, expected)?)
             {
                 self.incompatible(offset, found, expected);
-            } else if !matches!(expr, Expr::ClassLiteral(_)) {
+            } else if !matches!(expr, Expr::ClassLiteral(..)) {
                 self.report(offset, Problem::MustBeClassLiteral);
             }
         } else if let Some(name) = erased
@@ -539,7 +539,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         if !complete {
             return Ok(None);
         }
-        if let Expr::ClassLiteral(ty) = expr {
+        if let Expr::ClassLiteral(ty, _) = expr {
             if !self.resolved(ty)? {
                 return Ok(None);
             }
@@ -635,7 +635,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 };
                 if let FieldSearch::Inaccessible(declaring, field) = search {
                     return Ok(Member::Missing(
-                        offset.unwrap_or(0),
+                        offset.map_or(0, |site| site.selector),
                         Problem::InaccessibleField(
                             name.clone(),
                             self.classes.qualified_name(&declaring.name),
@@ -646,7 +646,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 Ok(match search.unique(name)? {
                     Some((owner, field)) => Member::Field(owner, field),
                     None => Member::Missing(
-                        offset.unwrap_or(0),
+                        offset.map_or(0, |site| site.selector),
                         Problem::UnknownVariable(
                             name.clone(),
                             Some((
@@ -738,7 +738,7 @@ fn allowable(expr: &Expr) -> bool {
         | Expr::This(_)
         | Expr::Super(..)
         | Expr::EnclosingThis(..)
-        | Expr::ClassLiteral(_)
+        | Expr::ClassLiteral(..)
         | Expr::Name(..)
         | Expr::ScopedName(..)
         | Expr::StaticTypeVariable(..)

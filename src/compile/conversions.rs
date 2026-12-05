@@ -373,7 +373,12 @@ impl Context<'_, '_> {
         false
     }
 
-    fn convert_at(&mut self, from: &Type, to: &Type, offset: Option<usize>) -> Result<()> {
+    pub(super) fn convert_at(
+        &mut self,
+        from: &Type,
+        to: &Type,
+        offset: Option<usize>,
+    ) -> Result<()> {
         if !self.convertible(from, to, true)? {
             if self.report_mismatch(from, to, offset) {
                 return Ok(());

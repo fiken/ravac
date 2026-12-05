@@ -741,6 +741,9 @@ impl AssignmentError {
                 }
                 Self::AssignedInLoop => format!("cannot reassign final local {name} in loop"),
                 Self::AlreadyAssigned => format!("variable {name} may already be assigned"),
+                Self::FinalStatic => {
+                    format!("cannot assign a value to static final variable {name}")
+                }
                 _ => format!("cannot assign final variable {name}"),
             }
         }
@@ -876,6 +879,8 @@ impl VoidTargetError {
 pub enum BodyError {
     CompletionFailure(String),
     ConstructorQualifier(&'static str),
+    MemberTypeQualifier(&'static str),
+    AmbiguousTypes(String, [String; 2]),
     ParameterizedStaticReference,
     GenericArray,
     InvalidFunctionalGround(Type),
@@ -949,6 +954,14 @@ impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
             Self::VoidTarget(error, lambda) => error.plain(*lambda),
+            Self::AmbiguousTypes(name, [first, other]) => {
+                crate::syntax::imports::ambiguous_type_message(classes, name, first, other, false)
+                    .unwrap_or_else(|e| e)
+            }
+            Self::Assignment(kind, name) => kind.message(name, false),
+            Self::MemberTypeQualifier(kind) => {
+                format!("unexpected type\n  required: class,package\n  found:    {kind}")
+            }
             Self::ConstructorQualifier(kind) => {
                 format!("unexpected type\n  required: class\n  found:    {kind}")
             }
@@ -1048,6 +1061,8 @@ impl BodyError {
                     TypePrinter::new(classes).print(ty)
                 );
             }
+            Self::AmbiguousTypes(name,[first, other]) => return crate::syntax::imports::ambiguous_type_message(classes, name, first, other, true).unwrap_or_else(|e| e),
+            Self::MemberTypeQualifier(kind) => return format!("compiler.err.unexpected.type: kindname.class,kindname.package, kindname.{kind}"),
             Self::ConstructorQualifier(kind) => {
                 return format!("compiler.err.unexpected.type: kindname.class, kindname.{kind}");
             }
