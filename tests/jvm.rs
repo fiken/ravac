@@ -12511,6 +12511,45 @@ public class Check extends AbstractProcessor {
         assert!(stderr.contains(diagnostic), "{stderr}");
         assert!(!w.0.join("out/App.class").exists());
     }
+    fs::write(w.0.join("App.java"), "class App { int f(){ Missing x; } }").unwrap();
+    for flags in [
+        vec![],
+        vec!["-proc:only", "-XDshould-stop.ifError=ATTR"],
+        vec!["-XDshould-stop.ifError=ATTR"],
+        vec!["-XDshould-stop.ifError=FLOW", "-Xmaxerrs", "1"],
+        vec!["-XDshould-stop.ifError=GENERATE"],
+    ] {
+        if flags.contains(&"-XDshould-stop.ifError=GENERATE") {
+            fs::write(w.0.join("App.java"), "class App {}").unwrap();
+        }
+        let compile = |mut cmd: Command| {
+            cmd.current_dir(&w.0)
+                .args([
+                    "--release",
+                    "21",
+                    "-processor",
+                    "Check",
+                    "--processor-path=processors",
+                    "-XDrawDiagnostics",
+                    "-d",
+                    "out",
+                ])
+                .args(&flags)
+                .arg("App.java")
+                .output()
+                .unwrap()
+        };
+        let expected = compile(jdk("javac"));
+        let actual = compile(Command::new(env!("CARGO_BIN_EXE_ravac")));
+        assert_eq!(actual.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&actual.stderr),
+            String::from_utf8_lossy(&expected.stderr),
+            "{flags:?}"
+        );
+        assert!(!w.0.join("out/App.class").exists());
+    }
+    fs::write(w.0.join("App.java"), "class App {}").unwrap();
     success(
         Command::new(env!("CARGO_BIN_EXE_ravac"))
             .current_dir(&w.0)

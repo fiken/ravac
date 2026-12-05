@@ -7,6 +7,10 @@ import java.util.*;
 import javax.tools.*;
 import com.sun.source.util.Plugin;
 import com.sun.tools.javac.api.BasicJavacTask;
+import com.sun.tools.javac.api.JavacTool;
+import com.sun.tools.javac.comp.CompileStates.CompileState;
+import com.sun.tools.javac.tree.JCTree.JCCompilationUnit;
+import com.sun.tools.javac.util.Context;
 import com.sun.tools.javac.platform.PlatformDescription;
 import com.sun.tools.javac.platform.PlatformDescription.PluginInfo;
 import javax.annotation.processing.Processor;
@@ -46,6 +50,20 @@ class ProcessorHost {
 
         static FileObject original(FileObject file) {
             return file instanceof Output output ? output.fileObject : file;
+        }
+    }
+
+    // The failed processing context still owns the entered trees and previously reported errors.
+    static final class ProcessingCompiler extends com.sun.tools.javac.main.JavaCompiler {
+        ProcessingCompiler(Context context) { super(context); }
+
+        @Override public void processAnnotations(com.sun.tools.javac.util.List<JCCompilationUnit> roots,
+                                                 Collection<String> classnames) {
+            super.processAnnotations(roots, classnames);
+            if (errorCount() > 0 && continueAfterProcessAnnotations()) {
+                shouldStopPolicyIfNoError = CompileState.ATTR;
+                if (shouldStopPolicyIfError.isAfter(CompileState.LOWER)) shouldStopPolicyIfError = CompileState.LOWER;
+            }
         }
     }
 
@@ -142,8 +160,13 @@ class ProcessorHost {
                     return files.getLocationForModule(location, Output.original(file));
                 }
             }
-            var task = compiler.getTask(null, only ? files : new TrackingFiles(), null, options, classes,
-                    files.getJavaFileObjectsFromStrings(sources));
+            var context = new Context();
+            if (!only && process) {
+                context.put(ProcessingCompiler.compilerKey,
+                        (Context.Factory<com.sun.tools.javac.main.JavaCompiler>) ProcessingCompiler::new);
+            }
+            var task = ((JavacTool) compiler).getTask(null, only ? files : new TrackingFiles(), null,
+                    options, classes, files.getJavaFileObjectsFromStrings(sources), context);
             if (platform != null) {
                 var javac = (BasicJavacTask) task;
                 com.sun.tools.javac.util.Options.instance(javac.getContext())
