@@ -161,6 +161,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
 #[derive(Clone)]
 struct Deferred<'e> {
     expr: &'e Expr,
+    scopes: BranchScopes,
     formal: Type,
     variables: std::ops::Range<usize>,
     varargs: bool,
@@ -1808,7 +1809,7 @@ pub(super) fn nested_callback_applicability(
     if proper(&result)
         || !deferred.iter().any(|d| match d.expr {
             Expr::MethodReference(base, name, _, _) => ctx.inexact_reference(base, name),
-            Expr::Switch(_) => true,
+            Expr::Switch(_) | Expr::Conditional(..) => true,
             Expr::Lambda(lambda) => ivar(&d.formal).is_some() || ctx.deferred_lambda(lambda),
             _ => false,
         })
@@ -1817,7 +1818,7 @@ pub(super) fn nested_callback_applicability(
     }
     for deferred in &deferred {
         let (arg, formal) = (deferred.expr, &deferred.formal);
-        if matches!(arg, Expr::Switch(_)) || ivar(formal).is_some() {
+        if matches!(arg, Expr::Switch(_) | Expr::Conditional(..)) || ivar(formal).is_some() {
             continue;
         }
         if let Expr::Lambda(lambda) = arg {
@@ -1843,9 +1844,13 @@ pub(super) fn nested_callback_applicability(
     // Callback result variables can remain open until the enclosing overload is selected.
     let switches = deferred
         .iter()
-        .filter(|arg| matches!(arg.expr, Expr::Switch(_)));
+        .filter(|arg| {
+            matches!(arg.expr, Expr::Switch(_))
+                && !solver.deferred_callback_branch(ctx, arg.expr, &arg.formal)
+        })
+        .collect::<Vec<_>>();
     let mut required = Vec::new();
-    for ty in std::iter::once(&result).chain(switches.clone().map(|arg| &arg.formal)) {
+    for ty in std::iter::once(&result).chain(switches.iter().map(|arg| &arg.formal)) {
         visit(ty, &mut |i| {
             if !required.contains(&i) {
                 required.push(i);
@@ -1971,6 +1976,16 @@ pub(super) fn inferred_argument_error(
     })
 }
 
+pub(super) fn known_callback_inputs(ctx: &Context<'_, '_>, call: &Expr) -> bool {
+    let mut solver = Solver::new(ctx.classes);
+    solver.lift_call(ctx, call).is_some()
+        && !solver.deferred.is_empty()
+        && solver
+            .deferred
+            .iter()
+            .all(|arg| solver.proper_callback_inputs(ctx, &arg.formal))
+}
+
 pub(super) fn callback_result_mismatch(
     ctx: &Context<'_, '_>,
     call: &Expr,
@@ -1983,11 +1998,12 @@ pub(super) fn callback_result_mismatch(
         return None;
     }
     for pending in std::mem::take(&mut solver.deferred) {
-        let (_, inputs, _) = ctx.functional_signature(&pending.formal).ok()?;
-        if !inputs.iter().all(|p| proper(&solver.instantiate(p))) {
+        if !solver.proper_callback_inputs(ctx, &pending.formal) {
             return None;
         }
-        solver.functional(ctx, pending.expr, &pending.formal)?;
+        pending.scopes.with_scope(ctx, pending.expr, |ctx| {
+            solver.functional(ctx, pending.expr, &pending.formal)
+        })?;
     }
     let actual = Solver::apply(&result, &solver.clone().solve()?);
     let error = solver.return_compatible(&result, target).err()?;
@@ -2451,6 +2467,17 @@ fn poly(arg: &Expr) -> bool {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    fn proper_callback_inputs(&self, ctx: &Context<'_, '_>, formal: &Type) -> bool {
+        ctx.functional_signature(formal)
+            .is_ok_and(|(_, inputs, _)| inputs.iter().all(|p| proper(&self.instantiate(p))))
+    }
+
+    fn deferred_callback_branch(&self, ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
+        functional_branch(arg)
+            && ctx.deferred_result(arg)
+            && self.proper_callback_inputs(ctx, formal)
+    }
+
     /// Resolves the given variables (JLS 18.5.2.2 input variables) and records
     /// their instantiations as equality bounds.
     fn resolve_some(&mut self, wanted: &[usize], through_fixed: bool) -> Option<()> {
@@ -2928,11 +2955,15 @@ impl<'e> Solver<'_, '_, 'e> {
         arg: &'e Expr,
         f: &Type,
     ) -> Option<Option<Type>> {
+        if self.applicability_only && self.deferred_callback_branch(ctx, arg, f) {
+            self.defer(arg, f);
+            return Some(None);
+        }
         if poly(arg) {
             return self.functional(ctx, arg, f).map(|()| None);
         }
         if matches!(arg, Expr::Switch(_)) {
-            if self.applicability_only && Context::has_nested_callback(arg) {
+            if self.applicability_only && ctx.has_nested_callback(arg) {
                 // Each yield must see the pattern bindings and locals of its own arm.
                 self.defer(arg, f);
                 return Some(None);
@@ -2963,7 +2994,10 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             // A reference conditional pushes its target to both operands (JLS 18.2.1).
             let mut attempt = self.clone();
-            if attempt.operand(ctx, yes, f).is_some() && attempt.operand(ctx, no, f).is_some() {
+            let scopes = BranchScopes::collect(ctx, arg)?;
+            if attempt.scoped_operand(ctx, yes, f, &scopes).is_some()
+                && attempt.scoped_operand(ctx, no, f, &scopes).is_some()
+            {
                 *self = attempt;
                 return Some(None);
             }
@@ -2979,7 +3013,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 let scopes = BranchScopes::collect(ctx, arg)?;
                 if results
                     .iter()
-                    .all(|r| scopes.with_scope(ctx, r, |ctx| attempt.operand(ctx, r, f).is_some()))
+                    .all(|r| attempt.scoped_operand(ctx, r, f, &scopes).is_some())
                 {
                     *self = attempt;
                     return Some(None);
@@ -3014,10 +3048,32 @@ impl<'e> Solver<'_, '_, 'e> {
     fn defer(&mut self, expr: &'e Expr, formal: &Type) {
         self.deferred.push(Deferred {
             expr,
+            scopes: BranchScopes::Outer,
             formal: formal.clone(),
             variables: 0..0,
             varargs: false,
         });
+    }
+
+    fn scoped_operand(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        expr: &'e Expr,
+        formal: &Type,
+        scopes: &BranchScopes,
+    ) -> Option<()> {
+        let first = self.deferred.len();
+        scopes.with_scope(ctx, expr, |ctx| self.operand(ctx, expr, formal))?;
+        if matches!(scopes, BranchScopes::Arms(_)) {
+            let pending = &mut self.deferred[first..];
+            scopes.inherit(expr, pending);
+            for arg in pending {
+                if matches!(arg.scopes, BranchScopes::Outer) {
+                    arg.scopes = scopes.clone();
+                }
+            }
+        }
+        Some(())
     }
 
     fn operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {

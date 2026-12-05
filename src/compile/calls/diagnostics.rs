@@ -1500,7 +1500,7 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn report_plain_callback_result(
-        &self,
+        &mut self,
         method: &Candidate<'_>,
         args: &[Expr],
         index: usize,
@@ -1514,9 +1514,6 @@ impl<'a> Context<'a, '_> {
         let compact = self.classes.compact_method_diagnostics;
         let mut printer = TypePrinter::new(self.classes).plain();
         let (at, message) = if compact {
-            if self.pool.emitting && !self.probing_types {
-                self.classes.compressed_diagnostics.set(true);
-            }
             (
                 site.arguments,
                 format!("incompatible types: {}", reason.replace('\n', "\n    ")),
@@ -1562,18 +1559,31 @@ impl<'a> Context<'a, '_> {
                 ),
             )
         };
-        if self.pool.emitting && !self.probing_types {
-            self.classes.plain_attr_error(at, message, || {
-                if compact {
-                    "compiler.err.prob.found.req".into()
-                } else {
-                    "compiler.err.cant.apply.symbol".into()
-                }
-            });
-            Ok(())
+        let key = if compact {
+            "compiler.err.prob.found.req"
         } else {
-            Err(message)
+            "compiler.err.cant.apply.symbol"
+        };
+        self.plain_call_error(at, message, key)
+    }
+
+    pub(in crate::compile) fn plain_call_error(
+        &mut self,
+        at: usize,
+        message: String,
+        key: &'static str,
+    ) -> Result<()> {
+        if let Some(errors) = &mut self.branch_call_errors {
+            errors.push((at, message, key));
+        } else if self.pool.emitting && !self.probing_types {
+            if key == "compiler.err.prob.found.req" {
+                self.classes.compressed_diagnostics.set(true);
+            }
+            self.classes.plain_attr_error(at, message, || key.into());
+        } else {
+            return Err(message);
         }
+        Ok(())
     }
 
     pub(super) fn report_nested_argument_error(
@@ -1610,7 +1620,7 @@ impl<'a> Context<'a, '_> {
             )
         } else if let Some((actual, reason)) = result_failure {
             (reason, None, Some(actual))
-        } else if Self::has_nested_callback(&args[index])
+        } else if self.has_nested_callback(&args[index])
             && let Some(reason) =
                 infer::nested_callback_error(self, &args[index], Some(target), None)
         {
@@ -1642,7 +1652,7 @@ impl<'a> Context<'a, '_> {
                 if let Some(mismatch) = rich {
                     mismatch.collect(self.classes, &mut standalone_clauses);
                 }
-                let standalone_error = (i == index || Self::has_nested_callback(arg))
+                let standalone_error = (i == index || self.has_nested_callback(arg))
                     .then(|| {
                         infer::nested_callback_error(
                             self,
@@ -1654,7 +1664,7 @@ impl<'a> Context<'a, '_> {
                     .flatten();
                 let nested = if i == index {
                     Some(reason.clone())
-                } else if Self::has_nested_callback(arg) {
+                } else if self.has_nested_callback(arg) {
                     method.params.get(i).and_then(|param| {
                         infer::nested_callback_error(self, arg, Some(param), None)
                     })
@@ -1728,6 +1738,9 @@ impl<'a> Context<'a, '_> {
                 return Ok(false);
             };
             self.diagnostics.as_deref_mut().unwrap().truncate(first);
+            if result.is_some() && args[index].branches() {
+                self.diagnose_argument_expressions(std::slice::from_ref(&args[index]), false);
+            }
             for (pos, why) in standalone {
                 self.case_error(pos, why)?;
             }
