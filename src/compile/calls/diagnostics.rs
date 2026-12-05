@@ -481,6 +481,14 @@ impl Context<'_, '_> {
                 } else {
                     format!("(compiler.misc.infer.{key}: {shown_vars}, {why})")
                 };
+                let mismatch = if deferred
+                    && !vars.is_empty()
+                    && matches!(arg.expr, Some(Expr::MethodReference(..)))
+                {
+                    Some((MismatchSite::Parens, reason.clone()))
+                } else {
+                    mismatch
+                };
                 return Ok(Some(Inapplicable {
                     reason,
                     arity: false,
@@ -937,6 +945,11 @@ impl<'a> Context<'a, '_> {
     }
 
     fn selected(text: String, reason: &Inapplicable, compact: bool) -> InapplicableMessage {
+        if let Some((MismatchSite::Parens, why)) = &reason.mismatch {
+            let mut message = InapplicableMessage::verbose(format!("prob.found.req: {why}"));
+            message.argument = Some(MismatchSite::Parens);
+            return message;
+        }
         let mut message = InapplicableMessage::single(text, reason, compact);
         if reason.deferred && !message.compressed {
             message.argument = Some(MismatchSite::Parens);

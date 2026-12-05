@@ -1726,6 +1726,7 @@ impl<'a> Context<'a, '_> {
                 }
                 // En ueksakt referanse avgjør ikke anvendelighet (JLS 15.12.2.2), og gjør ingen
                 // funksjonstype mer spesifikk enn en annen (JLS 15.12.2.5).
+                let mut ambiguous = None;
                 if targets.len() > 1
                     && args.len() == 1
                     && let Expr::MethodReference(base, name, _, _) = arg
@@ -1773,6 +1774,7 @@ impl<'a> Context<'a, '_> {
                             method(last),
                             AmbiguousCall::Invocation,
                         )?;
+                        ambiguous = Some(method(previous));
                         targets = vec![*previous];
                     } else if !maximal.is_empty() {
                         targets = maximal;
@@ -1831,7 +1833,7 @@ impl<'a> Context<'a, '_> {
                     match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
                         Ok(ty) => ty,
                         Err(error) => {
-                            if let Some(method) = selected.filter(|_| deferred)
+                            if let Some(method) = ambiguous.or(selected.filter(|_| deferred))
                                 && self.report_inapplicable(
                                     owner,
                                     receiver,
