@@ -1615,8 +1615,23 @@ pub enum TypeUseSite {
 pub type TypeApplications = HashMap<TypeUseSite, std::rc::Rc<[TypeApplication]>>;
 
 pub struct TypeApplication {
+    pub offset: usize,
     pub ty: Type,
     pub arguments: Vec<usize>,
+}
+
+impl TypeApplication {
+    pub fn parameters(&self) -> Option<(&str, usize)> {
+        let ty = if let Type::Member(_, inner) = &self.ty {
+            inner
+        } else {
+            &self.ty
+        };
+        match ty {
+            Type::Parameterized(name, args) => Some((name, args.len())),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2181,6 +2196,16 @@ impl<'a> Source<'a> {
     }
 }
 
+pub enum InvalidTypeBound {
+    Type {
+        ty: Type,
+        applications: Vec<TypeApplication>,
+        annotations: Vec<Annotation>,
+        scope: Option<String>,
+    },
+    Declaration(DeclarationError),
+}
+
 pub struct HeaderType {
     pub ty: Type,
     pub offset: usize,
@@ -2191,6 +2216,7 @@ pub struct HeaderType {
 pub struct SourceChecks {
     pub coverage_sites: Option<HashMap<usize, unicode::CoverageSite>>,
     pub header_types: Vec<HeaderType>,
+    pub invalid_bounds: Vec<(usize, InvalidTypeBound)>,
     pub type_applications: TypeApplications,
     pub unnamed_variables: Vec<usize>,
     pub string_templates: Vec<usize>,
@@ -2203,7 +2229,7 @@ pub struct SourceChecks {
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
-    pub intersections: Vec<(usize, Vec<Type>, String)>,
+    pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
@@ -2565,7 +2591,9 @@ impl<'a> Source<'a> {
         {
             let member_enter = matches!(
                 error,
-                DeclarationError::ConflictingModifiers(..)
+                DeclarationError::CyclicBound(_)
+                    | DeclarationError::RepeatedInterface
+                    | DeclarationError::ConflictingModifiers(..)
                     | DeclarationError::IllegalModifier(_)
                     | DeclarationError::StaticReceiver
             ) && result.as_ref().is_ok_and(|classes| {

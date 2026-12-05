@@ -42,6 +42,11 @@ pub struct EnterIssue {
 }
 
 enum Problem {
+    NonReferenceArgument(String),
+    TypeArity {
+        name: String,
+        actual: usize,
+    },
     Ambiguous(String, [String; 2]),
     BadClass(String),
     /// `context` er de leksikalt omsluttende klassene for et enkelt navn, der javac kan
@@ -289,10 +294,11 @@ impl EnterIssue {
     }
 
     pub(super) fn recover_missing_supertype(&mut self, offset: usize) -> bool {
-        if self.offset != offset
-            || self.annotation
-            || !matches!(self.problem, Problem::Missing { .. })
-        {
+        self.offset == offset && self.recover_missing_type()
+    }
+
+    pub(super) fn recover_missing_type(&mut self) -> bool {
+        if self.annotation || !matches!(self.problem, Problem::Missing { .. }) {
             return false;
         }
         self.recoverable = true;
@@ -339,7 +345,8 @@ impl EnterIssue {
 
     /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
     pub(super) fn erroneous_type(&self) -> bool {
-        self.unresolved() && !self.annotation
+        (self.unresolved() || matches!(self.problem, Problem::NonReferenceArgument(_)))
+            && !self.annotation
     }
 
     /// javac slår opp deklarasjonsannotasjoner i `Annotate`, typeannotasjoner i signaturer med typen.
@@ -393,6 +400,18 @@ impl EnterIssue {
 
     fn render(&self, classes: &Classes, raw: bool, bad_source: bool) -> Result<Option<String>> {
         let (absent, location, context) = match &self.problem {
+            Problem::NonReferenceArgument(ty) => {
+                return Ok(Some(if raw {
+                    format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.ref)")
+                } else {
+                    format!("unexpected type: reference required, found {ty}")
+                }));
+            }
+            Problem::TypeArity { name, actual } => {
+                return Ok(crate::diagnostics::bounds::arity_error(
+                    classes, name, *actual, raw,
+                ));
+            }
             Problem::Missing {
                 name,
                 location: Location::BadSource { binary, repeat },
@@ -1017,6 +1036,25 @@ impl Parser<'_> {
             ImportPhase::Attr
         } else {
             ImportPhase::Enter
+        }
+    }
+
+    pub(super) fn non_reference_argument(&mut self, offset: usize, ty: &Type) {
+        self.record_enter_issue(
+            offset,
+            Problem::NonReferenceArgument((self.lookup.print_type)(ty)),
+        );
+    }
+
+    pub(super) fn bound_arity(&mut self, site: &TypeApplication) {
+        if let Some((name, actual)) = site.parameters() {
+            self.record_enter_issue(
+                site.offset,
+                Problem::TypeArity {
+                    name: name.into(),
+                    actual,
+                },
+            );
         }
     }
 
