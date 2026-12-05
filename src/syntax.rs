@@ -1285,6 +1285,7 @@ pub struct SwitchGroup {
 
 #[derive(Clone)]
 pub struct LocalDecl {
+    pub erroneous_type: bool,
     pub name_in_initializer: bool,
     pub name_offset: usize,
     pub annotations: Vec<Annotation>,
@@ -1945,7 +1946,7 @@ fn identifier_token(word: &str) -> bool {
 }
 
 /// Typenavn javac ikke lar en referere til i `release` (`illegal.ref.to.restricted.type`).
-fn restricted_reference(word: &str, release: u8) -> bool {
+pub(crate) fn restricted_reference(word: &str, release: u8) -> bool {
     matches!(word, "var" | "yield") && restricted_type(word, release).is_some()
 }
 
@@ -2818,7 +2819,10 @@ impl<'a> Parser<'a> {
         ty.with_dimensions(self.dimensions()?)
     }
     fn end_of_name(&self) -> usize {
-        let mut end = self.pos + 1;
+        self.end_of_name_at(self.pos)
+    }
+    fn end_of_name_at(&self, start: usize) -> usize {
+        let mut end = start + 1;
         while matches!(self.words.get(end..end+2), Some([(_, "."), (_, next)]) if identifier(next))
         {
             end += 2;
@@ -5858,6 +5862,8 @@ impl<'a> Parser<'a> {
         resource: bool,
     ) -> Result<Option<LocalDecl>> {
         let type_start = self.words[self.pos].0;
+        let type_token = self.pos;
+        let issues = self.checks.enter_issues.len();
         let warnings = self.warnings.events.len();
         let yield_warnings = self.checks.yield_syntax.len();
         let var = self.release >= 10 && self.peek() == "var";
@@ -5918,12 +5924,24 @@ impl<'a> Parser<'a> {
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
+        let mut erroneous_type = false;
+        if !resource && self.peek() != ":" && self.checks.enter_issues.len() > issues {
+            let end = self.words[self.end_of_name_at(type_token)].0;
+            for issue in &mut self.checks.enter_issues[issues..] {
+                erroneous_type |= issue.recover_restricted_local(end);
+            }
+        }
         Ok(Some(LocalDecl {
+            erroneous_type,
             name_in_initializer: false,
             name_offset,
             annotations,
             name,
-            ty,
+            ty: if erroneous_type {
+                Some(Type::Object("java/lang/Object".into()))
+            } else {
+                ty
+            },
             readonly,
         }))
     }
@@ -5965,7 +5983,11 @@ impl<'a> Parser<'a> {
                 if self.take("=") {
                     self.local_initializers
                         .push((std::mem::take(&mut local.name), false));
-                    let value = self.located_initializer(ty);
+                    let value = if local.erroneous_type && self.peek() == "{" {
+                        self.located_initializer(&ty.clone().array_of(1))
+                    } else {
+                        self.located_initializer(ty)
+                    };
                     (local.name, local.name_in_initializer) =
                         self.local_initializers.pop().unwrap();
                     Some(value?)

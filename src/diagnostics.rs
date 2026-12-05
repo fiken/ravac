@@ -1011,6 +1011,7 @@ impl InvalidReferenceReceiver {
 pub enum BodyError {
     InvalidReferenceReceiver(Box<InvalidReferenceReceiver>),
     MissingQualifier(MissingQualifier),
+    RestrictedTypeReference(String),
     CompletionFailure(String),
     ConstructorQualifier(&'static str),
     MemberTypeQualifier(&'static str),
@@ -1110,6 +1111,9 @@ impl BodyError {
         match self {
             Self::InvalidReferenceReceiver(error) => error.message(classes, false),
             Self::MissingQualifier(error) => error.message(classes, false),
+            Self::RestrictedTypeReference(name) => {
+                format!("illegal reference to restricted type '{name}'")
+            }
             Self::VoidTarget(error, lambda) => error.plain(*lambda),
             Self::AmbiguousTypes(name, [first, other]) => {
                 crate::syntax::imports::ambiguous_type_message(classes, name, first, other, false)
@@ -1256,6 +1260,7 @@ impl BodyError {
         let (from, to) = match self {
             Self::InvalidReferenceReceiver(error) => return error.message(classes, true),
             Self::MissingQualifier(error) => return error.message(classes, true),
+            Self::RestrictedTypeReference(name) => return format!("compiler.err.illegal.ref.to.restricted.type: {name}"),
             Self::InvalidFunctionalGround(ty) => {
                 return format!(
                     "compiler.err.prob.found.req: (compiler.misc.no.suitable.functional.intf.inst: {})",

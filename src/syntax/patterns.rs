@@ -244,6 +244,7 @@ impl Parser<'_> {
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         Ok(Pattern::Bind(
             LocalDecl {
+                erroneous_type: false,
                 name_in_initializer: false,
                 name_offset,
                 annotations,

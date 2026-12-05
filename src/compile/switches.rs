@@ -217,6 +217,13 @@ impl Context<'_, '_> {
         if let BodyError::SwitchFlow(message) = kind {
             return self.flow_issue(Some(offset), kind, || message.into());
         }
+        if matches!(kind, BodyError::RestrictedTypeReference(_))
+            && !self.probing_types
+            && self.pool.emitting
+        {
+            self.attribution_error(offset, kind);
+            return Ok(());
+        }
         let error = BodyDiagnostic { offset, kind };
         if let Some(errors) = self.diagnostics.as_deref_mut() {
             errors.push(error);
