@@ -55,8 +55,9 @@ enum MismatchSite {
 }
 
 /// En feil ved et kall, eventuelt flyttet til et argument.
-struct InapplicableMessage {
-    text: String,
+pub(in crate::compile) struct InapplicableMessage {
+    pub(in crate::compile) text: String,
+    pub(in crate::compile) plain: Option<String>,
     argument: Option<MismatchSite>,
     compressed: bool,
 }
@@ -65,6 +66,7 @@ impl InapplicableMessage {
     fn verbose(text: String) -> Self {
         Self {
             text,
+            plain: None,
             argument: None,
             compressed: false,
         }
@@ -75,6 +77,7 @@ impl InapplicableMessage {
         match &reason.mismatch {
             Some((site, why)) if compact => Self {
                 text: format!("prob.found.req: {why}"),
+                plain: None,
                 argument: Some(*site),
                 compressed: true,
             },
@@ -746,6 +749,29 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         };
         if self.diagnostics.is_none() {
+            if self.pool.emitting && matches!(candidates, RejectedCandidates::Explicit(..)) {
+                let Some(arguments) = self.diagnostic_arguments(args, known) else {
+                    return Ok(false);
+                };
+                let Some(message) = self.inapplicable_message(
+                    owner,
+                    receiver,
+                    candidates,
+                    &arguments,
+                    self.classes.compact_method_diagnostics,
+                    None,
+                    true,
+                )?
+                else {
+                    return Ok(false);
+                };
+                let Some(text) = message.plain else {
+                    return Ok(false);
+                };
+                self.classes
+                    .plain_attr_error(pos, text, || format!("compiler.err.{}", message.text));
+                return Ok(true);
+            }
             if self.pool.emitting && self.classes.track_keys {
                 let failed = self
                     .classes
@@ -904,10 +930,10 @@ impl<'a> Context<'a, '_> {
         &self,
         (owner, receiver): (&'a Class, &Type),
         candidates: &[Candidate<'a>],
-        name: &str,
+        (name, explicit): (&str, Option<&[Type]>),
         args: &[Type],
         shown: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<InapplicableMessage>> {
         let all;
         let candidates = if candidates.is_empty() {
             all =
@@ -930,17 +956,54 @@ impl<'a> Context<'a, '_> {
             shown
         };
         let compact = self.classes.compact_method_diagnostics;
-        Ok(self
-            .inapplicable_message(
-                owner,
-                ReceiverType::Explicit(Some(receiver)),
-                RejectedCandidates::Overloads(candidates),
-                &arguments,
-                compact,
-                Some(shown),
-                false,
-            )?
-            .map(|message| message.text))
+        self.inapplicable_message(
+            owner,
+            ReceiverType::Explicit(Some(receiver)),
+            match explicit {
+                Some(types) => RejectedCandidates::Explicit(candidates, types),
+                None => RejectedCandidates::Overloads(candidates),
+            },
+            &arguments,
+            compact,
+            Some(shown),
+            false,
+        )
+    }
+
+    fn explicit_argument_reason(
+        &self,
+        error: generics::ExplicitArgumentError,
+        method: &Candidate<'_>,
+        receiver: Option<&Type>,
+        types: &[Type],
+    ) -> Option<(String, Option<String>)> {
+        let plain = self.diagnostics.is_none();
+        Some(match error {
+            generics::ExplicitArgumentError::Count(arity) => (
+                format!("(compiler.misc.wrong.number.type.args: {arity})"),
+                plain.then(|| format!("wrong number of type arguments; required {arity}")),
+            ),
+            generics::ExplicitArgumentError::Bounds(i) => {
+                let bounds = generics::explicit_bounds(self.classes, receiver, method, types, i)?;
+                let mut raw = TypePrinter::new(self.classes);
+                (
+                    format!(
+                        "(compiler.misc.explicit.param.do.not.conform.to.bounds: {}, {})",
+                        raw.print(&types[i]),
+                        raw.print_types(&bounds)
+                    ),
+                    plain.then(|| {
+                        let mut p = TypePrinter::new(self.classes).qualified(false);
+                        format!(
+                            "explicit type argument {} does not conform to declared bound(s) {}",
+                            p.print(&types[i]),
+                            p.print_types(&bounds)
+                        )
+                    }),
+                )
+            }
+            generics::ExplicitArgumentError::Signature => return None,
+        })
     }
 
     fn inapplicable_message(
@@ -954,9 +1017,15 @@ impl<'a> Context<'a, '_> {
         top_level: bool,
     ) -> Result<Option<InapplicableMessage>> {
         let receiver = receiver_type.ty();
+        let explicit = match candidates {
+            RejectedCandidates::Explicit(_, args) => Some(args),
+            _ => None,
+        };
         let inaccessible = matches!(candidates, RejectedCandidates::Inaccessible(_));
         let (attempted, method_name, imported, diamond) = match candidates {
-            RejectedCandidates::Overloads(methods) | RejectedCandidates::Inaccessible(methods) => {
+            RejectedCandidates::Overloads(methods)
+            | RejectedCandidates::Explicit(methods, _)
+            | RejectedCandidates::Inaccessible(methods) => {
                 let Some(first) = methods.first() else {
                     return Ok(None);
                 };
@@ -1068,6 +1137,7 @@ impl<'a> Context<'a, '_> {
             }
         };
         let mut details = Vec::new();
+        let mut plain_details = Vec::new();
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
         let mut last_strict_access = false;
         let mut deferred_access = false;
@@ -1108,7 +1178,31 @@ impl<'a> Context<'a, '_> {
             } else {
                 (false, false)
             };
-            let reason = if fixed {
+            let mut applied;
+            let mut explicit_reason = None;
+            let mut plain_reason = None;
+            let m = if let Some(types) = explicit {
+                applied = m.clone();
+                match generics::explicit_arguments(self.classes, receiver, &mut applied, types) {
+                    Ok(()) => &applied,
+                    Err(error) => {
+                        let Some((raw, plain)) =
+                            self.explicit_argument_reason(error, m, receiver, types)
+                        else {
+                            return Ok(None);
+                        };
+                        explicit_reason = Some(raw);
+                        plain_reason = plain;
+                        m
+                    }
+                }
+            } else {
+                m
+            };
+            let noargs = explicit_reason.is_some();
+            let reason = if let Some(reason) = explicit_reason {
+                Some(Inapplicable::from(reason))
+            } else if fixed {
                 None
             } else {
                 self.applicability_reason(m, receiver, arguments, &clauses)?
@@ -1196,12 +1290,27 @@ impl<'a> Context<'a, '_> {
             let owner_type = TypePrinter::new(self.classes)
                 .print(&generics::instance_type(self.classes, m.owner)?);
             let owner_kind = m.owner.diagnostic_kind();
-            let single = format!(
-                "cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {owner_type}, {}",
-                reason.reason
-            );
+            let single = if noargs {
+                format!(
+                    "cant.apply.symbol.noargs: kindname.{kind}, {name}, kindname.{owner_kind}, {owner_type}, {}",
+                    reason.reason
+                )
+            } else {
+                format!(
+                    "cant.apply.symbol: kindname.{kind}, {name}, {formal}, {actual}, kindname.{owner_kind}, {owner_type}, {}",
+                    reason.reason
+                )
+            };
             if alternatives.len() == 1 {
                 let mut message = Self::selected(single, &reason, compact);
+                if let Some(why) = plain_reason {
+                    let mut printer = TypePrinter::new(self.classes).qualified(false);
+                    let owner_type =
+                        printer.print(&generics::instance_type(self.classes, m.owner)?);
+                    message.plain = Some(format!(
+                        "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  reason: {why}"
+                    ));
+                }
                 if with_where {
                     if let Some(MismatchSite::Argument(i)) = message.argument {
                         let mut mismatch = WhereClauses::default();
@@ -1228,6 +1337,29 @@ impl<'a> Context<'a, '_> {
                 "(compiler.misc.inapplicable.method: kindname.{kind}, {declaring}, {symbol}, {})",
                 reason.reason
             );
+            if self.diagnostics.is_none() && explicit.is_some() && plain_reason.is_none() {
+                if reason.arity {
+                    plain_reason = Some("actual and formal argument lists differ in length".into());
+                } else if let Some((MismatchSite::Argument(index), _)) = &reason.mismatch
+                    && let Some(found) = arguments[*index].ty.as_ref()
+                    && let Some(required) = m.params.get(*index)
+                {
+                    let mut p = TypePrinter::new(self.classes).qualified(false);
+                    plain_reason = Some(format!(
+                        "argument mismatch; {} cannot be converted to {}",
+                        p.print(found),
+                        p.print(required)
+                    ));
+                }
+            }
+            if let Some(why) = plain_reason {
+                let owner = TypePrinter::new(self.classes)
+                    .qualified(false)
+                    .class_name(&m.owner.name);
+                plain_details.push(format!(
+                    "    {kind} {owner}.{symbol} is not applicable\n      ({why})"
+                ));
+            }
             details.push((detail, single, reason));
         }
         if details.is_empty() {
@@ -1258,8 +1390,25 @@ impl<'a> Context<'a, '_> {
             message.compressed |= compressed;
             return Ok(Some(message));
         }
+        let plain = if plain_details.len() == details.len() && !compressed {
+            let actual = if arguments.is_empty() {
+                "no arguments".into()
+            } else {
+                argument_types(
+                    &mut TypePrinter::new(self.classes).qualified(false),
+                    arguments,
+                )
+            };
+            Some(format!(
+                "no suitable {kind} found for {name}({actual})\n{}",
+                plain_details.join("\n")
+            ))
+        } else {
+            None
+        };
         let details: Vec<_> = details.into_iter().map(|(detail, ..)| detail).collect();
         Ok(Some(InapplicableMessage {
+            plain,
             text: format!(
                 "cant.apply.symbols: kindname.{kind}, {name}, {actual},{{{}}}",
                 details.join(",")

@@ -382,3 +382,51 @@ class Sub extends p.Base {
     assert!(result.contains("compiler.err.report.access"));
     assert!(result.contains("inconvertible.types"));
 }
+
+#[test]
+fn explicit_type_arguments_explain_each_rejected_overload() {
+    compare_diagnostics(
+        "explicit-method-arguments",
+        &[(
+            "C.java",
+            r#"import java.util.function.*;
+class C<X extends Number> {
+    static <T> void m() {}
+    static <T> void m(T t) {}
+    static <T extends Number> void g(T t) {}
+    static void g(Integer i) {}
+    static <A extends Number & Comparable<A>> void h() {}
+    <T extends X> void instance(T t) {}
+    void test() {
+        C.<String,String>m();
+        C.<String>g("");
+        C.<String>g(true ? "a" : "b");
+        C.<Object>h();
+        Consumer<Integer> bad = C::<String,String>m;
+        BiConsumer<C,Integer> ok = C::<String,String>instance;
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn explicit_method_arguments_explain_plain_diagnostics() {
+    let workspace = common::Workspace::new("plain-explicit-method-arguments");
+    let file = workspace.0.join("C.java");
+    std::fs::write(&file, "import java.util.function.Function; class C { Object f = Function.<String,String>identity(); }").unwrap();
+    let result = common::ravac().arg(&file).output().unwrap();
+    assert!(!result.status.success());
+    let message = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        message.contains(
+            "method identity in interface Function<T,R> cannot be applied to given types;"
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains("wrong number of type arguments; required 1"),
+        "{message}"
+    );
+}

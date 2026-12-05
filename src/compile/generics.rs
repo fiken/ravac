@@ -2065,46 +2065,80 @@ fn check_argument_bounds(
     Some(())
 }
 
+pub(super) enum ExplicitArgumentError {
+    Count(usize),
+    Bounds(usize),
+    Signature,
+}
+
 pub(super) fn explicit_arguments(
     classes: &Classes<'_>,
     receiver: Option<&Type>,
     method: &mut calls::Candidate<'_>,
     args: &[Type],
-) -> Option<()> {
+) -> std::result::Result<(), ExplicitArgumentError> {
+    if method.raw_receiver {
+        return Ok(());
+    }
     let Some(sig) = method
         .binary_signature
         .as_deref()
         .filter(|s| s.starts_with('<'))
     else {
-        return Some(());
+        return Ok(());
     };
-    let (formals, signature) = formals(sig)?;
+    let (formals, signature) = formals(sig).ok_or(ExplicitArgumentError::Signature)?;
     if formals.len() != args.len() {
-        return None;
+        return Err(ExplicitArgumentError::Count(formals.len()));
     }
-    let mut vars = receiver_bindings(classes, method.owner, receiver)?;
+    let mut vars = receiver_bindings(classes, method.owner, receiver)
+        .ok_or(ExplicitArgumentError::Signature)?;
     bind_formals(&mut vars, &formals, args);
-    for ((_, bounds), arg) in formals.iter().zip(args) {
-        check_argument_bounds(classes, arg, bounds, &vars, false)?;
+    for (i, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
+        if check_argument_bounds(classes, arg, bounds, &vars, false).is_none() {
+            return Err(ExplicitArgumentError::Bounds(i));
+        }
     }
-    let (mut inputs, mut result) = signature.strip_prefix('(')?.split_once(')')?;
+    let (mut inputs, mut result) = signature
+        .strip_prefix('(')
+        .and_then(|s| s.split_once(')'))
+        .ok_or(ExplicitArgumentError::Signature)?;
     let mut params = vec![];
     while !inputs.is_empty() {
-        params.push(ty(&mut inputs, &vars)?);
+        params.push(ty(&mut inputs, &vars).ok_or(ExplicitArgumentError::Signature)?);
     }
-    let ret = ty(&mut result, &vars)?;
+    let ret = ty(&mut result, &vars).ok_or(ExplicitArgumentError::Signature)?;
     if !result.is_empty() {
         let mut exceptions = vec![];
         while !result.is_empty() {
-            result = result.strip_prefix('^')?;
-            exceptions.push(ty(&mut result, &vars)?);
+            result = result
+                .strip_prefix('^')
+                .ok_or(ExplicitArgumentError::Signature)?;
+            exceptions.push(ty(&mut result, &vars).ok_or(ExplicitArgumentError::Signature)?);
         }
         method.inferred_exceptions = Some(exceptions);
     }
     method.params = params;
     method.result = ret;
     method.fixed_parameters = true;
-    Some(())
+    Ok(())
+}
+
+pub(super) fn explicit_bounds(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    method: &calls::Candidate<'_>,
+    args: &[Type],
+    i: usize,
+) -> Option<Vec<Type>> {
+    let (formals, _) = formals(method.binary_signature.as_deref()?)?;
+    let mut vars = receiver_bindings(classes, method.owner, receiver)?;
+    bind_formals(&mut vars, &formals, args);
+    formals[i]
+        .1
+        .iter()
+        .map(|bound| ty(&mut &**bound, &vars))
+        .collect()
 }
 
 fn mentions_cast_variable(ty: &Type, variable: &Type) -> bool {

@@ -31,15 +31,34 @@ impl<'a> ReceiverType<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ArgumentCheck {
+pub(super) enum ArgumentCheck<'t> {
     Applicability,
-    Invocation { unchecked: bool },
+    Invocation {
+        unchecked: bool,
+        explicit: Option<&'t [Type]>,
+    },
 }
 
 pub(super) enum RejectedCandidates<'m, 'a> {
     Overloads(&'m [Candidate<'a>]),
     Inaccessible(&'m [Candidate<'a>]),
+    Explicit(&'m [Candidate<'a>], &'m [Type]),
     Constructors { diamond: bool },
+}
+
+impl<'t> ArgumentCheck<'t> {
+    pub(super) fn rejected<'m, 'a>(self, methods: &'m [Candidate<'a>]) -> RejectedCandidates<'m, 'a>
+    where
+        't: 'm,
+    {
+        match self {
+            Self::Invocation {
+                explicit: Some(args),
+                ..
+            } => RejectedCandidates::Explicit(methods, args),
+            _ => RejectedCandidates::Overloads(methods),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -799,7 +818,7 @@ impl<'a> Context<'a, '_> {
             }
             methods.retain_mut(|m| {
                 let declared = m.params.clone();
-                if generics::explicit_arguments(self.classes, receiver, m, &types.args).is_none() {
+                if generics::explicit_arguments(self.classes, receiver, m, &types.args).is_err() {
                     return false;
                 }
                 // The generic signature omits synthetic leading parameters, such
@@ -2035,7 +2054,7 @@ impl<'a> Context<'a, '_> {
                 if self.report_inapplicable(
                     owner,
                     receiver,
-                    RejectedCandidates::Overloads(methods),
+                    check.rejected(methods),
                     args,
                     None,
                     offset,
@@ -2077,7 +2096,7 @@ impl<'a> Context<'a, '_> {
                     || self.report_inapplicable(
                         owner,
                         receiver,
-                        RejectedCandidates::Overloads(methods),
+                        check.rejected(methods),
                         args,
                         Some(&actual),
                         offset,
@@ -2212,8 +2231,13 @@ impl<'a> Context<'a, '_> {
                 maximal[0]
             };
             let (selected, params) = &applicable[selected_index];
-            let mut unchecked = matches!(check, ArgumentCheck::Invocation { unchecked: true })
-                || functional_unchecked;
+            let mut unchecked = matches!(
+                check,
+                ArgumentCheck::Invocation {
+                    unchecked: true,
+                    ..
+                }
+            ) || functional_unchecked;
             if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params) {
                     if conversions::unchecked_warning(self.classes, from, to)? {
@@ -2287,7 +2311,7 @@ impl<'a> Context<'a, '_> {
         if self.report_inapplicable(
             owner,
             receiver,
-            RejectedCandidates::Overloads(methods),
+            check.rejected(methods),
             args,
             Some(&actual),
             offset,
