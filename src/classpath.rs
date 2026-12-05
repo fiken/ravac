@@ -674,6 +674,7 @@ pub struct Classes<'a> {
     pub recover_missing: bool,
     pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
+    pub primitive_pattern_classes: RefCell<std::collections::HashSet<String>>,
     /// Som `nerrs` i javacs `Gen`: etter første grensefeil meldes ikke strenggrensen igjen.
     pub generate_failed: std::cell::Cell<bool>,
     pub synthetic_helpers: RefCell<HashMap<String, crate::classfile::synthetic::Helper>>,
@@ -785,6 +786,7 @@ impl<'a> Classes<'a> {
             recover_missing: false,
             entered_with_errors: false,
             reported_pattern_features: Default::default(),
+            primitive_pattern_classes: Default::default(),
             generate_failed: Default::default(),
             track_keys: false,
             plain_failure: Default::default(),

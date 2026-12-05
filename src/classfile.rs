@@ -2042,11 +2042,20 @@ pub fn encode(
     u2(&mut body, n);
     body.extend(data);
     let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
-    if class.source.as_ref().is_some_and(|source| source.preview) {
-        result[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
-    }
     member_order.apply_to_pool(&mut pool.items);
     pool.write(&mut result)?;
     result.extend(body);
     Ok(result)
+}
+
+pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
+    if class.source.as_ref().is_some_and(|source| source.preview)
+        || classes.preview
+            && classes
+                .primitive_pattern_classes
+                .borrow()
+                .contains(&class.name)
+    {
+        bytes[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    }
 }

@@ -412,6 +412,32 @@ impl<'a> Schedule<'a> {
         batches
     }
 
+    pub fn mark_preview_classes(&self, classes: &Classes<'_>) {
+        let uses = classes.primitive_pattern_classes.take();
+        let mut marked = classes.primitive_pattern_classes.borrow_mut();
+        let mut files = std::collections::HashSet::new();
+        let mut attributed = vec![false; self.units.len()];
+        for batch in self.batches() {
+            let mut pending = batch.clone();
+            while let Some(i) = pending.pop() {
+                if std::mem::replace(&mut attributed[i], true) {
+                    continue;
+                }
+                let unit = &self.units[i];
+                pending.extend(&unit.supers);
+                if unit.members.iter().any(|class| uses.contains(&class.name)) {
+                    files.insert(unit.file);
+                }
+            }
+            for i in batch {
+                let unit = &self.units[i];
+                if files.contains(&unit.file) {
+                    marked.extend(unit.members.iter().map(|class| class.name.clone()));
+                }
+            }
+        }
+    }
+
     pub fn attribute_order(&self) -> Vec<usize> {
         self.batches()
             .into_iter()

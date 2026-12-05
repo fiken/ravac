@@ -352,6 +352,12 @@ impl<'a> Context<'a, '_> {
         target: &Type,
         pattern: &mut RecordMatch,
     ) -> Result<()> {
+        if self.primitive_tests_enabled() && (!source.reference() || !target.reference()) {
+            let slot = pattern.temporary(source);
+            self.code.store(slot, source)?;
+            self.primitive_test_misses(slot, source, target, &mut pattern.misses)?;
+            return self.primitive_binding_value(slot, source, target);
+        }
         if !reference_cast(self.classes, source, target)? {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
@@ -596,6 +602,11 @@ impl<'a> Context<'a, '_> {
                             && target.reference()
                             && assignable(self.classes, ty, target)?)
                     {
+                        if self.primitive_tests_enabled()
+                            && (!ty.reference() || !target.reference())
+                        {
+                            self.primitive_pattern_site(*at, *at);
+                        }
                         if let Some(error) = self.pattern_cast_error(ty, target, true)? {
                             self.pattern_error(*at, error)?;
                             self.discard(ty);
@@ -703,9 +714,11 @@ impl<'a> Context<'a, '_> {
             (true, false) => {
                 self.convertible(from, to, true)?
                     || match conversions::wrapper(to) {
-                        Some((class, _)) => {
-                            assignable(self.classes, &Type::Object(class.into()), from)?
-                        }
+                        Some((class, _)) => assignable(
+                            self.classes,
+                            &Type::Object(class.into()),
+                            from.member_lookup_bound(),
+                        )?,
                         None => false,
                     }
             }
@@ -716,7 +729,10 @@ impl<'a> Context<'a, '_> {
             Some(format!(
                 "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {from_name}, {to_name})"
             ))
-        } else if (!from.reference() || !to.reference()) && from != to {
+        } else if !self.primitive_tests_enabled()
+            && (!from.reference() || !to.reference())
+            && from != to
+        {
             Some(format!(
                 "compiler.err.prob.found.req: (compiler.misc.not.applicable.types: {from_name}, {to_name})"
             ))
@@ -739,7 +755,10 @@ impl<'a> Context<'a, '_> {
     ) -> Result<bool> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         let primitive = !ty.reference();
-        if !local.erroneous_type && !primitive && self.classes.resolved_type(ty)? {
+        if !local.erroneous_type
+            && (!primitive || self.primitive_tests_enabled())
+            && self.classes.resolved_type(ty)?
+        {
             return Ok(false);
         }
         let source = self.expr(value)?;
