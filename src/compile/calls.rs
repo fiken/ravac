@@ -468,6 +468,19 @@ pub(super) fn expand_varargs(params: &mut Vec<Type>, arity: usize) -> Option<()>
 }
 
 impl<'a> Candidate<'a> {
+    fn declared_parameters(
+        &self,
+        classes: &Classes<'_>,
+        receiver: Option<&Type>,
+    ) -> Result<Option<Vec<Type>>> {
+        let signature = |site: &Type| generics::member_signature(classes, self.owner, site, self);
+        let signature = match receiver {
+            Some(site) => signature(site),
+            None => signature(&self.owner.declaration_type()),
+        }?;
+        Ok(signature.map(|(params, _)| params))
+    }
+
     pub(super) fn bad_signature(&self, classes: &Classes<'_>) -> Result<Option<String>> {
         if self.owner.source.is_none() {
             for ty in std::iter::once(&self.result).chain(&self.params) {
@@ -660,19 +673,10 @@ impl<'a> Candidate<'a> {
         {
             return Ok(None);
         }
-        let owner;
-        let receiver = match receiver {
-            Some(ty) => ty,
-            None if self.flags & STATIC != 0 => {
-                owner = self.owner.declaration_type();
-                &owner
-            }
-            None => return Ok(None),
-        };
-        Ok(
-            generics::member_signature(classes, self.owner, receiver, self)?
-                .map(|(params, _)| params),
-        )
+        if receiver.is_none() && self.flags & STATIC == 0 {
+            return Ok(None);
+        }
+        self.declared_parameters(classes, receiver)
     }
 
     pub(super) fn accepts_arity(&self, arity: usize) -> bool {
@@ -2478,7 +2482,6 @@ impl<'a> Context<'a, '_> {
                 )
             };
             if inferred.is_none()
-                && receiver_type.is_some()
                 && let Some(params) =
                     method.binary_generic_parameters(self.classes, receiver_type)?
             {
@@ -2798,12 +2801,8 @@ impl<'a> Context<'a, '_> {
         let mut declared;
         let params = if method.generic()
             && !method.raw_receiver
-            && let Some((formals, _)) = generics::member_signature(
-                self.classes,
-                method.owner,
-                receiver.unwrap_or(&method.owner.declaration_type()),
-                method,
-            )? {
+            && let Some(formals) = method.declared_parameters(self.classes, receiver)?
+        {
             declared = formals;
             if expand {
                 expand_varargs(&mut declared, arity).ok_or("invalid varargs descriptor")?;
