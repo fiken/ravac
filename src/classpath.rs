@@ -879,6 +879,16 @@ impl<'a> Classes<'a> {
         Ok(self.find(name)?.map(Class::arity))
     }
 
+    pub fn inner_type_depth(&self, name: &str) -> Result<usize> {
+        let mut next = self.find(name)?;
+        let mut depth = 0;
+        while let Some(owner) = next.and_then(Class::outer_instance) {
+            depth += 1;
+            next = self.find(owner)?;
+        }
+        Ok(depth)
+    }
+
     pub fn class_parameters(&self, name: &str) -> Result<crate::syntax::ClassParameters> {
         use crate::syntax::ClassParameters;
         let mut next = Some(name);
@@ -1103,6 +1113,7 @@ impl<'a> Classes<'a> {
                 check_package,
                 package_type: &|n, mode| self.package_type_flags(n, mode),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
+                inner_depth: &|n| self.inner_type_depth(n),
                 member: &|o, n| self.member_type(o, n),
                 static_import_types: &|o, n, package| self.static_import_types(o, n, package),
                 project: &|ty, owner, entering| {

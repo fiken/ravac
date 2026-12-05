@@ -49,7 +49,9 @@ impl Parser<'_> {
     fn record_component(&mut self) -> Result<(usize, RecordComponent)> {
         let mut annotations = self.annotations()?;
         let mut positioned = vec![];
+        let start = self.pos;
         let leaf = self.declared_prefix(&mut positioned)?;
+        self.scoping_annotations(start, &leaf, &annotations, true)?;
         let (dims, varargs) = self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
         let site = self.words[self.pos].0;
         let name = self.name()?;

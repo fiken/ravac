@@ -445,3 +445,29 @@ fn code_annotation_constants_report_the_classfile_limit() {
     );
     compare_diagnostics("code-annotation-pool-limit", &[("Huge.java", &source)], &[]);
 }
+
+#[test]
+fn qualified_type_annotations_use_only_enclosing_instances() {
+    compare_diagnostics(
+        "qualified-type-annotation",
+        &[(
+            "Q.java",
+            r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface U {}
+@Target({ElementType.TYPE_USE, ElementType.FIELD, ElementType.PARAMETER}) @interface M {}
+class Q {
+    static class Node<T> { class Leaf { class Deep$X {} } }
+    @U Node<String>.Leaf.Deep$X dollar;
+    @U Q. @U Node<String> problem;
+    Q. @U Node<String>. @U Leaf valid;
+    @M java.lang.String field;
+    void m(@M Q this, java. @U lang.String invalid) {}
+    Object missing() { return new @U java.lang.Object(); }
+    Object list = new java.util.ArrayList<@U Q.Node<String>>();
+}
+record R(@U Q.Node<String> component) {}
+"#,
+        )],
+        &[],
+    );
+}

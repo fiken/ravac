@@ -1078,6 +1078,22 @@ fn compile_sources(
             Ok(classes.find(name)?.map(|c| c.flags))
         }
     };
+    let inner_depth = |classes: &classpath::Classes, name: &str| -> Result<usize> {
+        let mut name = name;
+        let mut depth = 0;
+        while let Some(decl) = flags.get(name) {
+            let Some(owner) = decl
+                .owner
+                .as_deref()
+                .filter(|_| decl.flags & syntax::STATIC == 0)
+            else {
+                return Ok(depth);
+            };
+            depth += 1;
+            name = owner;
+        }
+        Ok(depth + classes.inner_type_depth(name)?)
+    };
     let package_type = |classes: &classpath::Classes, n: &str, mode| {
         if let Some(d) = flags.get(n) {
             Ok((d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0).then_some(d.flags))
@@ -1098,6 +1114,7 @@ fn compile_sources(
         package_type: &|n, mode| package_type(&libraries, n, mode),
         project: &|_, _, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
+        inner_depth: &|name| inner_depth(&libraries, name),
         static_import_types: &|owner, name, package| {
             let binary = format!("{owner}${name}");
             Ok(type_flags(&libraries, &binary)?
@@ -1165,6 +1182,7 @@ fn compile_sources(
                     compile::as_super_in_header(&libraries, ty, owner, entering)
                 },
                 flags: &|name| type_flags(&libraries, name),
+                inner_depth: &|name| inner_depth(&libraries, name),
                 member: &|o, n| libraries.member_type(o, n),
                 static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
             };
@@ -1214,6 +1232,7 @@ fn compile_sources(
             compile::as_super_in_header(&libraries, ty, owner, entering)
         },
         flags: &|name| type_flags(&libraries, name),
+        inner_depth: &|name| inner_depth(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
@@ -1863,6 +1882,7 @@ fn compile_sources(
     // javac melder Enter- og MemberEnter-feil, så Annotate (med manglende annotasjonsnavn), så Attr.
     let mut annotated = vec![std::collections::HashSet::new(); source_checks.len()];
     let mut annotations_checked = false;
+    let mut annotation_validation = annotation::Validation::default();
     let mut bad_classes = std::collections::HashSet::new();
     let invalid_bounds = |classes: &classpath::Classes<'_>| {
         let mut bound_errors = vec![];
@@ -1981,7 +2001,7 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             annotation_errors += diagnostics.len() - before;
-            let stops = annotation::check(
+            annotation_validation = annotation::check(
                 &source_checks,
                 &units,
                 &origins,
@@ -1992,7 +2012,7 @@ fn compile_sources(
             )?;
             annotations_checked = true;
             // Som når annotasjonene attribueres etter Enter: feil i verdiene stopper før kroppene.
-            recoverable &= annotation_errors == 0 && !stops;
+            recoverable &= annotation_errors == 0 && !annotation_validation.stops;
         }
         if missing_types {
             if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
@@ -2043,7 +2063,7 @@ fn compile_sources(
             )?;
         }
         let attributed = diagnostics.len() == before;
-        let stops = annotation::check(
+        annotation_validation = annotation::check(
             &source_checks,
             &units,
             &origins,
@@ -2056,7 +2076,7 @@ fn compile_sources(
         if before == 0 && diagnostics.len() > before {
             recoverable = binary.stop.attributes_after_error();
         }
-        recoverable &= attributed && !stops;
+        recoverable &= attributed && !annotation_validation.stops;
     }
     let before_target_warnings = lint.warning_count;
     let checked_targets =
@@ -2150,6 +2170,17 @@ fn compile_sources(
             parameter
         }));
         deferred.sort_by_key(|(file, offset, _)| (*file, *offset));
+    }
+    if !annotation_validation.body_anchors.is_empty() {
+        deferred.extend(diagnostics.extract_if(insert_at.., |(file, pos, _)| {
+            if let Some(anchor) = annotation_validation.body_anchors.get(&(*file, *pos)) {
+                *pos = *anchor;
+                true
+            } else {
+                false
+            }
+        }));
+        deferred.sort_by_key(|(file, pos, _)| (*file, *pos));
     }
     for entry in deferred {
         let (file, offset, _) = entry;
