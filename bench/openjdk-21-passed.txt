@@ -551,6 +551,7 @@ tools/javac/T6294589.java
 tools/javac/T6304128.java
 tools/javac/T6306967.java
 tools/javac/T6326693/FinalVariableAssignedToInCatchBlockTest.java
+tools/javac/T6326754.java
 tools/javac/T6340549.java
 tools/javac/T6351767.java
 tools/javac/T6356217/T6356217.java
@@ -641,6 +642,7 @@ tools/javac/T8022316/CompilerErrorGenericThrowPlusMethodRefTest.java
 tools/javac/T8023112/SkipLazyConstantCreationForMethodRefTest.java
 tools/javac/T8023545/MisleadingErrorMsgDiamondPlusPrivateCtorTest.java
 tools/javac/T8024039/NoDeadCodeGenerationOnTrySmtTest.java
+tools/javac/T8024207/FlowCrashTest.java
 tools/javac/T8024398/NPETryTest.java
 tools/javac/T8024437/ExceptionInferenceFromClassFileTest.java
 tools/javac/T8026963/TypeAnnotationsCrashWithErroneousTreeTest.java
@@ -1821,6 +1823,7 @@ tools/javac/generics/InheritanceConflict3.java
 tools/javac/generics/InnerInterface1.java
 tools/javac/generics/InnerInterface2.java
 tools/javac/generics/InstanceOf1.java
+tools/javac/generics/InstanceOf2.java
 tools/javac/generics/InstanceOf3.java
 tools/javac/generics/LoadOrder.java
 tools/javac/generics/LowerBoundBottomTypeTest.java
@@ -2000,6 +2003,7 @@ tools/javac/generics/inference/6718364/T6718364.java
 tools/javac/generics/inference/6838943/T6838943.java
 tools/javac/generics/inference/6938454/T6938454a.java
 tools/javac/generics/inference/6938454/T6938454b.java
+tools/javac/generics/inference/6943278/T6943278.java
 tools/javac/generics/inference/6995200/T6995200.java
 tools/javac/generics/inference/7086586/T7086586.java
 tools/javac/generics/inference/7086586/T7086586b.java
