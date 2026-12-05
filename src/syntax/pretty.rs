@@ -1,5 +1,7 @@
-use super::{Class, Expr, Field, Method, Source, Stmt, Type};
+use super::{Class, Field, Method, Source, Stmt, Type};
+mod expressions;
 use crate::classpath::Classes;
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
 
@@ -11,18 +13,33 @@ impl Source<'_> {
         package: &str,
         simple: &str,
     ) -> Option<String> {
-        Printer {
+        let mut members = HashMap::<_, Vec<_>>::new();
+        for name in &class.nested {
+            let nested = classes.source_class(name)?;
+            if nested.local.is_none() && nested.anonymous.is_none() {
+                members
+                    .entry(nested.enclosing.as_deref()?)
+                    .or_default()
+                    .push(nested);
+            }
+        }
+        let mut printer = Printer {
+            members: &members,
             class,
             source: self,
             classes,
             imports: Vec::new(),
             spelling: 0..0,
-        }
-        .declaration(package, simple)
+        };
+        let declaration = printer.declaration(simple)?;
+        let mut out = printer.preamble(package)?;
+        out.push_str(&declaration);
+        Some(out)
     }
 }
 
 struct Printer<'a, 'b> {
+    members: &'a HashMap<&'a str, Vec<&'a Class>>,
     class: &'a Class,
     source: &'a Source<'a>,
     classes: &'a Classes<'b>,
@@ -31,35 +48,123 @@ struct Printer<'a, 'b> {
 }
 
 impl Printer<'_, '_> {
-    fn declaration(&mut self, package: &str, simple: &str) -> Option<String> {
+    fn declaration(&mut self, simple: &str) -> Option<String> {
         let c = self.class;
         let sites = c.hierarchy_sites.as_ref()?;
         let words = self.source.words.as_slice();
         let in_class = &words[words.partition_point(|w| w.0 < sites.start)
             ..words.partition_point(|w| w.0 <= sites.end)];
-        if !c.nested.is_empty()
-            || !c.initializer_blocks.is_empty()
+        if self
+            .classes
+            .source_output
+            .as_ref()?
+            .bridge_owners
+            .borrow()
+            .contains(&c.name)
             || c.components.is_some()
             || c.is_enum_declaration()
             || c.definition.is_some()
             || c.flags & super::SYNTHETIC != 0
             || !c.interfaces.is_empty()
-            || sites.parent.is_some()
             || in_class
                 .iter()
                 .any(|w| matches!(w.1, "@" | "sealed" | "permits"))
         {
             return None;
         }
+        let members = self.body(simple, None)?;
+        let mut out = String::new();
+        let mut parent = String::new();
+        if let Some(site) = &sites.parent {
+            let extends = in_class
+                .iter()
+                .rposition(|w| w.0 < site.offset && w.1 == "extends")?;
+            self.spelling = in_class[extends].0..in_class.iter().find(|w| w.1 == "{")?.0;
+            write!(parent, " extends {}", self.object_name(c.parent.as_ref()?)?).unwrap();
+        }
+        let mut modifiers = self.modifiers(sites.start, sites.declaration);
+        if c.enclosing
+            .as_deref()
+            .and_then(|name| self.classes.source_class(name))
+            .is_some_and(|owner| owner.flags & super::INTERFACE != 0)
+        {
+            modifiers = format!(
+                "public static {}",
+                modifiers
+                    .split_whitespace()
+                    .filter(|m| !matches!(*m, "public" | "static"))
+                    .map(|m| format!("{m} "))
+                    .collect::<String>()
+            );
+        }
+        let kind = if c.flags & super::INTERFACE != 0 {
+            "interface"
+        } else {
+            "class"
+        };
+        out.push('\n');
+        out.push_str(&self.doc(sites.start, ""));
+        writeln!(out, "{modifiers}{kind} {simple}{parent} {{").unwrap();
+        out.push_str(&members);
+        out.push_str("}\n");
+        Some(out)
+    }
+
+    fn block(&mut self, statements: &[super::Statement], modifier: &str) -> Option<String> {
+        let body = self.statements(statements, None)?;
+        Some(format!(
+            "    {modifier}{{\n{}    }}\n",
+            indent(&indent(&body))
+        ))
+    }
+
+    fn body(&mut self, simple: &str, anonymous_ctor: Option<String>) -> Option<String> {
+        let c = self.class;
         let mut members = Vec::new();
         for f in &c.fields {
             members.push((f.offset?, self.field(f)?));
         }
         for m in &c.methods {
+            if m.name == "<clinit>" {
+                for s in &m.body {
+                    let Stmt::StaticBlock(start, _, statements) = &s.kind else {
+                        return None;
+                    };
+                    members.push((*start, self.block(statements, "static ")?));
+                }
+                continue;
+            }
+            if m.name == "<init>"
+                && let Some(ctor) = &anonymous_ctor
+            {
+                members.push((0, ctor.clone()));
+                continue;
+            }
             let pos = m.source_span.map_or(0, |span| span.name);
             members.push((pos, self.method(simple, m)?));
         }
+        for &nested in self.members.get(c.name.as_str()).into_iter().flatten() {
+            let mut child = Printer {
+                class: nested,
+                members: self.members,
+                source: self.source,
+                classes: self.classes,
+                imports: vec![],
+                spelling: 0..0,
+            };
+            let decl = child.declaration(nested.member_name.as_deref()?)?;
+            self.imports.extend(child.imports);
+            members.push((nested.hierarchy_sites.as_ref()?.start, indent(&decl)));
+        }
+        for block in &c.initializer_blocks {
+            members.push((block.offset, self.block(&block.body, "")?));
+        }
         members.sort_by_key(|m| m.0);
+        Some(members.into_iter().map(|(_, text)| text).collect())
+    }
+
+    fn preamble(&self, package: &str) -> Option<String> {
+        let words = &self.source.words;
         let mut out = String::new();
         if !package.is_empty() {
             writeln!(out, "package {};", package.replace('/', ".")).unwrap();
@@ -99,19 +204,6 @@ impl Printer<'_, '_> {
                 writeln!(out, "import {import};").unwrap();
             }
         }
-        let modifiers = self.modifiers(sites.start, sites.declaration);
-        let kind = if c.flags & super::INTERFACE != 0 {
-            "interface"
-        } else {
-            "class"
-        };
-        out.push('\n');
-        out.push_str(&self.doc(sites.start, ""));
-        writeln!(out, "{modifiers}{kind} {simple} {{").unwrap();
-        for (_, member) in members {
-            out.push_str(&member);
-        }
-        out.push_str("}\n");
         Some(out)
     }
 
@@ -233,6 +325,10 @@ impl Printer<'_, '_> {
         } else if ctor {
             if self.class.flags & super::PUBLIC != 0 {
                 "public ".into()
+            } else if self.class.flags & super::PRIVATE != 0 {
+                "private ".into()
+            } else if self.class.flags & super::PROTECTED != 0 {
+                "protected ".into()
             } else {
                 String::new()
             }
@@ -245,6 +341,24 @@ impl Printer<'_, '_> {
         self.spelling = method
             .source_span
             .map_or(0..0, |span| span.start..span.name);
+        if method.generic() && !ctor {
+            let words = &self.source.words;
+            let before_name = words.partition_point(|w| w.0 < self.spelling.end);
+            let header = &words[words.partition_point(|w| w.0 < self.spelling.start)..before_name];
+            let open = header.iter().position(|w| w.1 == "<")?;
+            let mut depth = 1usize;
+            for (i, &(_, word)) in header[open + 1..].iter().enumerate() {
+                match word {
+                    "<" => depth += 1,
+                    ">" | ">>" | ">>>" => depth = depth.checked_sub(word.len())?,
+                    _ => continue,
+                }
+                if depth == 0 {
+                    self.spelling.start = header.get(open + i + 2)?.0;
+                    break;
+                }
+            }
+        }
         let mut out = format!("    \n    {doc}{mods}");
         if ctor {
             out.push_str(simple);
@@ -307,32 +421,8 @@ impl Printer<'_, '_> {
         if ctor {
             out.push_str("        super();\n");
         }
-        for statement in &method.body {
-            match &statement.kind {
-                Stmt::Super(None, args) if ctor && args.values.is_empty() => (),
-                Stmt::Return { value: None, .. } => out.push_str("        return;\n"),
-                Stmt::Return {
-                    value: Some(value), ..
-                } => {
-                    let expr = match &value.expr {
-                        Expr::Name(name, _)
-                            if method
-                                .params
-                                .iter()
-                                .any(|(n, t)| n == name && t.erased() == method.ret.erased()) =>
-                        {
-                            name.to_string()
-                        }
-                        Expr::Int(n) if method.ret == Type::Int => n.to_string(),
-                        Expr::Boolean(b) if method.ret == Type::Boolean => b.to_string(),
-                        Expr::Null => "null".into(),
-                        _ => return None,
-                    };
-                    writeln!(out, "        return {expr};").unwrap();
-                }
-                _ => return None,
-            }
-        }
+        let body = self.statements(&method.body, Some(method))?;
+        out.push_str(&indent(&indent(&body)));
         out.push_str("    }\n");
         Some(out)
     }
@@ -368,7 +458,14 @@ impl Printer<'_, '_> {
                 continue;
             }
             let first = candidate.split('.').next()?;
-            if let Some(import) = self.class.imports.file.singles.get(first) {
+            if let Some(import) = self.class.imports.file.singles.get(first)
+                && self
+                    .classes
+                    .resolve_type(&self.class.imports, own, first)
+                    .ok()
+                    .as_deref()
+                    == Some(&import.binary)
+            {
                 self.imports
                     .push(self.classes.qualified_name(&import.binary));
             }
@@ -377,7 +474,48 @@ impl Printer<'_, '_> {
         None
     }
 
+    fn generated_type(&mut self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Array(element) => Some(format!("{}[]", self.generated_type(element)?)),
+            Type::Object(name) => {
+                let full = self.classes.qualified_name(name);
+                let leaf = full.rsplit('.').next()?;
+                let file = super::Imports {
+                    file: self.class.imports.file.clone(),
+                    ..Default::default()
+                };
+                let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
+                if self
+                    .classes
+                    .resolve_type(&file, package, leaf)
+                    .ok()
+                    .as_deref()
+                    == Some(name)
+                {
+                    if let Some(import) = file.file.singles.get(leaf) {
+                        self.imports
+                            .push(self.classes.qualified_name(&import.binary));
+                    }
+                    return Some(leaf.to_owned());
+                }
+                if let Some(owner) = self.classes.find(name).ok()??.enclosing.as_ref() {
+                    return Some(format!(
+                        "{}.{leaf}",
+                        self.generated_type(&Type::Object(owner.clone()))?
+                    ));
+                }
+                Some(full)
+            }
+            _ => self.ty(ty),
+        }
+    }
+
     fn ty(&mut self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Variable(..) => return self.generated_type(&ty.erased()),
+            Type::Array(element) => return Some(format!("{}[]", self.ty(element)?)),
+            _ => (),
+        }
         Some(match ty.erased() {
             Type::Void => "void".into(),
             Type::Boolean => "boolean".into(),
@@ -388,9 +526,16 @@ impl Printer<'_, '_> {
             Type::Long => "long".into(),
             Type::Float => "float".into(),
             Type::Double => "double".into(),
-            Type::Array(t) => format!("{}[]", self.ty(&t)?),
             Type::Object(name) => self.object_name(&name)?,
             _ => return None,
         })
     }
+}
+
+fn indent(s: &str) -> String {
+    let mut out = String::new();
+    for line in s.lines() {
+        writeln!(out, "    {line}").unwrap();
+    }
+    out
 }

@@ -597,7 +597,7 @@ pub(super) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Typ
     }
 }
 
-pub(super) fn field_type(
+pub(crate) fn field_type(
     classes: &Classes<'_>,
     owner: &Class,
     receiver: &Type,

@@ -816,6 +816,7 @@ fn run() -> Result<ExitCode> {
         directory: explicit_dest.then(|| dest.clone()),
         encoding: encoding_name.to_owned(),
         roots: inputs.len(),
+        bridge_owners: Default::default(),
     });
     let emit_count = if emit_implicit {
         usize::MAX

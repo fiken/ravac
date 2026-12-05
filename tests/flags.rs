@@ -741,3 +741,84 @@ fn printsource_protects_inputs_and_existing_output_when_generation_fails() {
     );
     assert!(!w.0.join("out/B.class").exists());
 }
+
+#[test]
+fn printsource_preserves_nested_bodies_and_qualified_allocations_after_erasure() {
+    let w = Workspace::new("printsource-member-new");
+    fs::write(
+        w.0.join("Test.java"),
+        r#"package example;
+import java.util.Date;
+class Scope<T extends java.util.Date> { class Date{} T[] id(T[] value) { return value; } }
+class Holder<T> { T value; }
+class Outer {
+    class Member { Member() {} Member(int n, String label) {} }
+    private class Nested { class Leaf {} }
+}
+interface Api { class Implicit {} }
+class Test extends Holder<Outer> {
+    static { new Outer(); }
+    { value = new Outer(); ((Outer)value).new Member() {}; value.new Member() {}; }
+    Outer get() { return (value); }
+    void build(Outer owner) {
+        (owner).new Member(1, "one") { int id() { return 1; } class Nested {} };
+        new Outer().new Member() {};
+        value.new Member();
+    }
+    public static void main(String[] args) { new Test(); }
+}
+"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [("jdk", jdk("javac")), ("native", common::ravac())] {
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-printsource", "-d", name, "Test.java"]),
+        );
+        let dir = w.0.join(name).join("example");
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "Api.java",
+                "Holder.java",
+                "Outer.java",
+                "Scope.java",
+                "Test.java"
+            ]
+        );
+        for file in files {
+            assert_eq!(
+                fs::read_to_string(dir.join(&file)).unwrap(),
+                fs::read_to_string(w.0.join("jdk/example").join(&file)).unwrap()
+            );
+        }
+    }
+    success(
+        common::ravac()
+            .current_dir(&w.0)
+            .args(["-d", "classes", "Test.java"]),
+    );
+    success(
+        jdk("java")
+            .current_dir(&w.0)
+            .args(["-Xverify:all", "-cp", "classes", "example.Test"]),
+    );
+    fs::write(w.0.join("Bridge.java"), "class Parent<T> { T get(){ return null; } } class Bridge extends Parent<String> { String get(){ return null; } }").unwrap();
+    let sentinel = w.0.join("native/example/Test.java");
+    fs::write(&sentinel, "prior output").unwrap();
+    let run = common::ravac()
+        .current_dir(&w.0)
+        .args(["-printsource", "-d", "native", "Test.java", "Bridge.java"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("source output is not implemented"));
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "prior output");
+    assert!(!w.0.join("native/Parent.java").exists());
+}
