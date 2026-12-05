@@ -1351,7 +1351,7 @@ impl<'a> Context<'a, '_> {
         else {
             return Ok(());
         };
-        let Some(mut arguments) = self.diagnostic_arguments(args, None) else {
+        let Some(mut arguments) = self.diagnostic_arguments(args, None, position) else {
             return Ok(());
         };
         arguments[index].nested_error = Some(if method.generic() && !method.fixed_parameters {
