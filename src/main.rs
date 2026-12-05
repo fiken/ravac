@@ -1055,7 +1055,15 @@ fn compile_sources(
             };
             format!("{}:{line}:{column}: {msg}", path.display())
         };
-        (file, offset, diagnostics::keys::Message { text, key })
+        (
+            file,
+            offset,
+            diagnostics::keys::Message {
+                text,
+                key,
+                source_feature: None,
+            },
+        )
     };
     let flags: std::collections::HashMap<_, _> = declarations
         .iter()
@@ -2404,6 +2412,7 @@ fn compile_sources(
                 body_entry(file, order, offset, message.text, &mut reported_positions)
             {
                 entry.2.key = message.key;
+                entry.2.source_feature = message.source_feature;
                 diagnostics.push(entry);
             }
         }
@@ -2515,6 +2524,7 @@ fn compile_sources(
                 raw,
                 &mut reported_positions,
             ) {
+                message.source_feature = error.kind.source_feature();
                 if rewrite_key {
                     message.key = Some("compiler.err.cant.apply.symbol".into());
                 }
@@ -2602,6 +2612,7 @@ fn compile_sources(
         }
     }
     diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));
+    lint::retain_first_source_features(&mut diagnostics, &warnings, &classes);
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }

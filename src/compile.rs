@@ -2184,6 +2184,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if self.pool.emitting {
             let mut message =
                 crate::diagnostics::keys::Message::from(kind.plain_message(self.classes));
+            message.source_feature = kind.source_feature();
             if self.classes.track_keys {
                 message = message.with_raw(&kind.raw_message(self.classes));
             }
@@ -6162,16 +6163,19 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Assign(lhs, rhs, site) => self.assignment(lhs, rhs, Some(*site)),
             Expr::InstanceOf(value, ty, annotations, site) => {
                 self.type_test_operand(value, ty, None, *site)?;
-                let name = ty
-                    .class_name()
-                    .ok_or("instanceof requires a reference type")?;
+                if !ty.reference() {
+                    self.code.op(0x57, -1);
+                    self.code.op(0x03, 1);
+                    return Ok(Type::Boolean);
+                }
+                let name = ty.class_name().ok_or("invalid instanceof type")?;
                 self.instruction_annotations(annotations)?;
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
-            Expr::Matches(value, Pattern::Bind(local, at), site) => {
+            Expr::Matches(value, Pattern::Bind(local, _), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
-                if self.erroneous_type_pattern(value, local, *at)? {
+                if self.erroneous_type_pattern(value, *site, local)? {
                     self.code.op(0x03, 1);
                     return Ok(Type::Boolean);
                 }
@@ -7192,6 +7196,53 @@ impl<'a, 'p> Context<'a, 'p> {
             self.diagnostics.as_deref_mut(),
         )
     }
+    fn primitive_pattern_error(&mut self, site: usize, error: BodyError) -> Result<()> {
+        let error = if self.classes.compiler_level < 23
+            || matches!(error, BodyError::TypeTestOperand(Type::Void))
+        {
+            error
+        } else if self.classes.preview {
+            return Err(
+                "primitive instanceof patterns with preview enabled are unsupported".into(),
+            );
+        } else {
+            BodyError::PrimitivePatternsDisabled
+        };
+        self.attribution_error(site, error);
+        Ok(())
+    }
+
+    fn type_test_value(&mut self, value: &Expr, site: usize) -> Result<Option<Type>> {
+        let source = self.expr(value)?;
+        if source.reference() {
+            return Ok(Some(source));
+        }
+        self.primitive_pattern_error(site, BodyError::TypeTestOperand(source.clone()))?;
+        self.discard(&source);
+        self.code.default_value(&Type::Null);
+        Ok(None)
+    }
+
+    fn legacy_pattern_feature(
+        &mut self,
+        bit: u8,
+        feature: &'static str,
+        since: u8,
+        site: usize,
+    ) -> Result<bool> {
+        let reported = &self.classes.reported_pattern_features;
+        if reported.get() & bit != 0 {
+            return Ok(false);
+        }
+        if self.pool.emitting {
+            reported.set(reported.get() | bit);
+            let message =
+                DeclarationError::Feature(feature, self.classes.source_level, since).message(true);
+            self.case_error(site, BodyError::MethodDeclaration(message))?;
+        }
+        Ok(true)
+    }
+
     fn type_test_operand(
         &mut self,
         value: &Expr,
@@ -7199,18 +7250,25 @@ impl<'a, 'p> Context<'a, 'p> {
         binding: Option<&LocalDecl>,
         site: TypeTestSite,
     ) -> Result<()> {
-        let source = self.expr(value)?;
-        let source = generics::capture_conversion(self.classes, source, value);
+        let source = self
+            .type_test_value(value, site.value)?
+            .map(|source| generics::capture_conversion(self.classes, source, value));
+        if self.classes.erroneous_type(ty)? {
+            return Ok(());
+        }
         let check = binding.map_or(site.operator, |local| local.name_offset);
         self.check_declared_type(ty, Some(TypeUseSite::At(check)))?;
         if let Some(local) = binding {
             self.check_binding(local)?;
         }
-        if !source.reference() {
-            return Err("instanceof requires a reference".into());
+        if !ty.reference() {
+            self.primitive_pattern_error(
+                site.target,
+                BodyError::PrimitivePatternTarget(ty.clone()),
+            )?;
+            return Ok(());
         }
         let legacy = if self.classes.source_level < 16
-            && !self.classes.erroneous_type(ty)?
             && !generics::local_cast_type(self.classes, ty)?
                 .as_ref()
                 .unwrap_or(ty)
@@ -7219,24 +7277,19 @@ impl<'a, 'p> Context<'a, 'p> {
             Some((1, "reifiable.types.instanceof", 16))
         } else if binding.is_some()
             && self.classes.source_level < 21
-            && assignable(self.classes, &source, ty)?
+            && let Some(source) = &source
+            && assignable(self.classes, source, ty)?
         {
             Some((2, "unconditional.patterns.in.instanceof", 21))
         } else {
             None
         };
-        if let Some((bit, feature, since)) = legacy {
-            let reported = &self.classes.reported_pattern_features;
-            if reported.get() & bit == 0 {
-                if self.pool.emitting {
-                    reported.set(reported.get() | bit);
-                    let msg = DeclarationError::Feature(feature, self.classes.source_level, since)
-                        .message(true);
-                    self.case_error(site.operator, BodyError::MethodDeclaration(msg))?;
-                }
-                return Ok(());
-            }
+        if let Some((bit, feature, since)) = legacy
+            && self.legacy_pattern_feature(bit, feature, since, site.operator)?
+        {
+            return Ok(());
         }
+        let Some(source) = source else { return Ok(()) };
         if !reference_cast(self.classes, &source, ty)? {
             self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
             return Ok(());
@@ -7258,10 +7311,9 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &Expr,
         local: &LocalDecl,
         site: TypeTestSite,
-        at: usize,
     ) -> Result<usize> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
-        if self.erroneous_type_pattern(value, local, at)? {
+        if self.erroneous_type_pattern(value, site, local)? {
             if local.name != "_" {
                 let value_type = local.binding_type().ok_or("expected a type pattern")?;
                 self.code.default_value(&value_type);
@@ -7278,7 +7330,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(self.code.jump(0x99, -1));
         }
         let source = match value {
-            Expr::Name(name, _) => self.slot(name),
+            Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
         };
         let temp = self.local_slots() + 1;
@@ -7311,8 +7363,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.record_jumps(value, record, site.value, when_true)?,
                 true,
             ),
-            Expr::Matches(value, Pattern::Bind(local, at), site) if !when_true => {
-                (vec![self.pattern_jump(value, local, *site, *at)?], true)
+            Expr::Matches(value, Pattern::Bind(local, _), site) if !when_true => {
+                (vec![self.pattern_jump(value, local, *site)?], true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
             Expr::Unary(UnaryOp::Not, value, site)
@@ -8255,8 +8307,16 @@ impl<'a, 'p> Context<'a, 'p> {
                         }
                     }
                 } else {
-                    self.type_probe(&mut Pool::default())
-                        .checked_expr(condition, &Type::Boolean)?;
+                    let mut diagnostics = Vec::new();
+                    let mut pool = Pool::default();
+                    let mut probe = self.type_probe(&mut pool);
+                    probe.diagnostics = Some(&mut diagnostics);
+                    let result = probe.checked_expr(condition, &Type::Boolean);
+                    for diagnostic in diagnostics {
+                        self.attribution_error(diagnostic.offset, diagnostic.kind);
+                    }
+                    result?;
+
                     if !self.loop_breaks() {
                         self.recover_bindings(condition, false, scope, false);
                     }
