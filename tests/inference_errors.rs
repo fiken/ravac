@@ -129,6 +129,60 @@ fn conditional_and_switch_reference_inputs_participate_in_applicability() {
 }
 
 #[test]
+fn reference_branches_ground_the_inferred_lower_bound() {
+    let output = compare_program(
+        "inference-reference-branch-lower",
+        r#"package demo;
+class Main {
+    interface Sink<T> { void take(T value); }
+    static <T> Sink<? super T> keep(Sink<? super T> sink) { return sink; }
+    static void number(long value) { System.out.println(value); }
+    static Sink<? super Long> pure(boolean b) {
+        return keep(b ? Main::number : Main::number);
+    }
+    static Sink<? super Long> mixed(int k, Sink<Number> sink) {
+        return keep(switch (k) { case 0 -> Main::number; default -> sink; });
+    }
+    public static void main(String[] args) {
+        pure(true).take(1L);
+        Sink<Number> sink = n -> number(-n.longValue());
+        mixed(0, sink).take(2L);
+        mixed(1, sink).take(3L);
+    }
+}"#,
+    );
+    assert_eq!(output, b"1\n2\n-3\n");
+}
+
+#[test]
+fn reference_branches_keep_incompatible_lower_bounds() {
+    compare_diagnostics(
+        "inference-reference-branch-conflict",
+        &[(
+            "T.java",
+            r#"class T {
+    interface Sink<X> { void take(X value); }
+    static <X> Sink<? super X> keep(Sink<? super X> sink) { return sink; }
+    static void number(long value) {}
+    static void anyNumber(Number value) {}
+    static <X> Sink<? super X> pick(Sink<? super X> sink, Object x) { return sink; }
+    static <X> Sink<? extends X> pick(Sink<? extends X> sink, String x) { return sink; }
+    static Sink<? super Long> ambiguous(boolean b, Sink<Number> sink) {
+        return pick(b ? T::anyNumber : sink, "");
+    }
+    static Sink<? super Integer> pure(boolean b) {
+        return keep(b ? T::number : null);
+    }
+    static Sink<? super Integer> mixed(int k, Sink<Number> sink) {
+        return keep(switch (k) { case 0 -> T::number; default -> sink; });
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn exact_primitive_reference_inputs_constrain_inferred_types() {
     compare_diagnostics(
         "inference-reference-boxing",

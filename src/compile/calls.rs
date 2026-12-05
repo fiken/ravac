@@ -1609,6 +1609,23 @@ impl<'a> Context<'a, '_> {
         let mut applicable = Vec::new();
         for (method, target) in candidates {
             let mut candidate = method.clone();
+            // Applicability of a reference branch precedes inference from the invocation's result.
+            let context = if candidate.inference_target.is_some()
+                && args.iter().zip(&candidate.params).any(|(arg, param)| {
+                    param.direct_wildcard().is_some() && self.pertinent_reference_branch(arg)
+                }) {
+                candidate.params = method
+                    .method
+                    .params
+                    .iter()
+                    .map(|(_, ty)| ty.clone())
+                    .collect();
+                candidate.result.clone_from(&method.ret);
+                candidate.inference_target = None;
+                CallContext::Infer
+            } else {
+                context
+            };
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
             if let Ok(Some(call)) = probe.select(
@@ -1788,6 +1805,7 @@ impl<'a> Context<'a, '_> {
         let mut evidence = HashMap::new();
         for (index, arg) in args.iter().enumerate() {
             let first_error = self.diagnostic_count();
+            let mut inferred_branch_target = false;
             let ty = if matches!(
                 arg,
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
@@ -2213,6 +2231,23 @@ impl<'a> Context<'a, '_> {
                 {
                     self.applicability_argument(arg, target)?
                 } else if let Some(target) = expected.as_ref() {
+                    // Capturing a target inferred from these arms would feed it back as a fresh input.
+                    inferred_branch_target = capture
+                        && target.direct_wildcard().is_some()
+                        && selected.is_some_and(|method| {
+                            !method.fixed_parameters
+                                && self.pertinent_reference_branch(arg)
+                                && infer::argument_target(
+                                    self,
+                                    method,
+                                    receiver_type,
+                                    &actual,
+                                    &args[index..],
+                                    None,
+                                )
+                                .as_ref()
+                                    == Some(target)
+                        });
                     // javac casts an argument to the parameter type instantiated by
                     // the enclosing inference, which is not known yet.
                     self.own_result = matches!(arg, Expr::Call(..))
@@ -2243,6 +2278,7 @@ impl<'a> Context<'a, '_> {
                     || methods
                         .iter()
                         .any(|m| m.params.get(index).is_some_and(|t| t.captures_from(arg))))
+                    && !inferred_branch_target
                     && !self.function_argument(arg)
                 {
                     generics::capture_conversion(self.classes, ty, arg)
