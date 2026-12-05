@@ -1214,6 +1214,7 @@ struct Context<'a, 'p> {
     final_locals: HashMap<String, (usize, AssignmentError)>,
     local_constants: HashMap<String, Literal>,
     probing_types: bool,
+    recover_ambiguous_calls: bool,
     /// javacs posisjoner for argumentene i kallene som løses, innerst sist.
     argument_positions: Vec<std::rc::Rc<[usize]>>,
     /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
@@ -1300,6 +1301,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_locals: HashMap::new(),
             local_constants: HashMap::new(),
             probing_types: false,
+            recover_ambiguous_calls: false,
             argument_positions: vec![],
             call_parens: vec![],
             target_errors: HashMap::new(),
@@ -6813,6 +6815,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
         probe.probing_types = true;
+        probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.
         self.probes.get_or_init(Default::default);
         probe.probes = self.probes.clone();

@@ -75,6 +75,7 @@ type Cache<T> = HashMap<usize, Vec<(ProbeInputs, T)>>;
 
 #[derive(Default)]
 pub(super) struct LambdaProbes {
+    recovery: Shared,
     pub(super) returns: Cache<Option<LambdaReturns>>,
     pub(super) accepts: Cache<bool>,
     pub(super) diamonds: HashMap<(usize, u64), Result<Option<infer::Diamond>>>,
@@ -109,6 +110,17 @@ impl Context<'_, '_> {
             ),
             _ => check(),
         }
+    }
+
+    pub(super) fn recover_lambda_targets(&self, arg: &Expr, targets: &mut Vec<&Type>) {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        // Gjenopprettede kall kan få andre typer enn i en vanlig anvendelighetsprøve.
+        let ordinary = self.probes.get().unwrap().borrow();
+        ordinary.recovery.get_or_init(Default::default);
+        probe.probes = ordinary.recovery.clone();
+        probe.recover_ambiguous_calls = true;
+        targets.retain(|target| probe.accepts_target(arg, target));
     }
 
     pub(super) fn probe_lambda<T: Clone>(
