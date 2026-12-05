@@ -16,12 +16,21 @@ pub(crate) struct LoweredLambda {
     pub enclosing_span: Option<crate::syntax::MethodSpan>,
 }
 
+pub(crate) struct Invocation {
+    pub owner: String,
+    pub params: Vec<Type>,
+    pub result: Type,
+    pub erased: Type,
+    pub static_member: bool,
+}
+
 pub(crate) struct Options {
     pub directory: Option<PathBuf>,
     pub encoding: String,
     pub roots: usize,
     pub bridge_owners: RefCell<HashSet<String>>,
     pub lambdas: RefCell<HashMap<String, IndexMap<usize, LoweredLambda>>>,
+    pub calls: RefCell<HashMap<String, HashMap<usize, Invocation>>>,
 }
 
 pub(crate) struct Output<'a> {
