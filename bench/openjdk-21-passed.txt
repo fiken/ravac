@@ -8,6 +8,7 @@ tools/javac/4980495/static/Test.java
 tools/javac/4980495/std/NonStatic2StaticImportClash.java
 tools/javac/4980495/std/Static2NonStaticImportClash.java
 tools/javac/4980495/std/Test.java
+tools/javac/5017953/T5017953.java
 tools/javac/5045412/Bar.java
 tools/javac/5045412/Foo.java
 tools/javac/6199662/Tree.java
@@ -1887,6 +1888,7 @@ tools/javac/generics/diamond/T8041713/DiamondPlusUnexistingMethodRefCrashTest.ja
 tools/javac/generics/diamond/neg/Neg02.java
 tools/javac/generics/diamond/neg/Neg03.java
 tools/javac/generics/diamond/neg/Neg04.java
+tools/javac/generics/diamond/neg/Neg05.java
 tools/javac/generics/diamond/neg/Neg06.java
 tools/javac/generics/diamond/neg/Neg07.java
 tools/javac/generics/diamond/neg/Neg08.java
@@ -2232,6 +2234,7 @@ tools/javac/lambda/8016177/T8016177d.java
 tools/javac/lambda/8016177/T8016177e.java
 tools/javac/lambda/8016177/T8016177f.java
 tools/javac/lambda/8016320/IllegalBridgeModifier.java
+tools/javac/lambda/8019480/T8019480.java
 tools/javac/lambda/8020147/T8020147.java
 tools/javac/lambda/8020804/T8020804.java
 tools/javac/lambda/8020843/T8020843a.java
@@ -2275,6 +2278,7 @@ tools/javac/lambda/BadConv04.java
 tools/javac/lambda/BadExpressionLambda.java
 tools/javac/lambda/BadLambdaExpr.java
 tools/javac/lambda/BadLambdaPos.java
+tools/javac/lambda/BadMethodCall.java
 tools/javac/lambda/BadMethodCall2.java
 tools/javac/lambda/BadNestedLambda.java
 tools/javac/lambda/BadReturn.java
@@ -2910,6 +2914,7 @@ tools/javac/modules/SourceInSymlinkTest.java
 tools/javac/modules/SourcePathTest.java
 tools/javac/modules/SubpackageTest.java
 tools/javac/modules/T8158224/T8158224.java
+tools/javac/modules/T8159439/NPEForModuleInfoWithNonZeroSuperClassTest.java
 tools/javac/modules/T8160454/NPEGetDirectivesTest.java
 tools/javac/modules/T8161501/UnnamedModuleUnnamedPackageTest.java
 tools/javac/modules/T8168854/module-info.java
@@ -3597,7 +3602,9 @@ tools/javac/versions/SourceTargetTest.java
 tools/javac/versions/Versions.java
 tools/javac/warnings/6594914/ImplicitCompilation.java
 tools/javac/warnings/6594914/T6594914a.java
+tools/javac/warnings/6747671/T6747671.java
 tools/javac/warnings/6885255/T6885255.java
+tools/javac/warnings/7090499/T7090499.java
 tools/javac/warnings/AuxiliaryClass/ClassUsingAnotherAuxiliary.java
 tools/javac/warnings/AuxiliaryClass/ClassUsingAuxiliary.java
 tools/javac/warnings/AuxiliaryClass/SelfClassWithAux.java
