@@ -2116,7 +2116,8 @@ impl<'a> Context<'a, '_> {
                         .map(|(expr, ty)| (Some(expr), Some(ty)));
                     method.generic()
                         && !method.fixed_parameters
-                        && infer::lambda_bound_error(self, method, receiver_type, inputs).is_some()
+                        && infer::functional_bound_error(self, method, receiver_type, inputs)
+                            .is_some()
                 })
             };
             let mut lambda_bounds = None;
