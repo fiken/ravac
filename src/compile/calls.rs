@@ -2224,33 +2224,31 @@ impl<'a> Context<'a, '_> {
                                     self.convertible(&actual, target, true).unwrap_or(false)
                                 })
                         };
-                        let generic_call = m.generic()
+                        let poly_call = m.generic()
                             && !m.fixed_parameters
-                            && matches!(arg, Expr::Call(_, _, _, None, _));
+                            && infer::has_implicit_call_result(arg);
                         let specialized = m.fixed_parameters
                             || !m
                                 .binary_signature
                                 .as_ref()
                                 .is_some_and(|s| s.starts_with('<'))
                             || m.method.params.last().is_some_and(|(_, t)| t != array);
-                        if args.len() == m.params.len()
-                            && (generic_call || specialized)
-                            && accepts(array)
-                        {
-                            if generic_call {
-                                let target = infer::fixed_argument_target(
+                        if args.len() == m.params.len() {
+                            if poly_call
+                                && let Some(target @ Type::Array(_)) = infer::fixed_argument_target(
                                     self,
                                     m,
                                     receiver_type,
                                     &actual,
                                     &args[index..],
                                     invocation_target,
-                                );
-                                if let Some(target @ Type::Array(_)) = target {
-                                    return Some(target);
-                                }
+                                )
+                            {
+                                return Some(target);
                             }
-                            return Some(array.clone());
+                            if (poly_call || specialized) && accepts(array) {
+                                return Some(array.clone());
+                            }
                         }
                         if specialized {
                             if accepts(element) {
@@ -2337,7 +2335,9 @@ impl<'a> Context<'a, '_> {
                             || independent_diamond && matches!(t, Type::Member(..))
                             || m.fixed_parameters && matches!(t, Type::Variable(..) | Type::Member(..))
                             || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
-                            || matches!(t, Type::Array(_) if m.flags & VARARGS == 0 || index + 1 < m.params.len())
+                            || matches!(t, Type::Array(_) if m.flags & VARARGS == 0
+                                || index + 1 < m.params.len() || args.len() > m.params.len()
+                                || infer::has_implicit_call_result(arg))
                             || t.numeric()
                             || *t == Type::Boolean
                     })

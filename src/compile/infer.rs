@@ -2191,6 +2191,12 @@ pub(super) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Expr, no: &Exp
     operand(yes) && operand(no)
 }
 
+pub(super) fn has_implicit_call_result(arg: &Expr) -> bool {
+    !specificity::all_results(arg, &mut |result| {
+        !matches!(result, Expr::Call(_, _, _, None, _))
+    })
+}
+
 fn poly(arg: &Expr) -> bool {
     matches!(
         arg,
@@ -2706,11 +2712,19 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Expr::Switch(switch) = arg {
             let mut attempt = self.clone();
             let results = specificity::switch_results(switch);
-            if (results.iter().any(|r| poly(r)) || self.infer_captures)
-                && results.iter().all(|r| attempt.operand(ctx, r, f).is_some())
+            if results
+                .iter()
+                .any(|r| poly(r) || has_implicit_call_result(r))
+                || self.infer_captures
             {
-                *self = attempt;
-                return Some(None);
+                let scopes = BranchScopes::collect(ctx, arg)?;
+                if results
+                    .iter()
+                    .all(|r| scopes.with_scope(ctx, r, |ctx| attempt.operand(ctx, r, f).is_some()))
+                {
+                    *self = attempt;
+                    return Some(None);
+                }
             }
         }
         if let Some(allocation) = ctx.diamond_allocation(arg) {
@@ -3233,27 +3247,7 @@ pub(super) fn argument_target(
     args: &[Expr],
     target: Option<&Type>,
 ) -> Option<Type> {
-    let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
-    types.extend(prefix.iter().map(Some));
-    let salt = format!(
-        "target {} {} {}",
-        method.owner.name,
-        method.name,
-        method.binary_signature.as_deref().unwrap_or("")
-    );
-    ctx.memo(args.as_ptr() as usize, &salt, &types, || {
-        let result = argument_target_inner(ctx, method, receiver, prefix, args, target);
-        if debug() {
-            eprintln!(
-                "target {}.{} arg#{} -> {}",
-                method.owner.name,
-                method.name,
-                prefix.len(),
-                result.as_ref().map_or("-".into(), Type::signature)
-            );
-        }
-        result
-    })
+    cached_argument_target(ctx, method, receiver, prefix, args, target, false)
 }
 
 pub(super) fn fixed_argument_target(
@@ -3264,21 +3258,62 @@ pub(super) fn fixed_argument_target(
     args: &[Expr],
     target: Option<&Type>,
 ) -> Option<Type> {
-    argument_target_uncached(ctx, method, receiver, prefix, args, target, false)
+    cached_argument_target(ctx, method, receiver, prefix, args, target, true)
 }
 
-fn argument_target_inner(
+fn cached_argument_target(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     prefix: &[Type],
     args: &[Expr],
     target: Option<&Type>,
+    fixed: bool,
 ) -> Option<Type> {
-    argument_target_uncached(ctx, method, receiver, prefix, args, target, false).or_else(|| {
-        (method.flags & VARARGS != 0)
-            .then(|| argument_target_uncached(ctx, method, receiver, prefix, args, target, true))
-            .flatten()
+    let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
+    types.extend(prefix.iter().map(Some));
+    let kind = if fixed { "fixed target" } else { "target" };
+    let salt = format!(
+        "{kind} {} {} {}",
+        method.owner.name,
+        method.name,
+        method.binary_signature.as_deref().unwrap_or("")
+    );
+    ctx.memo(args.as_ptr() as usize, &salt, &types, || {
+        let result = argument_target_uncached(
+            ctx,
+            method,
+            receiver,
+            prefix,
+            args,
+            target,
+            fixed.then_some(false),
+        )
+        .or_else(|| {
+            (!fixed && method.flags & VARARGS != 0)
+                .then(|| {
+                    argument_target_uncached(
+                        ctx,
+                        method,
+                        receiver,
+                        prefix,
+                        args,
+                        target,
+                        Some(true),
+                    )
+                })
+                .flatten()
+        });
+        if debug() {
+            eprintln!(
+                "target {}.{} arg#{} -> {}",
+                method.owner.name,
+                method.name,
+                prefix.len(),
+                result.as_ref().map_or("-".into(), Type::signature)
+            );
+        }
+        result
     })
 }
 
@@ -3315,7 +3350,7 @@ fn argument_target_uncached(
     prefix: &[Type],
     args: &[Expr],
     target: Option<&Type>,
-    force_expanded: bool,
+    force_expanded: Option<bool>,
 ) -> Option<Type> {
     let arg = args.first()?;
     let diamond = arg.uses_diamond();
@@ -3335,9 +3370,9 @@ fn argument_target_uncached(
     let total = index + args.len();
     let varargs = method.flags & VARARGS != 0;
     let expanded = varargs
-        && (force_expanded
-            || total != params.len()
-            || (index + 1 >= params.len() && (poly(arg) || branch_lambda)));
+        && force_expanded.unwrap_or_else(|| {
+            total != params.len() || index + 1 >= params.len() && (poly(arg) || branch_lambda)
+        });
     let component = match params.last() {
         Some(Type::Array(c)) if expanded => Some((**c).clone()),
         _ => None,
