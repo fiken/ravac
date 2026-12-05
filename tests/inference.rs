@@ -3,6 +3,38 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn diamond_arguments_share_inference_with_wildcard_captures() {
+    let output = compare_program(
+        "inference-diamond-capture",
+        r#"package demo;
+import java.util.*;
+class Main {
+    static <T> int copy(List<T> to, List<T> from) {
+        to.addAll(from);
+        return to.size();
+    }
+    static void copy(String s) {}
+    static <T> String pick(List<T> first, List<T> second) { return "generic"; }
+    static String pick(Object... values) { return "varargs"; }
+    static <T extends Number> int sum(List<T> to, List<T> from) {
+        to.addAll(from);
+        return to.stream().mapToInt(Number::intValue).sum();
+    }
+    public static void main(String[] args) {
+        List<?> values = List.of("a", "b");
+        List<? extends Number> numbers = List.of(2, 3);
+        System.out.println(copy(new ArrayList<>(values), new ArrayList<>(values)));
+        System.out.println(copy(new ArrayList<>(), numbers));
+        System.out.println(sum(new ArrayList<>(), numbers));
+        List<? super Integer> sink = new ArrayList<Number>();
+        System.out.println(pick(new ArrayList<>(), args.length == 0 ? values : sink));
+    }
+}"#,
+    );
+    assert_eq!(output, b"4\n2\n5\nvarargs\n");
+}
+
+#[test]
 fn diamond_in_lambda_uses_both_constructor_and_wildcard_bounds() {
     let output = compare_program(
         "inference-lambda-diamond-wildcard",

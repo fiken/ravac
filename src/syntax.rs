@@ -324,6 +324,18 @@ impl Type {
         };
         Ok(projected)
     }
+    pub(crate) fn contains_capture(&self) -> bool {
+        match self {
+            Self::Capture(_) => true,
+            Self::Variable(_, t) => t.contains_capture(),
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_capture(),
+            Self::Member(owner, t) => owner.contains_capture() || t.contains_capture(),
+            Self::Intersection(ts) | Self::Parameterized(_, ts) => {
+                ts.iter().any(Self::contains_capture)
+            }
+            _ => false,
+        }
+    }
     pub fn captures_from(&self, expr: &Expr) -> bool {
         match self {
             Self::Member(outer, inner) => outer.captures_from(expr) || inner.captures_from(expr),

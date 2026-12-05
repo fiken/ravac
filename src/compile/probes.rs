@@ -83,17 +83,6 @@ pub(super) struct LambdaProbes {
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
 }
 
-fn contains_capture(ty: &Type) -> bool {
-    match ty {
-        Type::Capture(_) => true,
-        Type::Variable(_, t) => contains_capture(t),
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => contains_capture(t),
-        Type::Member(owner, t) => contains_capture(owner) || contains_capture(t),
-        Type::Intersection(ts) | Type::Parameterized(_, ts) => ts.iter().any(contains_capture),
-        _ => false,
-    }
-}
-
 impl<'a> Context<'a, '_> {
     pub(super) fn accepts_target(&self, arg: &Expr, target: &Type) -> bool {
         let check = || {
@@ -137,16 +126,16 @@ impl<'a> Context<'a, '_> {
     ) -> T {
         // Capture identity omits the inferred upper bound, which can differ between probes.
         let captures = match &query {
-            Query::Returns(params, ..) => params.iter().any(contains_capture),
-            Query::Accepts(target) => contains_capture(target),
+            Query::Returns(params, ..) => params.iter().any(Type::contains_capture),
+            Query::Accepts(target) => target.contains_capture(),
         };
         if captures
-            || contains_capture(&self.method.ret)
+            || self.method.ret.contains_capture()
             || self
                 .locals
                 .iter()
                 .chain(&self.method.params)
-                .any(|(_, ty)| contains_capture(ty))
+                .any(|(_, ty)| ty.contains_capture())
         {
             return compute();
         }

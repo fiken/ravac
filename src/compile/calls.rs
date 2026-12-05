@@ -1606,6 +1606,86 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn poly_argument_target(
+        &self,
+        method: &Candidate<'_>,
+        receiver: Option<&Type>,
+        prefix: &[Type],
+        args: &[Expr],
+        context: CallContext,
+        evidence: &mut HashMap<usize, Vec<Type>>,
+    ) -> Option<Type> {
+        let index = prefix.len();
+        let arg = args.get(index)?;
+        let diamond = matches!(arg, Expr::New(..));
+        let solve = || {
+            if method.fixed_parameters {
+                return None;
+            }
+            infer::argument_target(
+                self,
+                method,
+                receiver,
+                prefix,
+                &args[index..],
+                match context {
+                    CallContext::Target(t) => Some(t),
+                    _ => None,
+                },
+            )
+        };
+        if !diamond && let Some(target) = solve() {
+            return Some(target);
+        }
+        let mut lifted_capture = false;
+        let mut probe = |i: usize| {
+            let Some(argument) = args.get(i) else {
+                return vec![];
+            };
+            if matches!(argument, Expr::New(_, inputs, true, _) if i == index || inputs.values.is_empty())
+            {
+                return vec![];
+            }
+            let types = evidence.entry(i).or_insert_with(|| {
+                let mut types = vec![];
+                self.argument_evidence(argument, &mut types);
+                types
+            });
+            if diamond && !method.fixed_parameters {
+                if matches!(argument, Expr::New(_, _, true, _)) {
+                    lifted_capture |= types.iter().any(Type::contains_capture);
+                } else if !matches!(argument, Expr::Conditional(..) | Expr::Switch(_))
+                    && types.iter().any(|ty| ty.direct_wildcard().is_some())
+                    && (!matches!(argument, Expr::Call(..))
+                        || self.standalone_call(argument).unwrap_or(false))
+                {
+                    return types
+                        .iter()
+                        .cloned()
+                        .map(|ty| generics::capture_conversion(self.classes, ty, argument))
+                        .collect();
+                }
+            }
+            types.clone()
+        };
+        let target = generics::input_context(
+            self.classes,
+            method.owner,
+            receiver,
+            method,
+            prefix,
+            matches!(arg, Expr::Conditional(..) | Expr::Switch(_)),
+            &mut probe,
+        );
+        // A sibling diamond can widen a captured constructor argument. Its
+        // standalone instantiation would incorrectly make that capture exact.
+        if lifted_capture {
+            solve().or(target)
+        } else {
+            target
+        }
+    }
+
     pub(super) fn argument_code(
         &mut self,
         owner: &'a Class,
@@ -1927,43 +2007,7 @@ impl<'a> Context<'a, '_> {
                     {
                         return Some(param.clone());
                     }
-                    let mut probe = |i: usize| {
-                        let Some(argument) = args.get(i) else {
-                            return vec![];
-                        };
-                        if matches!(argument, Expr::New(_, inputs, true, _) if i == index || inputs.values.is_empty())
-                        {
-                            return vec![];
-                        }
-                        evidence
-                            .entry(i)
-                            .or_insert_with(|| {
-                                let mut types = vec![];
-                                self.argument_evidence(argument, &mut types);
-                                types
-                            })
-                            .clone()
-                    };
-                    let jls = if !m.fixed_parameters
-                        && matches!(
-                            arg,
-                            Expr::Call(..) | Expr::Conditional(..) | Expr::Switch(_)
-                        ) {
-                        infer::argument_target(
-                            self,
-                            m,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            match context {
-                                CallContext::Target(t) => Some(t),
-                                _ => None,
-                            },
-                        )
-                    } else {
-                        None
-                    };
-                    jls.or_else(|| generics::input_context(self.classes, m.owner, receiver_type, m, &actual, matches!(arg, Expr::Conditional(..) | Expr::Switch(_)), &mut probe))
+                    self.poly_argument_target(m, receiver_type, &actual, args, context, &mut evidence)
                     .or_else(|| Some(param.clone()))
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..))
