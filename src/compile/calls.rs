@@ -167,6 +167,11 @@ enum AmbiguousCall {
     AnonymousSuper,
 }
 
+enum OverloadTarget {
+    Argument(Option<usize>),
+    Captured(Option<usize>),
+}
+
 #[derive(Clone)]
 pub(super) struct Candidate<'a> {
     method: &'a Method,
@@ -479,6 +484,33 @@ impl<'a> Candidate<'a> {
             None => signature(&self.owner.declaration_type()),
         }?;
         Ok(signature.map(|(params, _)| params))
+    }
+
+    fn clear_inference_target(
+        &mut self,
+        classes: &Classes<'_>,
+        receiver: Option<&Type>,
+    ) -> Result<()> {
+        if self.inference_target.take().is_some() {
+            let site = receiver
+                .cloned()
+                .unwrap_or_else(|| self.owner.declaration_type());
+            (self.params, self.result) =
+                generics::member_signature(classes, self.owner, &site, self.method)?
+                    .unwrap_or_else(|| {
+                        (
+                            self.method
+                                .params
+                                .iter()
+                                .map(|(_, ty)| ty.clone())
+                                .collect(),
+                            self.ret.clone(),
+                        )
+                    });
+            self.inferred_exceptions =
+                generics::receiver_throws(classes, self.owner, receiver, self.method);
+        }
+        Ok(())
     }
 
     pub(super) fn bad_signature(&self, classes: &Classes<'_>) -> Result<Option<String>> {
@@ -1681,7 +1713,7 @@ impl<'a> Context<'a, '_> {
         candidates: impl Iterator<Item = (&'m Candidate<'a>, T)>,
         args: &[Expr],
         context: CallContext,
-        offset: Option<usize>,
+        site: OverloadTarget,
     ) -> Result<Option<(&'m Candidate<'a>, T)>>
     where
         'a: 'm,
@@ -1691,17 +1723,11 @@ impl<'a> Context<'a, '_> {
             let mut candidate = method.clone();
             // Applicability of a reference branch precedes inference from the invocation's result.
             let context = if candidate.inference_target.is_some()
-                && args.iter().zip(&candidate.params).any(|(arg, param)| {
-                    param.direct_wildcard().is_some() && self.pertinent_reference_branch(arg)
-                }) {
-                candidate.params = method
-                    .method
-                    .params
-                    .iter()
-                    .map(|(_, ty)| ty.clone())
-                    .collect();
-                candidate.result.clone_from(&method.ret);
-                candidate.inference_target = None;
+                && (matches!(site, OverloadTarget::Captured(_))
+                    || args.iter().zip(&candidate.params).any(|(arg, param)| {
+                        param.direct_wildcard().is_some() && self.pertinent_reference_branch(arg)
+                    })) {
+                candidate.clear_inference_target(self.classes, receiver)?;
                 CallContext::Infer
             } else {
                 context
@@ -1726,16 +1752,25 @@ impl<'a> Context<'a, '_> {
                             || !self.compatible(&call.actual, &params, false)?,
                     )
                 };
-                applicable.push((method, target, params, phase));
+                if matches!(site, OverloadTarget::Captured(_)) && call.errors.erroneous {
+                    return Ok(None);
+                }
+                applicable.push((method, target, params, phase, !call.captured.is_empty()));
             }
         }
-        let Some(first) = applicable.iter().map(|(_, _, _, phase)| *phase).min() else {
+        let Some(first) = applicable.iter().map(|(_, _, _, phase, _)| *phase).min() else {
             return Ok(None);
         };
-        applicable.retain(|(_, _, _, phase)| *phase == first);
+        applicable.retain(|(_, _, _, phase, _)| *phase == first);
         let maximal = maximally_specific(&applicable, |a, b| {
             self.at_least_as_specific(a.0, &a.2, b.0, &b.2, receiver, first == 2, Some(args))
         })?;
+        let offset = match site {
+            OverloadTarget::Captured(_) if maximal.iter().all(|&i| !applicable[i].4) => {
+                return Ok(None);
+            }
+            OverloadTarget::Argument(offset) | OverloadTarget::Captured(offset) => offset,
+        };
         let last = *maximal.last().unwrap();
         let selected = if let Some(&previous) = maximal
             .iter()
@@ -2064,7 +2099,7 @@ impl<'a> Context<'a, '_> {
                                 candidates,
                                 args,
                                 context,
-                                offset,
+                                OverloadTarget::Argument(offset),
                             )?
                             .ok_or("no applicable functional parameter")?;
                         (param, Some(method))
@@ -2392,7 +2427,7 @@ impl<'a> Context<'a, '_> {
                         candidates.into_iter(),
                         args,
                         context,
-                        offset,
+                        OverloadTarget::Argument(offset),
                     )? {
                         Some((method, target)) => {
                             selected = Some(method);
@@ -2428,7 +2463,7 @@ impl<'a> Context<'a, '_> {
                                 candidates.into_iter(),
                                 args,
                                 context,
-                                offset,
+                                OverloadTarget::Argument(offset),
                             )?
                             .and_then(|(_, target)| target)
                         }
@@ -2591,6 +2626,43 @@ impl<'a> Context<'a, '_> {
         check: ArgumentCheck,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
         let receiver_type = receiver.ty();
+        if methods.len() > 1
+            && args.iter().enumerate().any(|(i, arg)| {
+                let nested = !specificity::all_results(arg, &mut |part| match part {
+                    Expr::Call(_, _, inputs, None, _) => {
+                        !inputs.iter().any(infer::has_implicit_call_result)
+                    }
+                    _ => true,
+                });
+                nested
+                    && methods
+                        .iter()
+                        .any(|m| !m.fixed_parameters && m.inferred_parameter(i))
+                    && self.evidence(arg).is_some_and(|t| t.contains_capture())
+            })
+        {
+            let candidates = methods.iter().enumerate().map(|(i, m)| (m, i));
+            if let Some((_, index)) = self.most_specific_target(
+                owner,
+                receiver_type,
+                candidates,
+                args,
+                context,
+                OverloadTarget::Captured(offset),
+            )? {
+                let selected = &mut methods[index];
+                selected.clear_inference_target(self.classes, receiver_type)?;
+                return self.select(
+                    owner,
+                    receiver,
+                    std::slice::from_mut(selected),
+                    args,
+                    context,
+                    offset,
+                    check,
+                );
+            }
+        }
         let outer = std::mem::take(&mut self.code);
         let first = self.diagnostic_count();
         let (evaluated, functional_unchecked) = self.track_unchecked(|ctx| {
