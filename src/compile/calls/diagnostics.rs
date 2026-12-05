@@ -1298,12 +1298,12 @@ impl<'a> Context<'a, '_> {
         if void_argument || recovery.is_some_and(|errors| errors.failed_value) {
             return Ok(true);
         }
-        let candidate = match &candidates {
-            RejectedCandidates::Selected(method) => Some(*method),
-            RejectedCandidates::Overloads([method]) | RejectedCandidates::Explicit([method], _) => {
-                Some(method)
+        let methods = match &candidates {
+            RejectedCandidates::Selected(method) => std::slice::from_ref(*method),
+            RejectedCandidates::Overloads(methods) | RejectedCandidates::Explicit(methods, _) => {
+                *methods
             }
-            _ => None,
+            _ => &[],
         };
         let compact = self.classes.compact_method_diagnostics;
         let Some(message) = self
@@ -1336,8 +1336,8 @@ impl<'a> Context<'a, '_> {
                 BodyError::Invocation(text)
             },
         )?;
-        if let Some(method) = candidate {
-            self.report_branch_resolution_errors(args, method);
+        if !methods.is_empty() {
+            self.report_branch_resolution_errors(args, methods);
         }
         if let Some(recovery) = recovery {
             recovery.finish(
@@ -1348,17 +1348,29 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
-    fn report_branch_resolution_errors(&mut self, args: &[Expr], method: &Candidate) {
+    fn report_branch_resolution_errors(&mut self, args: &[Expr], methods: &[Candidate]) {
         let mut errors = vec![];
-        for (i, arg) in args.iter().enumerate().rev() {
-            if matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                && let Some(target) = method.functional_parameter(i)
-            {
-                let mut pool = Pool::default();
-                let mut probe = self.type_probe(&mut pool);
-                probe.probing_types = false;
-                probe.diagnostics = Some(&mut errors);
-                let _ = probe.checked_expr(arg, target);
+        for offset in 0..args.len() {
+            let i = if methods.len() == 1 {
+                args.len() - 1 - offset
+            } else {
+                offset
+            };
+            let arg = &args[i];
+            if !matches!(arg, Expr::Conditional(..) | Expr::Switch(_)) {
+                continue;
+            }
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            probe.probing_types = false;
+            probe.diagnostics = Some(&mut errors);
+            match methods {
+                [method] if let Some(target) = method.functional_parameter(i) => {
+                    let _ = probe.checked_expr(arg, target);
+                }
+                _ => {
+                    let _ = probe.invocation_expr(arg, CallContext::Infer);
+                }
             }
         }
         errors.retain(|err| {

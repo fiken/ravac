@@ -523,6 +523,8 @@ class C {
     static void count(int n) {}
     static void take(IntSupplier supplier) {}
     static void both(int n, Object value) {}
+    static void overloaded(IntSupplier a, Object b) {}
+    static void overloaded(Object a, IntSupplier b) {}
     static void object(Object value) {}
     void test(boolean b, Object value) {
         object((C::number) ? value : value);
@@ -534,6 +536,7 @@ class C {
         count(switch (1) { case 0 -> C::typo; default -> missing; });
         object(b ? C::number : (b ? missing : C::number));
         both(b ? C::number : missingA, b ? C::number : missingB);
+        overloaded(b ? C::number : missingA, b ? C::number : missingB);
     }
 }"#;
     for flags in [&[][..], &["-Xdiags:compact"]] {
