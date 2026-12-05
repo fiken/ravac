@@ -4,6 +4,7 @@ use crate::constant::Constant;
 
 #[derive(Clone)]
 pub(super) enum YieldContext {
+    BranchScopes(infer::BranchScopes),
     Standalone,
     PendingArgument,
     AnonymousQualifier,
@@ -1020,6 +1021,9 @@ impl Context<'_, '_> {
                 | YieldContext::Applicability(_)
         );
         let ty = match entry.context.clone() {
+            YieldContext::BranchScopes(scopes) => {
+                self.conditional_arm(expr, ConditionalContext::BranchScopes(&scopes))?
+            }
             YieldContext::Assignment(expected) => {
                 let switch = entry.offset;
                 self.own_result = matches!(expr, Expr::Call(..));

@@ -80,6 +80,105 @@ class Main {
 }
 
 #[test]
+fn conditional_wildcard_arguments_preserve_branch_results() {
+    let source = r#"package demo;
+import java.util.function.Function;
+class Main {
+    record Pair<A,B>(B value) {}
+    static String trace = "";
+    static <I> Function<?,I> any() { trace += "A"; return v -> null; }
+    static <I> Function<I,I> exact() { trace += "E"; return v -> v; }
+    static <A,B> Pair<A,B> with(A x, Function<? super A,? extends B> f) {
+        return new Pair<>(f.apply(x));
+    }
+    static Pair<String,String> run(boolean select, int n) {
+        return with("x", select ? switch(n) {
+            case 0 -> { trace += "0"; yield any(); }
+            default -> exact();
+        } : any());
+    }
+    record Box<T>(T value) {}
+    static String name = "outer";
+    static <I> Box<? extends I> read(I value) { return new Box<>(value); }
+    static <T> T pick(Box<T> box, T witness) { return box.value(); }
+    static Integer scoped(int n) {
+        return pick(switch(n) {
+            case 0 -> { Integer name = 4; yield read(name); }
+            default -> read(3);
+        }, 3);
+    }
+    public static void main(String[] args) {
+        System.out.println(run(true,0).value() + "/" + run(true,1).value() + "/"
+                + run(false,0).value() + "/" + trace + "/" + scoped(0) + scoped(1));
+    }
+}"#;
+    assert_eq!(
+        compare_program("conditional-wildcard-return", source),
+        b"null/x/null/0AEA/43\n"
+    );
+}
+
+#[test]
+fn branch_capture_diagnostics_number_distinct_wildcards() {
+    let source = r#"import java.util.function.Function;
+interface T {
+    interface Pair<A,B> {}
+    <T> Function<? super T,? extends T> any();
+    <T> Function<? super T,? extends T> anchored(T x);
+    <A,B> Pair<A,B> with(A x, Function<? super A,? extends B> f);
+    default Pair<String,String> test(String x, int n) {
+        return with(x, switch(n) {
+            case 0 -> { if (n > 0) yield any(); yield anchored(x); }
+            default -> anchored(x);
+        });
+    }
+}"#;
+    let errors = compare_diagnostics(
+        "conditional-capture-diagnostics",
+        &[("T.java", source)],
+        &[],
+    );
+    assert!(
+        errors.contains("type.captureof: 2, ? extends T"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn conditional_captures_use_the_binding_visible_at_each_result() {
+    let source = r#"class T {
+    static class Box<A> { A value; }
+    static class Text extends Box<String> {}
+    static Box<Object> cell;
+    static <A> Box<? extends A> read(Box<A> b) { return b; }
+    static <T> void put(Box<T> box, T value) { box.value = value; }
+    static void test(int n, Object value) {
+        put(switch (n) {
+            case 0 -> { Box<String> cell = new Text(); yield read(cell); }
+            default -> read(cell);
+        }, new Object());
+        put(value instanceof Text cell ? read(cell) : read(cell), new Object());
+    }
+}"#;
+    let workspace = common::Workspace::new("conditional-capture-shadowing");
+    std::fs::write(workspace.0.join("T.java"), source).unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "-XDrawDiagnostics", "T.java"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            diagnostic.matches("compiler.err.").count(),
+            2,
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn static_library_calls_enforce_inferred_type_parameter_bounds() {
     let source = r#"import static java.util.EnumSet.noneOf;
 class T {

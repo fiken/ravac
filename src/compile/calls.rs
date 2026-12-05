@@ -34,6 +34,7 @@ impl<'a> ReceiverType<'a> {
 pub(super) enum ArgumentCheck<'t> {
     Applicability,
     Invocation {
+        originals: Option<&'t [Expr]>,
         unchecked: bool,
         explicit: Option<&'t [Type]>,
     },
@@ -201,6 +202,13 @@ pub(super) struct ArgumentCode {
     erased_read: Option<Box<erasure::ErasedRead>>,
 }
 
+struct EvaluatedArguments {
+    actual: Vec<Type>,
+    code: Vec<ArgumentCode>,
+    errors: ArgumentErrors,
+    captured: Vec<infer::CapturedCall>,
+}
+
 pub(super) struct SelectedCall<'m, 'a> {
     pub(super) method: &'m Candidate<'a>,
     /// Return type and thrown types after an unchecked argument conversion: javac erases the
@@ -208,6 +216,7 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) unchecked: Option<(Type, Option<Vec<Type>>)>,
     actual: Vec<Type>,
     code: Vec<ArgumentCode>,
+    pub(super) captured: Vec<infer::CapturedCall>,
     pub(super) errors: ArgumentErrors,
     pub(super) expand: bool,
 }
@@ -1848,7 +1857,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn argument_code(
+    fn argument_code(
         &mut self,
         owner: &'a Class,
         receiver: ReceiverType,
@@ -1857,7 +1866,7 @@ impl<'a> Context<'a, '_> {
         context: CallContext,
         offset: Option<usize>,
         check: ArgumentCheck,
-    ) -> Result<Option<(Vec<Type>, Vec<ArgumentCode>, ArgumentErrors)>> {
+    ) -> Result<Option<EvaluatedArguments>> {
         let receiver_type = receiver.ty();
         let invocation_target = match context {
             CallContext::Target(t) => Some(t),
@@ -1868,6 +1877,7 @@ impl<'a> Context<'a, '_> {
         let mut pending_inference = None;
         let mut pending_callback = false;
         let mut argument_diagnostics = vec![];
+        let mut captured = vec![];
         let mut actual = vec![];
         let mut code = vec![];
         let capture = methods.iter().any(|m| {
@@ -2156,8 +2166,11 @@ impl<'a> Context<'a, '_> {
             } else if let [method] = &*methods
                 && !method.fixed_parameters
                 && method.generic()
-                && matches!(arg, Expr::Call(_, _, _, None, _))
-                && let Some((target, inferred)) = infer::captured_call_argument(
+                && matches!(
+                    arg,
+                    Expr::Call(_, _, _, None, _) | Expr::Conditional(..) | Expr::Switch(_)
+                )
+                && let Some((target, calls)) = infer::captured_call_argument(
                     self,
                     method,
                     receiver_type,
@@ -2166,8 +2179,12 @@ impl<'a> Context<'a, '_> {
                     invocation_target,
                 )
             {
-                self.conditional_arm(arg, ConditionalContext::Argument(&target))?;
-                inferred
+                inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
+                let first = self.captured_calls.len();
+                self.captured_calls.extend(calls);
+                let typed = self.conditional_arm(arg, ConditionalContext::Argument(&target));
+                captured.extend(self.captured_calls.drain(first..));
+                typed?
             } else if independent_diamond
                 || matches!(
                     arg,
@@ -2475,7 +2492,12 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(None);
         }
-        Ok(Some((actual, code, errors)))
+        Ok(Some(EvaluatedArguments {
+            actual,
+            code,
+            errors,
+            captured,
+        }))
     }
 
     pub(super) fn select<'m>(
@@ -2495,7 +2517,12 @@ impl<'a> Context<'a, '_> {
             ctx.argument_code(owner, receiver, methods, args, context, offset, check)
         });
         self.code = outer;
-        let (actual, code, errors) = match evaluated {
+        let EvaluatedArguments {
+            actual,
+            code,
+            errors,
+            captured,
+        } = match evaluated {
             Ok(Some(values)) => values,
             Ok(None) => return Ok(None),
             Err(error) => {
@@ -2614,7 +2641,17 @@ impl<'a> Context<'a, '_> {
                     receiver_type,
                     method,
                     &actual,
-                    context,
+                    if !captured.is_empty()
+                        && matches!(context, CallContext::Infer)
+                        && args.iter().any(Expr::branches)
+                    {
+                        method
+                            .inference_target
+                            .as_ref()
+                            .map_or(context, CallContext::Target)
+                    } else {
+                        context
+                    },
                 )
             };
             if inferred.is_none()
@@ -2798,7 +2835,13 @@ impl<'a> Context<'a, '_> {
                                     self,
                                     selected,
                                     receiver_type,
-                                    args,
+                                    match check {
+                                        ArgumentCheck::Invocation {
+                                            originals: Some(source),
+                                            ..
+                                        } => source,
+                                        _ => args,
+                                    },
                                     expand,
                                     target,
                                 )
@@ -2827,6 +2870,7 @@ impl<'a> Context<'a, '_> {
                 };
             }
             return Ok(Some(SelectedCall {
+                captured,
                 method: selected,
                 unchecked,
                 actual,
