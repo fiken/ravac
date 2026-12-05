@@ -868,3 +868,72 @@ fn mutually_recursive_diamond_bounds_use_their_declarations() {
         &[],
     );
 }
+
+#[test]
+fn recursive_member_diamond_uses_constructor_bounds_from_its_declaration() {
+    use common::{Workspace, execute, jdk, ravac, success};
+    let w = Workspace::new("diamond-shadowed-constructor-bound");
+    std::fs::write(
+        w.0.join("Host.java"),
+        r#"package demo;
+        public class Host<T> {
+            interface F<A> { String apply(A value); }
+            class M<T> {
+                class Value<X extends Comparable<X>> {
+                    String chosen;
+                    <U extends M<?>> Value(U u) { chosen = "member"; }
+                    Value(Object u) { chosen = "object"; }
+                }
+                class Callback<X extends Comparable<X>> {
+                    String chosen;
+                    <U extends M<?> & Comparable<U>> Callback(F<U> f) { chosen = f.apply(null); }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+        public class Main {
+            static String pick(Host<String>.M<?> x) { return "member"; }
+            static String pick(Object x) { return "object"; }
+            public static void main(String[] args) {
+                Host<String> h = new Host<>();
+                Host<String>.M<Integer> m = h.new M<>();
+                var first = m.new Value<>(m);
+                Host<String>.M<Integer>.Callback<String> second = m.new Callback<>(q -> pick(q));
+                var third = m.new Callback<String>(q -> pick(q));
+                System.out.println(first.chosen + "/" + second.chosen + "/" + third.chosen);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (mode, expected) in [("source", "member"), ("binary", "object")] {
+        for (mut compiler, label) in [(jdk("javac"), "javac"), (ravac(), "ravac")] {
+            let out = w.0.join(format!("{mode}-{label}"));
+            compiler
+                .current_dir(&w.0)
+                .args(["--release", "21", "-d"])
+                .arg(&out);
+            if mode == "binary" {
+                success(
+                    jdk("javac")
+                        .current_dir(&w.0)
+                        .args(["--release", "21", "-d"])
+                        .arg(&out)
+                        .arg("Host.java"),
+                );
+                compiler.arg("-cp").arg(&out);
+            } else {
+                compiler.arg("Host.java");
+            }
+            success(compiler.arg("Main.java"));
+            assert_eq!(
+                execute(&out).stdout,
+                format!("{expected}/{expected}/{expected}\n").as_bytes(),
+                "{mode} {label}"
+            );
+        }
+    }
+}

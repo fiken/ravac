@@ -4454,7 +4454,7 @@ fn diamond_more_specific(
         return None;
     }
     solver.parameters_more_specific(ctx, &left, &params, Some(args), |s| {
-        s.solve_diamond(args.is_empty(), uninferred).is_some()
+        s.solve_diamond(uninferred).is_some()
     })
 }
 
@@ -4519,7 +4519,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.functional(ctx, arg, param)?;
             }
         }
-        self.solve_diamond(args.is_empty(), uninferred)
+        self.solve_diamond(uninferred)
     }
 
     /// Replace mutually dependent upper bounds in reverse declaration order.
@@ -4564,10 +4564,9 @@ impl<'e> Solver<'_, '_, 'e> {
 
     fn solve_diamond(
         &mut self,
-        no_arguments: bool,
         uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
     ) -> Option<Vec<Type>> {
-        if !no_arguments || !self.vars.iter().any(|v| v.upper.iter().any(|u| !proper(u))) {
+        if !self.vars.iter().any(|v| v.upper.iter().any(|u| !proper(u))) {
             return self.solve();
         }
         let mut attempt = self.clone();
