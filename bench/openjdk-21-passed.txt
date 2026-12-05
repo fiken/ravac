@@ -615,6 +615,7 @@ tools/javac/T7053059/VerifyErrorWithDoubleAssignmentTest.java
 tools/javac/T7090499.java
 tools/javac/T7093325.java
 tools/javac/T7120266.java
+tools/javac/T7120463.java
 tools/javac/T7126754.java
 tools/javac/T7142672/Bug.java
 tools/javac/T7159016.java
@@ -2599,6 +2600,7 @@ tools/javac/lambda/TestInvokeDynamic.java
 tools/javac/lambda/TestLambdaToMethodStats.java
 tools/javac/lambda/TestSelfRef.java
 tools/javac/lambda/TryWithLambdaFinal.java
+tools/javac/lambda/UnderscoreAsIdent.java
 tools/javac/lambda/VoidCompatibility.java
 tools/javac/lambda/XDdumpLambdaToMethodStats.java
 tools/javac/lambda/abort/Abort.java
@@ -2611,6 +2613,7 @@ tools/javac/lambda/bytecode/TestLambdaBytecode.java
 tools/javac/lambda/bytecode/TestLambdaBytecodeTargetRelease14.java
 tools/javac/lambda/considerExceptionTVarInStuckExprs/ConsiderExceptionTVarsInStuckExprs.java
 tools/javac/lambda/deduplication/ClassFieldDeduplication.java
+tools/javac/lambda/deduplication/DeduplicationDebugInfo.java
 tools/javac/lambda/deduplication/DeduplicationTest.java
 tools/javac/lambda/funcInterfaces/LambdaTest1.java
 tools/javac/lambda/funcInterfaces/LambdaTest1_neg1.java
@@ -3078,6 +3081,7 @@ tools/javac/patterns/TranslationTest.java
 tools/javac/patterns/TypedDeconstructionPatternExc.java
 tools/javac/patterns/UncheckedWarningOnMatchesTest.java
 tools/javac/patterns/Unnamed.java
+tools/javac/patterns/UnnamedErrors.java
 tools/javac/patterns/VarErrors.java
 tools/javac/patterns/scope/ScopeTest.java
 tools/javac/perf/SuperClassAndNesting.java
@@ -3636,6 +3640,7 @@ tools/javac/warnings/Serial/SerialMethodArity.java
 tools/javac/warnings/Serial/SerialMethodMods.java
 tools/javac/warnings/Serial/SerialMethodThrows.java
 tools/javac/warnings/T6763518.java
+tools/javac/warnings/ThisEscape.java
 tools/javac/warnings/UnboundAndBoundByObjectTest.java
 tools/javac/warnings/Unchecked.java
 tools/javac/warnings/UnneededStrictfpWarningToolBox.java
