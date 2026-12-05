@@ -383,6 +383,31 @@ impl Context<'_, '_> {
             {
                 MismatchSite::Call
             }
+            Some(Expr::Switch(switch))
+                if arg.ty.is_none() && self.functional_signature(to).is_err() =>
+            {
+                let mut site = MismatchSite::Argument(index);
+                for result in specificity::switch_results(switch) {
+                    match result {
+                        Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos) => {
+                            site = MismatchSite::Branch(*pos);
+                            break;
+                        }
+                        Expr::Lambda(_) => {
+                            site = MismatchSite::Call;
+                            break;
+                        }
+                        _ if let Some(ty) = self.probe_value_type(result) => {
+                            if !self.convertible(&ty, to, true)? {
+                                break;
+                            }
+                        }
+                        Expr::Name(..) => {}
+                        _ => break,
+                    }
+                }
+                site
+            }
             _ => MismatchSite::Argument(index),
         };
         Ok(self
@@ -577,13 +602,7 @@ impl Context<'_, '_> {
         arity: usize,
         index: usize,
     ) -> Result<Option<String>> {
-        let Some((mut params, _)) = generics::member_signature(
-            self.classes,
-            method.owner,
-            receiver.unwrap_or(&method.owner.declaration_type()),
-            method,
-        )?
-        else {
+        let Some(mut params) = method.declared_parameters(self.classes, receiver)? else {
             return Ok(None);
         };
         if method.flags & VARARGS != 0 && expand_varargs(&mut params, arity).is_none() {
@@ -691,13 +710,7 @@ impl Context<'_, '_> {
                 && method.inferred_parameter(i)
                 && self.reference_shape(base, name, &to) == references::ReferenceShape::WrongArity
             {
-                let owner = method.owner.declaration_type();
-                if let Some((mut declared, _)) = generics::member_signature(
-                    self.classes,
-                    method.owner,
-                    receiver.unwrap_or(&owner),
-                    method,
-                )? {
+                if let Some(mut declared) = method.declared_parameters(self.classes, receiver)? {
                     if method.flags & VARARGS != 0 {
                         expand_varargs(&mut declared, args.len())
                             .ok_or("invalid varargs descriptor")?;

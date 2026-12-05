@@ -534,6 +534,8 @@ class C {
         count(switch ((C::number)) { default -> 0; });
         take(b ? C::number : () -> 2);
         count(switch (1) { case 0 -> C::typo; default -> missing; });
+        count(switch (1) { case 0 -> C::number; default -> missing; });
+        count(switch (1) { case 0 -> 0; default -> C::number; });
         object(b ? C::number : (b ? missing : C::number));
         both(b ? C::number : missingA, b ? C::number : missingB);
         overloaded(b ? C::number : missingA, b ? C::number : missingB);
