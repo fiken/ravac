@@ -2147,6 +2147,7 @@ impl Expr {
     pub fn branches(&self) -> bool {
         match self {
             Self::Matches(_, Pattern::Record(..), _)
+            | Self::Unary(UnaryOp::Not, ..)
             | Self::Switch(_)
             | Self::Conditional(..)
             | Self::Compare(..)

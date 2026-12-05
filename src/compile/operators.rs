@@ -216,8 +216,15 @@ impl Context<'_, '_> {
         }
         match op {
             UnaryOp::Not => {
-                self.code.integer(1, self.pool);
-                self.code.op(0x82, -1);
+                let on_true = self.code.jump(0x9a, -1);
+                self.code.op(0x04, 1);
+                let end = self.code.jump(0xa7, -1);
+                self.code.finish_condition(
+                    vec![on_true],
+                    false,
+                    end,
+                    self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+                )?;
                 Ok(Type::Boolean)
             }
             UnaryOp::Complement => {
