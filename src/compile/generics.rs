@@ -1318,29 +1318,45 @@ fn inference_variable(name: &str, bounds: &[&str], vars: &Bindings<'_>) -> Type 
     Type::Variable(format!("#{name}"), Type::from_bounds(upper).into())
 }
 
-fn defaults_to_runtime(signature: &str, name: &str, bounds: &[&str]) -> bool {
-    let variable = format!("T{name};");
-    signature.split('^').skip(1).any(|s| s == variable)
-        && bounds.iter().all(|b| {
-            matches!(
-                *b,
-                "Ljava/lang/Exception;" | "Ljava/lang/Throwable;" | "Ljava/lang/Object;"
-            )
-        })
+fn throws_variable(signature: &str, name: &str) -> bool {
+    signature
+        .split('^')
+        .skip(1)
+        .any(|s| s.strip_prefix('T').and_then(|s| s.strip_suffix(';')) == Some(name))
 }
 
-pub(super) fn callback_default(method: &Method, variable: &Type) -> Option<Type> {
+pub(super) fn runtime_exception_bound<'t>(
+    classes: &Classes<'_>,
+    upper: impl IntoIterator<Item = &'t Type>,
+) -> Option<Type> {
+    let runtime = Type::Object("java/lang/RuntimeException".into());
+    upper
+        .into_iter()
+        .all(|t| assignable(classes, &runtime, t).unwrap_or(false))
+        .then_some(runtime)
+}
+
+fn resolved_bounds(bounds: &[&str], vars: &Bindings<'_>) -> Option<Vec<Type>> {
+    bounds.iter().map(|s| ty(&mut &**s, vars)).collect()
+}
+
+pub(super) fn callback_default(
+    classes: &Classes<'_>,
+    method: &Method,
+    variable: &Type,
+) -> Option<Type> {
     let Type::Variable(marker, upper) = variable else {
         return None;
     };
     let name = marker.strip_prefix('#')?;
     let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
-    let (_, bounds) = parameters.iter().find(|(n, _)| *n == name)?;
-    Some(if defaults_to_runtime(sig, name, bounds) {
-        Type::Object("java/lang/RuntimeException".into())
-    } else {
-        (**upper).clone()
-    })
+    parameters.iter().find(|(n, _)| *n == name)?;
+    if throws_variable(sig, name)
+        && let Some(runtime) = runtime_exception_bound(classes, [&**upper])
+    {
+        return Some(runtime);
+    }
+    Some((**upper).clone())
 }
 
 fn callback_exception_bound(
@@ -1501,7 +1517,7 @@ pub(super) fn argument_context(
                 {
                     return None;
                 }
-                callback_default(method, &marker)
+                callback_default(ctx.classes, method, &marker)
             })?;
             vars.insert(name, inferred);
         }
@@ -2044,7 +2060,7 @@ pub(super) fn from_target(
     for (name, _) in &unconstrained {
         vars.remove(*name);
     }
-    default_bounds(unconstrained, result, &mut vars);
+    default_bounds(ctx.classes, unconstrained, result, &mut vars);
     check_bounds(classes, &parameters, &vars, false)?;
     let mut params = vec![];
     while !inputs.is_empty() {
@@ -2059,25 +2075,25 @@ pub(super) fn from_target(
     })
 }
 
-fn default_bounds<'a>(mut pending: Vec<(&'a str, &[&str])>, result: &str, vars: &mut Bindings<'a>) {
+fn default_bounds<'a>(
+    classes: &Classes<'_>,
+    mut pending: Vec<(&'a str, &[&str])>,
+    result: &str,
+    vars: &mut Bindings<'a>,
+) {
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|(name, bounds)| {
-            let bound = if defaults_to_runtime(result, name, bounds) {
-                Some(Type::Object("java/lang/RuntimeException".into()))
-            } else {
-                bounds
-                    .iter()
-                    .map(|bound| ty(&mut &**bound, vars))
-                    .collect::<Option<Vec<_>>>()
-                    .map(Type::from_bounds)
+            let Some(upper) = resolved_bounds(bounds, vars) else {
+                return true;
             };
-            if let Some(bound) = bound {
-                vars.insert(name, bound);
-                false
+            let runtime = if throws_variable(result, name) {
+                runtime_exception_bound(classes, &upper)
             } else {
-                true
-            }
+                None
+            };
+            vars.insert(name, runtime.unwrap_or_else(|| Type::from_bounds(upper)));
+            false
         });
         if before == pending.len() {
             break;
@@ -2685,8 +2701,12 @@ pub(super) fn from_arguments(
         }
     }
     for (name, bounds) in formals.iter().rev() {
-        if !vars.contains_key(name) && defaults_to_runtime(result, name, bounds) {
-            vars.insert(name, Type::Object("java/lang/RuntimeException".into()));
+        if !vars.contains_key(name)
+            && throws_variable(result, name)
+            && let Some(upper) = resolved_bounds(bounds, &vars)
+            && let Some(runtime) = runtime_exception_bound(classes, &upper)
+        {
+            vars.insert(name, runtime);
         }
         if let Some(actual) = vars.get(name).cloned() {
             for bound in bounds {
@@ -2749,7 +2769,7 @@ pub(super) fn from_arguments(
             })
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect();
-        default_bounds(unconstrained, result, &mut vars);
+        default_bounds(classes, unconstrained, result, &mut vars);
     }
     if expanded || null_array {
         ty(&mut rest, &vars)?;

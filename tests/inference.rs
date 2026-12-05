@@ -968,6 +968,91 @@ fn deeply_nested_generic_calls_infer_from_the_innermost_argument() {
 }
 
 #[test]
+fn thrown_variables_choose_an_unchecked_type_below_every_upper_bound() {
+    let output = compare_program(
+        "inferred-runtime-exception",
+        r#"package demo;
+import java.io.Serializable;
+class Main {
+    static <E extends Throwable> E read(Class<? super E> input) throws E { return null; }
+    static String kind(RuntimeException e) { return "unchecked"; }
+    static String kind(Throwable e) { return "checked"; }
+    public static void main(String[] args) {
+        var inferred = read(Serializable.class);
+        System.out.println(kind(inferred));
+    }
+}"#,
+    );
+    assert_eq!(output, b"unchecked\n");
+}
+
+#[test]
+fn binary_callback_keeps_its_checked_exception_bound() {
+    let work = common::Workspace::new("binary-callback-throws");
+    let api = work.0.join("Api.java");
+    std::fs::write(
+        &api,
+        r#"interface Action<E extends Throwable> { void run() throws E; }
+interface Producer<E> { E get(); }
+interface Mapper<S,E> { E apply(S value); }
+class Api<X extends Throwable> {
+    static <T> T nothing() { return null; }
+    static <E extends S,S extends Exception & java.io.Serializable> E read(Producer<E> f) throws E { return f.get(); }
+    static <E extends S,S extends Exception & java.io.Serializable> E map(Mapper<S,E> f) throws E { return null; }
+    static void only(RuntimeException e) {}
+    static <E extends S,S extends java.io.IOException> E overloaded(Producer<E> f, Class<S> c) throws E { return f.get(); }
+    static RuntimeException overloaded(Object a, Object b) { return null; }
+    <E extends X> E call(Action<E> r) throws E { r.run(); return null; }
+    static void io() throws java.io.IOException {}
+}"#,
+    )
+    .unwrap();
+    let lib = work.0.join("lib");
+    common::success(
+        common::jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&lib)
+            .arg(api),
+    );
+    let client = work.0.join("Client.java");
+    for (body, valid) in [
+        ("a.call(() -> {})", true),
+        ("a.call(() -> Api.io())", false),
+        ("a.call(Api::io)", false),
+        ("Api.read(() -> null)", true),
+        ("Api.read(Api::nothing)", false),
+        ("Api.only(Api.map(x -> null))", true),
+        ("Api.only(Api.map(x -> x))", false),
+        (
+            "try { RuntimeException v = Api.overloaded(() -> null, java.io.IOException.class); } catch (Throwable e) {}",
+            false,
+        ),
+    ] {
+        std::fs::write(
+            &client,
+            format!("class Client {{ void run(Api<? super RuntimeException> a) {{ {body}; }} }}"),
+        )
+        .unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler
+                .args(["--release", "21", "-cp"])
+                .arg(&lib)
+                .arg("-d")
+                .arg(&work.0)
+                .arg(&client)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(if valid { 0 } else { 1 }),
+                "{body}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_call_preserves_the_inferred_throws_bound() {
     let source = r#"import java.io.IOException;
         import java.sql.SQLException;

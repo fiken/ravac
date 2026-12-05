@@ -647,6 +647,33 @@ impl<'a> Candidate<'a> {
         self.fixed_parameters = true;
     }
 
+    fn binary_generic_parameters(
+        &self,
+        classes: &Classes<'_>,
+        receiver: Option<&Type>,
+    ) -> Result<Option<Vec<Type>>> {
+        if self.fixed_parameters
+            || self.raw_receiver
+            || !self.generic()
+            || self.owner.hierarchy_sites.is_some()
+        {
+            return Ok(None);
+        }
+        let owner;
+        let receiver = match receiver {
+            Some(ty) => ty,
+            None if self.flags & STATIC != 0 => {
+                owner = self.owner.declaration_type();
+                &owner
+            }
+            None => return Ok(None),
+        };
+        Ok(
+            generics::member_signature(classes, self.owner, receiver, self)?
+                .map(|(params, _)| params),
+        )
+    }
+
     fn functional_parameter(&self, index: usize) -> Option<&Type> {
         if let Some((Type::Array(element), fixed)) = self.params.split_last()
             && self.flags & VARARGS != 0
@@ -1838,6 +1865,13 @@ impl<'a> Context<'a, '_> {
                                 &actual,
                                 &args[index..],
                             )
+                            .or_else(|| {
+                                method
+                                    .binary_generic_parameters(self.classes, receiver_type)
+                                    .ok()??
+                                    .into_iter()
+                                    .nth(param_index)
+                            })
                         })
                     {
                         method.params[param_index] = target;
@@ -2363,13 +2397,9 @@ impl<'a> Context<'a, '_> {
                 )
             };
             if inferred.is_none()
-                && !method.fixed_parameters
-                && !method.raw_receiver
-                && method.generic()
-                && method.owner.hierarchy_sites.is_none()
-                && let Some(receiver) = receiver_type
-                && let Some((params, _)) =
-                    generics::member_signature(self.classes, method.owner, receiver, method)?
+                && receiver_type.is_some()
+                && let Some(params) =
+                    method.binary_generic_parameters(self.classes, receiver_type)?
             {
                 method.params = params;
             }
