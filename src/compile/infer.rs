@@ -1373,6 +1373,77 @@ fn invocation(
     })
 }
 
+/// Invocation applicability uses the nested call's bounds before deferred lambdas
+/// contribute their invocation-type constraints (JLS 18.5.2.2).
+pub(super) fn nested_lambda_applicability(
+    ctx: &Context<'_, '_>,
+    call: &Expr,
+    target: &Type,
+) -> Result<Option<Type>> {
+    let mut solver = Solver::new(ctx.classes);
+    let Some(result) = solver.lift_call(ctx, call) else {
+        return Ok(None);
+    };
+    let deferred = std::mem::take(&mut solver.deferred);
+    if proper(&result)
+        || !deferred.iter().any(|(arg, formal)| {
+            matches!(arg, Expr::Lambda(lambda) if ivar(formal).is_some() || ctx.deferred_lambda(lambda))
+        })
+    {
+        return Ok(None);
+    }
+    for (arg, formal) in deferred {
+        if ivar(&formal).is_some() {
+            continue;
+        }
+        if let Expr::Lambda(lambda) = arg {
+            let (_, params, _) = ctx.functional_signature(&formal)?;
+            if params.len() != lambda.params.len() || !ctx.compatible_lambda_shape(lambda, &formal)
+            {
+                return Err("incompatible nested lambda shape".into());
+            }
+        }
+        if !ctx.deferred_result(arg) {
+            solver
+                .functional(ctx, arg, &formal)
+                .ok_or("incompatible nested lambda")?;
+        }
+    }
+    solver
+        .return_compatible(&result, target)
+        .map_err(|_| "incompatible nested invocation")?;
+    let values = solver
+        .solve()
+        .ok_or("incompatible nested invocation bounds")?;
+    Ok(Some(Solver::apply(&result, &values)))
+}
+
+pub(super) fn nested_lambda_error(
+    ctx: &Context<'_, '_>,
+    call: &Expr,
+    target: Option<&Type>,
+) -> Option<String> {
+    let mut solver = Solver::new(ctx.classes);
+    let result = solver.lift_call(ctx, call)?;
+    if let Some(target) = target {
+        solver.return_compatible(&result, target).ok()?;
+    }
+    let values = solver.solve()?;
+    for (arg, formal) in &solver.deferred {
+        if !matches!(arg, Expr::Lambda(_)) || ivar(formal).is_none() {
+            continue;
+        }
+        let formal = Solver::apply(formal, &values);
+        if let Some(reason) = ctx.inferred_lambda_mismatch(arg, &formal) {
+            return Some(format!(
+                "(compiler.misc.infer.no.conforming.assignment.exists: {}, {reason})",
+                solver.variable_names()
+            ));
+        }
+    }
+    None
+}
+
 pub(super) fn nested_target_error(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
