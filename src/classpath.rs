@@ -937,6 +937,11 @@ pub struct Classes<'a> {
     local_members: FrozenMap<String, Box<(String, u16)>>,
     missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
+    /// `is_subtype` etter mål og kilde. Bare brukt når kildeklassene er bundet (`bind`), for da
+    /// er arvehierarkiet fast.
+    subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
+    /// `generics::as_super` etter mål og faktisk type, på samme vilkår.
+    pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
     header_reads: HeaderReads,
     member_names: RefCell<HashMap<String, Option<Rc<MemberNames>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
@@ -1074,6 +1079,8 @@ impl<'a> Classes<'a> {
             local_members: FrozenMap::default(),
             missing_member_types: RefCell::default(),
             member_type_cache: Layered::default(),
+            subtype_cache: Layered::default(),
+            super_cache: Layered::default(),
             header_reads: HeaderReads::default(),
             member_names: RefCell::default(),
             local_parents: FrozenMap::default(),
@@ -1591,12 +1598,40 @@ impl<'a> Classes<'a> {
         }
         self.local_parents = FrozenMap::default();
         self.member_type_cache.clear();
+        self.subtype_cache.clear();
+        self.super_cache.clear();
         self.member_names.get_mut().clear();
         self.source = source;
         Ok(self)
     }
 
+    /// Om hierarkiet er fast, så svar som bare avhenger av det kan bufres.
+    pub(crate) fn hierarchy_bound(&self) -> bool {
+        !self.source.is_empty()
+    }
+
     pub fn is_subtype(&self, source: &str, target: &str) -> Result<bool> {
+        if source == target || target == "java/lang/Object" {
+            return Ok(true);
+        }
+        let bound = self.hierarchy_bound();
+        if bound
+            && let Some(known) = self
+                .subtype_cache
+                .find(target, |sources| sources.get(source).copied())
+        {
+            return Ok(known);
+        }
+        let result = self.is_subtype_uncached(source, target)?;
+        if bound {
+            self.subtype_cache.update(target, |sources| {
+                sources.insert(source.to_owned(), result);
+            });
+        }
+        Ok(result)
+    }
+
+    fn is_subtype_uncached(&self, source: &str, target: &str) -> Result<bool> {
         let mut pending = vec![source];
         let mut visited = HashSet::default();
         while let Some(name) = pending.pop() {
@@ -2279,7 +2314,7 @@ impl<'a> Classes<'a> {
 /// Tabell i to lag: et fork-barn legger nye oppføringer i sitt eget lag, så de arvede
 /// tabellene ikke skrives.
 #[derive(Default)]
-struct Layered<T> {
+pub(crate) struct Layered<T> {
     base: RefCell<T>,
     child: RefCell<T>,
 }
@@ -2300,6 +2335,25 @@ impl<T: Default> Layered<T> {
     fn clear(&mut self) {
         *self.base.get_mut() = T::default();
         *self.child.get_mut() = T::default();
+    }
+}
+
+impl<V> Layered<HashMap<String, V>> {
+    pub(crate) fn find<R>(&self, key: &str, read: impl Fn(&V) -> Option<R>) -> Option<R> {
+        self.layers()
+            .iter()
+            .find_map(|layer| layer.borrow().get(key).and_then(&read))
+    }
+
+    pub(crate) fn update(&self, key: &str, write: impl FnOnce(&mut V))
+    where
+        V: Default,
+    {
+        let mut layer = self.write();
+        match layer.get_mut(key) {
+            Some(value) => write(value),
+            None => write(layer.entry(key.to_owned()).or_default()),
+        }
     }
 }
 

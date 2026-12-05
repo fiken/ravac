@@ -600,6 +600,51 @@ pub(crate) fn as_super_in_header(
     target: &str,
     entering: Option<(&str, crate::syntax::HeaderPart)>,
 ) -> Result<Option<Type>> {
+    if matches!(
+        actual,
+        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+    ) && actual.class_name().as_deref() == Some(target)
+    {
+        return Ok(Some(actual.clone()));
+    }
+    // Svaret avhenger bare av typen og et fast hierarki. Variabler og fangster sammenlignes
+    // ikke på alt de bærer, og lokale klasser får foreldrene sine underveis.
+    let cacheable = entering.is_none() && classes.hierarchy_bound() && fixed_type(actual);
+    if cacheable
+        && let Some(known) = classes
+            .super_cache
+            .find(target, |types| types.get(actual).cloned())
+    {
+        return Ok(known);
+    }
+    let mut stable = true;
+    let result = as_super_uncached(classes, actual, target, entering, &mut stable)?;
+    // Et svar med typevariabler deler deklarasjonen sin med kopiene; det bufres ikke.
+    if cacheable && stable && result.as_ref().is_none_or(fixed_type) {
+        classes.super_cache.update(target, |types| {
+            types.insert(actual.clone(), result.clone());
+        });
+    }
+    Ok(result)
+}
+
+fn fixed_type(ty: &Type) -> bool {
+    match ty {
+        Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) => false,
+        Type::Array(t) | Type::Extends(t) | Type::Super(t) => fixed_type(t),
+        Type::Parameterized(_, args) => args.iter().all(fixed_type),
+        Type::Member(outer, inner) => fixed_type(outer) && fixed_type(inner),
+        _ => true,
+    }
+}
+
+fn as_super_uncached(
+    classes: &Classes<'_>,
+    actual: &Type,
+    target: &str,
+    entering: Option<(&str, crate::syntax::HeaderPart)>,
+    stable: &mut bool,
+) -> Result<Option<Type>> {
     let mut pending = vec![(actual.clone(), false)];
     let mut seen = HashSet::default();
     while let Some((t, erased)) = pending.pop() {
@@ -631,6 +676,7 @@ pub(crate) fn as_super_in_header(
             continue;
         }
         if let Some(local) = classes.local_parents.get(name.as_ref()) {
+            *stable = false;
             let raw = erased
                 || matches!(
                     (&local.declaration, &t),
@@ -659,6 +705,7 @@ pub(crate) fn as_super_in_header(
             continue;
         }
         let class = classes.get(&name)?;
+        *stable &= class.source.is_none() || !classes.is_lexically_local(class)?;
         if erased
             || entering.is_some_and(|h| classes.header_pending(h, &name))
             || has_erased_supertypes(classes, class, &t)?

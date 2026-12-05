@@ -58,7 +58,7 @@ impl Pool {
     pub fn lambda_member(&self, index: u16) -> Option<LambdaMember> {
         let item = |i: u16| self.items.get(usize::from(i).checked_sub(1)?);
         let utf = |i: u16| match item(i)? {
-            Constant::Utf8(s) => Some(s.clone()),
+            Constant::Utf8(s) => Some(s.to_string()),
             _ => None,
         };
         let (class, nt, interface) = match item(index)? {

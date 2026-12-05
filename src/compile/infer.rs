@@ -4052,14 +4052,13 @@ fn cached_argument_target(
 ) -> Option<Type> {
     let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
     types.extend(prefix.iter().map(Some));
-    let kind = if fixed { "fixed target" } else { "target" };
-    let salt = format!(
-        "{kind} {} {} {}",
-        method.owner.name,
-        method.name,
-        method.binary_signature.as_deref().unwrap_or("")
+    let salt = (
+        if fixed { "fixed target" } else { "target" },
+        method.owner.name.as_str(),
+        method.name.as_str(),
+        method.binary_signature.as_deref().unwrap_or(""),
     );
-    ctx.memo(args.as_ptr() as usize, &salt, &types, || {
+    ctx.memo(args.as_ptr() as usize, salt, &types, || {
         let result = argument_target_uncached(
             ctx,
             method,
@@ -5020,9 +5019,14 @@ impl Context<'_, '_> {
         ))
     }
 
-    fn memo_key(&self, site: usize, salt: &str, types: &[Option<&Type>]) -> (usize, u64) {
+    fn memo_key(
+        &self,
+        site: usize,
+        salt: impl std::hash::Hash,
+        types: &[Option<&Type>],
+    ) -> (usize, u64) {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FxHasher::default();
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
         for (name, ty) in &self.locals {
@@ -5035,7 +5039,7 @@ impl Context<'_, '_> {
     fn memo(
         &self,
         site: usize,
-        salt: &str,
+        salt: impl std::hash::Hash,
         types: &[Option<&Type>],
         compute: impl FnOnce() -> Option<Type>,
     ) -> Option<Type> {

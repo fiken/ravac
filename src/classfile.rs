@@ -62,7 +62,7 @@ enum Constant {
     Double(u64),
     Long(i64),
     Reserved,
-    Utf8(String),
+    Utf8(std::rc::Rc<str>),
     RawUtf8(Vec<u8>),
     Int(i32),
     Class(u16),
@@ -124,7 +124,7 @@ pub struct Pool {
     pub deserialize_cases: Vec<DeserializeCase>,
     bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
     indices: HashMap<Constant, u16>,
-    utf_indices: HashMap<String, u16>,
+    utf_indices: HashMap<std::rc::Rc<str>, u16>,
     /// Utf8-oppføringer brukt som deskriptor eller signatur.
     descriptors: HashSet<u16>,
     /// Oppføringer bare brukt av bootstrap-metoder, som javac skriver sist.
@@ -156,7 +156,7 @@ impl Pool {
         self.bootstraps.truncate(from.bootstraps);
         for (i, constant) in self.items.drain(from.items..).enumerate() {
             match &constant {
-                Constant::Utf8(text) => self.utf_indices.remove(text.as_str()),
+                Constant::Utf8(text) => self.utf_indices.remove(&**text),
                 other => self.indices.remove(other),
             };
             let index = (from.items + i + 1) as u16;
@@ -232,7 +232,11 @@ impl Pool {
             return Some(Limit::Pool);
         }
         self.items.iter().find_map(|item| match item {
-            Constant::Utf8(s) if cesu8::to_java_cesu8(s).len() > usize::from(u16::MAX) => {
+            // CESU-8 er høyst dobbelt så langt som UTF-8.
+            Constant::Utf8(s)
+                if s.len() > usize::from(u16::MAX) / 2
+                    && cesu8::to_java_cesu8(s).len() > usize::from(u16::MAX) =>
+            {
                 Some(Limit::Utf8(s.chars().take(20).collect()))
             }
             _ => None,
@@ -269,6 +273,7 @@ impl Pool {
         if let Some(index) = self.index_of(&constant) {
             return index;
         }
+        self.reserve_first();
         self.items.push(constant.clone());
         // write() checks the pool size before any class file is published.
         let index = self.items.len() as u16;
@@ -283,12 +288,10 @@ impl Pool {
     }
     fn index_of(&mut self, constant: &Constant) -> Option<u16> {
         let index = *match constant {
-            Constant::Utf8(text) => self.utf_indices.get(text.as_str()),
+            Constant::Utf8(text) => self.utf_indices.get(&**text),
             other => self.indices.get(other),
         }?;
-        if !self.bootstrap_phase {
-            self.bootstrap_entries.remove(&index);
-        }
+        self.used_outside_bootstrap(index);
         Some(index)
     }
     fn remember(&mut self, constant: Constant, index: u16) {
@@ -300,12 +303,31 @@ impl Pool {
     fn utf(&mut self, value: &str) -> u16 {
         // Vanligste oppslag: unngå å allokere en nøkkel for tekst som alt finnes.
         if let Some(&index) = self.utf_indices.get(value) {
-            if !self.bootstrap_phase {
-                self.bootstrap_entries.remove(&index);
-            }
+            self.used_outside_bootstrap(index);
             return index;
         }
-        self.add(Constant::Utf8(value.into()))
+        self.reserve_first();
+        let text: std::rc::Rc<str> = value.into();
+        self.items.push(Constant::Utf8(text.clone()));
+        let index = self.items.len() as u16;
+        if self.bootstrap_phase {
+            self.bootstrap_entries.insert(index);
+        }
+        self.utf_indices.insert(text, index);
+        index
+    }
+    fn used_outside_bootstrap(&mut self, index: u16) {
+        if !self.bootstrap_phase && !self.bootstrap_entries.is_empty() {
+            self.bootstrap_entries.remove(&index);
+        }
+    }
+    /// En vanlig klasse har rundt hundre konstanter; slipper de første utvidelsene.
+    fn reserve_first(&mut self) {
+        if self.items.is_empty() {
+            self.items.reserve(128);
+            self.utf_indices.reserve(96);
+            self.indices.reserve(48);
+        }
     }
     /// Klasser nevnt av klasseoppføringer og deskriptorer i `range`; `bootstrap` velger
     /// oppføringene bare bootstrap-metodene bruker.
@@ -326,7 +348,7 @@ impl Pool {
                         if name.starts_with('[') {
                             signature_classes(name, out);
                         } else {
-                            out.push(name.clone());
+                            out.push(name.to_string());
                         }
                     }
                 }

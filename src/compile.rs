@@ -2584,7 +2584,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn probe_key(&self, site: usize, ty: &Type) -> (usize, u64) {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = crate::hash::FxHasher::default();
         self.method.name.hash(&mut hasher);
         ty.hash(&mut hasher);
         for (name, local) in &self.locals {
