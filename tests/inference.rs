@@ -867,6 +867,9 @@ fn generic_calls_in_variable_arity_position() {
             static <T> Stream<T> concat(Stream<? extends T>... streams) {
                 return Stream.of(streams).flatMap(s -> s);
             }
+            static <T> int length(List<T>... values) { return values == null ? -1 : values.length; }
+            static <T> T id(T x) { return x; }
+            static <A,R> R get(R x, java.util.function.Function<A,R> f) { return x; }
             static List<String> whole(String[] values) {
                 return Arrays.asList(Objects.requireNonNull(values));
             }
@@ -876,6 +879,9 @@ fn generic_calls_in_variable_arity_position() {
                     .toList();
             }
             public static void main(String[] args) {
+                System.out.println(length(id(null)));
+                System.out.println(length(get(null, t -> null)));
+                System.out.println(length(get(null, t -> List.of("x")), List.of("y")));
                 System.out.println(whole(new String[] {"a", "b"}));
                 System.out.println(conditional(Stream.of("bb", "a"), false));
             }

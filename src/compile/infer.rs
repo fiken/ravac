@@ -3123,6 +3123,17 @@ pub(super) fn argument_target(
     })
 }
 
+pub(super) fn fixed_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<Type> {
+    argument_target_uncached(ctx, method, receiver, prefix, args, target, false)
+}
+
 fn argument_target_inner(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
