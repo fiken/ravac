@@ -3,7 +3,7 @@
 
 use super::modules::Descriptor;
 use super::{Entry, EntryKind, Result};
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -67,7 +67,7 @@ fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
 }
 
 fn packages(entry: &mut Entry) -> Result<HashSet<String>> {
-    let mut packages = HashSet::new();
+    let mut packages = HashSet::default();
     let prefix = match entry.kind {
         EntryKind::Directory => {
             directory_packages(&entry.path, "", &mut packages)?;

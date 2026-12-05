@@ -11,6 +11,7 @@ mod modules;
 mod releases;
 mod source_path;
 mod unknown_targets;
+use crate::hash::{HashMap, HashSet};
 use archive::Archive;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
@@ -18,13 +19,13 @@ pub(crate) use source_path::BadSource;
 use source_path::SourcePath;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use elsa::FrozenMap;
+type FxFrozenMap<K, V> = FrozenMap<K, V, crate::hash::BuildFx>;
 
 use crate::annotation::{Definition, Element, ElementDefault, Retention};
 use crate::syntax::{
@@ -61,8 +62,8 @@ pub(crate) fn check_search_path(
     expected: &crate::diagnostics::keys::ExpectedKeys,
     warnings: &mut Vec<String>,
 ) {
-    let mut missing = HashSet::new();
-    let mut archives = HashSet::new();
+    let mut missing = HashSet::default();
+    let mut archives = HashSet::default();
     paths.retain(|path| {
         if path.as_os_str().is_empty() {
             return false;
@@ -163,7 +164,7 @@ impl Entry {
             kind,
             module_path_name: None,
             archive: None,
-            directories: HashMap::new(),
+            directories: HashMap::default(),
         }
     }
 
@@ -209,7 +210,7 @@ impl Entry {
         if !self.directories.contains_key(package) {
             let parent = package.rsplit_once('/').unwrap_or(("", package));
             let exists = package.is_empty() || self.directory(parent.0)?.contains(parent.1);
-            let mut names = HashSet::new();
+            let mut names = HashSet::default();
             if exists {
                 let path = self.path.join(package);
                 match fs::read_dir(&path) {
@@ -425,7 +426,7 @@ pub struct Libraries {
     platform_level: u8,
     missing: RefCell<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
-    loaded: FrozenMap<String, Box<Class>>,
+    loaded: FxFrozenMap<String, Box<Class>>,
     unknown_target_classes: RefCell<Vec<String>>,
     pub lint_classfile: bool,
     pub lint_restricted: bool,
@@ -512,7 +513,7 @@ impl Libraries {
         };
         // Bare modulene i modulgrafen bidrar med klasser.
         if let Some(modules) = modules.get() {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             entries.extend(
                 located_entries
                     .into_iter()
@@ -547,13 +548,13 @@ impl Libraries {
             target_level: versions.target,
             preview: versions.preview,
             legacy_packages: Default::default(),
-            missing: RefCell::new(HashSet::new()),
-            loaded: FrozenMap::new(),
+            missing: RefCell::new(HashSet::default()),
+            loaded: FrozenMap::default(),
             unknown_target_classes: Default::default(),
             lint_classfile: false,
             lint_restricted: false,
             annotation_members: Default::default(),
-            bad_classes: FrozenMap::new(),
+            bad_classes: FrozenMap::default(),
             path: RefCell::new(SearchPath {
                 preview_classes: Vec::new(),
                 signatures,
@@ -674,11 +675,11 @@ pub struct Classes<'a> {
     pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub bad_sources: HashMap<String, BadSource>,
-    recovered_supers: FrozenMap<String, Box<Class>>,
+    recovered_supers: FxFrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
-    pub primitive_pattern_classes: RefCell<std::collections::HashSet<String>>,
+    pub primitive_pattern_classes: RefCell<crate::hash::HashSet<String>>,
     /// Som `nerrs` i javacs `Gen`: etter første grensefeil meldes ikke strenggrensen igjen.
     pub generate_failed: std::cell::Cell<bool>,
     pub synthetic_helpers: RefCell<HashMap<String, crate::classfile::synthetic::Helper>>,
@@ -717,7 +718,8 @@ pub struct Classes<'a> {
     headers: HashMap<String, SourceHeader>,
     header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
-    pub local_parents: FrozenMap<String, Box<LocalParents>>,
+    missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
+    pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
 }
 
@@ -787,7 +789,7 @@ impl<'a> Classes<'a> {
             simple_names: None,
             diagnostic_sources: Default::default(),
             bad_sources: Default::default(),
-            recovered_supers: FrozenMap::new(),
+            recovered_supers: FrozenMap::default(),
             recover_missing: false,
             entered_with_errors: false,
             reported_pattern_features: Default::default(),
@@ -823,11 +825,12 @@ impl<'a> Classes<'a> {
             compressed_diagnostics: Default::default(),
             warn_forward_reference: false,
             warnings: Default::default(),
-            headers: HashMap::new(),
-            header_order: HashMap::new(),
-            local_members: FrozenMap::new(),
-            local_parents: FrozenMap::new(),
-            source: HashMap::new(),
+            headers: HashMap::default(),
+            header_order: HashMap::default(),
+            local_members: FrozenMap::default(),
+            missing_member_types: RefCell::default(),
+            local_parents: FrozenMap::default(),
+            source: HashMap::default(),
         }
     }
 
@@ -934,8 +937,27 @@ impl<'a> Classes<'a> {
     }
 
     pub fn member_types<'b>(&'b self, owner: &'b str, name: &str) -> Result<Vec<(&'b str, u16)>> {
+        // Etter bind er kildeklassene og arverekkefølgen faste.
+        let bound = !self.source.is_empty();
+        if bound
+            && self
+                .missing_member_types
+                .borrow()
+                .get(owner)
+                .is_some_and(|names| names.contains(name))
+        {
+            return Ok(Vec::new());
+        }
         let mut matches = Vec::new();
-        self.collect_members(owner, name, &mut HashSet::new(), &mut matches)?;
+        self.collect_members(owner, name, &mut HashSet::default(), &mut matches)?;
+        if bound && matches.is_empty() {
+            let mut missing = self.missing_member_types.borrow_mut();
+            if let Some(names) = missing.get_mut(owner) {
+                names.insert(name.to_owned());
+            } else {
+                missing.insert(owner.to_owned(), HashSet::from_iter([name.to_owned()]));
+            }
+        }
         Ok(matches)
     }
 
@@ -967,7 +989,7 @@ impl<'a> Classes<'a> {
         if members.len() > 1
             && let Some(class) = self.find(owner)?
         {
-            let mut order = HashMap::new();
+            let mut order = HashMap::default();
             self.static_import_order(class, &mut order, &mut 0)?;
             members.sort_unstable_by_key(|member| order.get(declaring(member)).copied());
         }
@@ -1142,7 +1164,7 @@ impl<'a> Classes<'a> {
     }
 
     pub fn bind(mut self, units: &'a [Class]) -> Result<Self> {
-        let mut source = HashMap::new();
+        let mut source = HashMap::default();
         for unit in units {
             if source.insert(unit.name.as_str(), unit).is_some() {
                 return Err(format!("duplicate class {}", unit.name));
@@ -1174,14 +1196,14 @@ impl<'a> Classes<'a> {
         for h in self.headers.values_mut() {
             h.class.take();
         }
-        self.local_parents = FrozenMap::new();
+        self.local_parents = FrozenMap::default();
         self.source = source;
         Ok(self)
     }
 
     pub fn is_subtype(&self, source: &str, target: &str) -> Result<bool> {
         let mut pending = vec![source];
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(name) = pending.pop() {
             if name == target || target == "java/lang/Object" {
                 return Ok(true);
@@ -1575,7 +1597,7 @@ impl<'a> Classes<'a> {
     ) -> Result<Vec<(&'b Class, &'b Field)>> {
         let mut fields: Vec<(&Class, &Field)> = Vec::new();
         let mut pending = vec![(owner, true)];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some((class, same_package_path)) = pending.pop() {
             if !seen.insert((class.name.as_str(), same_package_path)) {
                 continue;
@@ -1692,7 +1714,7 @@ impl<'a> Classes<'a> {
     }
     pub fn superclasses(&self, name: &str) -> HierarchyResult<Vec<&Class>> {
         let mut result = vec![];
-        let mut seen = HashSet::from([name]);
+        let mut seen = HashSet::from_iter([name]);
         let mut owner = self.get(name)?;
         while let Some(name) = owner.parent.as_deref() {
             if name == "java/lang/Object" {
@@ -2106,7 +2128,7 @@ fn annotation_definition(
                 if r.u1()? != b'[' {
                     return Err("invalid @Target array".into());
                 }
-                let mut targets = HashSet::new();
+                let mut targets = HashSet::default();
                 for _ in 0..r.u2()? {
                     if r.u1()? != b'e'
                         || text(pool, r.u2()?)? != "Ljava/lang/annotation/ElementType;"
@@ -2698,7 +2720,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
                     packages,
                 },
                 archive: None,
-                directories: HashMap::new(),
+                directories: HashMap::default(),
             })
             .collect());
     }

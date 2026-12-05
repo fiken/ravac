@@ -36,7 +36,7 @@ impl Signatures {
         let code = char::from_digit(release.into(), 36)
             .unwrap()
             .to_ascii_uppercase();
-        let mut classes = HashMap::new();
+        let mut classes = HashMap::default();
         let mut modules = Vec::new();
         for index in 0..archive.len() {
             let member = archive

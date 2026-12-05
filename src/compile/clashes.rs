@@ -509,8 +509,8 @@ pub(crate) fn check_duplicate_methods(
     raw: bool,
     mut report: impl FnMut(usize, DuplicateMethod, String),
 ) -> Result<()> {
-    let mut erased = HashMap::new();
-    let mut intersections: HashMap<_, Vec<(usize, Member<'_>)>> = HashMap::new();
+    let mut erased = HashMap::default();
+    let mut intersections: HashMap<_, Vec<(usize, Member<'_>)>> = HashMap::default();
     let cache = OnceCell::new();
     let receiver = || {
         cache
@@ -742,7 +742,7 @@ pub(crate) fn bound_conflict(
         types.insert(0, Type::Object("java/lang/Object".into()));
     }
     pending.reverse();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut groups = Groups::default();
     while let Some(owner) = pending.pop() {
         if !seen.insert(&owner.name) {
@@ -1004,7 +1004,7 @@ pub(super) fn check(
         recoverable_errors += usize::from(issue.recoverable);
     }
     errors.sort_by_key(|(site, _)| *site);
-    let mut ranks = HashMap::new();
+    let mut ranks = HashMap::default();
     implementations.sort_by_cached_key(|(owner, index, _)| {
         (
             std::cmp::Reverse(generics::hierarchy_rank(classes, &owner.name, &mut ranks)),

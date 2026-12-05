@@ -1,5 +1,5 @@
 use super::{Code, MAX_CODE, Result};
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 type Scope = (usize, usize, usize);
 pub(super) type LocalRanges = HashMap<Scope, Vec<(usize, usize)>>;
@@ -206,7 +206,7 @@ impl BlankLocals {
         offsets: &[usize],
         frames: &mut std::collections::BTreeMap<usize, super::Frame>,
     ) -> LocalRanges {
-        let mut result = HashMap::new();
+        let mut result = HashMap::default();
         if self.scopes.is_empty() {
             return result;
         }
@@ -453,7 +453,7 @@ impl Code {
             keep
         });
         // Preserve frames at eliminated jumps that still serve as incoming branch targets.
-        let targets: std::collections::HashSet<_> = ops
+        let targets: crate::hash::HashSet<_> = ops
             .iter()
             .filter(|op| live[op.pc])
             .flat_map(|op| {
@@ -741,7 +741,7 @@ impl Code {
             })
             .collect();
         self.initialized_this_at = offsets[self.initialized_this_at];
-        let ranges = LocalRanges::new();
+        let ranges = LocalRanges::default();
         self.debug.relocate(&offsets, &ranges);
         let live = vec![true; len + 1];
         let handlers: Vec<_> = (0..self.handlers.len() as u16).map(Some).collect();

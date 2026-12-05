@@ -3,11 +3,11 @@
 //! `module-info.class`.
 
 use crate::classpath::{Classes, SystemModules};
+use crate::hash::{HashMap, HashSet};
 use crate::lint::Category;
 use crate::syntax::module::{ModuleDeclaration, Named, PackageDirective};
 use crate::syntax::unicode::Translated;
 use crate::syntax::{self, ABSTRACT, ENUM, PUBLIC, STATIC};
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -306,7 +306,7 @@ impl<'a> Compilation<'a> {
         let mut preview_warnings = Vec::new();
         let annotations = match annotations {
             Some(Ok(mut annotation)) => {
-                let mut seen = [HashSet::new()];
+                let mut seen = [HashSet::default()];
                 syntax::missing::resolve_access(&mut annotation.checks.enter_issues, classes)?;
                 for issue in &annotation.checks.enter_issues {
                     if !seen[0].insert(issue.offset) {
@@ -523,7 +523,7 @@ impl ModuleUnit {
             found.extend(implicit);
         }
         let mut units = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for path in found {
             if !seen.insert(path.clone()) {
                 continue;
@@ -638,7 +638,7 @@ impl ModuleUnit {
     ) -> Report {
         let mut findings = Findings::new(self, raw);
         let own = self.name();
-        let mut required = HashSet::new();
+        let mut required = HashSet::default();
         for requires in &self.declaration.requires {
             let Named { offset, name, .. } = &requires.module;
             if name == own || modules.requires(name, own) {
@@ -654,7 +654,7 @@ impl ModuleUnit {
             ("opens", &self.declaration.opens),
         ];
         for (kind, directives) in directives {
-            let mut packages = HashSet::new();
+            let mut packages = HashSet::default();
             for directive in directives {
                 let package = &directive.package;
                 if kind == "opens" && self.declaration.open {
@@ -667,7 +667,7 @@ impl ModuleUnit {
                         Issue::Conflicting(kind, package.name.clone()),
                     );
                 }
-                let mut targets = HashSet::new();
+                let mut targets = HashSet::default();
                 for target in &directive.targets {
                     if modules.module(&target.name).is_none() && target.name != own {
                         let issue = Issue::ModuleNotFound(target.name.clone());
@@ -769,7 +769,7 @@ impl ModuleUnit {
         // javac melder feil modul for en implementasjon etter de andre feilene.
         let mut misplaced = vec![];
         let mut service_warnings = Vec::new();
-        let mut used = HashSet::new();
+        let mut used = HashSet::default();
         for (directive, service) in &declaration.uses {
             let Some((binary, true)) = resolve(&mut findings, service)? else {
                 continue;
@@ -782,8 +782,8 @@ impl ModuleUnit {
                 services.uses.push(binary);
             }
         }
-        let mut warned = HashSet::new();
-        let mut provided: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut warned = HashSet::default();
+        let mut provided: HashMap<String, HashSet<String>> = HashMap::default();
         for provides in &declaration.provides {
             let Some((service, true)) = resolve(&mut findings, &provides.service)? else {
                 continue;

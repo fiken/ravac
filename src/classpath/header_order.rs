@@ -109,8 +109,8 @@ impl Classes<'_> {
             return false;
         }
         // En projeksjon er rekursiv når klassen og mottakeren er i samme sterke komponent.
-        let mut seen = HashSet::new();
-        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut seen = HashSet::default();
+        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::default();
         let mut order = Vec::new();
         let mut stack = Vec::new();
         let mut deps = Vec::new();
@@ -146,7 +146,7 @@ impl Classes<'_> {
                 }
             }
         }
-        let mut component = HashMap::new();
+        let mut component = HashMap::default();
         let mut pending = Vec::new();
         for root in order.into_iter().rev() {
             if component.contains_key(root) {
@@ -201,7 +201,7 @@ impl Classes<'_> {
         let mut reading_members = false;
         let mut active_hierarchy = 0usize;
         let mut active_headers = 0usize;
-        let mut started = HashSet::new();
+        let mut started = HashSet::default();
         let mut steps = Vec::new();
         let mut time = 0;
         for root in files.iter().flatten() {

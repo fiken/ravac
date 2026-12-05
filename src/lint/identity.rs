@@ -1,8 +1,8 @@
 use super::{SourceWarnings, Warning, WarningKind};
 use crate::annotation::{Annotation, TypeTarget};
 use crate::classpath::Classes;
+use crate::hash::HashSet;
 use crate::syntax::{InvocationTypes, Method, Type};
-use std::collections::HashSet;
 
 pub(crate) const MARKER: &str = "jdk/internal/RequiresIdentity";
 
@@ -99,7 +99,7 @@ impl SourceWarnings {
 
 pub(super) fn resolve(source: &mut SourceWarnings, classes: &Classes<'_>) {
     for site in std::mem::take(&mut source.identity_types) {
-        if requires(&site.ty, classes, &mut HashSet::new()) {
+        if requires(&site.ty, classes, &mut HashSet::default()) {
             source.events.push(Warning {
                 offset: site.offset,
                 kind: WarningKind::IdentityExpected {
@@ -128,7 +128,7 @@ pub(crate) fn declaration(
     order: usize,
     scope: usize,
 ) {
-    if classes.lint_identity && requires(ty, classes, &mut HashSet::new()) {
+    if classes.lint_identity && requires(ty, classes, &mut HashSet::default()) {
         classes.warnings.borrow_mut().push(Warning {
             offset,
             kind: WarningKind::IdentityExpected { order, scope },

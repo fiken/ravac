@@ -6,7 +6,7 @@ pub(crate) fn check_inner_statics(
     raw: bool,
     mut report: impl FnMut(usize, usize, String, Option<String>),
 ) -> Result<()> {
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for (file, sites) in files {
         for (owner, offset, kind) in sites {
             let class = classes.get(&owner)?;

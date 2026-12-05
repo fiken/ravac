@@ -122,7 +122,7 @@ fn method_groups<'a>(
     let mut groups: BTreeMap<&str, Vec<Member<'_>>> = BTreeMap::new();
     let package = class.name.rsplit_once('/').map(|p| p.0);
     let mut pending = vec![(class, true)];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some((owner, package_visible)) = pending.pop() {
         if owner.name == "java/lang/Object" || !seen.insert(&owner.name) {
             continue;

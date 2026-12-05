@@ -371,7 +371,7 @@ impl<'a> Context<'a, '_> {
                             if matches!(e, Expr::Anonymous(c, _) if *c == class)
                                 && let Some(l) = lambda.take()
                             {
-                                *e = Expr::Lambda(l);
+                                *e = Expr::Lambda(Box::new(l));
                             }
                         });
                         if probe.statement(&copy).is_ok() {
@@ -549,7 +549,7 @@ impl<'a> Context<'a, '_> {
                 return None;
             }
         }
-        let mut names = HashSet::from(["this".to_owned()]);
+        let mut names = HashSet::from_iter(["this".to_owned()]);
         used_names(&method.body, &mut names);
         Some((
             body,

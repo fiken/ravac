@@ -12,9 +12,10 @@ pub(crate) mod serial;
 use crate::annotation::{Annotation, Value};
 use crate::classpath::Classes;
 use crate::diagnostics::TypePrinter;
+use crate::hash::HashSet;
 use crate::syntax::Type;
 use crate::syntax::unicode::Translated;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -298,11 +299,11 @@ pub(crate) struct SourceWarnings {
     pub serial: bool,
     pub serial_fields: Vec<serial::FieldSite>,
     pub rawtypes: bool,
-    pub raw_order: std::collections::HashMap<usize, usize>,
+    pub raw_order: crate::hash::HashMap<usize, usize>,
     pub events: Vec<Warning>,
     pub preview_imports: Vec<(String, usize)>,
-    expression_annotations: std::collections::HashMap<usize, api::ExpressionAnnotation>,
-    used_types: std::collections::HashMap<String, Vec<usize>>,
+    expression_annotations: crate::hash::HashMap<usize, api::ExpressionAnnotation>,
+    used_types: crate::hash::HashMap<String, Vec<usize>>,
     pub top_levels: Vec<(String, Range<usize>)>,
     pub deferred_type_uses: Vec<Deferral>,
     suppressed: Vec<(Range<usize>, Category)>,
@@ -1078,7 +1079,7 @@ impl Lint {
         let mut result = Report::default();
         let mut deferred: [BTreeSet<usize>; 3] = Default::default();
         let mut reported: [HashSet<usize>; 3] = Default::default();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut attr_warned = false;
         let listener_limits = scheduled && self.listener_messages.needs_schedule(self.werror);
         for (i, source) in sources.iter_mut().enumerate() {

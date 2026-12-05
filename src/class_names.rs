@@ -1,9 +1,9 @@
+use crate::hash::HashMap;
 use crate::{
     classpath::Classes,
     diagnostics::method_symbol,
     syntax::{self, Class},
 };
-use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
@@ -72,7 +72,7 @@ pub(crate) fn duplicates(
         .filter_map(|(class, &file)| Some((file, class.hierarchy_sites.as_ref()?, class)))
         .collect();
     order.sort_by_key(|(file, site, _)| (*file, site.declaration));
-    let mut seen = HashMap::new();
+    let mut seen = HashMap::default();
     let mut duplicates: Vec<Duplicate> = Vec::new();
     for (file, site, class) in order {
         if duplicates

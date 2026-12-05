@@ -2920,7 +2920,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 {
                     let fresh = self.fresh(
                         &fs,
-                        &Bindings::new(),
+                        &Bindings::default(),
                         call.owner.erroneous_formals(None),
                         &generics::ScopedBounds::default(),
                     )?;
@@ -4831,7 +4831,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 generics::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t)
                     .ok()?
             }
-            None => Bindings::new(),
+            None => Bindings::default(),
         };
         let class_vars = self.fresh(
             &class_formals,
@@ -4944,7 +4944,7 @@ impl Context<'_, '_> {
                     Type::Member(outer, _) => Some((**outer).clone()),
                     _ => None,
                 };
-                (owner, args, false, enclosing)
+                (owner, &**args, false, enclosing)
             }
             Expr::MemberNew(base, new) => {
                 new.args.diamond?;
@@ -4965,7 +4965,7 @@ impl Context<'_, '_> {
                 let enclosing = class.anonymous.as_ref()?.diamond_outer.as_deref().cloned();
                 (
                     self.classes.get(class.anonymous_parent()).ok()?,
-                    args,
+                    &**args,
                     true,
                     enclosing,
                 )

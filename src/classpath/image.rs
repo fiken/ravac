@@ -5,7 +5,8 @@
 //! The index is read once; class bytes are read on demand with positioned reads.
 
 use super::Result;
-use std::collections::{BTreeMap, HashSet};
+use crate::hash::HashSet;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -239,7 +240,7 @@ impl Image {
     /// system; those have no `module-info.class` and are left out.
     pub(super) fn contents(&self) -> Result<Contents> {
         let mut contents = Contents::new();
-        let mut modules = HashSet::new();
+        let mut modules = HashSet::default();
         for index in 0..self.offsets.len() {
             let location = self.location(index)?;
             if self.string(location.extension)? != b"class" {

@@ -1,6 +1,6 @@
 use super::{ModuleUnit, Report, SOURCE};
+use crate::hash::HashMap;
 use crate::syntax::{Result, Source, unicode::Translated};
-use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 

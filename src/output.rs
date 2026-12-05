@@ -1,9 +1,10 @@
 pub(crate) mod source;
 
+use crate::hash::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::sync_channel;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 
 use crate::syntax::Result;
@@ -15,11 +16,10 @@ struct PendingFile<'a> {
 }
 
 impl<'a> PendingFile<'a> {
-    fn stage(dest: &'a Path, bytes: &[u8], next_id: &mut u64) -> io::Result<Self> {
-        fs::create_dir_all(dest.parent().unwrap())?;
+    fn stage(dest: &'a Path, bytes: &[u8], next_id: &AtomicU64) -> io::Result<Self> {
         loop {
-            let temp = dest.with_extension(format!("class.{}.{next_id}.tmp", std::process::id()));
-            *next_id += 1;
+            let id = next_id.fetch_add(1, Ordering::Relaxed);
+            let temp = dest.with_extension(format!("class.{}.{id}.tmp", std::process::id()));
             let mut file = match File::create_new(&temp) {
                 Ok(file) => file,
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -53,37 +53,61 @@ impl Drop for PendingFile<'_> {
     }
 }
 
+const PARALLEL_FILES: usize = 64;
+const MAX_WRITERS: usize = 4;
+
 pub fn write_files(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
-    let stage = || {
-        let mut next_id = 0;
-        files.iter().map(move |(path, bytes)| {
-            PendingFile::stage(path, bytes, &mut next_id)
-                .map_err(|err| format!("{}: {err}", path.display()))
-        })
+    let mut parents = HashSet::default();
+    for (path, _) in files {
+        let parent = path.parent().unwrap();
+        if parents.insert(parent) {
+            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", path.display()))?;
+        }
+    }
+    let next_id = AtomicU64::new(0);
+    let write = |(path, bytes): &(PathBuf, Vec<u8>)| {
+        PendingFile::stage(path, bytes, &next_id)
+            .map_err(|err| format!("{}: {err}", path.display()))?
+            .publish()
     };
-    thread::scope(|scope| {
-        if files.len() >= 64 {
-            let (sender, receiver) = sync_channel(1);
-            let producer = move || {
-                for pending in stage() {
-                    let failed = pending.is_err();
-                    if sender.send(pending).is_err() || failed {
-                        break;
-                    }
-                }
-            };
-            if thread::Builder::new().spawn_scoped(scope, producer).is_ok() {
-                for pending in receiver {
-                    pending?.publish()?;
-                }
-                return Ok(());
+    let writers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_WRITERS)
+        .min(files.len() / PARALLEL_FILES);
+    if writers < 2 {
+        return files.iter().try_for_each(write);
+    }
+    // Første feil i filrekkefølgen vinner, slik at meldingen er den samme som ved seriell skriving.
+    let next = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(usize::MAX);
+    let work = || {
+        let mut error = None;
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= files.len() || index > failed.load(Ordering::Relaxed) {
+                return error;
+            }
+            if let Err(message) = write(&files[index]) {
+                failed.fetch_min(index, Ordering::Relaxed);
+                error = Some((index, message));
             }
         }
-        for pending in stage() {
-            pending?.publish()?;
-        }
-        Ok(())
-    })
+    };
+    let errors: Vec<_> = thread::scope(|scope| {
+        let spawned: Vec<_> = (1..writers)
+            .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let own = work();
+        spawned
+            .into_iter()
+            .filter_map(|handle| handle.join().unwrap())
+            .chain(own)
+            .collect()
+    });
+    match errors.into_iter().min_by_key(|(index, _)| *index) {
+        Some((_, message)) => Err(message),
+        None => Ok(()),
+    }
 }
 
 /// Som javacs `--debug=dumpmodifiers=cfim`: flaggene klassen, feltene, metodene og

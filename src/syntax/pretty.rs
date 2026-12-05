@@ -3,7 +3,7 @@ mod expressions;
 mod lambdas;
 mod statements;
 use crate::classpath::Classes;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::fmt::Write;
 use std::ops::Range;
 
@@ -15,7 +15,7 @@ impl Source<'_> {
         package: &str,
         simple: &str,
     ) -> Option<String> {
-        let mut members = HashMap::<_, Vec<_>>::new();
+        let mut members = HashMap::<_, Vec<_>>::default();
         for name in &class.nested {
             let nested = classes.source_class(name)?;
             if nested.local.is_none() && nested.anonymous.is_none() {

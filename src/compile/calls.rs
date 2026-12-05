@@ -1214,7 +1214,7 @@ impl<'a> Context<'a, '_> {
             owners.extend(interfaces);
         }
         let mut group = MethodGroups::default();
-        let mut seen = HashMap::new();
+        let mut seen = HashMap::default();
         for declaring in owners.iter().copied() {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if !lookup_method(declaring, method)
@@ -2064,7 +2064,7 @@ impl<'a> Context<'a, '_> {
                     .as_ref()
                     .is_some_and(|s| s.starts_with('<'))
         });
-        let mut evidence = HashMap::new();
+        let mut evidence = HashMap::default();
         let mut poly_inputs = None;
         for (index, arg) in args.iter().enumerate() {
             let _tracing = if self.trace_resolution && !self.probing_types {

@@ -669,8 +669,8 @@ impl Context<'_, '_> {
         unresolved: bool,
         map_slot: Option<usize>,
     ) -> Result<Dispatch> {
-        let mut seen = HashSet::new();
-        let mut enum_counts = HashMap::new();
+        let mut seen = HashSet::default();
+        let mut enum_counts = HashMap::default();
         let mut default = None;
         let mut groups = vec![];
         let mut total_pattern = false;
@@ -1716,7 +1716,7 @@ fn block_local<'s>(
             _ => vec![statement],
         })
         .filter_map(|statement| match &statement.kind {
-            Stmt::Local(local, init) if local.name == name => Some((local, init.as_ref())),
+            Stmt::Local(local, init) if local.name == name => Some((&**local, init.as_ref())),
             _ => None,
         })
         .last()

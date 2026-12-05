@@ -117,8 +117,8 @@ impl<'a> Declaration<'a> {
         self,
         classes: &'a Classes<'_>,
         owner: &Class,
-    ) -> std::collections::HashSet<&'a str> {
-        let mut names = std::collections::HashSet::new();
+    ) -> crate::hash::HashSet<&'a str> {
+        let mut names = crate::hash::HashSet::default();
         for scope in std::iter::successors(Some(self), |s| s.enclosing(classes)) {
             if scope.1.is_none() && std::ptr::eq(scope.0, owner) {
                 break;

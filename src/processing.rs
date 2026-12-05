@@ -273,7 +273,7 @@ impl Drop for Scratch {
 
 #[derive(Default)]
 pub(crate) struct ListenerMessages(
-    std::collections::HashMap<PathBuf, Vec<(usize, bool, crate::diagnostics::keys::Message)>>,
+    crate::hash::HashMap<PathBuf, Vec<(usize, bool, crate::diagnostics::keys::Message)>>,
 );
 
 impl ListenerMessages {

@@ -257,7 +257,7 @@ impl Helper {
         if classes.target_level >= 11 {
             attribute(&mut body, pool.utf("NestHost"), owner.to_vec())?;
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         let mut nested = vec![];
         for (_, name, _) in active {
             super::enter_inner(name, classes, &mut seen, &mut nested);

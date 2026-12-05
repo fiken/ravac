@@ -37,11 +37,7 @@ fn package(class: &str) -> &str {
 }
 
 fn descriptor(params: &[Type], result: &Type) -> String {
-    format!(
-        "({}){}",
-        params.iter().map(Type::descriptor).collect::<String>(),
-        result.descriptor()
-    )
+    crate::syntax::method_descriptor(params.iter(), result)
 }
 
 #[derive(Default, Clone, Copy)]
@@ -62,7 +58,7 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
         ret,
         exceptions: sam.exceptions.clone(),
         params: vec![],
-        final_params: HashSet::new(),
+        final_params: HashSet::default(),
         parameter_annotations: vec![],
         body: vec![],
         override_site: None,
@@ -279,21 +275,19 @@ fn functional_candidates<'a>(
                 .unwrap_or_else(declared),
         )
     };
-    let erased =
-        |types: &[Type]| -> Vec<String> { types.iter().map(|t| t.erased().descriptor()).collect() };
+    let erased = |types: &[Type]| -> Vec<String> { types.iter().map(Type::descriptor).collect() };
     let mut found: Vec<SamCandidate<'a>> = vec![];
     let mut first_params: Option<Vec<String>> = None;
     for (owner, receiver) in closure {
         for method in &owner.methods {
-            let descriptor = method.descriptor();
             if !inherited(method)
                 || method.flags & ABSTRACT == 0
-                || matches!(
-                    (method.name.as_str(), descriptor.as_str()),
-                    ("equals", "(Ljava/lang/Object;)Z")
-                        | ("toString", "()Ljava/lang/String;")
-                        | ("hashCode", "()I")
-                )
+                || match method.name.as_str() {
+                    "equals" => method.descriptor() == "(Ljava/lang/Object;)Z",
+                    "toString" => method.descriptor() == "()Ljava/lang/String;",
+                    "hashCode" => method.descriptor() == "()I",
+                    _ => false,
+                }
             {
                 continue;
             }
@@ -318,14 +312,13 @@ fn functional_candidates<'a>(
             if overridden {
                 continue;
             }
-            let params: Vec<String> = types.iter().map(Type::descriptor).collect();
             match (&first_params, found.first()) {
                 (Some(first), Some((_, prior, _)))
-                    if prior.name != method.name || *first != params =>
+                    if prior.name != method.name || *first != signature =>
                 {
                     return Ok(None);
                 }
-                (None, _) => first_params = Some(params),
+                (None, _) => first_params = Some(signature),
                 _ => {}
             }
             found.push((owner, method, (types, ret)));
@@ -647,7 +640,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         if conflicts.len() > 1 {
-            let mut ranks = HashMap::new();
+            let mut ranks = HashMap::default();
             conflicts.sort_by_cached_key(|(owner, _)| {
                 (
                     std::cmp::Reverse(generics::hierarchy_rank(
@@ -686,7 +679,7 @@ impl<'a> Context<'a, '_> {
             .ok()
             .and_then(|class| class.signature.as_deref())
             .and_then(crate::signature::formals);
-        let empty = crate::signature::Bindings::new();
+        let empty = crate::signature::Bindings::default();
         let args = args
             .iter()
             .enumerate()
@@ -1220,8 +1213,8 @@ impl<'a> Context<'a, '_> {
                 used.push(name);
             }
         }
-        let mut seen = HashSet::new();
-        let mut field_captures = HashMap::new();
+        let mut seen = HashSet::default();
+        let mut field_captures = HashMap::default();
         for name in used {
             if name == "this" || lambda.params.iter().any(|p| p == name) || !seen.insert(name) {
                 continue;
@@ -1284,7 +1277,7 @@ impl<'a> Context<'a, '_> {
             if let ReceiverUses::Lower(uses) = receiver_uses {
                 let start = uses.partition_point(|(site, _)| *site < lambda.offset);
                 let end = uses.partition_point(|(site, _)| *site <= lambda.body_end);
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 for (_, owner) in &uses[start..end] {
                     if !seen.insert(owner.as_str()) {
                         continue;

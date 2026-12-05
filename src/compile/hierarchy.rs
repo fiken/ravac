@@ -15,7 +15,7 @@ pub(crate) fn object_completion_site(
         .zip(origins)
         .map(|(c, file)| (c.name.as_str(), (c, *file)))
         .collect();
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     for (class, &file) in units.iter().zip(origins) {
         let (mut owner, mut file) = (class, file);
         while visited.insert(&owner.name) {
@@ -60,11 +60,11 @@ pub(crate) fn check_inheritance(
         .iter()
         .map(|(c, file, sites)| (c.name.as_str(), (*file, sites.declaration)))
         .collect();
-    let mut finished = HashSet::new();
-    let mut active = HashSet::new();
-    let mut cyclic = HashSet::new();
+    let mut finished = HashSet::default();
+    let mut active = HashSet::default();
+    let mut cyclic = HashSet::default();
     let mut pending = Vec::new();
-    let mut completed_headers = HashSet::new();
+    let mut completed_headers = HashSet::default();
     for (root, file, sites) in roots {
         if root
             .enclosing
@@ -241,7 +241,7 @@ pub(crate) fn check_interface_bounds(
     mut report: impl FnMut(String),
 ) -> Result<()> {
     let mut pending: Vec<_> = bounds.iter().rev().cloned().collect();
-    let mut seen = HashMap::<String, Type>::new();
+    let mut seen = HashMap::<String, Type>::default();
     while let Some(ty) = pending.pop() {
         let Some(name) = ty.class_name() else {
             continue;
@@ -297,8 +297,8 @@ fn check_cyclic_selections<'a>(
         Finish(&'a str),
     }
     let mut steps = vec![Step::Enter(&root.name)];
-    let mut active = HashMap::new();
-    let mut erroneous = HashSet::new();
+    let mut active = HashMap::default();
+    let mut erroneous = HashSet::default();
     while let Some(step) = steps.pop() {
         match step {
             Step::Enter(name) => {
@@ -377,7 +377,7 @@ fn visible_header_base(
     active: &HashMap<&str, bool>,
 ) -> Result<bool> {
     let mut pending = vec![owner];
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(name) = pending.pop() {
         if name == declaring {
             return Ok(true);
@@ -425,7 +425,7 @@ fn cycle_anchor<'a>(class: &'a Class, classes: &'a Classes<'_>) -> Result<&'a Cl
             continue;
         }
         if let Some(owner) = classes.source_class(owner)
-            && depends_on(owner, &class.name, classes, &HashSet::new())?
+            && depends_on(owner, &class.name, classes, &HashSet::default())?
         {
             return Ok(owner);
         }
@@ -441,7 +441,7 @@ fn depends_on<'a>(
     erroneous: &HashSet<&str>,
 ) -> Result<bool> {
     let mut pending = vec![start];
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(current) = pending.pop() {
         if erroneous.contains(current.name.as_str()) || !visited.insert(current.name.as_str()) {
             continue;
@@ -584,7 +584,7 @@ pub(super) fn may_share_subtype<'a>(
     right: &'a Class,
 ) -> Result<bool> {
     let mut pending = vec![(left, right)];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some((a, b)) = pending.pop() {
         if !seen.insert((&a.name, &b.name)) {
             continue;
@@ -619,7 +619,7 @@ fn missing_super_site(class: &Class, name: &str, classes: &Classes<'_>) -> Resul
         .chain(class.interfaces.iter().zip(&sites.interfaces))
     {
         if let Some(base) = classes.find(base)?
-            && depends_on(base, name, classes, &HashSet::new())?
+            && depends_on(base, name, classes, &HashSet::default())?
         {
             return Ok(site.offset);
         }
@@ -686,7 +686,7 @@ pub(super) fn interface_closure<'a>(
     }
 
     let mut result = vec![];
-    let mut active = HashSet::new();
+    let mut active = HashSet::default();
     let mut default_only = None;
     for owner in std::iter::once(class).chain(supers.iter().copied()) {
         if owner.flags & (ABSTRACT | INTERFACE | ENUM) == 0 {

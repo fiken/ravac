@@ -39,7 +39,7 @@ pub(super) fn hierarchy_rank<'a>(
 }
 
 pub(super) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
-    let mut ranks = HashMap::new();
+    let mut ranks = HashMap::default();
     bounds.sort_by_cached_key(|ty| {
         let class = ty.declared_name().and_then(|n| classes.get(n).ok());
         class.map(|c| {
@@ -347,7 +347,7 @@ pub(super) fn bindings<'a>(
         let parent = classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
         (bindings(classes, parent, outer)?, inner.as_ref())
     } else {
-        (Bindings::new(), actual)
+        (Bindings::default(), actual)
     };
     if let Type::Parameterized(_, args) = actual
         && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
@@ -515,7 +515,7 @@ pub(super) fn wildcard_upper(
     let class = classes.get(owner).ok()?;
     let (parameters, _) = formals(class.signature.as_deref()?)?;
     let bounds = &parameters.get(index)?.1;
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     bind_formals(&mut vars, &parameters, args);
     Some(Type::from_bounds(
         bounds
@@ -601,7 +601,7 @@ pub(crate) fn as_super_in_header(
     entering: Option<(&str, crate::syntax::HeaderPart)>,
 ) -> Result<Option<Type>> {
     let mut pending = vec![(actual.clone(), false)];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some((t, erased)) = pending.pop() {
         if let Type::Capture(c) = t {
             pending.push((c.upper, erased));
@@ -846,7 +846,7 @@ pub(super) fn member_signature(
     let Some(signature) = method.binary_signature.as_deref() else {
         return Ok(None);
     };
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     let actual = as_super(classes, receiver, &owner.name)?;
     if let Some(actual) = &actual {
         vars = bindings(classes, owner, actual)?;
@@ -904,7 +904,7 @@ pub(super) fn method_types(
         .flatten();
     let vars = match &actual {
         Some(actual) => bindings(classes, owner, actual)?,
-        None => Bindings::new(),
+        None => Bindings::default(),
     };
     Ok(read_member_types(
         classes,
@@ -1145,7 +1145,7 @@ pub(super) fn narrowing_type(
     let Some(pattern) = cast_supertype(classes, &declared, &name)? else {
         return Ok(None);
     };
-    let mut vars = HashMap::new();
+    let mut vars = HashMap::default();
     constrain(&pattern, source, &mut vars);
     let scope = crate::diagnostics::where_clauses::Declaration(ctx.class, Some(ctx.lexical_method));
     let instantiate = |n: &str, _: &Type| {
@@ -1197,7 +1197,7 @@ pub(super) fn constructed_type(
         return Ok(raw);
     };
     let signature = projected.signature();
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     if bind_result(&mut signature.as_str(), target, &mut vars, None, None).is_some()
         && let Some(inferred) = ty(&mut declared.signature().as_str(), &vars)
     {
@@ -1291,7 +1291,7 @@ pub(super) fn uninferred_diamond(
     let (class_parameters, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match enclosing {
         Some(outer) => bindings(classes, classes.get(&outer.class_name()?).ok()?, outer).ok()?,
-        None => Bindings::new(),
+        None => Bindings::default(),
     };
     let mut values = Vec::new();
     let constructor = ctor.binary_signature.as_deref().and_then(formals);
@@ -1327,7 +1327,7 @@ pub(super) fn uninferred_diamond(
 /// Ground the type arguments of a diamond when each has a single resolvable bound.
 pub(super) fn diamond_from_bounds(owner: &Class) -> Option<Type> {
     let (formals, _) = formals(owner.signature.as_deref()?)?;
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     for (name, bounds) in &formals {
         let [mut bound] = bounds[..] else {
             return None;
@@ -1352,7 +1352,7 @@ fn infer_diamond(
     let (formals, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match receiver {
         Some(t @ Type::Member(..)) => bindings(classes, owner, t).ok()?,
-        _ => Bindings::new(),
+        _ => Bindings::default(),
     };
     for (name, _) in &formals {
         vars.remove(name);
@@ -1470,7 +1470,7 @@ pub(super) fn lexical_parameters<'a>(
         scopes.extend(outer.signature.as_deref());
         current = outer;
     }
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     for sig in scopes.into_iter().rev() {
         if let Some(parameters) =
             crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())
@@ -1488,7 +1488,7 @@ pub(super) fn receiver_bindings<'a>(
 ) -> Option<Bindings<'a>> {
     let mut vars = match receiver {
         Some(r) => bindings(classes, owner, &as_super(classes, r, &owner.name).ok()??).ok(),
-        None => Some(Bindings::new()),
+        None => Some(Bindings::default()),
     }?;
     let mut scope = owner;
     while scope.hierarchy_sites.is_some() {
@@ -1642,7 +1642,7 @@ pub(super) fn callback_binding(
         return None;
     };
     let signature = pattern.signature();
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     bind_argument(classes, &mut signature.as_str(), output, &mut vars)?;
     vars.remove(name.as_str())
 }
@@ -1659,7 +1659,7 @@ pub(super) fn callback_return_type(classes: &Classes<'_>, mut bounds: Vec<Type>)
             if !input.signature().contains("T#") {
                 continue;
             }
-            let mut values = HashMap::new();
+            let mut values = HashMap::default();
             if let Some(target) = &target
                 && target_bindings(classes, input, target, &mut values).is_none()
             {
@@ -1834,7 +1834,7 @@ pub(super) fn argument_context(
             if params.len() != declared.len() {
                 return None;
             }
-            let mut values = HashMap::new();
+            let mut values = HashMap::default();
             for (formal, declared) in params.iter().zip(&declared) {
                 if formal.signature().contains('#') {
                     let boxed = conversions::wrapper(declared).map(|(n, _)| Type::Object(n.into()));
@@ -1922,7 +1922,7 @@ fn bind_later_inputs<'a>(
     let variables: Vec<_> = shared.iter().map(|name| format!("T{name};")).collect();
     let fixed = method.params.len() - usize::from(method.flags & VARARGS != 0);
     ty(&mut tail, vars)?;
-    let mut lower = HashMap::new();
+    let mut lower = HashMap::default();
     for (i, argument) in args.iter().enumerate().skip(1) {
         let vararg = method.flags & VARARGS != 0 && prefix + i >= fixed;
         let formal = tail;
@@ -2012,7 +2012,7 @@ pub(super) fn input_context(
         vars.remove(name);
         unresolved.insert(name, Type::Wildcard);
     }
-    let mut lower = HashMap::new();
+    let mut lower = HashMap::default();
     for input in prefix.get(hidden_parameters(method.owner, method)..)? {
         if infer_argument(classes, &mut sig, input, &mut vars, Some(&mut lower)).is_none() {
             ty(&mut sig, &unresolved)?;
@@ -2191,7 +2191,7 @@ pub(super) fn explicit_lambda_parameterization(
     if params.len() != declared.len() {
         return None;
     }
-    let mut values = HashMap::new();
+    let mut values = HashMap::default();
     for (formal, actual) in params.iter().zip(declared) {
         target_bindings(ctx.classes, formal, actual, &mut values)?;
     }
@@ -2273,7 +2273,7 @@ pub(super) fn from_target(
         &mut [],
         &mut pattern,
     );
-    let mut values = HashMap::new();
+    let mut values = HashMap::default();
     target_bindings(classes, &pattern, target, &mut values)?;
     if values.values().any(|b| b.exact.is_none()) {
         let mut rest = inputs;
@@ -2329,7 +2329,7 @@ pub(super) fn from_target(
             _ => false,
         };
         let needs_argument_context = args.iter().any(needs_target);
-        let mut lower = HashMap::new();
+        let mut lower = HashMap::default();
         let mut rest = inputs;
         for arg in args {
             let mut sig = rest;
@@ -2933,7 +2933,7 @@ pub(super) fn compatible_cast_arguments(
 }
 
 pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
-    common_type(classes, inputs, &mut HashSet::new())
+    common_type(classes, inputs, &mut HashSet::default())
 }
 
 fn common_argument(classes: &Classes<'_>, args: &[Type], visiting: &mut HashSet<String>) -> Type {
@@ -3143,7 +3143,7 @@ pub(super) fn from_arguments(
     let mut rest = parameters;
     let varargs = method.flags & VARARGS != 0;
     let fixed = method.params.len() - usize::from(varargs);
-    let mut lower = HashMap::<&str, Vec<Type>>::new();
+    let mut lower = HashMap::<&str, Vec<Type>>::default();
     let hidden = hidden_parameters(owner, method);
     for arg in actual.get(hidden..fixed)? {
         if infer_argument(classes, &mut rest, arg, &mut vars, Some(&mut lower)).is_none() {
@@ -3196,7 +3196,7 @@ pub(super) fn from_arguments(
         let markers = crate::signature::resolve_parameters(&formals, vars.clone(), "#", &|_| None)?;
         let pattern = ty(&mut &*result, &markers)?;
         let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
-        let mut values = HashMap::new();
+        let mut values = HashMap::default();
         target_bindings(
             classes,
             &pattern,
@@ -3345,7 +3345,7 @@ pub(super) fn callback_call(
     let Some((variable, mut limit)) = formals.split_once(':') else {
         return Ok(None);
     };
-    let Some(bound) = ty(&mut limit, &Bindings::new()) else {
+    let Some(bound) = ty(&mut limit, &Bindings::default()) else {
         return Ok(None);
     };
     if !limit.is_empty() {
@@ -3356,7 +3356,7 @@ pub(super) fn callback_call(
     if !assignable(classes, actual, &bound)? {
         return Ok(None);
     }
-    let mut vars = Bindings::new();
+    let mut vars = Bindings::default();
     if let Some(receiver) = receiver
         && let Some(projected) = as_super(classes, receiver, &owner.name)?
     {

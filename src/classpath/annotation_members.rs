@@ -1,6 +1,6 @@
 use super::{Classes, Reader, Result, Slot, text};
+use crate::hash::{HashMap, HashSet};
 use crate::lint::Lint;
-use std::collections::{HashMap, HashSet};
 
 pub(super) struct BinaryAnnotations {
     pub owner: String,
@@ -291,7 +291,7 @@ impl Classes<'_> {
             return;
         }
         let mut index = 0;
-        let mut missing = HashSet::new();
+        let mut missing = HashSet::default();
         loop {
             let Some(binary) = self.annotation_members.borrow().get(index).cloned() else {
                 break;

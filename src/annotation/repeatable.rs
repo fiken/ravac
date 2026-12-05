@@ -1,7 +1,7 @@
 use super::{Definition, ElementDefault, Retention, UseSite};
 use crate::classpath::Classes;
+use crate::hash::HashMap;
 use crate::syntax::{Class, Result};
-use std::collections::HashMap;
 
 impl Retention {
     fn name(self) -> &'static str {

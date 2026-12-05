@@ -133,7 +133,7 @@ pub(crate) fn encode_module(
     attribute(&mut attributes, pool.utf("Module"), data)?;
     let mut referenced = vec![];
     pool.referenced_classes(0..pool.items.len(), false, &mut referenced);
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::hash::HashSet::default();
     let mut nested = vec![];
     for name in referenced {
         super::enter_inner(&name, classes, &mut seen, &mut nested);

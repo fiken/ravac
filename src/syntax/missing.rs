@@ -207,7 +207,7 @@ fn inherited_member(classes: &Classes, owner: &str, name: &str) -> Result<Option
         classes: &Classes,
         owner: &str,
         name: &str,
-        seen: &mut std::collections::HashSet<String>,
+        seen: &mut crate::hash::HashSet<String>,
     ) -> Result<Option<String>> {
         if !seen.insert(owner.to_owned()) {
             return Ok(None);

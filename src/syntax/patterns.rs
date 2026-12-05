@@ -310,11 +310,11 @@ impl Parser<'_> {
                 None if var_record => RecordPatternType::Var,
                 None => return Err("expected record type".into()),
             };
-            return Ok(Pattern::Record(RecordPattern {
+            return Ok(Pattern::Record(Box::new(RecordPattern {
                 ty,
                 components: components?,
                 span: offset..self.previous_end(),
-            }));
+            })));
         }
         if let Some(ty) = &ty {
             self.record_identity_type(ty, type_start);
@@ -334,7 +334,7 @@ impl Parser<'_> {
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         let erroneous_type = self.recover_local_type(type_start, first_issue);
         Ok(Pattern::Bind(
-            LocalDecl {
+            Box::new(LocalDecl {
                 type_offset: self.words[type_start].0,
                 identity_span: None,
                 erroneous_type,
@@ -344,7 +344,7 @@ impl Parser<'_> {
                 name,
                 ty,
                 readonly: flags & FINAL != 0,
-            },
+            }),
             offset,
         ))
     }

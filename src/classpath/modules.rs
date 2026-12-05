@@ -1,6 +1,7 @@
 use super::{Entry, Reader, Slot, pool, text};
+use crate::hash::{HashMap, HashSet};
 use crate::syntax::Result;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(crate) struct ModuleOptions {
@@ -239,7 +240,7 @@ impl SystemModules {
         }
         let automatic = |name: &String| descriptors.get(name).is_some_and(|d| d.automatic);
         let all_automatic = || descriptors.values().filter(|d| d.automatic);
-        let mut resolved = HashSet::new();
+        let mut resolved = HashSet::default();
         while let Some(name) = pending.pop() {
             if resolved.insert(name.clone())
                 && let Some(desc) = descriptors.get(&name)
@@ -262,7 +263,7 @@ impl SystemModules {
                 .map(str::to_owned);
             let mut pending: Vec<_> = requires.iter().cloned().chain(added).collect();
             pending.push("java.base".into());
-            let mut reads = HashSet::new();
+            let mut reads = HashSet::default();
             while let Some(module) = pending.pop() {
                 if resolved.contains(&module)
                     && reads.insert(module.clone())
@@ -354,10 +355,10 @@ impl SystemModules {
         }
         // Kildene kompileres som en del av en lappet modul og ser alle pakkene i den.
         let patched: HashSet<_> = options.patches.iter().map(|p| patch(p).0).collect();
-        let mut hidden = HashMap::new();
-        let mut visible = HashSet::new();
-        let mut observable = HashMap::new();
-        let mut owners = HashMap::new();
+        let mut hidden = HashMap::default();
+        let mut visible = HashSet::default();
+        let mut observable = HashMap::default();
+        let mut owners = HashMap::default();
         let mut base_exports = None;
         for desc in descriptors.into_values() {
             if reader.is_some() || desc.name == "jdk.unsupported" {
@@ -458,7 +459,7 @@ impl SystemModules {
 
     /// Whether `target` is reachable from `from` through `requires` directives.
     pub fn requires(&self, from: &str, target: &str) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut pending = vec![from];
         while let Some(module) = pending.pop() {
             if module == target {

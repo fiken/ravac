@@ -135,7 +135,7 @@ impl Parser<'_> {
         let header_start = self.checks.header_types.len();
         let mut signature = String::from("<");
         let formals_offset = self.words[self.pos - 1].0;
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let mut declarations = Vec::new();
         let mut variable_bounds = Vec::new();
         let mut problems = Vec::new();
@@ -1818,7 +1818,7 @@ fn check_bound_cycles(
     variable_bounds: &[(usize, String)],
     errors: &mut Vec<(usize, DeclarationError)>,
 ) -> HashSet<usize> {
-    let mut cyclic = HashSet::new();
+    let mut cyclic = HashSet::default();
     if variable_bounds.is_empty() {
         return cyclic;
     }

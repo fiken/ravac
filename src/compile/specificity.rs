@@ -39,9 +39,10 @@ impl Context<'_, '_> {
             Some(variables) if variables.len() != parameters.len() => return None,
             Some(variables) => variables.to_vec(),
             None => {
-                let resolved = resolve_parameters(&parameters, Bindings::new(), "#sam", &|name| {
-                    vars.get(name).cloned()
-                })?;
+                let resolved =
+                    resolve_parameters(&parameters, Bindings::default(), "#sam", &|name| {
+                        vars.get(name).cloned()
+                    })?;
                 parameters
                     .iter()
                     .map(|(name, _)| resolved[name].clone())

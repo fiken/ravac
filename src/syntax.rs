@@ -22,8 +22,8 @@ pub(crate) mod unicode;
 use crate::annotation::{
     Annotation, Definition, Element, ElementDefault, TypeTarget, TypeUse, Value,
 };
+use crate::hash::{HashMap, HashSet};
 use crate::lint::Deferral;
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -507,27 +507,41 @@ impl Type {
         }
     }
     pub fn descriptor(&self) -> String {
+        let mut out = String::new();
+        self.push_descriptor(&mut out);
+        out
+    }
+
+    fn push_descriptor(&self, out: &mut String) {
         match self {
-            Self::Member(_, inner) => inner.descriptor(),
-            Self::Boolean => "Z".into(),
-            Self::Char => "C".into(),
-            Self::Byte => "B".into(),
-            Self::Short => "S".into(),
-            Self::Int => "I".into(),
-            Self::Long => "J".into(),
-            Self::Float => "F".into(),
-            Self::Double => "D".into(),
-            Self::Void => "V".into(),
-            Self::Array(element) => format!("[{}", element.descriptor()),
-            Self::Object(name) | Self::Parameterized(name, _) => format!("L{name};"),
-            Self::Null => "null".into(),
-            Self::Extends(t) => t.descriptor(),
-            Self::Variable(_, bound) => bound.descriptor(),
-            Self::Capture(c) => c.upper.descriptor(),
-            Self::Intersection(bounds) => bounds[0].descriptor(),
-            Self::Super(_) | Self::Wildcard => "Ljava/lang/Object;".into(),
+            Self::Boolean => out.push('Z'),
+            Self::Char => out.push('C'),
+            Self::Byte => out.push('B'),
+            Self::Short => out.push('S'),
+            Self::Int => out.push('I'),
+            Self::Long => out.push('J'),
+            Self::Float => out.push('F'),
+            Self::Double => out.push('D'),
+            Self::Void => out.push('V'),
+            Self::Array(element) => {
+                out.push('[');
+                element.push_descriptor(out);
+            }
+            Self::Object(name) | Self::Parameterized(name, _) => {
+                out.reserve(name.len() + 2);
+                out.push('L');
+                out.push_str(name);
+                out.push(';');
+            }
+            Self::Null => out.push_str("null"),
+            Self::Member(_, t) | Self::Extends(t) => t.push_descriptor(out),
+            Self::Variable(_, bound) => bound.push_descriptor(out),
+            Self::Capture(c) => c.upper.push_descriptor(out),
+            Self::Intersection(bounds) => bounds[0].push_descriptor(out),
+            Self::Super(_) | Self::Wildcard => out.push_str("Ljava/lang/Object;"),
         }
     }
+
     pub fn runtime_class_type(&self) -> Self {
         Self::Parameterized(
             "java/lang/Class".into(),
@@ -1550,9 +1564,21 @@ impl Method {
                 .all(|((_, a), (_, b))| a == b || a.descriptor() == b.descriptor())
     }
     pub fn descriptor(&self) -> String {
-        let params: String = self.params.iter().map(|(_, ty)| ty.descriptor()).collect();
-        format!("({params}){}", self.ret.descriptor())
+        method_descriptor(self.params.iter().map(|(_, ty)| ty), &self.ret)
     }
+}
+
+pub(crate) fn method_descriptor<'a>(
+    params: impl Iterator<Item = &'a Type>,
+    result: &Type,
+) -> String {
+    let mut out = String::from("(");
+    for ty in params {
+        ty.push_descriptor(&mut out);
+    }
+    out.push(')');
+    result.push_descriptor(&mut out);
+    out
 }
 
 pub struct ScopedTypeBound {
@@ -1691,18 +1717,18 @@ pub enum Stmt {
     },
     Try(Vec<Statement>, Vec<Catch>),
     Finally(Vec<Statement>, Vec<Statement>, usize),
-    Resource(Option<LocalDecl>, Expr, Vec<Statement>, ResourceSite),
+    Resource(Option<Box<LocalDecl>>, Expr, Vec<Statement>, ResourceSite),
     Super(Option<Expr>, InvocationArgs),
     This(InvocationArgs),
     EnumArray(Vec<String>),
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
-    ForEach(LocalDecl, LocatedExpr, Vec<Statement>),
+    ForEach(Box<LocalDecl>, LocatedExpr, Vec<Statement>),
     Throw(Expr),
     Labeled(String, bool, Vec<Statement>),
     Break(Option<String>),
-    Local(LocalDecl, Option<LocatedExpr>),
+    Local(Box<LocalDecl>, Option<LocatedExpr>),
     Continue(Option<String>),
     Assign(Expr, LocatedExpr),
     Eval(Expr),
@@ -1881,8 +1907,8 @@ pub struct OperatorSite {
 #[derive(Clone)]
 pub enum Pattern {
     /// Bindingen og posisjonen til typen (navnet for `_`).
-    Bind(LocalDecl, usize),
-    Record(RecordPattern),
+    Bind(Box<LocalDecl>, usize),
+    Record(Box<RecordPattern>),
 }
 
 #[derive(Clone)]
@@ -1973,11 +1999,11 @@ pub enum Expr {
     Float(f32),
     Double(f64),
     Char(u16),
-    Lambda(Lambda),
+    Lambda(Box<Lambda>),
     /// Siste felt er sant for `new T[] {...}` og usant for en ren `{...}`-initialiserer.
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>, usize, bool),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
-    Anonymous(String, InvocationArgs),
+    Anonymous(String, Box<InvocationArgs>),
     /// `C.this`, med posisjonen til punktumet.
     EnclosingThis(String, usize),
     Index(Box<Expr>, Box<Expr>, usize),
@@ -1996,7 +2022,7 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>, OperatorSite),
     Compare(Box<Expr>, Compare, Box<Expr>, OperatorSite),
     Long(i64),
-    EnumNew(InvocationArgs),
+    EnumNew(Box<InvocationArgs>),
     ClassLiteral(Type, Option<usize>),
     ScopedName(String, Type, usize),
     StaticTypeVariable(String, usize),
@@ -2014,12 +2040,12 @@ pub enum Expr {
     This(usize),
     /// Kvalifisert `T.super` har med posisjonen til punktumet.
     Super(Option<String>, usize),
-    ConstructorInvocation(ConstructorReceiver, InvocationArgs),
+    ConstructorInvocation(ConstructorReceiver, Box<InvocationArgs>),
     Null,
     /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
     Erroneous(usize, Box<[Expr]>),
     InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
-    New(Type, InvocationArgs, bool, Vec<Annotation>),
+    New(Type, Box<InvocationArgs>, bool, Vec<Annotation>),
     Field(Box<Expr>, String, Option<FieldSite>),
     Call(
         Option<Box<Expr>>,
@@ -2649,7 +2675,7 @@ pub struct SourceChecks {
     pub parse_warnings: Vec<(usize, crate::lint::ParseWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
-    pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
+    pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
@@ -2999,7 +3025,7 @@ impl<'a> Source<'a> {
             annotation_scan: None,
             initializer_depth: 0,
             annotation_literal_errors: None,
-            type_variables: HashMap::new(),
+            type_variables: HashMap::default(),
             lambda_names: vec![],
             local_initializers: vec![],
             catch_writes: vec![],
@@ -4632,7 +4658,7 @@ impl<'a> Parser<'a> {
         let is_interface = class.flags & INTERFACE != 0;
         let is_enum = class.is_enum_declaration();
         let class_variables = self.type_variables.clone();
-        let mut fields = HashSet::new();
+        let mut fields = HashSet::default();
         let mut static_init = vec![];
         self.need("{")?;
         let mut enum_body = enums::Body::default();
@@ -5250,7 +5276,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 vec![]
             };
-            let mut final_params = HashSet::new();
+            let mut final_params = HashSet::default();
             let mut parameter_annotations = if compact {
                 records::parameter_annotations(class.components.as_ref().unwrap())
             } else {
@@ -5765,7 +5791,7 @@ impl<'a> Parser<'a> {
                     } else {
                         class.flags & (PUBLIC | PROTECTED | PRIVATE)
                     },
-                    final_params: HashSet::new(),
+                    final_params: HashSet::default(),
                     params: vec![],
                     ret: Type::Void,
                     body: vec![],
@@ -5849,7 +5875,7 @@ impl<'a> Parser<'a> {
                 exceptions: vec![],
                 name: "<clinit>".into(),
                 flags: STATIC,
-                final_params: HashSet::new(),
+                final_params: HashSet::default(),
                 params: vec![],
                 ret: Type::Void,
                 body: static_init,
@@ -6595,7 +6621,7 @@ impl<'a> Parser<'a> {
                     statement: try_offset,
                     body_end: self.words[self.pos - 1].0,
                 };
-                body = vec![Stmt::Resource(local, init, body, site).into()];
+                body = vec![Stmt::Resource(local.map(Box::new), init, body, site).into()];
             }
             let mut catches = vec![];
             while self.take("catch") {
@@ -7051,7 +7077,7 @@ impl<'a> Parser<'a> {
                 self.attach_doc_comments(docs, local.name_offset);
                 let iterable = self.located_expr()?;
                 self.need(")")?;
-                return Ok(Stmt::ForEach(local, iterable, self.flow_arm()?));
+                return Ok(Stmt::ForEach(local.into(), iterable, self.flow_arm()?));
             }
             let begin = self.words[self.pos].0;
             if self.peek() != "="
@@ -7078,7 +7104,7 @@ impl<'a> Parser<'a> {
                 if locals.is_empty() && self.peek() != "," {
                     self.warnings
                         .scope(&local.annotations, begin..self.words[self.pos].0);
-                    return Ok(Stmt::Local(local, init));
+                    return Ok(Stmt::Local(local.into(), init));
                 }
                 if let Some(var) = var.filter(|_| locals.is_empty()) {
                     self.var_type_error(var, RestrictedUse::Compound);
@@ -7098,7 +7124,7 @@ impl<'a> Parser<'a> {
                     },
                 );
             }
-            locals.push(Stmt::Local(local, init).into());
+            locals.push(Stmt::Local(local.into(), init).into());
             if !self.take(",") {
                 return Ok(Stmt::Locals(locals));
             }
@@ -7185,9 +7211,9 @@ impl<'a> Parser<'a> {
         Ok(match expr {
             Expr::Assign(lhs, rhs, _) => Stmt::Assign(*lhs, *rhs),
             Expr::ConstructorInvocation(ConstructorReceiver::Super(base), args) => {
-                Stmt::Super(base.map(|e| *e), args)
+                Stmt::Super(base.map(|e| *e), *args)
             }
-            Expr::ConstructorInvocation(ConstructorReceiver::This, args) => Stmt::This(args),
+            Expr::ConstructorInvocation(ConstructorReceiver::This, args) => Stmt::This(*args),
             other => Stmt::Eval(other),
         })
     }
@@ -7533,7 +7559,7 @@ impl<'a> Parser<'a> {
             }))
         };
         let names = self.lambda_names.pop().unwrap();
-        Ok(Expr::Lambda(Lambda {
+        Ok(Expr::Lambda(Box::new(Lambda {
             offset,
             statement_error,
             body_offset,
@@ -7545,7 +7571,7 @@ impl<'a> Parser<'a> {
             params,
             names,
             body,
-        }))
+        })))
     }
 
     fn note_initializer_name(&mut self, name: &str) {
@@ -7975,7 +8001,7 @@ impl<'a> Parser<'a> {
                     if erroneous_type {
                         Expr::Erroneous(start, args.values.into())
                     } else {
-                        Expr::Anonymous(nested, args)
+                        Expr::Anonymous(nested, args.into())
                     }
                 } else if erroneous_type {
                     Expr::Erroneous(start, args.values.into())
@@ -7984,7 +8010,7 @@ impl<'a> Parser<'a> {
                         annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
                     }
                     self.expression_annotations(&annotations, start, 0);
-                    Expr::New(ty, args, diamond, annotations)
+                    Expr::New(ty, args.into(), diamond, annotations)
                 }
             }
         } else if let Some(expr) = match self.annotated_class_literal()? {
@@ -8031,7 +8057,7 @@ impl<'a> Parser<'a> {
             *offset = self.words[self.pos].0;
             let args =
                 self.explicit_constructor_args(matches!(target, ConstructorReceiver::This), start)?;
-            Expr::ConstructorInvocation(target, args)
+            Expr::ConstructorInvocation(target, args.into())
         } else if self.take("super") {
             self.variable_use("this");
             Expr::Super(None, self.words[self.pos - 1].0)
@@ -8178,7 +8204,7 @@ impl<'a> Parser<'a> {
                 let args = self.explicit_constructor_args(false, *offset)?;
                 expr = Expr::ConstructorInvocation(
                     ConstructorReceiver::Super(Some(Box::new(expr))),
-                    args,
+                    args.into(),
                 );
                 continue;
             }
@@ -8278,7 +8304,7 @@ impl<'a> Parser<'a> {
                 args.constructor_types = types;
                 expr = Expr::ConstructorInvocation(
                     ConstructorReceiver::Super(Some(Box::new(expr))),
-                    args,
+                    args.into(),
                 );
                 continue;
             }

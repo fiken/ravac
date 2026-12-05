@@ -226,7 +226,7 @@ impl Classes<'_> {
         // ved bruk i kildekode. Begge varsler med navnet på filen som da er ferdiglest.
         let mut completion = Completion::enter(self, units, origins, checks)?;
         let entered = completion.order.len();
-        let mut used = HashSet::new();
+        let mut used = HashSet::default();
         let mut metadata = Vec::new();
         let mut body = Vec::new();
         for site in checks.iter().flat_map(|c| &c.annotations) {

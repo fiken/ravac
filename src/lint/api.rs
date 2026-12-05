@@ -1,8 +1,8 @@
 use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::annotation::{Annotation, TypeTarget, Value};
 use crate::classpath::Classes;
+use crate::hash::HashMap;
 use crate::syntax::{Class, Field, Method};
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -89,7 +89,7 @@ impl RoundDeprecations {
             Err(e) => return Err(e.to_string()),
         };
         let mut fields = contents.split_terminator('\0');
-        let mut paths = HashMap::new();
+        let mut paths = HashMap::default();
         let mut order = 0;
         while let Some(file) = fields.next() {
             let invalid = "invalid annotation processing lint record";
@@ -288,7 +288,7 @@ impl SourceWarnings {
         annotations: &[crate::annotation::UseSite],
         warn_internal: bool,
     ) {
-        let mut expression_sites = HashMap::new();
+        let mut expression_sites = HashMap::default();
         if !self.expression_annotations.is_empty() {
             for annotation in annotations {
                 if let Some(order) = self.expression_annotations.remove(&annotation.offset) {

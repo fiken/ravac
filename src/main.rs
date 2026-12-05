@@ -9,6 +9,7 @@ mod compile;
 mod constant;
 mod diagnostics;
 mod encoding;
+mod hash;
 mod lint;
 mod module;
 mod output;
@@ -613,7 +614,8 @@ fn run() -> Result<ExitCode> {
     }
 
     let source_identity = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-    let mut known_paths = std::collections::HashSet::with_capacity(inputs.len());
+    let mut known_paths =
+        crate::hash::HashSet::with_capacity_and_hasher(inputs.len(), Default::default());
     let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
     inputs.retain(|path| !is_source(path) || known_paths.insert(source_identity(path)));
     if !processing.plugins.is_empty() {
@@ -628,7 +630,7 @@ fn run() -> Result<ExitCode> {
     }
     let error_limit = lint.error_limit;
     let Some(encoding) = encoding::Encoding::named(encoding_name) else {
-        let sources: std::collections::HashSet<_> = inputs.iter().collect();
+        let sources: crate::hash::HashSet<_> = inputs.iter().collect();
         for _ in 0..sources.len().min(error_limit.0) {
             if draw_diagnostics {
                 diagnosticln!("- compiler.err.unsupported.encoding: {encoding_name}");
@@ -694,7 +696,7 @@ fn run() -> Result<ExitCode> {
             )
         })
     };
-    let mut source_texts = std::collections::HashMap::new();
+    let mut source_texts = crate::hash::HashMap::default();
     let multi_module_layout = module_options.module_source_path.is_some();
     let selection = if let Some(layout) = &module_options.module_source_path {
         let mut malformed = 0;
@@ -929,7 +931,7 @@ fn run() -> Result<ExitCode> {
     } else {
         inputs.len()
     };
-    let mut qualified_parents = std::collections::HashMap::new();
+    let mut qualified_parents = crate::hash::HashMap::default();
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -1009,7 +1011,7 @@ fn compile_sources(
     emit_count: usize,
     draw_diagnostics: bool,
     lint: &mut lint::Lint,
-    qualified_parents: &mut std::collections::HashMap<String, Option<syntax::Type>>,
+    qualified_parents: &mut crate::hash::HashMap<String, Option<syntax::Type>>,
     duplicates: &[class_names::Duplicate],
     module: Option<&module::Compilation<'_>>,
 ) -> Result<ExitCode> {
@@ -1109,7 +1111,7 @@ fn compile_sources(
             },
         )
     };
-    let flags: std::collections::HashMap<_, _> = declarations
+    let flags: crate::hash::HashMap<_, _> = declarations
         .iter()
         .flatten()
         .map(|d| (d.name.as_str(), d))
@@ -1180,7 +1182,7 @@ fn compile_sources(
             Ok(type_flags(&libraries, &binary)?.map(|_| binary))
         },
     };
-    let mut headers = std::collections::HashMap::new();
+    let mut headers = crate::hash::HashMap::default();
     for (source, decls) in sources.iter().zip(&declarations) {
         source.hierarchy(decls, &direct, &mut headers);
     }
@@ -1205,7 +1207,7 @@ fn compile_sources(
             continue;
         }
         for _ in 0..flags.len() {
-            let projections: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
+            let projections: std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>> =
                 Default::default();
             let inherited = syntax::Lookup {
                 historical_signatures: libraries.historical_signatures(),
@@ -1244,14 +1246,14 @@ fn compile_sources(
                     project: &|_, _, _| Ok(None),
                     ..inherited
                 };
-                let mut uses = std::collections::HashMap::new();
+                let mut uses = crate::hash::HashMap::default();
                 for source in &sources {
                     classpath::header_uses(source, &trace, &mut uses);
                 }
                 libraries.order_headers(&declarations, uses);
                 break;
             }
-            let mut refined = std::collections::HashMap::new();
+            let mut refined = crate::hash::HashMap::default();
             for &i in &files {
                 sources[i].hierarchy(&declarations[i], &inherited, &mut refined);
             }
@@ -1294,14 +1296,14 @@ fn compile_sources(
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
     // Tidlige feil sperrer nye meldinger på samme posisjon.
-    let mut reported_positions = std::collections::HashSet::new();
+    let mut reported_positions = crate::hash::HashSet::default();
     let attribute_after_error = binary.stop.allows(Phase::Attr, true);
     let mut recoverable = attribute_after_error;
     let mut semantic_errors = 0;
     // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
     let mut checked = vec![];
-    let mut attr_checks = std::collections::HashSet::new();
-    let mut void_parameters = std::collections::HashMap::new();
+    let mut attr_checks = crate::hash::HashSet::default();
+    let mut void_parameters = crate::hash::HashMap::default();
     let mut syntax_errors = false;
     // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
     let mut enter_errors = vec![];
@@ -1311,11 +1313,11 @@ fn compile_sources(
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
     let mut source_checks = Vec::with_capacity(sources.len());
     let mut syntax_failed = false;
-    let mut syntax_positions = std::collections::HashSet::new();
+    let mut syntax_positions = crate::hash::HashSet::default();
     let mut grouped_names = vec![];
     // Pakker med `package-info.java`, og om den har annotasjoner.
     let mut printable = Vec::new();
-    let mut package_infos = std::collections::HashMap::new();
+    let mut package_infos = crate::hash::HashMap::default();
     let package_info_always = libraries.package_info_always;
     let mut enter_warnings = vec![];
     for (i, source) in sources.into_iter().enumerate() {
@@ -1341,7 +1343,7 @@ fn compile_sources(
             diagnostics.push((i, *anchor, message));
         }
         let unnamed = !source.unnamed_sites.is_empty();
-        let mut reported = std::collections::HashSet::new();
+        let mut reported = crate::hash::HashSet::default();
         let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
         let package_info = path.file_name() == Some(std::ffi::OsStr::new("package-info.java"));
         let package = package_info.then(|| source.package_name()).flatten();
@@ -1619,7 +1621,7 @@ fn compile_sources(
     if rejected.is_empty() && !unresolved.is_empty() {
         let mut probe = libraries.bind(&units)?;
         probe.qualified_parents = Some(Default::default());
-        let mut hosts = std::collections::HashSet::new();
+        let mut hosts = crate::hash::HashSet::default();
         for class in &unresolved {
             let mut host = *class;
             while host.local.is_some() || host.anonymous.is_some() {
@@ -1808,7 +1810,7 @@ fn compile_sources(
         classes.resolution_notes = binary.verbose_resolution.notes(draw_diagnostics);
     }
     let mut name_errors = vec![];
-    let mut member_errors = std::collections::HashMap::<_, Vec<_>>::new();
+    let mut member_errors = crate::hash::HashMap::<_, Vec<_>>::default();
     for duplicate in duplicates {
         let error = located(
             duplicate.file,
@@ -1916,7 +1918,7 @@ fn compile_sources(
     let mut header_errors = Vec::new();
     if !missing_types {
         let start = diagnostics.len();
-        let mut duplicates = std::collections::HashMap::new();
+        let mut duplicates = crate::hash::HashMap::default();
         for (owner, &file) in units.iter().zip(&origins) {
             compile::check_duplicate_methods(
                 &classes,
@@ -1976,10 +1978,10 @@ fn compile_sources(
         import_errors.push(located(f, p, m))
     })?;
     // javac melder Enter- og MemberEnter-feil, så Annotate (med manglende annotasjonsnavn), så Attr.
-    let mut annotated = vec![std::collections::HashSet::new(); source_checks.len()];
+    let mut annotated = vec![crate::hash::HashSet::default(); source_checks.len()];
     let mut annotations_checked = false;
     let mut annotation_validation = annotation::Validation::default();
-    let mut bad_classes = std::collections::HashSet::new();
+    let mut bad_classes = crate::hash::HashSet::default();
     let invalid_bounds = |classes: &classpath::Classes<'_>| {
         let mut bound_errors = vec![];
         for (file, checks) in source_checks.iter().enumerate() {
@@ -2316,7 +2318,7 @@ fn compile_sources(
         }
     }
     diagnostics.splice(insert_at..insert_at, kept);
-    let preview_errors = |file, positions: &mut std::collections::HashSet<_>| {
+    let preview_errors = |file, positions: &mut crate::hash::HashSet<_>| {
         let mut errors = classes.preview_errors.take();
         errors.sort_by_key(|(pos, _)| *pos);
         errors
@@ -2402,9 +2404,9 @@ fn compile_sources(
                 .then(Default::default)
         })
         .map(|policy| create_schedule(policy, lint));
-    let mut unpositioned_files = std::collections::HashSet::new();
+    let mut unpositioned_files = crate::hash::HashSet::default();
     let mut body_entry =
-        |file, anchor, position, message: String, reported: &mut std::collections::HashSet<_>| {
+        |file, anchor, position, message: String, reported: &mut crate::hash::HashSet<_>| {
             if let Some(pos) = position {
                 return reported
                     .insert((file, pos))
@@ -2430,18 +2432,18 @@ fn compile_sources(
     let mut capture_errors = vec![];
     let mut scheduled_flow = vec![];
     let mut resolution_notes = Vec::new();
-    let mut flow_ends = std::collections::HashSet::new();
-    let mut escape_hosts = std::collections::HashSet::new();
+    let mut flow_ends = crate::hash::HashSet::default();
+    let mut escape_hosts = crate::hash::HashSet::default();
     let mut erasure_errors = vec![];
     let mut lower_errors = vec![];
     let mut class_start = diagnostics.len();
     let mut sort_class_diagnostics = false;
     let mut nested_class_errors = false;
     let mut compiled = vec![];
-    let mut reported = std::collections::HashSet::new();
+    let mut reported = crate::hash::HashSet::default();
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
     let mut flush = |diagnostics: &mut Vec<_>,
-                     reported_positions: &mut std::collections::HashSet<_>,
+                     reported_positions: &mut crate::hash::HashSet<_>,
                      i: usize,
                      before: usize| {
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pending).into_iter().partition(
@@ -3111,13 +3113,17 @@ fn compile_sources(
         files.push(module.class_file(binary, &classes, dest)?);
     }
     output::write_files(&files)?;
+    // Prosessen avsluttes like etter. Å frigjøre syntakstrær og klassetabell tar målbar tid.
+    std::mem::forget(files);
+    std::mem::forget(classes);
+    std::mem::forget(units);
     Ok(ExitCode::SUCCESS)
 }
 
 /// Klasser inne i anonyme eller lokale klasser kompileres rett etter klassen som har dem i en
 /// metode: først da er det kjent om de omsluttende anonyme/lokale klassene har en ytre instans.
 fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
-    let index: std::collections::HashMap<_, _> = units
+    let index: crate::hash::HashMap<_, _> = units
         .iter()
         .enumerate()
         .map(|(i, c)| (c.name.as_str(), i))
@@ -3134,7 +3140,7 @@ fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
             i = *index.get(class.enclosing.as_deref()?)?;
         }
     };
-    let mut pending: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    let mut pending: crate::hash::HashMap<usize, Vec<usize>> = Default::default();
     let mut direct = vec![];
     for i in order {
         match host(i) {
@@ -3142,11 +3148,7 @@ fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
             _ => direct.push(i),
         }
     }
-    fn emit(
-        i: usize,
-        pending: &mut std::collections::HashMap<usize, Vec<usize>>,
-        out: &mut Vec<usize>,
-    ) {
+    fn emit(i: usize, pending: &mut crate::hash::HashMap<usize, Vec<usize>>, out: &mut Vec<usize>) {
         out.push(i);
         for j in pending.remove(&i).unwrap_or_default() {
             emit(j, pending, out);
@@ -3175,7 +3177,7 @@ fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
         }
         order.push(index);
     }
-    let names: std::collections::HashSet<_> = classes.iter().map(|c| &c.name).collect();
+    let names: crate::hash::HashSet<_> = classes.iter().map(|c| &c.name).collect();
     let mut done = vec![false; classes.len()];
     let mut order = Vec::with_capacity(classes.len());
     for root in 0..classes.len() {
@@ -3189,6 +3191,9 @@ fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
     }
     order
 }
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     match run() {

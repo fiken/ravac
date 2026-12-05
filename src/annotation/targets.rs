@@ -1,7 +1,7 @@
 use super::{Annotation, Definition, TypeTarget, UseSite};
 use crate::classpath::Classes;
+use crate::hash::HashMap;
 use crate::syntax::{Class, Method, Type};
-use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 enum Symbol<'a> {
@@ -390,7 +390,7 @@ pub fn declaration_sites<'a>(
         })
         .collect();
     for (c, &file) in units.iter().zip(origins) {
-        let mut propagated = HashMap::new();
+        let mut propagated = HashMap::default();
         let mut insert = |items: &[Annotation], kind, type_use, symbol| {
             for a in items {
                 let Some(offset) = a.offset else { continue };

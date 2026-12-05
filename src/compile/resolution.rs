@@ -59,8 +59,8 @@ struct PolyResult {
 pub(crate) struct Notes {
     options: Options,
     raw: bool,
-    ambiguous: RefCell<std::collections::HashSet<usize>>,
-    poly_results: RefCell<std::collections::HashMap<usize, PolyResult>>,
+    ambiguous: RefCell<crate::hash::HashSet<usize>>,
+    poly_results: RefCell<crate::hash::HashMap<usize, PolyResult>>,
     // Sort eager arguments before resolution and deferred arguments after it at each nesting level.
     arguments: RefCell<Vec<(usize, u8, usize)>>,
     events: RefCell<BTreeMap<Vec<(usize, u8, usize)>, (usize, String)>>,

@@ -51,7 +51,7 @@ use crate::diagnostics::{
     AssignmentError, BodyDiagnostic, BodyError, ConstructorPlacement, DeclarationError,
     InitializerReference, VoidTargetError,
 };
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
 
 use crate::classfile::{self, AnnotationScope, Code, Pool};
@@ -777,7 +777,7 @@ pub fn compile(
     let serial_access = crate::lint::serial::AccessScope::for_class(class, classes)?;
     let mut pool = Pool::emitting();
     let mut methods = vec![];
-    let mut delegates = HashMap::new();
+    let mut delegates = HashMap::default();
     for field in &class.fields {
         check_declared_type(
             &field.ty,
@@ -922,7 +922,7 @@ pub fn compile(
             let constructor = anonymous.make_constructor(flags);
             let mut context = Context::new(class, classes, &constructor, &mut probe);
             context.diagnostics = diagnostics.as_deref_mut();
-            context.compile_method(&mut HashMap::new())?;
+            context.compile_method(&mut HashMap::default())?;
         }
         let _ = anonymous
             .exceptions
@@ -991,7 +991,7 @@ pub fn compile(
         return Ok(None);
     }
     for start in delegates.keys() {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut next = start;
         while let Some(target) = delegates.get(next) {
             if !seen.insert(next) {
@@ -1410,7 +1410,7 @@ impl<'a, 'p> Context<'a, 'p> {
             erased_read: None,
             type_test_read: None,
             resources: vec![],
-            resource_uses: HashMap::new(),
+            resource_uses: HashMap::default(),
             loops: vec![],
             yields: vec![],
             breaks: vec![],
@@ -1424,37 +1424,37 @@ impl<'a, 'p> Context<'a, 'p> {
             thrown: None,
             uncaught: None,
             inferred_returns: None,
-            rethrow_types: HashMap::new(),
+            rethrow_types: HashMap::default(),
             protected_writes: vec![],
-            final_locals: HashMap::new(),
-            local_constants: HashMap::new(),
+            final_locals: HashMap::default(),
+            local_constants: HashMap::default(),
             probing_types: false,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             recover_ambiguous_calls: false,
             argument_positions: vec![],
             call_parens: vec![],
             branch_call_errors: None,
-            target_errors: HashMap::new(),
+            target_errors: HashMap::default(),
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],
             finals: FinalAssignments::default(),
             serial_access: None,
             capture_context: CaptureKind::InnerClass,
-            lambda_inputs: HashMap::new(),
-            lambda_input_writes: HashSet::new(),
-            capture_uses: HashMap::new(),
+            lambda_inputs: HashMap::default(),
+            lambda_input_writes: HashSet::default(),
+            capture_uses: HashMap::default(),
             initializer_static: match method.name.as_str() {
                 "<init>" => Some(false),
                 "<clinit>" => Some(true),
                 _ => None,
             },
-            reassigned: HashSet::new(),
-            forbidden_locals: HashSet::new(),
-            match_bindings: HashSet::new(),
+            reassigned: HashSet::default(),
+            forbidden_locals: HashSet::default(),
+            match_bindings: HashSet::default(),
             binding_scope: 0,
-            erroneous_locals: HashSet::new(),
-            clashed_bindings: HashSet::new(),
+            erroneous_locals: HashSet::default(),
+            clashed_bindings: HashSet::default(),
             dead_code: false,
             discarded_catch: false,
             guard_locals: None,
@@ -8346,7 +8346,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals.merge(before);
             }
             Stmt::Resource(local, init, body, offset) => {
-                return self.resource(local.as_ref(), init, body, *offset);
+                return self.resource(local.as_deref(), init, body, *offset);
             }
             Stmt::Switch(s) => return self.switch_statement(s),
             Stmt::Yield {

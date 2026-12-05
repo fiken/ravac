@@ -10,9 +10,10 @@ pub(crate) use debug::DebugOptions;
 mod annotations;
 mod module;
 use crate::classpath::Classes;
+use crate::hash::{HashMap, HashSet};
 pub(crate) use annotations::{AnnotationScope, LocalTarget};
 pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
 use crate::syntax::{Class, Literal, Result, Type};
 
@@ -123,6 +124,7 @@ pub struct Pool {
     pub deserialize_cases: Vec<DeserializeCase>,
     bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
     indices: HashMap<Constant, u16>,
+    utf_indices: HashMap<String, u16>,
     /// Utf8-oppføringer brukt som deskriptor eller signatur.
     descriptors: HashSet<u16>,
     /// Oppføringer bare brukt av bootstrap-metoder, som javac skriver sist.
@@ -153,7 +155,10 @@ impl Pool {
         }
         self.bootstraps.truncate(from.bootstraps);
         for (i, constant) in self.items.drain(from.items..).enumerate() {
-            self.indices.remove(&constant);
+            match &constant {
+                Constant::Utf8(text) => self.utf_indices.remove(text.as_str()),
+                other => self.indices.remove(other),
+            };
             let index = (from.items + i + 1) as u16;
             self.descriptors.remove(&index);
             self.bootstrap_entries.remove(&index);
@@ -261,11 +266,8 @@ impl Pool {
             }
             value => value,
         };
-        if let Some(index) = self.indices.get(&constant) {
-            if !self.bootstrap_phase {
-                self.bootstrap_entries.remove(index);
-            }
-            return *index;
+        if let Some(index) = self.index_of(&constant) {
+            return index;
         }
         self.items.push(constant.clone());
         // write() checks the pool size before any class file is published.
@@ -276,10 +278,33 @@ impl Pool {
         if matches!(constant, Constant::Long(_) | Constant::Double(_)) {
             self.items.push(Constant::Reserved);
         }
-        self.indices.insert(constant, index);
+        self.remember(constant, index);
         index
     }
+    fn index_of(&mut self, constant: &Constant) -> Option<u16> {
+        let index = *match constant {
+            Constant::Utf8(text) => self.utf_indices.get(text.as_str()),
+            other => self.indices.get(other),
+        }?;
+        if !self.bootstrap_phase {
+            self.bootstrap_entries.remove(&index);
+        }
+        Some(index)
+    }
+    fn remember(&mut self, constant: Constant, index: u16) {
+        match constant {
+            Constant::Utf8(text) => self.utf_indices.insert(text, index),
+            other => self.indices.insert(other, index),
+        };
+    }
     fn utf(&mut self, value: &str) -> u16 {
+        // Vanligste oppslag: unngå å allokere en nøkkel for tekst som alt finnes.
+        if let Some(&index) = self.utf_indices.get(value) {
+            if !self.bootstrap_phase {
+                self.bootstrap_entries.remove(&index);
+            }
+            return index;
+        }
         self.add(Constant::Utf8(value.into()))
     }
     /// Klasser nevnt av klasseoppføringer og deskriptorer i `range`; `bootstrap` velger
@@ -352,7 +377,7 @@ impl Pool {
         }
         let index = (slot + 1) as u16;
         self.items[slot] = entry.clone();
-        self.indices.insert(entry, index);
+        self.remember(entry, index);
         if self.bootstrap_phase {
             self.bootstrap_entries.insert(index);
         }
@@ -1344,7 +1369,7 @@ fn inner_class_list<'c>(
     }
     pool.referenced_classes(header_end..pool.items.len(), false, &mut order);
     pool.referenced_classes(0..pool.items.len(), true, &mut order);
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut nested = vec![];
     let mut helper_index = None;
     for name in &order {
@@ -2044,7 +2069,7 @@ pub fn encode(
         } else if classes.target_level >= 11 {
             let mut listed = vec![];
             list_nested(host, classes, &mut listed);
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             listed.retain(|c| seen.insert(&c.name));
             let mut members = vec![];
             count(&mut members, listed.len() + usize::from(host_map.is_some()))?;

@@ -12,14 +12,14 @@ pub(super) enum Tree {
 
 #[derive(Default)]
 pub(super) struct Bodies {
-    members: std::collections::HashMap<usize, (Type, Literal)>,
-    equivalent: std::collections::HashMap<(u16, String, Tree), Vec<usize>>,
+    members: crate::hash::HashMap<usize, (Type, Literal)>,
+    equivalent: crate::hash::HashMap<(u16, String, Tree), Vec<usize>>,
 }
 
 struct Builder<'a> {
     method: &'a Method,
-    members: &'a std::collections::HashMap<usize, (Type, Literal)>,
-    nonconstant: std::cell::RefCell<std::collections::HashSet<*const Expr>>,
+    members: &'a crate::hash::HashMap<usize, (Type, Literal)>,
+    nonconstant: std::cell::RefCell<crate::hash::HashSet<*const Expr>>,
 }
 
 impl Builder<'_> {

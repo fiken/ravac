@@ -1,7 +1,7 @@
 use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::classpath::Classes;
+use crate::hash::{HashMap, HashSet};
 use crate::syntax::*;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Calls {
@@ -187,7 +187,7 @@ pub(crate) fn check(
     hosts: &HashSet<&str>,
     exported: impl Fn(usize, &Class) -> bool,
 ) {
-    let mut traces: HashMap<(usize, &str), Vec<Vec<usize>>> = HashMap::new();
+    let mut traces: HashMap<(usize, &str), Vec<Vec<usize>>> = HashMap::default();
     for (class, &file) in units.iter().zip(origins) {
         let Some(source) = sources.get(file) else {
             continue;
@@ -231,7 +231,7 @@ pub(crate) fn check(
             class,
             frame: Default::default(),
             stack: vec![],
-            active: HashSet::new(),
+            active: HashSet::default(),
             trace: None,
         };
         if classes.compiler_level < 25 || constructors.clone().any(|m| a.reaches_initializers(m)) {
@@ -295,7 +295,7 @@ pub(crate) fn check(
 
 impl<'a> Analyzer<'a> {
     fn reaches_initializers(&self, mut constructor: &'a Method) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
             if !visited.insert(std::ptr::from_ref(constructor)) {
                 return false;

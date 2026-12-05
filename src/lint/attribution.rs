@@ -1,7 +1,7 @@
 use super::SourceWarnings;
 use crate::classpath::Classes;
+use crate::hash::{HashMap, HashSet};
 use crate::syntax::Class;
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -16,7 +16,7 @@ struct Segment {
 impl Order {
     pub(crate) fn new(sources: &[SourceWarnings], classes: &Classes<'_>) -> Self {
         let mut nodes = vec![];
-        let mut indices = HashMap::new();
+        let mut indices = HashMap::default();
         let mut roots = vec![];
         for (file, source) in sources.iter().enumerate() {
             for (name, span) in &source.top_levels {
@@ -156,7 +156,7 @@ pub(crate) fn retain_first_source_features(
         return;
     }
     let order = Order::new(sources, classes);
-    let mut first = HashMap::new();
+    let mut first = HashMap::default();
     for ((file, feature), pos) in sites {
         let key = (order.key(file, pos, false), pos);
         let entry = first.entry((file, feature)).or_insert(key);

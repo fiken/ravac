@@ -82,7 +82,7 @@ impl Classes<'_> {
             return Ok(None);
         }
         let mut pending = vec![owner.name.as_str()];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         while let Some(name) = pending.pop() {
             if self.is_bad_class(name) {
                 return Ok(Some(name.to_owned()));

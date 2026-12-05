@@ -52,7 +52,7 @@ impl Archive {
             position: 0,
         })
         .map_err(|e| e.to_string())?;
-        let mut versions = HashMap::new();
+        let mut versions = HashMap::default();
         if target != 0
             && let Some(index) = zip.index_for_name("META-INF/MANIFEST.MF")
         {

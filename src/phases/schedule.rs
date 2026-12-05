@@ -1,9 +1,9 @@
 use super::{Phase, StopPolicy};
 use crate::classpath::Classes;
 use crate::compile::ClassOutput;
+use crate::hash::HashMap;
 use crate::lint::{Located, SourceWarnings};
 use crate::syntax::{Class, Result, Type};
-use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -95,7 +95,7 @@ impl<'a> Schedule<'a> {
         raw: bool,
     ) -> Self {
         let mut units = Vec::new();
-        let mut owners = HashMap::new();
+        let mut owners = HashMap::default();
         let mut start = 0;
         for (i, (top, &file)) in classes.iter().zip(origins).enumerate() {
             if file >= emit || top.enclosing.is_some() {
@@ -390,7 +390,7 @@ impl<'a> Schedule<'a> {
         let mut seen = vec![false; self.units.len()];
         let mut pending: Vec<_> = (0..self.units.len()).rev().collect();
         let mut batches: Vec<Vec<usize>> = vec![];
-        let mut files = HashMap::new();
+        let mut files = HashMap::default();
         while let Some(i) = pending.pop() {
             if std::mem::replace(&mut seen[i], true) {
                 continue;
@@ -415,7 +415,7 @@ impl<'a> Schedule<'a> {
     pub fn mark_preview_classes(&self, classes: &Classes<'_>) {
         let uses = classes.primitive_pattern_classes.take();
         let mut marked = classes.primitive_pattern_classes.borrow_mut();
-        let mut files = std::collections::HashSet::new();
+        let mut files = crate::hash::HashSet::default();
         let mut attributed = vec![false; self.units.len()];
         for batch in self.batches() {
             let mut pending = batch.clone();

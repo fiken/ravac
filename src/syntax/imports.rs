@@ -472,7 +472,7 @@ pub fn check(
     raw: bool,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
-    let mut packages = HashMap::new();
+    let mut packages = HashMap::default();
     for checks in sources {
         for (_, check) in &checks.imports {
             if let Check::Package(p) = check
@@ -597,7 +597,7 @@ fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -
         return Ok(true);
     }
     let mut class = owner;
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut same_package_path = true;
     while seen.insert(class.name.as_str()) {
         if class.methods.iter().any(|m| {

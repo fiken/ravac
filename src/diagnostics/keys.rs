@@ -25,7 +25,7 @@ impl ExpectedKeys {
                 .fold(0_u32, |h, ch| h.wrapping_mul(31).wrapping_add(ch.into()));
             ((hash ^ (hash >> 16)) as usize) & (capacity - 1)
         });
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         keys.retain(|key| seen.insert(*key));
         Self {
             remaining: Some(Rc::new(RefCell::new(

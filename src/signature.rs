@@ -1,5 +1,5 @@
+use crate::hash::HashMap;
 use crate::syntax::{ScopedTypeBound, Type, VariableDeclaration};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 pub(crate) type Bindings<'a> = HashMap<&'a str, Type>;
@@ -147,8 +147,14 @@ pub(crate) fn qualified_parameters<'a>(
         .iter()
         .filter_map(|(name, _)| Some((*name, declaration(name)?)))
         .collect();
-    let mut resolved =
-        resolve_parameters_in(&formals, Bindings::new(), "", enclosing, origins, scoped)?;
+    let mut resolved = resolve_parameters_in(
+        &formals,
+        Bindings::default(),
+        "",
+        enclosing,
+        origins,
+        scoped,
+    )?;
     if formals.len() != resolved.len() {
         return formals
             .into_iter()
@@ -172,7 +178,7 @@ pub(crate) fn resolve_parameters<'a>(
         initial,
         prefix,
         &|name, _| enclosing(name),
-        HashMap::new(),
+        HashMap::default(),
         &[],
     )
 }

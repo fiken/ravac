@@ -1,10 +1,10 @@
 use crate::classpath::Classes;
 use crate::diagnostics::keys::ExpectedKeys;
 use crate::encoding::Encoding;
+use crate::hash::{HashMap, HashSet};
 use crate::syntax::{Class, Lambda, Method, Result, Source, Type, unicode::Translated};
 use indexmap::IndexMap;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::PathBuf;
 

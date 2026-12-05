@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 mod display;
 mod repeatable;
 mod targets;
@@ -473,7 +473,7 @@ pub struct Definition {
     pub inherited: bool,
     pub retention: Retention,
     pub container: Option<String>,
-    pub targets: Option<std::collections::HashSet<String>>,
+    pub targets: Option<crate::hash::HashSet<String>>,
     pub binary_target_checks: Vec<String>,
     pub elements: HashMap<String, Element>,
     pub type_parameters: Option<usize>,
@@ -539,7 +539,7 @@ impl Definition {
                         Value::Array(values) => values.as_slice(),
                         single => std::slice::from_ref(single),
                     };
-                    let mut targets = std::collections::HashSet::new();
+                    let mut targets = crate::hash::HashSet::default();
                     for target in values {
                         let Value::Member(_, kind) = target else {
                             return Err("invalid @Target".into());
@@ -569,8 +569,8 @@ pub fn check_cycles(
     classes: &crate::classpath::Classes<'_>,
     mut report: impl FnMut(usize, usize, String),
 ) -> crate::syntax::Result<()> {
+    use crate::hash::HashSet;
     use crate::syntax::Class;
-    use std::collections::HashSet;
 
     fn elements(class: &Class) -> impl DoubleEndedIterator<Item = &Element> {
         class
@@ -584,13 +584,13 @@ pub fn check_cycles(
         Finish(&'a str),
     }
 
-    let mut complete = HashSet::new();
+    let mut complete = HashSet::default();
     for (unit, root) in units
         .iter()
         .enumerate()
         .filter(|(_, class)| class.definition.is_some())
     {
-        let mut active = HashSet::from([root.name.as_str()]);
+        let mut active = HashSet::from_iter([root.name.as_str()]);
         let mut stack: Vec<_> = elements(root)
             .rev()
             .filter_map(|e| Some(Visit::Element(e, e.offset?)))

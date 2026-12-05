@@ -2310,7 +2310,7 @@ impl<'a> Context<'a, '_> {
                     }
                 }
             }
-            let mut ranks = HashMap::new();
+            let mut ranks = HashMap::default();
             methods.sort_by_cached_key(|m| {
                 let phase = if bounds.is_none()
                     && owner.flags & INTERFACE != 0

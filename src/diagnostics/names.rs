@@ -1,6 +1,6 @@
 use super::*;
+use crate::hash::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct FormatterOptions {

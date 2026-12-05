@@ -268,8 +268,8 @@ pub(super) fn lower(
             annotations: c.annotations,
         });
         let value = match c.subclass {
-            Some(subclass) => Expr::Anonymous(subclass, args),
-            None => Expr::EnumNew(args),
+            Some(subclass) => Expr::Anonymous(subclass, args.into()),
+            None => Expr::EnumNew(args.into()),
         };
         init.push(Statement {
             offset: Some(c.offset),

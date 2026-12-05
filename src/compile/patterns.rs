@@ -661,11 +661,15 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .enumerate()
                 .map(|(i, child)| match child {
-                    Pattern::Bind(LocalDecl { ty: Some(ty), .. }, _)
-                    | Pattern::Record(RecordPattern {
-                        ty: RecordPatternType::Named(ty),
-                        ..
-                    }) => printer.print(ty),
+                    Pattern::Bind(local, _) if local.ty.is_some() => {
+                        printer.print(local.ty.as_ref().unwrap())
+                    }
+                    Pattern::Record(record) if matches!(record.ty, RecordPatternType::Named(_)) => {
+                        let RecordPatternType::Named(ty) = &record.ty else {
+                            unreachable!()
+                        };
+                        printer.print(ty)
+                    }
                     Pattern::Bind(..) if i < accessors.len() => printer.print(&accessors[i].2),
                     Pattern::Bind(local, _)
                         if self.classes.compiler_level >= 22

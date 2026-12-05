@@ -1,10 +1,7 @@
 use super::{ArchiveIndex, Entry, EntryKind};
+use crate::hash::{HashMap, HashSet};
 use crate::syntax::Result;
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::PathBuf,
-};
+use std::{fs, path::PathBuf};
 
 pub(crate) struct BadSource {
     path: String,
@@ -69,9 +66,9 @@ impl SourcePath {
         Self {
             roots,
             archives_indexed: false,
-            packages: HashSet::new(),
-            files: HashMap::new(),
-            requested: HashSet::new(),
+            packages: HashSet::default(),
+            files: HashMap::default(),
+            requested: HashSet::default(),
             prefer_source,
             fail_complete: None,
             pending: Vec::new(),

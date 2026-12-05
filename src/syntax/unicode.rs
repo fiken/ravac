@@ -15,14 +15,14 @@ pub(crate) struct NameParens {
 pub(crate) struct SourceInfo {
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<super::ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
-    pub invalid_repeated_annotations: std::cell::RefCell<std::collections::HashSet<usize>>,
+    pub invalid_repeated_annotations: std::cell::RefCell<crate::hash::HashSet<usize>>,
     pub local_annotation_values:
-        std::cell::RefCell<std::collections::HashMap<usize, Vec<crate::annotation::DeferredValue>>>,
+        std::cell::RefCell<crate::hash::HashMap<usize, Vec<crate::annotation::DeferredValue>>>,
     pub preview: bool,
     pub coverage: Option<Box<Coverage>>,
     pub type_applications: super::TypeApplications,
     pub name_parens: std::collections::BTreeMap<usize, NameParens>,
-    pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
+    pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
     pub starts: Vec<usize>,
@@ -47,7 +47,7 @@ pub(crate) fn source_id(path: &std::path::Path) -> i128 {
 
 pub(crate) struct Coverage {
     positions: Vec<u32>,
-    pub sites: std::collections::HashMap<usize, CoverageSite>,
+    pub sites: crate::hash::HashMap<usize, CoverageSite>,
     pub source_id: i128,
 }
 
@@ -78,7 +78,7 @@ fn line_starts(text: &str) -> Vec<usize> {
 impl Translated {
     pub fn coverage(
         &self,
-        sites: std::collections::HashMap<usize, CoverageSite>,
+        sites: crate::hash::HashMap<usize, CoverageSite>,
         path: &std::path::Path,
     ) -> Coverage {
         let (raw, escapes) = self

@@ -3,7 +3,7 @@ use super::*;
 impl Parser<'_> {
     pub(super) fn record_components(&mut self) -> Result<Vec<RecordComponent>> {
         let mut components = vec![];
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         if !self.take("(") {
             let error = self.expected(&["("]);
             if !self.recover_syntax_error() {
