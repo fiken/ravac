@@ -265,7 +265,7 @@ pub(super) fn return_expressions<'a>(statements: &'a [Statement], out: &mut Vec<
     exit_expressions(statements, out, false);
 }
 
-pub(super) fn all_results(expr: &Expr, test: &mut impl FnMut(&Expr) -> bool) -> bool {
+pub(super) fn all_results<'e>(expr: &'e Expr, test: &mut impl FnMut(&'e Expr) -> bool) -> bool {
     match expr {
         Expr::Conditional(_, yes, no, _) => all_results(yes, test) && all_results(no, test),
         Expr::Switch(s) => switch_results(s)

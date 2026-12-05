@@ -115,7 +115,7 @@ impl Context<'_, '_> {
                     let ty = known
                         .and_then(|types| types.get(i))
                         .cloned()
-                        .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok())?;
+                        .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok());
                     // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
                     let display = match expr {
                         Expr::Switch(_) => Some("compiler.misc.type.none".into()),
@@ -126,8 +126,11 @@ impl Context<'_, '_> {
                         }
                         _ => None,
                     };
+                    if ty.is_none() && display.is_none() {
+                        return None;
+                    }
                     (
-                        Some(generics::capture_conversion(self.classes, ty, expr)),
+                        ty.map(|ty| generics::capture_conversion(self.classes, ty, expr)),
                         display,
                     )
                 };
@@ -460,6 +463,9 @@ impl Context<'_, '_> {
                 Some(Expr::Lambda(_)) => true,
                 Some(Expr::MethodReference(base, name, _, _)) => {
                     !self.inexact_reference(base, name)
+                }
+                Some(branch @ (Expr::Conditional(..) | Expr::Switch(_))) => {
+                    self.pertinent_reference_branch(branch)
                 }
                 _ => false,
             })

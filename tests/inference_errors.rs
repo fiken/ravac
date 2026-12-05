@@ -49,6 +49,37 @@ fn exact_reference_inputs_constrain_neighboring_arguments() {
 }
 
 #[test]
+fn conditional_and_switch_reference_inputs_participate_in_applicability() {
+    compare_diagnostics(
+        "inference-reference-branches",
+        &[(
+            "C.java",
+            r#"class C {
+    interface F<T> { void accept(T x); }
+    static <T> void first(F<T> f, T x) {}
+    static <T> void last(T x, F<T> f) {}
+    static <T> void just(F<T> f) {}
+    static void wide(long l) {}
+    static void overloaded(int i) {}
+    static void overloaded(String s) {}
+    void check(boolean b, int k) {
+        first(b ? C::wide : C::wide, 1);
+        last(1, b ? C::wide : C::wide);
+        first(switch (k) { default -> C::wide; }, 1);
+        last(1, switch (k) { default -> { yield C::wide; } });
+        just(b ? (Integer n) -> {} : C::wide);
+        first(b ? C::wide : (Integer n) -> {}, 1);
+        first(b ? C::wide : x -> {}, 1);
+        last(1, b ? (b ? C::wide : C::wide) : C::overloaded);
+        last(1L, switch (k) { default -> C::wide; });
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn exact_primitive_reference_inputs_constrain_inferred_types() {
     compare_diagnostics(
         "inference-reference-boxing",
