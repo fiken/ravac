@@ -422,7 +422,7 @@ impl FreeNames<'_, '_> {
                 self.expr(b)?;
                 self.hidden.truncate(scope);
             }
-            Expr::Index(a, b)
+            Expr::Index(a, b, _)
             | Expr::Compare(a, _, b, _)
             | Expr::Binary(a, _, b, ..)
             | Expr::Compound(a, _, b, _) => {

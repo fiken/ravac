@@ -326,10 +326,14 @@ impl EnterIssue {
         matches!(self.problem, Problem::Ambiguous(..))
     }
 
-    pub(super) fn recover_restricted_local(&mut self, end: usize) -> bool {
+    pub(super) fn recover_local_type(&mut self, end: usize) -> bool {
         if self.phase == Phase::Body
+            && !self.annotation
             && self.offset < end
-            && matches!(self.problem, Problem::RestrictedReference { .. })
+            && matches!(
+                self.problem,
+                Problem::RestrictedReference { .. } | Problem::Missing { .. }
+            )
         {
             self.recoverable = true;
             return true;

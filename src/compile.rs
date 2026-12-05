@@ -422,7 +422,11 @@ fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
     *ty == Type::Null
         && (matches!(
             expr,
-            Expr::Call(..) | Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+            Expr::Call(..)
+                | Expr::New(..)
+                | Expr::Anonymous(..)
+                | Expr::MemberNew(..)
+                | Expr::Index(..)
         ) || expr.member_offset().is_some())
 }
 
@@ -2854,20 +2858,32 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Qualifier::Value(ty))
     }
 
-    fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
+    fn failed_value(&self, expr: &Expr) -> bool {
+        let Some(site) = self.failed_value_site else {
+            return false;
+        };
         let offset = match expr {
+            Expr::Binary(left, BinaryOp::Add, right, op) => {
+                return site == op.operator || self.failed_value(left) || self.failed_value(right);
+            }
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
             Expr::Binary(.., site) | Expr::Compound(.., site) => Some(site.operator),
             Expr::Increment(.., offset) | Expr::Erroneous(offset) => Some(*offset),
             Expr::Lambda(lambda) => Some(lambda.offset),
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
+            Expr::Index(_, _, site) => Some(*site),
+            Expr::MemberNew(_, new) => Some(new.type_site),
             Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset) => {
                 Some(*offset)
             }
             _ => expr.member_offset(),
         };
-        if offset.is_some() && offset == self.failed_value_site {
+        offset == Some(site)
+    }
+
+    fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
+        if self.failed_value(expr) {
             if ty.width() > 0 {
                 self.code
                     .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
@@ -3324,6 +3340,11 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         if let Some(c) = capture {
             self.capture_access(c, offset, false, true);
+            if c.erroneous {
+                self.emit_field(index, field, false);
+                self.failed_value_site = offset;
+                return Ok(Type::Null);
+            }
         }
         self.check_initializer_read(field, offset, receiver.is_some())?;
         if self.initializer_static == Some(field.flags & STATIC != 0)
@@ -3614,10 +3635,8 @@ impl<'a, 'p> Context<'a, 'p> {
             let actual = actual?;
             saved.unchecked |= unchecked;
             self.coerce_erased_read(arg, ty)?;
+            saved.errors.record(self, arg, &actual, first_error);
             if self.diagnostics.is_some() {
-                saved
-                    .errors
-                    .record(arg, &actual, first_error, self.diagnostic_count());
                 saved.types.push(actual);
             }
             let name = format!("<call-arg:{}>", self.locals.len());
@@ -3864,6 +3883,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 Qualifier::Value(ty) => {
                     if self.discard_failed_value(expr, &ty) {
+                        self.diagnose_argument_expressions(args, false);
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
                     if (ty == Type::Null || !ty.reference())
@@ -4324,6 +4344,10 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => {}
         }
+        if call.errors.erroneous || saved.errors.erroneous {
+            self.truncate_locals(scope);
+            return Ok(self.failed_call_value(context, &Type::Null, site, Some(!is_static)));
+        }
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last))?;
         self.truncate_locals(scope);
         if let Some(target) = super_target
@@ -4689,6 +4713,12 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.expr(base)?
         };
+        if self.discard_failed_value(base, &receiver) {
+            self.diagnose_argument_expressions(&args.values, false);
+            self.failed_value_site = Some(*type_site);
+            self.code.default_value(&Type::Null);
+            return Ok(Type::Null);
+        }
         let argument_error = if !self.probing_types
             && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
         {
@@ -4949,7 +4979,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
         }
         if invalid_arguments {
-            self.diagnose_constructor_arguments(args, false);
+            self.diagnose_argument_expressions(&args.values, false);
             self.code.op(0x01, 1);
             self.truncate_locals(scope);
             return Ok(qualified);
@@ -5085,7 +5115,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ),
             );
         }
-        self.diagnose_constructor_arguments(args, false);
+        self.diagnose_argument_expressions(&args.values, false);
         if let Some(anon) = anonymous {
             if class.flags & INTERFACE != 0
                 && receiver.is_none()
@@ -5117,7 +5147,7 @@ impl<'a, 'p> Context<'a, 'p> {
         message: String,
     ) -> Result<Type> {
         self.case_error(args.offset, BodyError::Invocation(message))?;
-        self.diagnose_constructor_arguments(args, false);
+        self.diagnose_argument_expressions(&args.values, false);
         self.code.op(0x01, 1);
         Ok(target
             .filter(|t| t.reference() && **t != Type::Wildcard)
@@ -5125,12 +5155,12 @@ impl<'a, 'p> Context<'a, 'p> {
             .unwrap_or_else(|| Type::Object(owner.name.clone())))
     }
 
-    fn diagnose_constructor_arguments(&mut self, args: &InvocationArgs, probing_types: bool) {
+    fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) {
         if self.diagnostics.is_none() {
             return;
         }
         let mut diagnostics = vec![];
-        for arg in &args.values {
+        for arg in args {
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
             probe.probing_types = probing_types;
@@ -5156,7 +5186,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(false);
         };
         self.report_body_error(site, BodyError::ExactTypeRequired(wildcard.clone()))?;
-        self.diagnose_constructor_arguments(args, true);
+        self.diagnose_argument_expressions(&args.values, true);
         if let Some(class) = anonymous
             && let Some(sites) = &class.hierarchy_sites
         {
@@ -5483,10 +5513,15 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::TemplateLiteral(fragments, values) => self.template_literal(fragments, values),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
             Expr::MemberNew(base, new) => self.member_new(base, new, None),
-            Expr::Index(base, index) => {
-                let element = self.array_index(base, index)?;
-                self.code.array_load(&element);
-                Ok(element)
+            Expr::Index(base, index, site) => {
+                if let Some(element) = self.array_index(base, index)? {
+                    self.code.array_load(&element);
+                    Ok(element)
+                } else {
+                    self.failed_value_site = Some(*site);
+                    self.code.default_value(&Type::Null);
+                    Ok(Type::Null)
+                }
             }
             Expr::NewArray(ty, lengths, annotations) => {
                 self.code.annotate_instruction(
@@ -6169,10 +6204,16 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
-    fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Type> {
+    fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Option<Type>> {
         let array = self.expr(base)?;
-        let Type::Array(element) = &array else {
-            return Err("indexing requires an array".into());
+        let element = match &array {
+            Type::Array(element) => element.as_ref(),
+            Type::Null if self.discard_failed_value(base, &array) => {
+                self.checked_expr(index, &Type::Int)?;
+                self.discard(&Type::Int);
+                return Ok(None);
+            }
+            _ => return Err("indexing requires an array".into()),
         };
         if index.branches() {
             let slot = self.declare(&format!("<array:{}>", self.locals.len()), &array)?;
@@ -6184,7 +6225,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.checked_expr(index, &Type::Int)?;
         }
-        Ok((**element).clone())
+        Ok(Some(element.clone()))
     }
     fn class_literal_target(&mut self, lhs: &Expr, offset: usize) -> Result<Type> {
         let ty = self.expr(lhs)?;
@@ -6206,8 +6247,14 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(ty);
         }
         let keep = site.is_some();
-        if let Expr::Index(base, index) = lhs {
-            let element = self.array_index(base, index)?;
+        if let Expr::Index(base, index, _) = lhs {
+            let Some(element) = self.array_index(base, index)? else {
+                self.check_erroneous_initializer(&rhs.expr)?;
+                if keep {
+                    self.code.default_value(&Type::Null);
+                }
+                return Ok(Type::Null);
+            };
             if rhs.expr.branches() {
                 let scope = self.locals.len();
                 let array = element.clone().array_of(1);
@@ -6250,6 +6297,14 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
                     self.check_local_write(name, lhs.member_offset())?;
+                    if self.erroneous_local(name) {
+                        self.check_erroneous_initializer(&rhs.expr)?;
+                        if keep {
+                            self.code.default_value(&Type::Null);
+                        }
+                        self.failed_value_site = site;
+                        return Ok(Type::Null);
+                    }
                     self.located_assignment(rhs, &ty)?;
                     self.finals.unassigned.remove(name);
                     if keep {
@@ -7537,11 +7592,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.check_unique_local(&local.name, Some(local.name_offset), false)?;
                 let ty = match (&local.ty, init) {
-                    (Some(ty), Some(expr)) if erroneous => {
-                        self.check_erroneous_initializer(&expr.expr)?;
-                        self.code.default_value(ty);
-                        ty.clone()
-                    }
                     (Some(ty), Some(expr)) => {
                         if local.name_in_initializer {
                             let slot = self.push_declared_local(local, ty, true);
@@ -7549,9 +7599,15 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.finals.local_writes.insert(local.name.clone());
                             self.code.default_value(ty);
                             self.code.store(slot, ty)?;
+                            if erroneous {
+                                self.erroneous_locals.insert(self.locals.len() - 1);
+                            }
                             reserved = Some(slot);
                         }
-                        if reserved.is_none() && expr.expr.branches() {
+                        if erroneous {
+                            self.check_erroneous_initializer(&expr.expr)?;
+                            self.code.default_value(ty);
+                        } else if reserved.is_none() && expr.expr.branches() {
                             let depth = self.locals.len();
                             let start = self.code.position();
                             self.locals.push(("<initializer>".into(), ty.clone()));

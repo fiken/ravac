@@ -429,14 +429,19 @@ impl<'a> Context<'a, '_> {
         if self.probing_types {
             return Ok(false);
         }
-        if let Qualifier::Missing(offset, error) = self
-            .type_probe(&mut Pool::default())
-            .qualifier(base, QualifierMode::Diagnose)?
-        {
-            self.attribution_error(offset, error);
-            return Ok(true);
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        match probe.qualifier(base, QualifierMode::Diagnose)? {
+            Qualifier::Missing(offset, error) => {
+                self.attribution_error(offset, error);
+                Ok(true)
+            }
+            Qualifier::Value(()) if probe.expr(base).is_ok() && probe.failed_value(base) => {
+                self.diagnose_argument_expressions(std::slice::from_ref(base), false);
+                Ok(true)
+            }
+            _ => Ok(false),
         }
-        Ok(false)
     }
 
     /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og

@@ -109,6 +109,7 @@ pub(super) struct Qualifier<'q> {
 impl<'a> Context<'a, '_> {
     pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
         Capture {
+            erroneous: self.erroneous_local(local),
             resource_use: self.resource_uses.get(local).cloned(),
             initially_unassigned: self.finals.unassigned.contains(local)
                 || self.initializing.as_deref() == Some(local),

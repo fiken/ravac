@@ -82,7 +82,9 @@ pub(super) fn deferred_argument(arg: &Expr) -> bool {
 }
 
 impl ArgumentErrors {
-    pub(super) fn record(&mut self, arg: &Expr, ty: &Type, start: usize, end: usize) {
+    pub(super) fn record(&mut self, ctx: &Context, arg: &Expr, ty: &Type, start: usize) {
+        self.erroneous |= ctx.failed_value(arg);
+        let end = ctx.diagnostic_count();
         if start >= end {
             return;
         }
@@ -1679,7 +1681,7 @@ impl<'a> Context<'a, '_> {
                     && self.report_reference_argument_errors(arg)
                 {
                     self.code.op(0x01, 1);
-                    errors.record(arg, targets[0], first_error, self.diagnostic_count());
+                    errors.record(self, arg, targets[0], first_error);
                     actual.push(targets[0].clone());
                     code.push(ArgumentCode {
                         code: std::mem::take(&mut self.code),
@@ -2037,7 +2039,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.expr(arg)?
             };
-            errors.record(arg, &ty, first_error, self.diagnostic_count());
+            errors.record(self, arg, &ty, first_error);
             actual.push(
                 if (capture
                     || methods

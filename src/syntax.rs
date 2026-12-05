@@ -486,6 +486,7 @@ pub struct SuperConstructor {
 }
 
 pub struct Capture {
+    pub erroneous: bool,
     pub resource_use: Option<Rc<std::cell::Cell<bool>>>,
     pub initially_unassigned: bool,
     pub readonly: bool,
@@ -1652,7 +1653,7 @@ pub enum Expr {
     Anonymous(String, InvocationArgs),
     /// `C.this`, med posisjonen til punktumet.
     EnclosingThis(String, usize),
-    Index(Box<Expr>, Box<Expr>),
+    Index(Box<Expr>, Box<Expr>, usize),
     MemberNew(Box<Expr>, Box<QualifiedNew>),
     /// Siste felt: eksplisitte typeargumenter og typeannotasjoner (`@A T::<@B U>m`).
     MethodReference(Box<Expr>, String, usize, Option<Box<InvocationTypes>>),
@@ -1868,7 +1869,7 @@ impl Expr {
             Self::Assign(lhs, rhs, _) => lhs.branches() || rhs.expr.branches(),
             Self::Binary(lhs, _, rhs, ..)
             | Self::Compound(lhs, _, rhs, _)
-            | Self::Index(lhs, rhs) => lhs.branches() || rhs.branches(),
+            | Self::Index(lhs, rhs, _) => lhs.branches() || rhs.branches(),
             _ => false,
         }
     }
@@ -5993,7 +5994,7 @@ impl<'a> Parser<'a> {
         if !resource && self.peek() != ":" && self.checks.enter_issues.len() > issues {
             let end = self.words[self.end_of_name_at(type_token)].0;
             for issue in &mut self.checks.enter_issues[issues..] {
-                erroneous_type |= issue.recover_restricted_local(end);
+                erroneous_type |= issue.recover_local_type(end);
             }
         }
         Ok(Some(LocalDecl {
@@ -6911,7 +6912,7 @@ impl<'a> Parser<'a> {
                 *offset = self.words[self.pos - 1].0;
                 let index = self.expr(0)?;
                 self.need("]")?;
-                expr = Expr::Index(Box::new(expr), Box::new(index));
+                expr = Expr::Index(Box::new(expr), Box::new(index), *offset);
                 continue;
             }
             if !self.take(".") {

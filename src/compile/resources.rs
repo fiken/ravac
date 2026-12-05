@@ -383,6 +383,9 @@ impl Context<'_, '_> {
             Expr::Name(name, _) if self.slot(name).is_some() => {
                 let unassigned = self.finals.unassigned.contains(name);
                 let ty = self.expr(init)?;
+                if self.discard_failed_value(init, &ty) {
+                    return Ok(None);
+                }
                 if !unassigned {
                     self.remember_capture(
                         name,
