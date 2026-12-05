@@ -2,9 +2,13 @@ use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::annotation::{Annotation, Value};
 use crate::classpath::Classes;
 use crate::syntax::{Class, Field, Method};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Deprecation {
+    pub processing_order: Option<usize>,
     pub order: Option<(usize, usize, usize)>,
     symbol: String,
     owner: String,
@@ -34,6 +38,7 @@ impl Deprecation {
                 })
         });
         Self {
+            processing_order: None,
             order: None,
             symbol,
             owner,
@@ -67,6 +72,87 @@ impl Deprecation {
                 "warning: [{category}] {} in {owner} has been deprecated{suffix}",
                 self.symbol
             )
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RoundDeprecations(HashMap<PathBuf, Vec<(usize, Deprecation)>>);
+
+impl RoundDeprecations {
+    pub fn read(&mut self, manifest: &Path) -> crate::syntax::Result<()> {
+        let contents = match std::fs::read_to_string(manifest) {
+            Ok(contents) => contents,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut fields = contents.split_terminator('\0');
+        let mut paths = HashMap::new();
+        let mut order = 0;
+        while let Some(file) = fields.next() {
+            let invalid = "invalid annotation processing lint record";
+            let position = fields.next().and_then(|s| s.parse().ok()).ok_or(invalid)?;
+            let (kind, symbol) = fields
+                .next()
+                .and_then(|s| s.split_at_checked(1))
+                .ok_or(invalid)?;
+            let removal = match kind {
+                "d" => false,
+                "r" => true,
+                _ => return Err(invalid.into()),
+            };
+            let owner = fields.next().ok_or(invalid)?;
+            let path = paths
+                .entry(file)
+                .or_insert_with(|| std::fs::canonicalize(file).unwrap_or_else(|_| file.into()));
+            self.0.entry(path.clone()).or_default().push((
+                position,
+                Deprecation {
+                    order: None,
+                    processing_order: Some(order),
+                    removal,
+                    symbol: symbol.to_owned(),
+                    owner: owner.to_owned(),
+                },
+            ));
+            order += 1;
+        }
+        for uses in self.0.values_mut() {
+            uses.sort_by_key(|(position, _)| *position);
+        }
+        Ok(())
+    }
+
+    pub fn apply(
+        &self,
+        path: &Path,
+        text: &crate::syntax::unicode::Translated,
+        source: &mut SourceWarnings,
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let Some(uses) = self.0.get(&path) else {
+            return;
+        };
+        let mut positions = text.translated_offsets();
+        for (position, usage) in uses {
+            let Some(offset) = positions(*position) else {
+                break;
+            };
+            if let Some(header) = source
+                .deferred_type_uses
+                .iter()
+                .find(|d| d.span.contains(&offset))
+            {
+                let mut usage = usage.clone();
+                usage.order = Some(header.order(offset));
+                source.events.push(Warning {
+                    offset,
+                    kind: WarningKind::Deprecated(usage),
+                });
+            }
         }
     }
 }

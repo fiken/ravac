@@ -84,6 +84,9 @@ final class PlatformHost {
             for (String arg : nativeArgs) command.add(arg.startsWith("@") ? "@" + arg : arg);
             var builder = new ProcessBuilder(command).inheritIO();
             builder.environment().remove("JDK_JAVAC_OPTIONS");
+            if (Files.exists(scratch.resolve("deprecated")))
+                builder.environment().put("RAVAC_PLATFORM_DEPRECATED", scratch.resolve("deprecated").toString());
+            else builder.environment().remove("RAVAC_PLATFORM_DEPRECATED");
             builder.environment().put("RAVAC_PLATFORM_SYSTEM", system.toString());
             builder.environment().put("RAVAC_PLATFORM_MESSAGES",
                     log.localize("count.warn", "1").equals("compiler.misc.count.warn") ? "keys" : "text");

@@ -157,6 +157,8 @@ impl<'a> Processing<'a> {
         let platform = scratch.0.join("PlatformHost.java");
         fs::write(&platform, include_str!("processing/PlatformHost.java"))
             .map_err(|e| e.to_string())?;
+        let check = scratch.0.join("RoundCheck.java");
+        fs::write(&check, include_str!("processing/RoundCheck.java")).map_err(|e| e.to_string())?;
         let patch = format!("jdk.compiler={}", scratch.0.display());
         let compiler = Command::new(&java)
             .env_remove("JDK_JAVAC_OPTIONS")
@@ -169,6 +171,7 @@ impl<'a> Processing<'a> {
             .arg(&scratch.0)
             .arg(host)
             .arg(platform)
+            .arg(check)
             .status()
             .map_err(|e| format!("cannot compile compiler extension host: {e}"))?;
         if !compiler.success() {

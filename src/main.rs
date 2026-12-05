@@ -601,6 +601,9 @@ fn run() -> Result<ExitCode> {
         lint.print_counts();
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     };
+    if from_provider && let Some(path) = env::var_os("RAVAC_PLATFORM_DEPRECATED") {
+        lint.round_deprecations.read(Path::new(&path))?;
+    }
     let scratch;
     if processing.enabled() {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
@@ -609,6 +612,8 @@ fn run() -> Result<ExitCode> {
         if status != ExitCode::SUCCESS || processing.only() {
             return Ok(status);
         }
+        lint.round_deprecations
+            .read(&scratch.0.join("deprecated"))?;
         inputs.retain(|path| is_source(path));
         inputs.extend(
             scratch

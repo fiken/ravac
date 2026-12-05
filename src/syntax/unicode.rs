@@ -125,26 +125,38 @@ impl Translated {
     }
 
     pub fn line_starts(&self) -> Vec<usize> {
-        let Some((raw, escapes)) = &self.original else {
+        let Some((raw, _)) = &self.original else {
             return line_starts(&self.text);
         };
         let mut starts = line_starts(raw);
         let (mut previous, mut units) = (0, 0);
-        let mut translated = self.text.char_indices();
-        let (mut next_byte, mut decoded_units) = (0, 0);
+        let mut offset = self.translated_offsets();
         for start in &mut starts {
             units += raw[previous..*start].encode_utf16().count();
             previous = *start;
-            let n = escapes.partition_point(|&(end, extra)| end + extra <= units);
-            let target = units - n.checked_sub(1).map_or(0, |i| escapes[i].1);
-            while decoded_units < target {
-                let (byte, ch) = translated.next().unwrap();
-                next_byte = byte + ch.len_utf8();
-                decoded_units += ch.len_utf16();
-            }
-            *start = next_byte;
+            *start = offset(units).unwrap();
         }
         starts
+    }
+
+    /// Maps ascending UTF-16 offsets in the original source to translated byte offsets.
+    pub fn translated_offsets(&self) -> impl FnMut(usize) -> Option<usize> + '_ {
+        let escapes = self
+            .original
+            .as_ref()
+            .map_or(&[][..], |(_, escapes)| escapes.as_slice());
+        let mut chars = self.text.char_indices();
+        let (mut byte, mut decoded) = (0, 0);
+        move |units| {
+            let n = escapes.partition_point(|&(end, extra)| end + extra <= units);
+            let target = units - n.checked_sub(1).map_or(0, |i| escapes[i].1);
+            while decoded < target {
+                let (index, ch) = chars.next()?;
+                byte = index + ch.len_utf8();
+                decoded += ch.len_utf16();
+            }
+            Some(byte)
+        }
     }
 
     pub fn original_position(&self, byte: usize) -> (&str, usize) {
