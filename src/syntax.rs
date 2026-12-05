@@ -2943,15 +2943,16 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
-    fn check_underscore_identifier(&mut self) {
+    fn check_underscore_identifier(&mut self) -> bool {
         if self.peek() != "_" {
-            return;
+            return false;
         }
         let offset = self.words[self.pos].0;
         if self.release == 8 {
             self.checks
                 .parse_warnings
                 .push((offset, crate::lint::ParseWarning::Underscore));
+            false
         } else {
             let error = if self.release >= 22 {
                 DeclarationError::UnderscoreNotVariable
@@ -2959,6 +2960,7 @@ impl<'a> Parser<'a> {
                 DeclarationError::UnderscoreAsIdentifier(self.source.preview && self.release == 21)
             };
             self.declaration_errors.push((offset, error));
+            true
         }
     }
     /// Melder at et av `tokens` manglet, ved slutten av forrige token som javac gjør.
@@ -4447,10 +4449,15 @@ impl<'a> Parser<'a> {
             let return_annotations_start = annotations.len();
             let return_missing_start = self.checks.enter_issues.len();
             let (ty, name, name_offset) = if constructor {
-                if self.peek() != simple {
-                    self.report_syntax_error(return_offset, DeclarationError::MissingReturnType);
-                } else if flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
-                    return Err("invalid constructor declaration".into());
+                if !self.check_underscore_identifier() {
+                    if self.peek() != simple {
+                        self.report_syntax_error(
+                            return_offset,
+                            DeclarationError::MissingReturnType,
+                        );
+                    } else if flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
+                        return Err("invalid constructor declaration".into());
+                    }
                 }
                 self.pos += 1;
                 (Type::Void, "<init>".into(), return_offset)

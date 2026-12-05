@@ -384,7 +384,7 @@ fn leading_type_annotations_distinguish_field_access_from_invocation() {
 
 #[test]
 fn underscore_identifiers_follow_the_source_level() {
-    let source = "class A<_> { _ value; _ id(_ _) { return _; } }";
+    let source = "class A<_> { _ value; _ id(_ _) { return _; } class _ { _() {} } }";
     for release in ["8", "11", "21"] {
         compare(
             "underscore_identifiers",
