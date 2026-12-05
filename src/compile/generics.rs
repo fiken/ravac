@@ -61,7 +61,7 @@ pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
             o != t
                 && (subtype(o, t)
                     || conversions::unchecked_conversion(classes, o, t).unwrap_or(false))
-                && !subtype(t, o)
+                && (!subtype(t, o) || matches!(o, Type::Capture(c) if c.upper == *t))
         }) {
             continue;
         }
