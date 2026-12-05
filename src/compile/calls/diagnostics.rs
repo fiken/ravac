@@ -362,6 +362,39 @@ impl Context<'_, '_> {
         Ok(None)
     }
 
+    pub(in crate::compile) fn functional_branch_mismatch(
+        &self,
+        expr: &Expr,
+        target: &Type,
+    ) -> Option<String> {
+        match expr {
+            Expr::Conditional(..) => self
+                .conditional_mismatch(expr, target)
+                .ok()?
+                .map(|(_, reason)| reason),
+            Expr::Switch(switch) => specificity::switch_results(switch).iter().find_map(|arm| {
+                let reason = self.functional_branch_mismatch(arm, target)?;
+                Some(format!(
+                    "(compiler.misc.incompatible.type.in.switch.expression: {reason})"
+                ))
+            }),
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => self
+                .plain_argument_mismatch(
+                    &Argument {
+                        expr: Some(expr),
+                        ..Default::default()
+                    },
+                    target,
+                    &mut MismatchSite::Call,
+                )
+                .ok()?,
+            _ => {
+                let ty = self.probe_value_type(expr)?;
+                self.conversion_reason(&ty, target).ok()?
+            }
+        }
+    }
+
     fn argument_mismatch(
         &self,
         index: usize,
@@ -554,6 +587,17 @@ impl Context<'_, '_> {
                 for (n, t) in lambda.params.iter().zip(&params) {
                     probe.declare(n, t)?;
                 }
+                if !specificity::all_results(expr, &mut |part| {
+                    !matches!(
+                        part,
+                        Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                    )
+                }) && let Some(reason) = probe.functional_branch_mismatch(expr, &result)
+                {
+                    return Ok(Some(format!(
+                        "(compiler.misc.incompatible.ret.type.in.lambda: {reason})"
+                    )));
+                }
                 let Ok(from) = probe.target_expr(expr, &result) else {
                     return Ok(None);
                 };
@@ -678,7 +722,7 @@ impl Context<'_, '_> {
                     !self.inexact_reference(base, name)
                 }
                 Some(branch @ (Expr::Conditional(..) | Expr::Switch(_))) => {
-                    self.pertinent_reference_branch(branch)
+                    self.pertinent_reference_branch(branch) || infer::has_branch_lambda(branch)
                 }
                 _ => false,
             })
@@ -699,8 +743,12 @@ impl Context<'_, '_> {
         }
         let mut parameters: Vec<_> = args.iter().zip(params).enumerate().collect();
         parameters.sort_by_key(|(_, (arg, _))| match arg.expr {
-            Some(Expr::Lambda(lambda)) => self.deferred_lambda(lambda),
+            Some(expr @ Expr::Lambda(lambda)) => {
+                self.deferred_lambda(lambda)
+                    || (!vars.is_empty() && infer::lambda_functional_result(expr))
+            }
             Some(Expr::MethodReference(base, name, _, _)) => self.inexact_reference(base, name),
+            Some(branch) if !vars.is_empty() => infer::has_branch_lambda(branch),
             _ => false,
         });
         for (i, (arg, mut to)) in parameters {

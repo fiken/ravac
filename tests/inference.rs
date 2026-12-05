@@ -1344,3 +1344,47 @@ fn nested_inexact_reference_defers_overload_choice() {
         compare_diagnostics("nested-reference-ambiguous", &[("Test.java", source)], &[]);
     assert!(diagnostics.contains("compiler.err.ref.ambiguous"));
 }
+
+#[test]
+fn branch_lambda_inputs_are_fixed_before_typing_the_other_branch() {
+    let source = r#"class Test {
+    interface F<I,R> { R get(I x); }
+    static <I,R> void take(F<I,R> f) {}
+    static <I,R> void other(F<I,R> f, int n) {}
+    @SafeVarargs static <I,R> void spread(F<I,R> f, F<I,R>... tail) {}
+    static String exact(String s) { return s; }
+    static void test(boolean flag, F<String,String> f) {
+        take(flag ? x -> null : f);
+        take(flag ? f : x -> null);
+        take((String x) -> flag ? y -> null : f);
+        other(flag ? x -> null : f, "bad");
+        spread(flag ? Test::exact : f, (String x) -> (String y) -> y);
+    }
+}"#;
+    let errors = compare_diagnostics("branch-lambda-inputs", &[("Test.java", source)], &[]);
+    assert!(errors.contains("Test.F<java.lang.Object,R>"));
+}
+
+#[test]
+fn branch_lambdas_use_the_other_arguments_including_varargs() {
+    let output = compare_program(
+        "branch-lambda-valid",
+        r#"package demo;
+class Main {
+    interface F<I,R> { R get(I x); }
+    static <I,R> void use(I input, F<I,R> f) { System.out.println(f.get(input)); }
+    @SafeVarargs static <I,R> void spread(F<I,R>... fs) {
+        System.out.println(fs[0].get(null));
+    }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        F<String,Integer> length = String::length;
+        F<Object,String> name = ignored -> "typed";
+        use("abc", flag ? x -> x.length() : length);
+        spread(flag ? x -> "implicit" : name);
+        spread(flag ? name : x -> "implicit");
+    }
+}"#,
+    );
+    assert_eq!(output, b"3\nimplicit\ntyped\n");
+}
