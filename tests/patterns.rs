@@ -483,3 +483,32 @@ fn distinguishes_parenthesized_constants_from_case_patterns() {
     );
     assert!(output.is_empty());
 }
+
+#[test]
+fn missing_pattern_types_recover_across_branches_and_captures() {
+    compare_diagnostics(
+        "missing-pattern-types",
+        &[(
+            "Test.java",
+            r#"
+        class Test {
+            record Box<T>(T value) {}
+            void check(Integer num, Object input) {
+                if (num instanceof String text) {}
+                if (input instanceof Box(Missing<String> value)) {
+                    Runnable r = () -> value.run();
+                }
+                switch (input) {
+                    case Missing value -> { int i = value; }
+                    default -> {}
+                }
+                if (input instanceof Box(String first, Missing extra)) {}
+                if (!(input instanceof Missing value)) return;
+                value.run();
+                String last = 1;
+            }
+        }"#,
+        )],
+        &[],
+    );
+}

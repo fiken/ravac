@@ -126,6 +126,7 @@ struct Arm {
 }
 
 struct CaseBinding {
+    erroneous: bool,
     name: String,
     ty: Type,
     readonly: bool,
@@ -728,12 +729,14 @@ impl Context<'_, '_> {
                                 )?
                             };
                             // Som javacs feiltype dekker et feilaktig typemønster alt.
-                            let shape =
-                                if target.reference() && self.classes.resolved_type(target)? {
-                                    TypedPattern::binding(target)
-                                } else {
-                                    TypedPattern::binding(&Type::Null)
-                                };
+                            let shape = if !local.erroneous_type
+                                && target.reference()
+                                && self.classes.resolved_type(target)?
+                            {
+                                TypedPattern::binding(target)
+                            } else {
+                                TypedPattern::binding(&Type::Null)
+                            };
                             (shape, vec![miss])
                         }
                         Pattern::Record(record) => {
@@ -797,7 +800,9 @@ impl Context<'_, '_> {
                     groups[index].bindings = self
                         .locals
                         .drain(scope..)
-                        .map(|(name, ty)| CaseBinding {
+                        .enumerate()
+                        .map(|(i, (name, ty))| CaseBinding {
+                            erroneous: self.erroneous_locals.remove(&(scope + i)),
                             readonly: self.final_locals.contains_key(&name),
                             guard_reads: self.capture_uses.remove(&name).unwrap_or_default(),
                             name,
@@ -1207,6 +1212,7 @@ impl Context<'_, '_> {
         }
         let shared = self.locals.len();
         for CaseBinding {
+            erroneous,
             name,
             ty,
             readonly,
@@ -1218,6 +1224,9 @@ impl Context<'_, '_> {
                 return Err(format!("duplicate local '{name}'"));
             }
             let slot = self.push_local(&name, &ty);
+            if erroneous {
+                self.erroneous_locals.insert(self.locals.len() - 1);
+            }
             self.match_bindings.insert(self.locals.len() - 1);
             if !guard_reads.is_empty() {
                 self.capture_uses.insert(name.clone(), guard_reads);

@@ -252,6 +252,7 @@ impl Parser<'_> {
             start: offset,
         } = modifiers;
         let type_start = self.pos;
+        let first_issue = self.checks.enter_issues.len();
         let var_record = self.peek() == "var" && self.words[self.pos + 1].1 == "(";
         let bare = nested && self.peek() == "_";
         let inferred = bare || nested && self.peek() == "var" && !var_record;
@@ -321,9 +322,10 @@ impl Parser<'_> {
             self.name()?
         };
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
+        let erroneous_type = self.recover_local_type(type_start, first_issue);
         Ok(Pattern::Bind(
             LocalDecl {
-                erroneous_type: false,
+                erroneous_type,
                 name_in_initializer: false,
                 name_offset,
                 annotations,

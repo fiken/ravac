@@ -1138,6 +1138,7 @@ enum BranchTarget {
 }
 
 struct HiddenBinding {
+    erroneous: bool,
     name: String,
     ty: Type,
     readonly: Option<(usize, AssignmentError)>,
@@ -6042,6 +6043,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn push_declared_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> usize {
         let slot = self.push_local(&local.name, ty);
+        if local.erroneous_type {
+            self.erroneous_locals.insert(self.locals.len() - 1);
+        }
         if !initialized {
             self.finals.unassigned.insert(local.name.clone());
         }
@@ -6663,6 +6667,9 @@ impl<'a, 'p> Context<'a, 'p> {
     fn restore_bindings(&mut self, scope: usize, bindings: Vec<HiddenBinding>) {
         for (i, binding) in bindings.into_iter().enumerate() {
             let slot = self.push_local(&binding.name, &binding.ty);
+            if binding.erroneous {
+                self.erroneous_locals.insert(scope + i);
+            }
             if self.classes.debug.vars {
                 self.code
                     .start_local(scope + i + 1, slot, &binding.name, &binding.ty);
@@ -6685,7 +6692,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.locals
             .split_off(scope)
             .into_iter()
-            .map(|(name, ty)| HiddenBinding {
+            .enumerate()
+            .map(|(i, (name, ty))| HiddenBinding {
+                erroneous: self.erroneous_locals.remove(&(scope + i)),
                 readonly: self.final_locals.remove(&name),
                 captures: self.capture_uses.remove(&name),
                 reassigned: self.reassigned.remove(&name),
@@ -6906,8 +6915,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         if self.erroneous_type_pattern(value, local, at)? {
             if local.name != "_" {
-                self.code.default_value(ty);
-                self.store_binding(local, ty)?;
+                let value_type = local.binding_type().ok_or("expected a type pattern")?;
+                self.code.default_value(&value_type);
+                self.store_binding(local, &value_type)?;
                 self.erroneous_locals.insert(self.locals.len() - 1);
             }
             self.code.op(0x03, 1);
