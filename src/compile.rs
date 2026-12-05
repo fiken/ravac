@@ -3712,6 +3712,15 @@ impl<'a, 'p> Context<'a, 'p> {
         result
     }
     fn source_call(&self, site: Option<usize>, call: &calls::SelectedCall<'_, '_>, result: &Type) {
+        if let Some(calls) = &self.classes.this_escape
+            && self.pool.emitting
+            && !self.probing_types
+            && let Some(site) = site
+        {
+            calls
+                .borrow_mut()
+                .record(self.class, site, false, call.method.owner, call.method);
+        }
         if let Some(output) = &self.classes.source_output
             && self.pool.emitting
             && !self.probing_types

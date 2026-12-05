@@ -177,6 +177,7 @@ pub(crate) struct SystemModules {
     /// The named module the sources belong to. Without one they are in the unnamed module.
     reader: Option<String>,
     hidden: HashMap<String, (String, Hidden)>,
+    patch_exports: Vec<(Vec<std::path::PathBuf>, HashSet<String>)>,
     observable: HashMap<String, ModuleFacts>,
     resolved: HashSet<String>,
     /// The module of each package, kept when a named module is compiled.
@@ -288,6 +289,27 @@ impl SystemModules {
             });
         }
         let own = reader.unwrap_or("ALL-UNNAMED");
+        let patch_exports = options
+            .patches
+            .iter()
+            .filter_map(|option| {
+                let (name, paths) = patch(option);
+                let module = descriptors.get(name)?;
+                if module.automatic {
+                    return None;
+                }
+                let roots = std::env::split_paths(paths)
+                    .filter_map(|p| p.canonicalize().ok())
+                    .collect();
+                let packages = module
+                    .exports
+                    .iter()
+                    .chain(module.qualified.iter().map(|(package, _)| package))
+                    .cloned()
+                    .collect();
+                Some((roots, packages))
+            })
+            .collect();
         for export in &options.exports {
             let Some((package, targets)) = export.split_once('=') else {
                 return Err(format!("invalid --add-exports: {export}"));
@@ -367,11 +389,23 @@ impl SystemModules {
         Ok(Self {
             reader: reader.map(str::to_owned),
             hidden,
+            patch_exports,
             warnings,
             observable,
             resolved,
             owners,
         })
+    }
+
+    pub(super) fn patch_exports(&self, source: &std::path::Path) -> Option<&HashSet<String>> {
+        if self.patch_exports.is_empty() {
+            return None;
+        }
+        let source = source.canonicalize().ok()?;
+        self.patch_exports
+            .iter()
+            .find(|(roots, _)| roots.iter().any(|root| source.starts_with(root)))
+            .map(|(_, exports)| exports)
     }
 
     pub(crate) fn participates_in_preview(&self, owner: &str) -> bool {

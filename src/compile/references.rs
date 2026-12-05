@@ -3314,6 +3314,15 @@ impl<'a> Context<'a, '_> {
             );
         }
         let unbound = qualified && method.flags & STATIC == 0 && name != "<init>";
+        if let Some(calls) = &self.classes.this_escape
+            && self.pool.emitting
+            && !self.probing_types
+            && !unbound
+        {
+            calls
+                .borrow_mut()
+                .record(self.class, offset, true, method.owner, &method);
+        }
         if self.pool.emitting
             && let Some(offset) = base.member_offset()
         {

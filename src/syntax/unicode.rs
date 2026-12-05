@@ -20,7 +20,7 @@ pub(crate) struct SourceInfo {
     pub type_applications: super::TypeApplications,
     pub name_parens: std::collections::BTreeMap<usize, NameParens>,
     pub call_arguments: std::collections::HashMap<usize, std::rc::Rc<[usize]>>,
-    pub grouped_arguments: std::collections::BTreeSet<usize>,
+    pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
     pub starts: Vec<usize>,
 }

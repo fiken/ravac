@@ -112,7 +112,7 @@ impl ArgumentErrors {
                     .last()
                     .and_then(|sites| sites.get(index)),
             )
-            .is_some_and(|(source, pos)| source.grouped_arguments.contains(pos));
+            .is_some_and(|(source, pos)| source.grouped_arguments.contains_key(pos));
         if deferred_argument(arg) || grouped {
             self.deferred.push(start..end);
         }

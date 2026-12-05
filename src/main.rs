@@ -987,6 +987,9 @@ fn compile_sources(
 ) -> Result<ExitCode> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.track_keys = lint.expected.active();
+    libraries.this_escape = lint
+        .enabled(lint::Category::ThisEscape, false)
+        .then(Default::default);
     libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
     libraries.lint_lossy_conversions = lint.enabled(lint::Category::LossyConversions, false);
     libraries.lint_auxiliary_class = lint.enabled(lint::Category::AuxiliaryClass, false);
@@ -1681,6 +1684,7 @@ fn compile_sources(
     if module_constants {
         compile::resolve_constants(&units, &classes)?;
     }
+    let exports = module.map(|m| m.unit.declaration.exports.as_slice());
     let module = module
         .map(|module| {
             let own = units.iter().map(|c| c.name.as_str()).collect();
@@ -2120,7 +2124,9 @@ fn compile_sources(
     let mut schedule = binary
         .policy
         .or_else(|| {
-            (binary.source_output.is_some() || binary.dump_lambda_deduplication)
+            (binary.source_output.is_some()
+                || binary.dump_lambda_deduplication
+                || classes.this_escape.is_some() && lint.werror)
                 .then(Default::default)
         })
         .map(|p| {
@@ -2161,6 +2167,7 @@ fn compile_sources(
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
     let mut scheduled_flow = vec![];
+    let mut escape_hosts = std::collections::HashSet::new();
     let mut erasure_errors = vec![];
     let mut lower_errors = vec![];
     let mut class_start = diagnostics.len();
@@ -2399,14 +2406,18 @@ fn compile_sources(
                     });
                 }
             }
+            let flow_allowed = binary.stop.allows(
+                Phase::Flow,
+                !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty(),
+            );
+            if classes.this_escape.is_some() && (schedule.is_some() || flow_allowed) {
+                escape_hosts.insert(class.name.as_str());
+            }
             if schedule.is_some() {
                 scheduled_flow.append(&mut flow_errors);
                 capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                 scheduled_flow.append(&mut capture_errors);
-            } else if binary.stop.allows(
-                Phase::Flow,
-                !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty(),
-            ) {
+            } else if flow_allowed {
                 diagnostics.append(&mut flow_errors);
                 capture_errors.sort_by_key(|(f, pos, _)| (*f, *pos));
                 diagnostics.append(&mut capture_errors);
@@ -2448,6 +2459,28 @@ fn compile_sources(
             diagnostics.push(body);
         }
         diagnostics.extend(headers);
+    }
+    if let Some(calls) = &classes.this_escape {
+        let count = emit_count.min(warnings.len());
+        lint::this_escape::check(
+            &units,
+            &origins,
+            &classes,
+            &calls.borrow(),
+            &mut warnings[..count],
+            &escape_hosts,
+            |file, class| {
+                let package = class.name.rsplit_once('/').map_or("", |(p, _)| p);
+                if let Some(exports) = exports {
+                    let dotted = package.replace('/', ".");
+                    exports.iter().any(|e| e.package.name == dotted)
+                } else {
+                    binary
+                        .patch_exports(&inputs[file])
+                        .is_none_or(|p| p.contains(package))
+                }
+            },
+        );
     }
     let before_parens = diagnostics.len();
     for (file, source) in grouped_names {
