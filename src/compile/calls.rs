@@ -1768,7 +1768,12 @@ impl<'a> Context<'a, '_> {
                     }
                 };
                 let recovered = selected
-                    .filter(|m| deferred && m.generic() && self.diagnostic_count() > first_error)
+                    .filter(|m| {
+                        deferred
+                            && m.generic()
+                            && !m.fixed_parameters
+                            && self.diagnostic_count() > first_error
+                    })
                     .and_then(|method| {
                         infer::argument_target(
                             &self.recovery_probe(&mut Pool::default()),
