@@ -3437,22 +3437,28 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Member<'a>> {
         let name = &field.name;
         let offset = offset.ok_or_else(|| format!("'{}.{name}' is inaccessible", owner.name))?;
-        self.member_access_error(offset, name.clone(), &owner.name, field.flags)?;
+        let kind = self.member_access_diagnostic(name.clone(), &owner.name, field.flags);
+        self.recover_access_error(offset, kind)?;
         Ok(Member::Missing)
     }
 
-    fn member_access_error(
-        &mut self,
-        offset: usize,
-        name: String,
-        owner: &str,
-        flags: u16,
-    ) -> Result<()> {
+    fn member_access_diagnostic(&self, name: String, owner: &str, flags: u16) -> BodyError {
         let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
         let owner = crate::diagnostics::TypePrinter::new(self.classes)
             .qualified(qualified)
             .class_name(owner);
-        self.recover_access_error(offset, BodyError::InaccessibleMember(name, owner, flags))
+        BodyError::InaccessibleMember(name, owner, flags)
+    }
+
+    fn method_access_diagnostic(&self, method: &calls::Candidate<'_>) -> BodyError {
+        let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
+        let symbol = crate::diagnostics::display_method_symbol(
+            self.classes,
+            method,
+            &method.name,
+            qualified,
+        );
+        self.member_access_diagnostic(symbol, &method.owner.name, method.flags)
     }
 
     fn recover_access_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
@@ -4556,11 +4562,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if (missing_access || private_on_bound)
             && let Some(site) = site
         {
-            let method = &call.method;
-            let qualified = self.diagnostics.is_some() || self.classes.simple_names.is_some();
-            let symbol =
-                crate::diagnostics::display_method_symbol(self.classes, method, name, qualified);
-            self.member_access_error(site.selector, symbol, &method.owner.name, method.flags)?;
+            self.recover_access_error(site.selector, self.method_access_diagnostic(&call.method))?;
         }
         if inaccessible {
             // javacs `AccessError`: metoden passer, men mottakertypen er ikke tilgjengelig herfra.
