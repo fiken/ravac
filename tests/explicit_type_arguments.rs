@@ -84,6 +84,31 @@ fn array_creation_with_type_arguments_is_a_syntax_error() {
 }
 
 #[test]
+fn array_creation_reports_syntax_before_checking_the_element_type() {
+    compare_diagnostics(
+        "array-diamond-syntax",
+        &[(
+            "C.java",
+            r#"import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) @interface A {}
+class C<T> {
+    class Member<U> {}
+    Object a = new C<String>.Member<>[][] {{}};
+    Object b = new <Missing> C<> @A [1];
+    Object c = new C<>[new C<>[1].length];
+    Object d = new C<>[1]{};
+    Object e = new C<>[];
+    Object f = new C<>[][1];
+    Object g = new C<>.Member<>[1];
+    Object h = new C<String>.Missing<>[1];
+    Object i = new <Missing> C<?> @A [1];
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn construction_requires_exact_arguments_on_the_instantiated_class() {
     compare_diagnostics(
         "constructor-exact-arguments",
