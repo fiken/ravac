@@ -807,3 +807,65 @@ class Test extends Holder<Outer> {
     assert_eq!(fs::read_to_string(sentinel).unwrap(), "prior output");
     assert!(!w.0.join("native/Parent.java").exists());
 }
+
+#[test]
+fn printsource_lambdas_use_lowered_methods_and_capture_order() {
+    let w = Workspace::new("printsource-lambdas");
+    fs::write(
+        w.0.join("Methods.java"),
+        r#"import java.util.function.*;
+import java.util.concurrent.Callable;
+import java.lang.invoke.LambdaMetafactory;
+class Methods {
+  int value;
+  interface Nested { default Supplier<Nested> id(){return () -> this;} }
+  static Function<int[],int[]> array(){return x->x;}
+  static Supplier<String> local(String x){return () -> x;}
+  IntSupplier field(){return () -> value;}
+  Supplier<Methods> receiver(){return ()->this;}
+  static UnaryOperator<String> sam(){return (final String x) -> {return x;};}
+  Supplier<Supplier<String>> nested(String s){return () -> () -> s;}
+  static Callable<String> checked(){return ()->"yes";}
+}
+"#,
+    )
+    .unwrap();
+    for (name, mut compiler) in [("jdk", jdk("javac")), ("native", common::ravac())] {
+        success(
+            compiler
+                .current_dir(&w.0)
+                .args(["-printsource", "-d", name, "Methods.java"]),
+        );
+        assert_eq!(
+            fs::read_to_string(w.0.join(name).join("Methods.java")).unwrap(),
+            fs::read_to_string(w.0.join("jdk/Methods.java")).unwrap()
+        );
+    }
+    fs::write(
+        w.0.join("Run.java"),
+        r#"
+class Run {
+    public static void main(String[] args) throws Exception {
+        Methods m = new Methods();
+        m.value = 9;
+        if (!"x".equals(Methods.local("x").get()) || m.field().getAsInt() != 9 ||
+            m.receiver().get() != m || !"y".equals(Methods.sam().apply("y")) ||
+            !"z".equals(m.nested("z").get().get()) || !"yes".equals(Methods.checked().call())) {
+            throw new AssertionError();
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    success(
+        common::ravac()
+            .current_dir(&w.0)
+            .args(["-d", "classes", "Methods.java", "Run.java"]),
+    );
+    success(
+        jdk("java")
+            .current_dir(&w.0)
+            .args(["-Xverify:all", "-cp", "classes", "Run"]),
+    );
+}
