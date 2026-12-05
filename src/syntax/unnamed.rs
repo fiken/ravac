@@ -3,15 +3,19 @@ use std::path::Path;
 
 impl<'a> Source<'a> {
     pub fn declarations(&mut self, path: &'a Path) -> Result<Vec<Declaration>> {
-        if self.release != 21 {
+        if self.release != 21 && self.compiler_release < 25 {
             return Ok(self.scan_declarations(|_| {}));
         }
         let mut first = None;
+        let mut misplaced_import = false;
         let mut uses = Vec::new();
         let mut invalid = Vec::new();
         let declarations = self.scan_declarations(|start| {
             let pos = super::annotations::after_modifiers(&self.words, start);
             let word = self.words[pos].1;
+            if word == "import" && first.is_some() && uses.is_empty() {
+                misplaced_import = true;
+            }
             if matches!(word, "" | "package" | "import" | "module" | "open") {
                 return;
             }
@@ -34,6 +38,7 @@ impl<'a> Source<'a> {
                         | "void"
                 ))
                 && (identifier(next) || matches!(next, "[" | "<" | "."))
+                || self.compiler_release >= 25 && identifier(word) && next == "("
                 || word == "<"
             {
                 uses.push(self.words[pos].0);
@@ -41,14 +46,16 @@ impl<'a> Source<'a> {
                 invalid.push(self.words[pos].0);
             }
         });
-        if uses.is_empty() {
+        if uses.is_empty() || self.compiler_release >= 25 && misplaced_import {
             return Ok(declarations);
         }
         let simple = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        if !identifier(simple) || !simple.chars().skip(1).all(identifiers::part) {
+        if self.compiler_release < 25
+            && (!identifier(simple) || !simple.chars().skip(1).all(identifiers::part))
+        {
             return Err(format!("invalid unnamed class file name: {simple}"));
         }
         let first = first.unwrap();

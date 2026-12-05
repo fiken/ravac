@@ -180,6 +180,7 @@ pub enum DeclarationError {
     ConditionEnd,
     MissingIdentifier,
     MissingReturnType,
+    BadFileName(String),
     MissingExpression,
     MissingAnnotationElementValue,
     /// Manglende uttrykk som parseren erstatter med et feiltre, så attribueringen kan fortsette.
@@ -471,6 +472,8 @@ impl DeclarationError {
             (Self::MissingImportDot, false) => "expected '.' in import".into(),
             (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
             (Self::MissingSemicolon, false) => "expected ';'".into(),
+            (Self::BadFileName(name), true) => format!("compiler.err.bad.file.name: {name}"),
+            (Self::BadFileName(name), false) => format!("bad file name: {name}"),
             (Self::MissingReturnType, true) => "compiler.err.invalid.meth.decl.ret.type.req".into(),
             (Self::MissingReturnType, false) => "invalid method declaration; return type required".into(),
             (Self::MissingIdentifier | Self::MissingBindingName, true) => "compiler.err.expected: token.identifier".into(),

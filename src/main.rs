@@ -1022,7 +1022,7 @@ fn compile_sources(
     let preview = binary.preview;
     let implicit_str = binary.preview && matches!(release, 21 | 22);
     let names = elsa::sync::FrozenVec::new();
-    let (sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
+    let (mut sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::new(&texts[i], release, &names)
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         source.implicit_str = implicit_str;
@@ -1041,6 +1041,11 @@ fn compile_sources(
     })?
     .into_iter()
     .unzip();
+    for source in &mut sources {
+        if release >= 25 && !source.unnamed_sites.is_empty() {
+            source.base_imports = binary.system_modules()?.base_exports.clone();
+        }
+    }
     let layout = lint.layout.clone().filter(|_| !draw_diagnostics);
     let track_keys = lint.expected.active();
     let located = |file: usize, offset, msg: String| {
@@ -1405,20 +1410,36 @@ fn compile_sources(
         }
         vars.sort_unstable();
         vars.dedup();
-        let uses_preview = unnamed || !vars.is_empty() || !checks.string_templates.is_empty();
+        let preview_class = unnamed && compiler_release < 25;
+        let uses_preview = preview_class || !vars.is_empty() || !checks.string_templates.is_empty();
         if uses_preview {
             lint.preview_features(
                 path,
                 binary.preview,
                 draw_diagnostics,
                 [
-                    &source.unnamed_sites,
+                    if preview_class {
+                        &source.unnamed_sites
+                    } else {
+                        &[]
+                    },
                     if binary.preview { vars } else { &[] },
                     &checks.string_templates,
                 ],
                 |pos, msg| located(i, pos, msg),
                 &mut diagnostics,
             );
+        }
+        if unnamed {
+            if compiler_release >= 25 && release < 25 {
+                let feature =
+                    diagnostics::DeclarationError::Feature("implicit.classes", release, 25);
+                diagnostics.push(located(
+                    i,
+                    source.unnamed_sites[0],
+                    feature.message(draw_diagnostics),
+                ));
+            }
             for &offset in &source.invalid_unnamed_items {
                 diagnostics.push(located(
                     i,
@@ -1427,11 +1448,16 @@ fn compile_sources(
                         .message(draw_diagnostics),
                 ));
             }
-            if unnamed && let Some(offset) = source.package_offset() {
-                let msg = if draw_diagnostics {
-                    "compiler.err.unnamed.class.should.not.have.package.declaration"
-                } else {
-                    "unnamed class should not have package declaration"
+            if let Some(offset) = source.package_offset() {
+                let msg = match (compiler_release >= 25, draw_diagnostics) {
+                    (true, true) => {
+                        "compiler.err.implicit.class.should.not.have.package.declaration"
+                    }
+                    (true, false) => "compact source file should not have package declaration",
+                    (false, true) => {
+                        "compiler.err.unnamed.class.should.not.have.package.declaration"
+                    }
+                    (false, false) => "unnamed class should not have package declaration",
                 };
                 diagnostics.push(located(i, offset, msg.into()));
             }
@@ -1443,18 +1469,30 @@ fn compile_sources(
                         .iter_mut()
                         .find(|c| c.enclosing.is_none() && !c.name.ends_with("package-info"))
                         .unwrap();
-                    top.flags |= syntax::SYNTHETIC;
-                    if binary.preview
+                    if preview_class {
+                        top.flags |= syntax::SYNTHETIC;
+                    }
+                    if (binary.preview || release >= 25)
                         && diagnostics.is_empty()
                         && (!lint.werror || lint.preview.warnings.is_empty())
                         && !top.methods.iter().any(syntax::Method::launchable_main)
                     {
-                        let msg = if draw_diagnostics {
-                            "compiler.err.unnamed.class.does.not.have.main.method"
-                        } else {
-                            "unnamed class does not have main method in the form of void main() or void main(String[] args)"
+                        let msg = match (release >= 25, draw_diagnostics) {
+                            (true, true) => "compiler.err.implicit.class.does.not.have.main.method",
+                            (true, false) => {
+                                "compact source file does not have main method in the form of void main() or void main(String[] args)"
+                            }
+                            (false, true) => "compiler.err.unnamed.class.does.not.have.main.method",
+                            (false, false) => {
+                                "unnamed class does not have main method in the form of void main() or void main(String[] args)"
+                            }
                         };
-                        diagnostics.push(located(i, source.primary_pos(top), msg.into()));
+                        let pos = if release >= 25 {
+                            top.hierarchy_sites.as_ref().unwrap().declaration
+                        } else {
+                            source.primary_pos(top)
+                        };
+                        diagnostics.push(located(i, pos, msg.into()));
                     }
                 }
                 let file = path.file_name().unwrap_or_default().to_string_lossy();

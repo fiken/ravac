@@ -173,6 +173,7 @@ pub(crate) struct ModuleFacts {
 
 #[derive(Default)]
 pub(crate) struct SystemModules {
+    pub base_exports: Option<std::sync::Arc<[String]>>,
     pub warnings: BTreeSet<String>,
     /// The named module the sources belong to. Without one they are in the unnamed module.
     reader: Option<String>,
@@ -346,6 +347,7 @@ impl SystemModules {
         let mut visible = HashSet::new();
         let mut observable = HashMap::new();
         let mut owners = HashMap::new();
+        let mut base_exports = None;
         for desc in descriptors.into_values() {
             if reader.is_some() {
                 owners.extend(desc.packages.iter().map(|p| (p.clone(), desc.name.clone())));
@@ -375,6 +377,11 @@ impl SystemModules {
                     hidden.insert(package.clone(), (desc.name.clone(), reason));
                 }
             }
+            if desc.name == "java.base" {
+                let mut packages: Vec<_> = desc.exports.into_iter().collect();
+                packages.sort_unstable_by(|left, right| right.cmp(left));
+                base_exports = Some(packages.into());
+            }
             observable.insert(
                 desc.name,
                 ModuleFacts {
@@ -394,6 +401,7 @@ impl SystemModules {
             observable,
             resolved,
             owners,
+            base_exports,
         })
     }
 

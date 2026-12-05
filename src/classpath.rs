@@ -1058,10 +1058,13 @@ impl<'a> Classes<'a> {
         Ok(self
             .find(name)?
             .filter(|class| {
-                class.enclosing.is_none()
-                    || mode == PackageLookup::Simple
+                if class.enclosing.is_none() {
+                    !class.implicitly_declared()
+                } else {
+                    mode == PackageLookup::Simple
                         && !self.headers.contains_key(name)
                         && self.source_class(name).is_none()
+                }
             })
             .map(|class| class.flags))
     }

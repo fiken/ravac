@@ -129,7 +129,8 @@ pub(crate) fn enclosing_conflict<'a>(
     loop {
         let enclosing = classes.find(parent).ok()??;
         local |= enclosing.local.is_some() || enclosing.anonymous.is_some();
-        if conflict.is_none() && simple(enclosing) == Some(name) {
+        if conflict.is_none() && simple(enclosing) == Some(name) && !enclosing.implicitly_declared()
+        {
             conflict = Some(enclosing);
         }
         let Some(next) = enclosing.enclosing.as_deref() else {
