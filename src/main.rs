@@ -1095,7 +1095,7 @@ fn compile_sources(
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
         package_type: &|n, mode| package_type(&libraries, n, mode),
-        project: &|_, _| Ok(None),
+        project: &|_, _, _| Ok(None),
         flags: &|name| type_flags(&libraries, name),
         static_import_types: &|owner, name, package| {
             let binary = format!("{owner}${name}");
@@ -1115,35 +1115,84 @@ fn compile_sources(
         source.hierarchy(decls, &direct, &mut headers);
     }
     libraries.index_sources(&declarations, headers);
-    let mut signature_updates = std::collections::HashSet::new();
-    // Ett pass kan fullføre neste deklarasjon i en kjede av arvede medlemstyper.
-    for _ in 0..flags.len() {
-        let inherited = syntax::Lookup {
-            historical_signatures: libraries.historical_signatures(),
-            verify_builtins: binary.fail_complete.is_some(),
-            bad_class: &|n| libraries.is_bad_class(n),
-            bad_sources: &libraries.bad_sources,
-            print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
-            parameters: &|_| Ok(syntax::ClassParameters::None),
-            has_package: &|p| libraries.has_package(p, true),
-            check_package: &|p| libraries.check_package(p),
-            package_type: &|n, mode| package_type(&libraries, n, mode),
-            project: &|ty, owner| compile::as_super(&libraries, ty, owner),
-            flags: &|name| type_flags(&libraries, name),
-            member: &|o, n| libraries.member_type(o, n),
-            static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
-        };
-        let mut refined = std::collections::HashMap::new();
-        for (source, decls) in sources.iter().zip(&declarations) {
-            source.hierarchy(decls, &inherited, &mut refined);
+    #[derive(PartialEq)]
+    enum HeaderPass {
+        Names,
+        CompletionOrder,
+        Signatures,
+    }
+    let mut files = (0..sources.len()).collect::<Vec<_>>();
+    let mut recursive = false;
+    for pass in [
+        HeaderPass::Names,
+        HeaderPass::CompletionOrder,
+        HeaderPass::Signatures,
+    ] {
+        if files.is_empty() {
+            break;
         }
-        let (hierarchy_changed, mut signatures) = libraries.refine_headers(refined);
-        if hierarchy_changed {
-            signature_updates.clear();
-        } else {
-            signatures.sort_unstable();
-            // Samme endrede deklarasjoner i et fast hierarki innebærer rekursiv projeksjon.
-            if signatures.is_empty() || !signature_updates.insert(signatures) {
+        if pass == HeaderPass::CompletionOrder && !recursive {
+            continue;
+        }
+        for _ in 0..flags.len() {
+            let projections: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
+                Default::default();
+            let inherited = syntax::Lookup {
+                historical_signatures: libraries.historical_signatures(),
+                verify_builtins: binary.fail_complete.is_some(),
+                bad_class: &|n| libraries.is_bad_class(n),
+                bad_sources: &libraries.bad_sources,
+                print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
+                parameters: &|_| Ok(syntax::ClassParameters::None),
+                has_package: &|p| libraries.has_package(p, true),
+                check_package: &|p| libraries.check_package(p),
+                package_type: &|n, mode| package_type(&libraries, n, mode),
+                project: &|ty, owner, entering| {
+                    if let Some((decl, _)) = entering
+                        && pass == HeaderPass::Names
+                    {
+                        if let Some(receiver) = ty.class_name() {
+                            let mut reads = projections.borrow_mut();
+                            let deps = reads.entry(decl.into()).or_default();
+                            if !deps.iter().any(|n| *n == receiver) {
+                                deps.push(receiver.into_owned());
+                            }
+                        }
+                        return Ok(None);
+                    }
+                    compile::as_super_in_header(&libraries, ty, owner, entering)
+                },
+                flags: &|name| type_flags(&libraries, name),
+                member: &|o, n| libraries.member_type(o, n),
+                static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
+            };
+            if pass == HeaderPass::CompletionOrder {
+                let trace = syntax::Lookup {
+                    parameters: &|n| libraries.class_parameters(n),
+                    project: &|_, _, _| Ok(None),
+                    ..inherited
+                };
+                let mut uses = std::collections::HashMap::new();
+                for source in &sources {
+                    classpath::header_uses(source, &trace, &mut uses);
+                }
+                libraries.order_headers(&declarations, uses);
+                break;
+            }
+            let mut refined = std::collections::HashMap::new();
+            for &i in &files {
+                sources[i].hierarchy(&declarations[i], &inherited, &mut refined);
+            }
+            if !libraries.refine_headers(refined, pass == HeaderPass::Signatures) {
+                if pass == HeaderPass::Names {
+                    let projections = projections.into_inner();
+                    files.retain(|&i| {
+                        declarations[i]
+                            .iter()
+                            .any(|d| projections.contains_key(&d.name))
+                    });
+                    recursive = libraries.recursive_projections(&projections);
+                }
                 break;
             }
         }
@@ -1158,7 +1207,9 @@ fn compile_sources(
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
         package_type: &|n, mode| package_type(&libraries, n, mode),
-        project: &|ty, owner| compile::as_super(&libraries, ty, owner),
+        project: &|ty, owner, entering| {
+            compile::as_super_in_header(&libraries, ty, owner, entering)
+        },
         flags: &|name| type_flags(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),

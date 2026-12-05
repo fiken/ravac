@@ -15,7 +15,7 @@ pub(crate) use exceptions::Thrown;
 mod generics;
 mod infer;
 mod inferred_locals;
-pub(crate) use generics::{as_super, direct_parents, field_type};
+pub(crate) use generics::{as_super_in_header, direct_parents, field_type};
 mod hierarchy;
 mod inner_statics;
 mod jumps;

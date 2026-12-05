@@ -407,6 +407,15 @@ fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
 }
 
 pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
+    as_super_in_header(classes, actual, target, None)
+}
+
+pub(crate) fn as_super_in_header(
+    classes: &Classes<'_>,
+    actual: &Type,
+    target: &str,
+    entering: Option<(&str, crate::syntax::HeaderPart)>,
+) -> Result<Option<Type>> {
     let mut pending = vec![(actual.clone(), false)];
     let mut seen = HashSet::new();
     while let Some((t, erased)) = pending.pop() {
@@ -466,7 +475,10 @@ pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Re
             continue;
         }
         let class = classes.get(&name)?;
-        if erased || has_erased_supertypes(classes, class, &t)? {
+        if erased
+            || entering.is_some_and(|h| classes.header_pending(h, &name))
+            || has_erased_supertypes(classes, class, &t)?
+        {
             return Ok(Some(Type::Object(target.into())));
         }
         pending.extend(

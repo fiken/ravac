@@ -264,7 +264,14 @@ impl Parser<'_> {
             return self.annotation_creation(offset);
         }
         let outer = self.annotation_literal_errors.replace(vec![]);
-        let expr = self.expr_at(0, offset);
+        let expr = if self.checks.header_reads.is_some() {
+            let reads = self.checks.header_reads.take();
+            let result = self.expr_at(0, offset);
+            self.checks.header_reads = reads;
+            result
+        } else {
+            self.expr_at(0, offset)
+        };
         let errors = std::mem::replace(&mut self.annotation_literal_errors, outer).unwrap();
         let expr = std::rc::Rc::new(expr?);
         let site = ValueSite::Expression(*offset, expr.clone(), errors.into_boxed_slice());

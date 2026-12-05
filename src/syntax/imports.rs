@@ -298,6 +298,12 @@ impl Parser<'_> {
                 }
                 continue;
             };
+            if let Some(reads) = &mut self.checks.header_reads {
+                reads.imports.extend(qualifiers.iter().cloned());
+                if is_static || wildcard {
+                    reads.imports.push(binary.clone());
+                }
+            }
             let last_dot = start + path.bytes().filter(|&b| b == b'/').count() * 2 - 1;
             if qualifiers
                 .iter()

@@ -57,6 +57,10 @@ fn complete_inherited_member_supertypes_across_declarations() {
                         }
                     }"#,
                 ),
+                (
+                    "Cycle.java",
+                    "package demo; class O<T> { class M {} } class Cycle extends O<Cycle.M> {}",
+                ),
                 ("Derived.java", &derived),
                 (
                     "Base.java",
@@ -70,6 +74,64 @@ fn complete_inherited_member_supertypes_across_declarations() {
                 ),
             ],
             &["demo.Derived$W$X$Y$Z"],
+        );
+    }
+}
+
+#[test]
+fn recursive_member_owners_in_binary_clients() {
+    let ws = Workspace::new("recursive-member-owners");
+    fs::write(
+        ws.0.join("Api.java"),
+        r#"
+        interface Sink<T> {}
+        class Front implements Sink<Right.M> {}
+        class O<T> { class M {} }
+        class Left extends O<Right.M> {}
+        class Right extends O<Left.M> {}
+        @interface Meta { Class<?> value(); }
+        class Uses { @Meta(Later.class) Object field; }
+        record Marker(Then value) {}
+        class Later extends O<Then.M> {}
+        class Then extends O<Later.M> {}
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        ws.0.join("Client.java"),
+        r#"
+        class Client {
+            Sink<O<O<O.M>.M>.M> front(Front value) { return value; }
+            O<O.M> left(Left value) { return value; }
+            O<O<O.M>.M> right(Right value) { return value; }
+            O<O.M> later(Later value) { return value; }
+            O<O<O.M>.M> then(Then value) { return value; }
+        }
+    "#,
+    )
+    .unwrap();
+    for (mut compiler, out) in [(ravac(), "ours"), (jdk("javac"), "reference")] {
+        success(
+            compiler
+                .current_dir(&ws.0)
+                .args(["--release", "21", "-d", out, "Api.java"]),
+        );
+        success(jdk("javac").current_dir(&ws.0).args([
+            "--release",
+            "21",
+            "-classpath",
+            out,
+            "-sourcepath",
+            out,
+            "-d",
+            out,
+            "Client.java",
+        ]));
+    }
+    for class in ["Front", "Left", "Right"] {
+        assert_eq!(
+            javap(&ws.0.join("ours"), class),
+            javap(&ws.0.join("reference"), class)
         );
     }
 }

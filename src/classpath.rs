@@ -2,6 +2,8 @@ mod annotation_members;
 mod archive;
 mod bad_class;
 use bad_class::{BadClassFile, BadMember};
+mod header_order;
+pub(crate) use header_order::header_uses;
 mod image;
 mod module_error;
 mod module_path;
@@ -703,6 +705,7 @@ pub struct Classes<'a> {
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
+    header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
     pub local_parents: FrozenMap<String, Box<LocalParents>>,
     source: HashMap<&'a str, &'a Class>,
@@ -797,6 +800,7 @@ impl<'a> Classes<'a> {
             warn_forward_reference: false,
             warnings: Default::default(),
             headers: HashMap::new(),
+            header_order: HashMap::new(),
             local_members: FrozenMap::new(),
             local_parents: FrozenMap::new(),
             source: HashMap::new(),
@@ -821,24 +825,22 @@ impl<'a> Classes<'a> {
         }
     }
 
-    pub fn refine_headers(&mut self, classes: HashMap<String, Class>) -> (bool, Vec<String>) {
-        let mut hierarchy = false;
-        let mut signatures = Vec::new();
+    /// Erstatter headere der supertypene ble løst annerledes; sier om noe endret seg.
+    pub fn refine_headers(&mut self, classes: HashMap<String, Class>, signatures: bool) -> bool {
+        let mut changed = false;
         for (name, class) in classes {
-            let Some(header) = self.headers.get_mut(&name) else {
-                continue;
-            };
-            let Some(old) = &header.class else { continue };
-            if old.parent != class.parent || old.interfaces != class.interfaces {
-                hierarchy = true;
-            } else if old.signature != class.signature {
-                signatures.push(name);
-            } else {
-                continue;
+            if let Some(header) = self.headers.get_mut(&name)
+                && let Some(old) = &header.class
+                && (old.parent != class.parent
+                    || old.interfaces != class.interfaces
+                    || old.signature != class.signature)
+            {
+                changed |=
+                    signatures || old.parent != class.parent || old.interfaces != class.interfaces;
+                header.class = Some(class);
             }
-            header.class = Some(class);
         }
-        (hierarchy, signatures)
+        changed
     }
 
     pub fn local_member_flags(&self, name: &str) -> Option<u16> {
@@ -1084,7 +1086,9 @@ impl<'a> Classes<'a> {
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 member: &|o, n| self.member_type(o, n),
                 static_import_types: &|o, n, package| self.static_import_types(o, n, package),
-                project: &|ty, owner| crate::compile::as_super(self, ty, owner),
+                project: &|ty, owner, entering| {
+                    crate::compile::as_super_in_header(self, ty, owner, entering)
+                },
             },
             None,
             crate::syntax::ImportPhase::Attr,
