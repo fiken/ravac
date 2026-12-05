@@ -15,6 +15,7 @@ pub(crate) struct NameParens {
 pub(crate) struct SourceInfo {
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<super::ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
+    pub invalid_repeated_annotations: std::cell::RefCell<std::collections::HashSet<usize>>,
     pub local_annotation_values:
         std::cell::RefCell<std::collections::HashMap<usize, Vec<crate::annotation::DeferredValue>>>,
     pub preview: bool,

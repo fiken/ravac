@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum DimensionMode {
     Type,
     ExprOrType,
+    LaterDeclarator,
     Varargs,
 }
 
@@ -1479,6 +1480,7 @@ impl Parser<'_> {
         let mut dimensions = 0;
         let mut invalid_dimension = false;
         let mut levels = vec![];
+        let first_dim = self.checks.repeated_groups.len();
         while matches!(self.peek(), "[" | "@") {
             let mut level = self.type_annotations(TypeTarget::New)?;
             prepend(&mut level, [0, 0], dimensions);
@@ -1497,6 +1499,7 @@ impl Parser<'_> {
             }
             dimensions += 1;
         }
+        self.order_array_groups(&annotations, &levels, first_dim, true);
         prepend(&mut annotations, [0, 0], dimensions);
         for annotation in &mut annotations {
             annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
@@ -1656,6 +1659,43 @@ impl Parser<'_> {
         }
     }
 
+    // Javacs skann besøker dimensjonene før elementtypen og deretter eventuelle lengdeuttrykk.
+    fn order_array_groups(
+        &mut self,
+        leaf: &[Annotation],
+        dimensions: &[Annotation],
+        first_dim: usize,
+        creation: bool,
+    ) {
+        let groups = &mut self.checks.repeated_groups;
+        if groups.len() == first_dim || dimensions.is_empty() {
+            return;
+        }
+        let first = leaf
+            .iter()
+            .filter(|a| a.type_use.is_some())
+            .filter_map(|a| a.offset)
+            .min();
+        let start = first.map_or(first_dim, |at| {
+            groups[..first_dim]
+                .iter()
+                .rposition(|g| g.offset < at)
+                .map_or(0, |i| i + 1)
+        });
+        groups[start..].sort_by_key(|group| {
+            if leaf
+                .iter()
+                .any(|a| a.type_use.is_some() && a.offset == Some(group.offset))
+            {
+                1
+            } else if creation && !dimensions.iter().any(|a| a.offset == Some(group.offset)) {
+                2
+            } else {
+                0
+            }
+        });
+    }
+
     pub(super) fn parameter_dimensions(
         &mut self,
         annotations: &mut Vec<Annotation>,
@@ -1682,6 +1722,7 @@ impl Parser<'_> {
         leaf: &mut Vec<Annotation>,
         mode: DimensionMode,
     ) -> Result<(usize, bool)> {
+        let first_dim = self.checks.repeated_groups.len();
         let allow_varargs = mode == DimensionMode::Varargs;
         let mut depth = 0;
         let mut dimensions = vec![];
@@ -1713,6 +1754,9 @@ impl Parser<'_> {
             if varargs {
                 break;
             }
+        }
+        if mode != DimensionMode::LaterDeclarator {
+            self.order_array_groups(leaf, &dimensions, first_dim, false);
         }
         prepend(leaf, [0, 0], depth);
         leaf.extend(dimensions);

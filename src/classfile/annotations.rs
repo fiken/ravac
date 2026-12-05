@@ -161,6 +161,14 @@ fn collect(
     classes: &Classes<'_>,
 ) -> Result<()> {
     for (index, item) in annotations.iter().enumerate() {
+        if classes.entered_with_errors
+            && let Some(source) = &scope.caller.source
+            && item
+                .offset
+                .is_some_and(|pos| source.invalid_repeated_annotations.borrow().contains(&pos))
+        {
+            continue;
+        }
         let same = |a: &Annotation| a.name == item.name && a.type_use == item.type_use;
         if annotations[..index].iter().any(same) {
             continue;

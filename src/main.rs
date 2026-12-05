@@ -1477,6 +1477,7 @@ fn compile_sources(
                     || !source_checks[i].name_parens.is_empty()
                     || !source_checks[i].call_arguments.is_empty()
                     || !source_checks[i].grouped_arguments.is_empty()
+                    || !source_checks[i].repeated_groups.is_empty()
                     || source_checks[i]
                         .annotations
                         .iter()
@@ -1485,6 +1486,7 @@ fn compile_sources(
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
                         scoped_bounds: std::mem::take(&mut source_checks[i].scoped_bounds),
                         erroneous_formals: std::mem::take(&mut source_checks[i].erroneous_formals),
+                        invalid_repeated_annotations: Default::default(),
                         local_annotation_values: Default::default(),
                         preview: uses_preview,
                         coverage: source_checks[i]

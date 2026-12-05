@@ -75,6 +75,26 @@ impl Parser<'_> {
         result.map(|_| ())
     }
 
+    pub(super) fn anchor_variable_groups(&mut self, annotations: &[Annotation], pos: usize) {
+        if self.checks.repeated_groups.is_empty() {
+            return;
+        }
+        let Some(start) = annotations.iter().filter_map(|a| a.offset).min() else {
+            return;
+        };
+        for group in self
+            .checks
+            .repeated_groups
+            .iter_mut()
+            .rev()
+            .take_while(|g| g.offset >= start)
+        {
+            if annotations.iter().any(|a| a.offset == Some(group.offset)) {
+                group.body_anchor.get_or_insert(pos);
+            }
+        }
+    }
+
     pub(super) fn variable_annotations(
         &mut self,
         items: &[Annotation],
@@ -82,6 +102,7 @@ impl Parser<'_> {
         kind: &'static str,
         typed: bool,
     ) {
+        self.anchor_variable_groups(items, self.words[self.pos - 1].0);
         self.warnings
             .check_deprecated_annotation(items, self.words[self.pos - 1].0, "variable");
         self.checks
@@ -179,10 +200,26 @@ impl Parser<'_> {
                 .filter_map(|(value, arg)| arg.name.as_ref().map(|_| value))
                 .collect();
         }
+        let group = preceding.first().and_then(|a| a.offset).unwrap_or(offset);
+        let repeated = preceding.iter().any(|a| a.name == name);
+        if repeated
+            && self
+                .checks
+                .repeated_groups
+                .last()
+                .is_none_or(|g| g.offset != group)
+        {
+            self.checks
+                .repeated_groups
+                .push(crate::annotation::RepeatedGroup {
+                    offset: group,
+                    body_anchor: None,
+                });
+        }
         self.checks.annotations.push(UseSite {
             offset,
             name_offset,
-            group: preceding.first().and_then(|a| a.offset).unwrap_or(offset),
+            group,
             type_position: target.is_some(),
             erroneous_qualifier: false,
             nested,
@@ -192,7 +229,7 @@ impl Parser<'_> {
             depth: self.attribution_depth(),
             class: self.class_order.last().copied().unwrap_or(0),
             validated: None,
-            repeated: preceding.iter().any(|a| a.name == name),
+            repeated,
             name: name.clone(),
             arguments,
         });
