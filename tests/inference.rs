@@ -3,6 +3,33 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn wildcard_lambda_conversion_uses_the_instantiated_function_type() {
+    compare_diagnostics(
+        "inference-wildcard-lambda-conversion",
+        &[(
+            "T.java",
+            r#"import java.util.function.Function;
+class T<X> {
+    static <K extends Comparable<? super K>> T<K> make() { return null; }
+    <U> void map(Function<? super X, ? extends U> key, U other) {}
+    <V extends Number> void number(Function<? super String,V> fn) {}
+    X get() { return null; }
+    void put(X x) {}
+    void test(T<String> strings) {
+        make().put(make().get());
+        make().put(null);
+        number((String v) -> v);
+        strings.map((Integer i) -> i.intValue(), 1);
+        strings.map((Object o) -> o.hashCode(), 1);
+        make().map((String s) -> s.length(), 1);
+    }
+}"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}
+
+#[test]
 fn nested_comparator_keys_wait_for_the_selected_constructor() {
     let output = compare_program(
         "inference-nested-comparator-key",

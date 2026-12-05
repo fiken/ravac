@@ -2156,6 +2156,16 @@ pub(super) fn explicit_lambda_target(
     target: &Type,
     declared: &[Type],
 ) -> Option<Type> {
+    let ground = explicit_lambda_parameterization(ctx, target, declared)?;
+    (assignable(ctx.classes, &ground, target).ok()? && check_type(&ground, ctx.classes).is_ok())
+        .then_some(ground)
+}
+
+pub(super) fn explicit_lambda_parameterization(
+    ctx: &Context<'_, '_>,
+    target: &Type,
+    declared: &[Type],
+) -> Option<Type> {
     let Type::Parameterized(owner, args) = target else {
         return None;
     };
@@ -2192,10 +2202,7 @@ pub(super) fn explicit_lambda_target(
         }
     }
     let ground = Type::Parameterized(owner.clone(), inferred);
-    (ground != *target
-        && assignable(ctx.classes, &ground, target).ok()?
-        && check_type(&ground, ctx.classes).is_ok())
-    .then_some(ground)
+    (ground != *target).then_some(ground)
 }
 
 fn infer_from_bounds<'a>(
@@ -3219,7 +3226,7 @@ pub(super) fn from_arguments(
     }
     let standalone = matches!(
         context,
-        CallContext::Standalone | CallContext::LocalInitializer
+        CallContext::Standalone(_) | CallContext::LocalInitializer
     );
     let null_tail = null_array
         || expanded && actual.len() > fixed && actual[fixed..].iter().all(|t| *t == Type::Null);
@@ -3240,12 +3247,12 @@ pub(super) fn from_arguments(
         default_bounds(classes, &scoped, unconstrained, result, &mut vars);
     }
     // En uløst grense U extends T trenger de inkorporerte grensene fra begge variablene.
-    // De øvrige deklarerte grensene kan projiseres direkte når initialiseringen er frittstående.
+    // Behold ferske variabler i mottakertypen. En var-lokal trenger oppoverprojeksjonen.
     let mut pending = formals
         .iter()
         .filter(|(name, _)| !vars.contains_key(name))
         .peekable();
-    let project_local = matches!(context, CallContext::LocalInitializer)
+    let fresh_bounds = standalone
         && pending.peek().is_some()
         && pending.all(|(_, bounds)| {
             bounds.iter().all(|bound| {
@@ -3255,13 +3262,14 @@ pub(super) fn from_arguments(
                     .is_none_or(|n| vars.contains_key(n))
             })
         });
-    if project_local {
-        vars = crate::signature::resolve_parameters(
-            &formals,
-            vars,
-            crate::syntax::FRESH_VARIABLE,
-            &|_| None,
-        )?;
+    if fresh_bounds {
+        let prefix = match context {
+            CallContext::Standalone(Some(site)) => {
+                format!("{}{site}.", crate::syntax::FRESH_VARIABLE)
+            }
+            _ => crate::syntax::FRESH_VARIABLE.into(),
+        };
+        vars = crate::signature::resolve_parameters(&formals, vars, &prefix, &|_| None)?;
     }
     if expanded || null_array {
         ty(&mut rest, &vars)?;
@@ -3298,7 +3306,7 @@ pub(super) fn from_arguments(
         &mut params,
         &mut result,
     );
-    if project_local {
+    if fresh_bounds && matches!(context, CallContext::LocalInitializer) {
         result = result.upward_projection().unwrap_or(result);
     }
     Some(InferredCall {

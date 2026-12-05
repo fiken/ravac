@@ -1114,13 +1114,22 @@ enum ConditionalContext<'a> {
 enum CallContext<'a> {
     Cast(&'a Type, &'a CastOperand),
     Discard,
-    Standalone,
+    Standalone(Option<usize>),
     LocalInitializer,
     ResourceClose,
     ReferenceResult(&'a Type),
     Evidence,
     Infer,
     Target(&'a Type),
+}
+
+impl CallContext<'_> {
+    fn standalone(expr: &Expr) -> Self {
+        Self::Standalone(match expr {
+            Expr::Call(_, _, _, _, site) => site.map(|s| s.arguments),
+            _ => None,
+        })
+    }
 }
 
 /// Hva et kall gjorde med kastet rundt seg.
@@ -1705,7 +1714,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                     Some(Type::Member(enclosing, _)) => *enclosing,
                                     _ => Type::Object(outer.to_owned()),
                                 };
-                            let actual = self.invocation_expr(base, CallContext::Standalone)?;
+                            let actual = self.invocation_expr(base, CallContext::standalone(base))?;
                             if actual.class_name().is_none() {
                                 return Err(
                                 "a superclass constructor qualifier requires an enclosing object"
@@ -4212,7 +4221,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match self.materialized_qualifier(expr, CallContext::Standalone)? {
+            Some(expr) => match self.materialized_qualifier(expr, CallContext::standalone(expr))? {
                 Qualifier::Class(owner) => {
                     receiver_type = expr.qualifier_variable().cloned();
                     (owner, Some(false))

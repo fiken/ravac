@@ -3395,7 +3395,7 @@ impl<'a> Context<'a, '_> {
                 Qualifier::Value(()) => Qualifier::Value(self.materialized_expr(base)?),
             }
         } else {
-            self.materialized_qualifier(base, CallContext::Standalone)?
+            self.materialized_qualifier(base, CallContext::standalone(base))?
         };
         match qualifier {
             Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
