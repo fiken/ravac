@@ -388,9 +388,11 @@ pub struct Libraries {
     pub optimize_outer_this: bool,
     modules: OnceCell<SystemModules>,
     system_count: usize,
+    platform_level: u8,
     missing: RefCell<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
+    unknown_target_classes: RefCell<Vec<String>>,
     bad_classes: FrozenMap<String, Box<BadClassFile>>,
     path: RefCell<SearchPath>,
 }
@@ -434,6 +436,9 @@ impl Libraries {
                 && matches!(platform_version, Ok(Some(v)) if v > crate::versions::CURRENT))
             .then_some(crate::versions::CURRENT)
         });
+        let platform_level = release
+            .or(platform_version.as_ref().ok().copied().flatten())
+            .unwrap_or(0);
         let (system, signatures, descriptors) = match (home, release) {
             (Some(home), Some(r)) if platform_version? != Some(r) => {
                 let (symbols, descriptors) = Signatures::open(home, r)?;
@@ -490,6 +495,7 @@ impl Libraries {
             package_info_always: false,
             dump_modifiers: None,
             system_count,
+            platform_level,
             modules,
             emit_parameters: output.0,
             debug: output.1,
@@ -501,6 +507,7 @@ impl Libraries {
             legacy_packages: Default::default(),
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
+            unknown_target_classes: Default::default(),
             bad_classes: FrozenMap::new(),
             path: RefCell::new(SearchPath {
                 preview_classes: Vec::new(),
@@ -1447,6 +1454,64 @@ impl<'a> Classes<'a> {
             class = self.get(outer)?;
         }
     }
+    pub fn report_unknown_targets(
+        &self,
+        start: usize,
+        checks: &[crate::syntax::SourceChecks],
+        raw: bool,
+        lint: &mut crate::lint::Lint,
+    ) -> Result<usize> {
+        let count = self.unknown_target_classes.borrow().len();
+        if start == count || lint.quiet && !lint.expected.active() {
+            return Ok(count);
+        }
+        let enum_name = "java/lang/annotation/ElementType";
+        let element_type = self.get(enum_name)?;
+        let enum_file = if let Some(signatures) = &mut self.path.borrow_mut().signatures
+            && let Some(file) = signatures.file_name(enum_name)?
+        {
+            format!("/{file}")
+        } else {
+            "ElementType.class".into()
+        };
+        for name in &self.unknown_target_classes.borrow()[start..count] {
+            if self.source_class(name).is_some() {
+                continue;
+            }
+            let def = self.loaded.get(name).unwrap().definition.as_ref().unwrap();
+            let used = checks
+                .iter()
+                .any(|file| file.annotations.iter().any(|site| site.name == *name));
+            let annotation = format!("{}.class", name.rsplit('/').next().unwrap());
+            for file in std::iter::once(&enum_file).chain(used.then_some(&annotation)) {
+                for target in &def.binary_target_checks {
+                    if element_type
+                        .fields
+                        .iter()
+                        .any(|field| field.name == *target)
+                    {
+                        continue;
+                    }
+                    let key = "compiler.warn.unknown.enum.constant";
+                    lint.expected.report(Some(key));
+                    if lint.quiet {
+                        continue;
+                    }
+                    if lint.warning_count < lint.warning_limit.0 {
+                        let message = if raw {
+                            format!("- {key}: {file}, java.lang.annotation.ElementType, {target}")
+                        } else {
+                            format!("warning: unknown enum constant ElementType.{target}")
+                        };
+                        lint.preview.warnings.push(lint.unpositioned(&message, raw));
+                    }
+                    lint.warning_count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
     pub fn get(&self, name: &str) -> Result<&Class> {
         self.find(name)?
             .ok_or_else(|| format!("unknown class '{name}'"))
@@ -1477,7 +1542,8 @@ impl<'a> Classes<'a> {
             self.path
                 .borrow_mut()
                 .read_class(name, self.system_count, |bytes, entry| {
-                    let (class, invalid) = decode(bytes, name, entry.is_none())?;
+                    let (class, invalid) =
+                        decode(bytes, name, entry.is_none(), self.platform_level)?;
                     if let Some(member) = invalid {
                         let path = entry.map_or_else(
                             || "ct.sym".into(),
@@ -1519,6 +1585,13 @@ impl<'a> Classes<'a> {
                     }
                     parent = next;
                 }
+            }
+            if class
+                .definition
+                .as_ref()
+                .is_some_and(|def| !def.binary_target_checks.is_empty())
+            {
+                self.unknown_target_classes.borrow_mut().push(name.into());
             }
             return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
         }
@@ -1766,6 +1839,7 @@ fn annotation_definition(
     data: &[u8],
     pool: &[Slot<'_>],
     definition: &mut Definition,
+    platform_level: u8,
 ) -> Result<()> {
     let mut r = Reader(data);
 
@@ -1805,7 +1879,11 @@ fn annotation_definition(
                     {
                         return Err("invalid @Target element".into());
                     }
-                    targets.insert(text(pool, r.u2()?)?.into_owned());
+                    let target = text(pool, r.u2()?)?.into_owned();
+                    if crate::annotation::target_since(&target).is_none_or(|v| v > platform_level) {
+                        definition.binary_target_checks.push(target.clone());
+                    }
+                    targets.insert(target);
                 }
                 definition.targets = Some(targets);
             } else {
@@ -1820,6 +1898,7 @@ fn decode(
     bytes: &[u8],
     expected: &str,
     historical_signature: bool,
+    platform_level: u8,
 ) -> Result<(Class, Option<BadMember>)> {
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
@@ -2135,7 +2214,7 @@ fn decode(
             if name == "RuntimeVisibleAnnotations" {
                 visible = Some(data);
                 if let Some(def) = &mut class.definition {
-                    annotation_definition(data, &pool, def)?;
+                    annotation_definition(data, &pool, def, platform_level)?;
                 }
             }
         }

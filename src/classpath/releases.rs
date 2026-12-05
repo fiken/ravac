@@ -79,6 +79,13 @@ impl Signatures {
         Ok((Self { entry, classes }, descriptors))
     }
 
+    pub(super) fn file_name(&mut self, name: &str) -> Result<Option<&str>> {
+        let Some(&index) = self.classes.get(name) else {
+            return Ok(None);
+        };
+        Ok(self.entry.archive()?.zip.name_for_index(index))
+    }
+
     pub(super) fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         let Some(&index) = self.classes.get(name) else {
             return Ok(None);

@@ -52,11 +52,11 @@ pub struct ArgumentSite {
 
 impl UseSite {
     /// Enter validerer signaturer klasse for klasse før Attr validerer kroppene.
-    fn validation_order(&self) -> (bool, usize, usize) {
+    fn validation_order(&self) -> (bool, usize, bool, usize) {
         match self.validated {
-            Some(at) if self.depth > 0 => (true, 0, at),
-            _ if self.depth > 0 => (true, 0, self.offset),
-            _ => (false, self.class, self.offset),
+            Some(at) if self.depth > 0 => (true, 0, false, at),
+            _ if self.depth > 0 => (true, 0, false, self.offset),
+            _ => (false, self.class, self.type_position, self.offset),
         }
     }
 
@@ -394,6 +394,7 @@ pub struct Definition {
     pub retention: Retention,
     pub container: Option<String>,
     pub targets: Option<std::collections::HashSet<String>>,
+    pub binary_target_checks: Vec<String>,
     pub elements: HashMap<String, Element>,
     pub type_parameters: Option<usize>,
     pub supertype: Option<usize>,
@@ -409,6 +410,17 @@ pub enum ElementDefault {
     Required,
     Binary,
     Source(Value),
+}
+
+pub(crate) fn target_since(name: &str) -> Option<u8> {
+    match name {
+        "TYPE" | "FIELD" | "METHOD" | "PARAMETER" | "CONSTRUCTOR" | "LOCAL_VARIABLE"
+        | "ANNOTATION_TYPE" | "PACKAGE" => Some(5),
+        "TYPE_PARAMETER" | "TYPE_USE" => Some(8),
+        "MODULE" => Some(9),
+        "RECORD_COMPONENT" => Some(16),
+        _ => None,
+    }
 }
 
 impl Definition {
