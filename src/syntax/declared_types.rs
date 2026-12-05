@@ -1399,6 +1399,7 @@ impl Parser<'_> {
         {
             let mut name = self.dotted_name()?;
             let mut missing_qualifier = false;
+            let mut invalid_scopes = Vec::new();
             annotated_names.extend((start..end).step_by(2));
             let mut dots = vec![];
             while self.take(".") {
@@ -1427,19 +1428,23 @@ impl Parser<'_> {
                                 level.iter().any(|a| a.offset == Some(site.offset));
                         }
                     } else if missing_qualifier && self.peek() == "." {
-                        self.checks.scoping_annotations.push(
-                            crate::annotation::ScopingAnnotations {
-                                offset: self.words[*dots.last().unwrap()].0,
-                                annotations: level.clone(),
-                                modifiers: false,
-                            },
-                        );
+                        invalid_scopes.push((self.words[*dots.last().unwrap()].0, level.clone()));
                     }
                     prepend(&mut level, [1, 0], self.inner_type_depth(&binary)?);
                     annotations.extend(level);
                 }
             }
             if missing_qualifier {
+                self.checks
+                    .scoping_annotations
+                    .extend(invalid_scopes.into_iter().map(|(offset, annotations)| {
+                        crate::annotation::ScopingAnnotations {
+                            ty: crate::annotation::ScopingType::Unresolved(name.clone()),
+                            offset,
+                            annotations,
+                            modifiers: false,
+                        }
+                    }));
                 return Ok(format!("L{};", self.qualified(&name)?));
             }
             let mut qualifiers = Vec::new();
