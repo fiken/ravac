@@ -3,6 +3,36 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn dependent_result_bounds_preserve_array_subtyping() {
+    compare_diagnostics(
+        "inference-array-targets",
+        &[(
+            "T.java",
+            r#"import java.util.List;
+class T {
+    static <R extends B, B> R get(List<B> values) { return null; }
+    @SafeVarargs static <R extends B, B> R many(List<B>... lists) { return null; }
+    static <R extends B, B> R lower(B value) { return null; }
+    static <R extends B, B, X> R pair(List<X> other, List<B> values) { return null; }
+    void test(List<Integer[]> arrays, List<Runnable> run, List<? super String[]> upper, Runnable task) {
+        Number[] a = get(arrays);
+        Cloneable b = get(arrays);
+        CharSequence[] c = get(upper);
+        String[] d = lower(task);
+        Runnable e = get(arrays);
+        Number[][] f = get(arrays);
+        Object[] g = many(run, run);
+        Object[] h = pair(arrays, run);
+        Object[] i = task != null ? get(run) : null;
+        Object[][] j = {get(run)};
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn lambda_results_constrain_inference_after_overload_resolution() {
     compare_diagnostics(
         "inference-errors-lambda-results",

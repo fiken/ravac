@@ -78,7 +78,9 @@ pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
                         .and_then(|n| classes.get(&n).ok())
                         .is_some_and(|c| c.flags & INTERFACE != 0)
             };
-            if minimal.iter().filter(|t| !interface(t)).count() > 1 {
+            if minimal.iter().any(|ty| matches!(ty, Type::Array(_)))
+                || minimal.iter().filter(|t| !interface(t)).count() > 1
+            {
                 // As javac does, retry with lower-bounded capture variables
                 // replaced by their lower bounds.
                 let lowered: Vec<Type> = minimal

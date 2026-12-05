@@ -2376,6 +2376,18 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
+    fn wrap_conditional_calls(&mut self, expr: &Expr, first: usize) {
+        match expr {
+            Expr::Call(_, _, _, _, Some(site)) => {
+                self.wrap_arm_mismatches(first, Some(site.arguments), "conditional");
+            }
+            Expr::Conditional(_, yes, no, _) => {
+                self.wrap_conditional_calls(yes, first);
+                self.wrap_conditional_calls(no, first);
+            }
+            _ => {}
+        }
+    }
     fn enter_condition_arm(&mut self, value: Option<bool>, reverse: bool) -> FinalAssignments {
         let mut other = self.finals.clone();
         if let Some(value) = value {
@@ -2412,6 +2424,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if !self.code.empty_stack() {
             return Err("conditional expression requires an empty operand stack".into());
         }
+        let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let slot = self.local_slots();
         let reverse = condition.any_binding(false, &|_| true);
@@ -2538,6 +2551,15 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land(end)?;
         self.code.load(slot, &ty)?;
         self.locals.pop();
+        if self.diagnostic_count() > first_error
+            && matches!(
+                context,
+                ConditionalContext::Assignment(_) | ConditionalContext::Argument(_)
+            )
+        {
+            self.wrap_conditional_calls(yes, first_error);
+            self.wrap_conditional_calls(no, first_error);
+        }
         Ok(ty)
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
