@@ -2293,7 +2293,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
                 vec![output]
             }
-            Expr::ArrayConstructor(array, _) => vec![array.clone()],
+            Expr::ArrayConstructor(array, _, ..) => vec![array.clone()],
             _ => return None,
         };
         let mut compatible = true;

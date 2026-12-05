@@ -103,7 +103,7 @@ impl Context<'_, '_> {
             .map(|(i, expr)| {
                 let offset = match expr {
                     Expr::Lambda(lambda) => Some(lambda.offset),
-                    Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos) => {
+                    Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos, ..) => {
                         Some(*pos)
                     }
                     _ => None,
@@ -423,7 +423,8 @@ impl Context<'_, '_> {
                 let mut site = MismatchSite::Argument(index);
                 for result in specificity::switch_results(switch) {
                     match result {
-                        Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos) => {
+                        Expr::MethodReference(_, _, pos, _)
+                        | Expr::ArrayConstructor(_, pos, ..) => {
                             site = MismatchSite::Branch(*pos);
                             break;
                         }
@@ -548,7 +549,7 @@ impl Context<'_, '_> {
                     Err(_) => None,
                 }
             }
-            Some(Expr::ArrayConstructor(array, _)) => {
+            Some(Expr::ArrayConstructor(array, _, ..)) => {
                 if let Some(reason) = self.array_constructor_mismatch(&params)? {
                     return Ok(Some(reason));
                 }

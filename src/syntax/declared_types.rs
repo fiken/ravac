@@ -1362,11 +1362,12 @@ impl Parser<'_> {
             let kind = target(index);
             let site = (index == 0 && matches!(kind, TypeTarget::ConstructorInvocation(_)))
                 .then_some(&mut first_site);
-            let ty = self.positioned_type_at(&mut annotations, kind, true, site)?;
-            if !ty.reference() {
-                return Err("invocation type arguments must be reference types".into());
+            if self.peek() == "void" {
+                return Err(self.illegal_start(false));
             }
-            args.push(ty);
+            let start = self.words[self.pos].0;
+            let ty = self.positioned_type_at(&mut annotations, kind, true, site)?;
+            args.push(self.reference_argument(start, ty));
             if self.take(">") {
                 return Ok(InvocationTypes {
                     args,
@@ -1439,12 +1440,7 @@ impl Parser<'_> {
             if self.type_applications.is_some() {
                 positions.push(offset);
             }
-            let ty = if ty.reference() {
-                ty
-            } else {
-                self.non_reference_argument(offset, &ty);
-                Type::Object("java/lang/Object".into())
-            };
+            let ty = self.reference_argument(offset, ty);
             if !annotations.is_empty() {
                 let index = u8::try_from(args.len())
                     .map_err(|_| "type argument index exceeds JVM limit")?;
