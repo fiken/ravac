@@ -3,6 +3,60 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn unchecked_intersection_casts_follow_the_last_bound() {
+    let source = r#"class C {
+        static class S {}
+        interface G<T> {}
+        interface H<T> {}
+        interface I {}
+        <X extends I & G<Byte>> Object from(X x) { return (G<Byte>)x; }
+        <X extends I & G<Byte>> Object array(X[] x) { return (G<Byte>[])x; }
+        Object first(Object x) { return (S & G<Byte> & I)x; }
+        Object second(Object x) { return (H<Byte> & G<?>)x; }
+    }"#;
+    let flags = ["-Xlint:unchecked", "-Werror"];
+    assert!(
+        compare_diagnostics("intersection-cast-checked", &[("C.java", source)], &flags).is_empty()
+    );
+    let unchecked = source
+        .replace("G<Byte> & I)x", "I & G<Byte>)x")
+        .replace("extends I & G<Byte>", "extends G<Byte> & I")
+        .replace("H<Byte> & G<?>", "G<?> & H<Byte>");
+    let diagnostics = compare_diagnostics(
+        "intersection-cast-unchecked",
+        &[("C.java", &unchecked)],
+        &flags,
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.misc.unchecked.cast.to.type")
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn casts_still_check_each_intersection_bound_at_runtime() {
+    let source = r#"package demo;
+        public class Main {
+            static class S {}
+            interface G<T> {}
+            interface I {}
+            static class Both extends S implements G<Byte>, I {}
+            static class Missing extends S implements I {}
+            static void check(Object x) {
+                try { Object result = (S & G<Byte> & I)x; System.out.println(result == x); }
+                catch (ClassCastException ex) { System.out.println(false); }
+            }
+            public static void main(String[] args) { check(new Both()); check(new Missing()); }
+        }"#;
+    assert_eq!(
+        compare_program("intersection-cast-checks", source),
+        b"true\nfalse\n"
+    );
+}
+
+#[test]
 fn legacy_instanceof_reports_the_source_feature_before_castability() {
     let src = r#"import java.util.List;
 class X {

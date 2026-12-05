@@ -93,6 +93,20 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
     }
     let from_type = generics::local_cast_type(classes, from)?;
     let from = from_type.as_ref().unwrap_or(from);
+    if from == to {
+        return Ok(false);
+    }
+    if let (Type::Array(element), Type::Array(target)) = (from, to) {
+        return unchecked_cast(ctx, element, target);
+    }
+    if !matches!(to, Type::Variable(..) | Type::Capture(_))
+        && let Some(last) = from.intersection_bounds().and_then(|bounds| bounds.last())
+    {
+        return match from {
+            Type::Variable(..) => unchecked_cast(ctx, &generics::upper_bound(last, from), to),
+            _ => unchecked_cast(ctx, last, to),
+        };
+    }
     if assignable(classes, from, to)? {
         return Ok(false);
     }
@@ -104,27 +118,14 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
         return Ok(false);
     }
     match (from, to) {
-        (_, Type::Intersection(bounds)) => {
-            for bound in bounds {
-                if unchecked_cast(ctx, from, bound)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        (Type::Array(from), Type::Array(to)) => unchecked_cast(ctx, from, to),
+        // Javac nullstiller cast-varselet for hver eksplisitte grense.
+        (_, Type::Intersection(bounds)) => bounds
+            .last()
+            .map_or(Ok(false), |last| unchecked_cast(ctx, from, last)),
         (Type::Variable(_, bound), _) => {
             unchecked_cast(ctx, &generics::upper_bound(bound, from), to)
         }
         (Type::Capture(c), _) => unchecked_cast(ctx, &c.upper, to),
-        (Type::Intersection(bounds), _) => {
-            for bound in bounds {
-                if !unchecked_cast(ctx, bound, to)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
         (_, Type::Parameterized(..) | Type::Member(..)) => {
             if let Some(inferred) = generics::narrowing_type(ctx, to, from)? {
                 return Ok(!assignable(classes, &inferred, to)?);
