@@ -970,6 +970,32 @@ fn poly_switch_results_select_the_overload_in_their_scope() {
 }
 
 #[test]
+fn wildcard_capture_keeps_an_applicable_fixed_arity_array() {
+    let source = r#"class Test {
+    interface P<T> {}
+    static <X> P<X> box(X x) { return null; }
+    static <X> P<? super X> pen(X x) { return null; }
+    @SafeVarargs static <X> void take(P<P<X>> p, X... rest) {}
+    static void run(Integer[] ints) {
+        take(box(pen(1)), ints);
+        take(box(pen(1)), (Number[]) null);
+        take(box(pen(1L)), ints);
+    }
+}"#;
+    let diagnostics = compare_diagnostics(
+        "nested-capture-fixed-arity",
+        &[("Test.java", source)],
+        &["-Werror"],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.warn.inexact.non-varargs.call")
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn nested_calls_preserve_wildcard_results_for_sibling_arguments() {
     compare_program(
         "inference-nested-wildcard-results",

@@ -3399,13 +3399,6 @@ pub(super) fn captured_call_argument<'e>(
         } else {
             solver.solve()?
         };
-        if !projected.is_empty()
-            && projected
-                .iter()
-                .all(|&i| matches!(values[i], Type::Capture(_)))
-        {
-            return None;
-        }
         if deferred.iter().any(|d| {
             !scopes.with_scope(ctx, d.expr, |ctx| {
                 ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values))
@@ -3413,35 +3406,43 @@ pub(super) fn captured_call_argument<'e>(
         }) {
             return None;
         }
-        let mut inferred: Vec<_> = calls
-            .iter()
-            .map(|(expr, declared, lifted)| CapturedCall {
-                site: std::ptr::from_ref(*expr) as usize,
-                target: Solver::apply(&declared, &values),
-                actual: Solver::apply(&lifted, &values),
-            })
-            .collect();
-        inferred.extend(nested_calls.iter().map(|call| CapturedCall {
-            site: call.site,
-            target: Solver::apply(&call.target, &values),
-            actual: Solver::apply(&call.actual, &values),
-        }));
-        Some((Solver::apply(formal, &values), inferred))
+        Some((Solver::apply(formal, &values), values))
     };
-    if method.flags & VARARGS == 0 {
-        return (total == params.len()).then(|| solve(solver, &params, false))?;
-    }
-    if total == params.len()
+    let (target, values) = if method.flags & VARARGS == 0 {
+        (total == params.len()).then(|| solve(solver, &params, false))??
+    } else if total == params.len()
         && let Some(fixed) = solve(solver.clone(), &params, false)
     {
-        return Some(fixed);
-    }
-    if total + 1 < params.len() {
+        fixed
+    } else {
+        if total + 1 < params.len() {
+            return None;
+        }
+        calls::expand_varargs(&mut params, total)?;
+        params.truncate(total);
+        solve(solver, &params, true)?
+    };
+    if !projected.is_empty()
+        && projected
+            .iter()
+            .all(|&i| matches!(values[i], Type::Capture(_)))
+    {
         return None;
     }
-    calls::expand_varargs(&mut params, total)?;
-    params.truncate(total);
-    solve(solver, &params, true)
+    let mut inferred: Vec<_> = calls
+        .iter()
+        .map(|(expr, declared, lifted)| CapturedCall {
+            site: std::ptr::from_ref(*expr) as usize,
+            target: Solver::apply(&declared, &values),
+            actual: Solver::apply(&lifted, &values),
+        })
+        .collect();
+    inferred.extend(nested_calls.iter().map(|call| CapturedCall {
+        site: call.site,
+        target: Solver::apply(&call.target, &values),
+        actual: Solver::apply(&call.actual, &values),
+    }));
+    Some((target, inferred))
 }
 
 /// The target type for the argument expression `args[0]`, passed to `method` after
