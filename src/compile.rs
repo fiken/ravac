@@ -2855,9 +2855,17 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn failed_value(&self, expr: &Expr) -> bool {
+        let Some(failed) = self.failed_value_site else {
+            return false;
+        };
         let offset = match expr {
             Expr::Call(_, _, _, _, Some(site)) => Some(site.selector),
-            Expr::Binary(.., site) | Expr::Compound(.., site) => Some(site.operator),
+            Expr::Binary(.., site)
+            | Expr::Compound(.., site)
+            | Expr::Compare(.., site)
+            | Expr::And(.., site)
+            | Expr::Or(.., site)
+            | Expr::Unary(UnaryOp::Not, _, site) => Some(site.operator),
             Expr::Increment(.., offset) | Expr::Erroneous(offset) => Some(*offset),
             Expr::Lambda(lambda) => Some(lambda.offset),
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
@@ -2867,7 +2875,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => expr.member_offset(),
         };
-        offset.is_some() && offset == self.failed_value_site
+        offset == Some(failed)
     }
 
     fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
@@ -6878,12 +6886,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 (vec![self.pattern_jump(value, local, *site, *at)?], true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
-            Expr::Unary(UnaryOp::Not, value, _)
+            Expr::Unary(UnaryOp::Not, value, site)
                 if !self
                     .condition_operand(value)
                     .is_some_and(|t| !operators::boolean(&t)) =>
             {
                 let mut branch = self.condition_jumps(value, !when_true)?;
+                if self.failed_value(value) {
+                    self.failed_value_site = Some(site.operator);
+                }
                 branch.primitive_boolean = true;
                 return Ok(branch);
             }
@@ -6909,6 +6920,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let scoped_start = self.scoped_locals.len();
                     let short_value = matches!(expr, Expr::Or(..));
                     let first = self.condition_jumps(a, short_value)?;
+                    let failed_left = self.failed_value(a);
                     let mut second = if let Some(left) = &left
                         && self
                             .condition_operand(b)
@@ -6924,6 +6936,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.scoped(scope, |s| s.condition_jumps(b, when_true))?
                     };
+                    if failed_left || self.failed_value(b) {
+                        self.failed_value_site = Some(site.operator);
+                    }
                     let clashed = self.binding_clashes(
                         site.operator,
                         &[a, b],
@@ -7130,7 +7145,10 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_expression(code)?;
             return Ok((left, right));
         }
-        let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
+        let right = match rhs {
+            Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => Type::Boolean,
+            _ => self.type_probe(&mut Pool::default()).expr(rhs)?,
+        };
         let left = prepare_left(self, &left, &right)?;
         let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
         Ok((left, right))
@@ -7172,18 +7190,33 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<usize> {
         let offset = site.operator;
         let equality = matches!(op, Compare::Eq | Compare::Ne);
-        let lhs_expr = lhs;
         let declared_left = self.expr(lhs)?;
+        let failed_left = self.failed_value(lhs) || erroneous_value(lhs, &declared_left);
+        let stacked_left = if declared_left == Type::Void {
+            self.report_body_error(site.left, BodyError::VoidNotAllowed)?;
+            self.code.default_value(&Type::Int);
+            Type::Int
+        } else {
+            declared_left.clone()
+        };
         let (mut left, declared_right) =
-            self.binary_operands(declared_left.clone(), rhs, |ctx, left, right| {
-                if equality && right.reference() || erroneous_value(lhs_expr, left) {
+            self.binary_operands(stacked_left, rhs, |ctx, left, right| {
+                if equality && right.reference() || failed_left {
                     Ok(left.clone())
                 } else {
                     ctx.unbox_operand(left)
                 }
             })?;
-        if erroneous_value(lhs_expr, &left) || erroneous_value(rhs, &declared_right) {
-            // Feilen er alt rapportert; bare stakken må gå opp.
+        if declared_right == Type::Void {
+            self.report_body_error(site.right, BodyError::VoidNotAllowed)?;
+        }
+        if failed_left
+            || self.failed_value(rhs)
+            || erroneous_value(rhs, &declared_right)
+            || declared_left == Type::Void
+            || declared_right == Type::Void
+        {
+            self.failed_value_site = Some(offset);
             self.discard(&declared_right);
             self.discard(&left);
             self.code.integer(0, self.pool);
@@ -7211,6 +7244,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ],
                 false,
             )?;
+            self.failed_value_site = Some(offset);
             self.code.default_value(&Type::Int);
             self.code.default_value(&Type::Int);
             (left, right) = (Type::Int, Type::Int);

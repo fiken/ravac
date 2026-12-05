@@ -130,6 +130,7 @@ impl Context<'_, '_> {
             },
         ];
         self.reject_binary(op, site.operator, operands, false)?;
+        self.failed_value_site = Some(site.operator);
         Ok(())
     }
 
@@ -203,7 +204,14 @@ impl Context<'_, '_> {
             UnaryOp::Complement => integral(&ty),
         };
         if !valid {
-            return self.reject_unary(op, site, &declared, &stacked);
+            let result = self.reject_unary(op, site, &declared, &stacked)?;
+            if op == UnaryOp::Not {
+                self.failed_value_site = Some(site.operator);
+            }
+            return Ok(result);
+        }
+        if op == UnaryOp::Not && self.failed_value(value) {
+            self.failed_value_site = Some(site.operator);
         }
         match op {
             UnaryOp::Not => {

@@ -315,3 +315,28 @@ class Test extends Parent {
         &[],
     );
 }
+
+#[test]
+fn comparisons_propagate_invalid_operands_to_the_enclosing_expression() {
+    compare_diagnostics(
+        "comparison-error-recovery",
+        &[(
+            "C.java",
+            r#"class C {
+    void n(int i) {}
+    void empty() {}
+    void test() {
+        n(missing < unknown);
+        n(true == (missing < 1));
+        n(!(missing >= 1) || (2 < unknown));
+        n(missing == empty());
+        n(empty() < missing);
+        n("x" > 1);
+        int i = missing <= 1;
+        n(1 < 2);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
