@@ -53,10 +53,72 @@ impl Drop for PendingFile<'_> {
     }
 }
 
+/// Klassefiler et fork-barn har skrevet til en egen katalog i utmappen. Forelderen flytter dem
+/// på plass; det som er igjen når barnet avslutter, slettes med katalogen.
+pub struct Staging {
+    dir: PathBuf,
+    pub files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Staging {
+    pub fn new(dest: &Path) -> Result<Self> {
+        let dir = dest.join(format!(".ravac-{}.tmp", std::process::id()));
+        // Forelderen sletter utmappen igjen hvis den forblir tom.
+        fs::create_dir_all(dest)
+            .and_then(|()| fs::create_dir(&dir))
+            .map_err(|err| format!("{}: {err}", dir.display()))?;
+        Ok(Self {
+            dir,
+            files: Vec::new(),
+        })
+    }
+
+    /// Skriver én kildefils klasser og gir indeksene i `files`. Ved feil slettes de som kom
+    /// med i dette kallet.
+    pub fn stage(&mut self, files: Vec<(PathBuf, Vec<u8>)>) -> Result<std::ops::Range<usize>> {
+        let start = self.files.len();
+        for (path, bytes) in files {
+            let temp = self.dir.join(self.files.len().to_string());
+            if let Err(err) = fs::write(&temp, bytes) {
+                let _ = fs::remove_file(&temp);
+                for (temp, _) in self.files.drain(start..) {
+                    let _ = fs::remove_file(temp);
+                }
+                return Err(format!("{}: {err}", path.display()));
+            }
+            self.files.push((temp, path));
+        }
+        Ok(start..self.files.len())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        for (temp, _) in &self.files {
+            let _ = fs::remove_file(temp);
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+/// Innholdet i en klassefil: bytene, eller en fil et fork-barn har skrevet.
+pub enum Content<'a> {
+    Bytes(&'a [u8]),
+    Staged(&'a Path),
+}
+
 const PARALLEL_FILES: usize = 64;
 const MAX_WRITERS: usize = 4;
 
 pub fn write_files(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(path, bytes)| (path.as_path(), Content::Bytes(bytes)))
+        .collect();
+    write_contents(&files)
+}
+
+pub fn write_contents(files: &[(&Path, Content<'_>)]) -> Result<()> {
     let mut parents = HashSet::default();
     for (path, _) in files {
         let parent = path.parent().unwrap();
@@ -65,10 +127,13 @@ pub fn write_files(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
         }
     }
     let next_id = AtomicU64::new(0);
-    let write = |(path, bytes): &(PathBuf, Vec<u8>)| {
-        PendingFile::stage(path, bytes, &next_id)
+    let write = |(path, content): &(&Path, Content<'_>)| match content {
+        Content::Bytes(bytes) => PendingFile::stage(path, bytes, &next_id)
             .map_err(|err| format!("{}: {err}", path.display()))?
-            .publish()
+            .publish(),
+        Content::Staged(temp) => {
+            fs::rename(temp, path).map_err(|err| format!("{}: {err}", path.display()))
+        }
     };
     let writers = thread::available_parallelism()
         .map_or(1, usize::from)

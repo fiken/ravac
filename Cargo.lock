@@ -273,6 +273,7 @@ dependencies = [
  "chrono",
  "elsa",
  "indexmap",
+ "libc",
  "mimalloc",
  "zip",
 ]

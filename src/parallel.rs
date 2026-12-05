@@ -1,0 +1,827 @@
+//! Parallell kompilering med `fork()`. Barna kompilerer hver sin del av kildefilene fra et
+//! kopi-ved-skriving-bilde av prosessen. En fil er ren når kompileringen ikke etterlot noe som
+//! meldes eller kan endre resultatet; da skriver barnet klassefilene. Forelderen går gjennom
+//! enhetene i vanlig rekkefølge samtidig, venter på svaret for hver fil og kompilerer de
+//! skitne selv, så diagnoser og utdata blir som ved seriell kjøring.
+
+use crate::output::Staging;
+use std::path::PathBuf;
+
+/// Skriverekkefølgen ved seriell kjøring: (gruppe, posisjon, delnummer).
+pub type Order = (u8, u64, u8);
+
+/// Under dette antallet kildefiler lønner det seg ikke å forke.
+const MIN_FILES: usize = 100;
+/// Flere barn enn dette gir lite.
+const MAX_AUTO_JOBS: usize = 8;
+
+/// Antall barn fra `RAVAC_JOBS`: usatt eller 0 er automatisk, 1 er av, N ≥ 2 tvinger N barn.
+pub fn jobs(files: usize) -> usize {
+    if !cfg!(unix) {
+        return 1;
+    }
+    match std::env::var("RAVAC_JOBS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        Some(n) if n > 0 => n.min(64),
+        _ if files < MIN_FILES => 1,
+        _ => std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_AUTO_JOBS),
+    }
+}
+
+pub enum Split {
+    Serial,
+    #[cfg(unix)]
+    Child(Child),
+    #[cfg(unix)]
+    Parent(Parent),
+}
+
+impl Split {
+    pub fn is_child(&self) -> bool {
+        #[cfg(unix)]
+        if let Split::Child(_) = self {
+            return true;
+        }
+        false
+    }
+
+    pub fn is_parent(&self) -> bool {
+        #[cfg(unix)]
+        if let Split::Parent(_) = self {
+            return true;
+        }
+        false
+    }
+
+    /// I barnet: avslutter stille om kompileringen returnerer i stedet for å fullføre.
+    pub fn exit_guard(&self) -> Option<ExitGuard> {
+        self.is_child().then(|| ExitGuard)
+    }
+
+    /// Kalles først for hver posisjon i rekkefølgen; barnet melder filene som er ferdige.
+    pub fn advance(&mut self, position: usize) {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            child.advance(position);
+        }
+        let _ = position;
+    }
+
+    /// Barnet: filer andre eier, og filer som alt er skitne. Forelderen: filer et barn
+    /// har kompilert rent (venter på svaret).
+    pub fn skips(&mut self, file: usize) -> bool {
+        match self {
+            Split::Serial => {
+                let _ = file;
+                false
+            }
+            #[cfg(unix)]
+            Split::Child(child) => child.dirty[file] || !child.owns(file),
+            #[cfg(unix)]
+            Split::Parent(parent) => parent.clean(file),
+        }
+    }
+
+    /// Om et barn skriver filens klasser.
+    pub fn done(&self, file: usize) -> bool {
+        #[cfg(unix)]
+        if let Split::Parent(parent) = self {
+            return parent.status[file] == CLEAN;
+        }
+        let _ = file;
+        false
+    }
+
+    /// Barnet: lintvarsler filen fikk, som forelderen legger til i stedet for å kompilere.
+    pub fn carry(&mut self, file: usize, events: Vec<u8>) {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            child.carried.entry(file).or_default().extend(&events);
+        }
+        let _ = (file, events);
+    }
+
+    /// Forelderen: varslene et barn sendte for en ren fil, første gang den hoppes over.
+    pub fn take_carried(&mut self, file: usize) -> Option<Vec<u8>> {
+        #[cfg(unix)]
+        if let Split::Parent(parent) = self {
+            return parent.carried.remove(&file);
+        }
+        let _ = file;
+        None
+    }
+
+    pub fn dirty(&mut self, file: usize) {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            child.dirty[file] = true;
+        }
+        let _ = file;
+    }
+
+    pub fn is_dirty(&self, file: usize) -> bool {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            return child.dirty[file];
+        }
+        let _ = file;
+        false
+    }
+
+    /// Filene barnet eier og fortsatt regner som rene.
+    pub fn clean_files(&self) -> Vec<usize> {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            return (0..child.dirty.len())
+                .filter(|&file| !child.dirty[file] && child.owned(file))
+                .collect();
+        }
+        Vec::new()
+    }
+
+    /// Forelderen venter på at barna har skrevet sine filer, og får filene som likevel ikke
+    /// ble skrevet. De regnes deretter som ikke ferdige.
+    pub fn lost(&mut self) -> Vec<usize> {
+        #[cfg(unix)]
+        if let Split::Parent(parent) = self {
+            return parent.lost();
+        }
+        Vec::new()
+    }
+
+    /// Avbryter barna; de sletter det de har skrevet.
+    pub fn abort(&mut self) {
+        *self = Split::Serial;
+    }
+
+    /// Klassefilene barna har skrevet: (rekkefølge, mål, midlertidig fil). Forelderen flytter
+    /// dem på plass; barna sletter resten når forelderen slipper dem.
+    pub fn staged(&mut self) -> Vec<(Order, PathBuf, PathBuf)> {
+        #[cfg(unix)]
+        if let Split::Parent(parent) = self {
+            return std::mem::take(&mut parent.staged);
+        }
+        Vec::new()
+    }
+
+    /// Melder sene feil og skrevne filer til forelderen og venter til den er ferdig. `orders`
+    /// hører til `staging.files`. Returnerer aldri.
+    pub fn finish_child(self, staging: Option<Staging>, orders: Vec<Order>) -> ! {
+        match self {
+            #[cfg(unix)]
+            Split::Child(child) => child.finish(staging, orders),
+            _ => {
+                let _ = (staging, orders);
+                unreachable!()
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+const CLEAN: u8 = 1;
+
+pub struct ExitGuard;
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        // SAFETY: barnet avslutter uten å skrive noe; forelderen regner filene som skitne.
+        unsafe {
+            libc::_exit(70)
+        };
+    }
+}
+
+#[cfg(not(unix))]
+pub fn start(_jobs: usize, _files: usize, _ends: Vec<usize>, _dest: &std::path::Path) -> Split {
+    Split::Serial
+}
+
+#[cfg(unix)]
+pub use unix::{Child, Parent, start};
+
+#[cfg(unix)]
+mod unix {
+    use super::{CLEAN, Order, Split};
+    use crate::output::Staging;
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::time::Instant;
+
+    const UNKNOWN: u8 = 0;
+    const DIRTY: u8 = 2;
+    /// Meldt ren, men barnet klarte ikke å skrive klassene.
+    const LOST: u8 = 3;
+    const END: u32 = u32::MAX;
+    const MAGIC: u32 = 0x5241_5641;
+
+    /// Én eierbyte per gruppe av kildefiler, delt mellom alle prosessene.
+    struct Board {
+        bytes: *mut AtomicU8,
+        len: usize,
+    }
+
+    impl Board {
+        fn new(len: usize) -> io::Result<Self> {
+            let len = len.max(1);
+            // SAFETY: anonym delt avbildning; resultatet sjekkes.
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                bytes: ptr.cast(),
+                len,
+            })
+        }
+
+        fn slot(&self, batch: usize) -> &AtomicU8 {
+            assert!(batch < self.len);
+            // SAFETY: innenfor avbildningen, som er nullstilt og lever like lenge som `self`.
+            unsafe { &*self.bytes.add(batch) }
+        }
+
+        fn claim(&self, batch: usize, id: u8) -> bool {
+            match self
+                .slot(batch)
+                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => true,
+                Err(owner) => owner == id,
+            }
+        }
+
+        fn owner(&self, batch: usize) -> u8 {
+            self.slot(batch).load(Ordering::Acquire)
+        }
+    }
+
+    impl Drop for Board {
+        fn drop(&mut self) {
+            // SAFETY: samme avbildning som i `new`.
+            unsafe { libc::munmap(self.bytes.cast(), self.len) };
+        }
+    }
+
+    fn pipe() -> io::Result<(RawFd, RawFd)> {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` har plass til to deskriptorer.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((fds[0], fds[1]))
+    }
+
+    fn close(fd: RawFd) {
+        // SAFETY: deskriptoren eies av den som lukker den.
+        unsafe { libc::close(fd) };
+    }
+
+    fn exit(code: i32) -> ! {
+        // SAFETY: avslutter uten å tømme arvede buffere eller kjøre destruktører.
+        unsafe { libc::_exit(code) }
+    }
+
+    /// Fil, type og lengden på det som følger.
+    fn record(out: &mut Vec<u8>, file: u32, kind: u32, payload: &[u8]) {
+        out.extend(file.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend((payload.len() as u32).to_le_bytes());
+        out.extend(payload);
+    }
+
+    pub struct Child {
+        id: u8,
+        board: Board,
+        batch: usize,
+        claims: Vec<u8>,
+        pub(super) dirty: Vec<bool>,
+        /// (siste posisjon, fil), sortert.
+        ends: Vec<(usize, usize)>,
+        next_end: usize,
+        reported: Vec<usize>,
+        staging: Option<Staging>,
+        started: Instant,
+        pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
+        report: File,
+        commit: File,
+    }
+
+    impl Child {
+        pub(super) fn owns(&mut self, file: usize) -> bool {
+            let batch = file / self.batch;
+            if self.claims[batch] == 0 {
+                self.claims[batch] = if self.board.claim(batch, self.id) {
+                    1
+                } else {
+                    2
+                };
+            }
+            self.claims[batch] == 1
+        }
+
+        pub(super) fn owned(&self, file: usize) -> bool {
+            self.claims[file / self.batch] == 1
+        }
+
+        /// Forelderen er borte: rydd og avslutt.
+        fn send(&mut self, bytes: &[u8]) {
+            if self.report.write_all(bytes).is_err() {
+                drop(self.staging.take());
+                exit(1);
+            }
+        }
+
+        pub(super) fn advance(&mut self, position: usize) {
+            while let Some(&(end, file)) = self.ends.get(self.next_end)
+                && end < position
+            {
+                self.next_end += 1;
+                if self.owned(file) {
+                    let clean = !self.dirty[file];
+                    let mut message = Vec::new();
+                    if clean {
+                        self.reported.push(file);
+                        let events = self.carried.remove(&file).unwrap_or_default();
+                        record(&mut message, file as u32, CLEAN.into(), &events);
+                    } else {
+                        record(&mut message, file as u32, DIRTY.into(), &[]);
+                    }
+                    self.send(&message);
+                }
+            }
+        }
+
+        pub(super) fn finish(mut self, staging: Option<Staging>, orders: Vec<Order>) -> ! {
+            self.staging = staging;
+            self.advance(usize::MAX);
+            let mut message = Vec::new();
+            for &file in &self.reported {
+                if self.dirty[file] {
+                    record(&mut message, file as u32, LOST.into(), &[]);
+                }
+            }
+            let mut payload = (self.started.elapsed().as_micros() as u64)
+                .to_le_bytes()
+                .to_vec();
+            let files = self.staging.as_ref().map_or(&[][..], |s| &s.files);
+            for ((group, position, sub), (temp, dest)) in orders.iter().zip(files) {
+                payload.push(*group);
+                payload.extend(position.to_le_bytes());
+                payload.push(*sub);
+                for path in [dest, temp] {
+                    let bytes = path.as_os_str().as_bytes();
+                    payload.extend((bytes.len() as u32).to_le_bytes());
+                    payload.extend(bytes);
+                }
+            }
+            record(&mut message, END, MAGIC, &payload);
+            self.send(&message);
+            // Forelderen lukker røret når den har flyttet filene eller gitt opp.
+            let mut byte = [0];
+            while let Err(e) = self.commit.read(&mut byte) {
+                if e.kind() != io::ErrorKind::Interrupted {
+                    break;
+                }
+            }
+            drop(self.staging.take());
+            exit(0);
+        }
+    }
+
+    struct Worker {
+        id: u8,
+        pid: libc::pid_t,
+        report: Option<File>,
+        commit: Option<File>,
+        buffer: Vec<u8>,
+        ended: bool,
+    }
+
+    pub struct Parent {
+        workers: Vec<Worker>,
+        board: Board,
+        batch: usize,
+        pub(super) status: Vec<u8>,
+        answered: Vec<bool>,
+        pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
+        pub(super) staged: Vec<(Order, PathBuf, PathBuf)>,
+        /// Mapper over utmappen som ikke fantes; barna kan ha laget dem.
+        missing: Vec<PathBuf>,
+        stats: Option<Stats>,
+    }
+
+    type Staged = Vec<(Order, PathBuf, PathBuf)>;
+
+    fn parse_staged(mut input: &[u8]) -> Option<(u64, Staged)> {
+        fn take<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+            let (head, rest) = input.split_at_checked(len)?;
+            *input = rest;
+            Some(head)
+        }
+        fn path(input: &mut &[u8]) -> Option<PathBuf> {
+            let len = u32::from_le_bytes(take(input, 4)?.try_into().ok()?) as usize;
+            let bytes = take(input, len)?;
+            Some(std::ffi::OsString::from_vec(bytes.to_vec()).into())
+        }
+        let elapsed = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
+        let mut staged = Vec::new();
+        while !input.is_empty() {
+            let group = take(&mut input, 1)?[0];
+            let position = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
+            let sub = take(&mut input, 1)?[0];
+            let dest = path(&mut input)?;
+            let temp = path(&mut input)?;
+            staged.push(((group, position, sub), dest, temp));
+        }
+        Some((elapsed, staged))
+    }
+
+    struct Stats {
+        start: Instant,
+        forked: f64,
+        waited: f64,
+        children: Vec<f64>,
+        footprints: Vec<u64>,
+    }
+
+    /// Forker `jobs` barn som deler `files` kildefiler. `ends` er siste posisjon i
+    /// kompileringsrekkefølgen for hver fil. Går noe galt før det finnes barn, fortsetter
+    /// prosessen seriell.
+    pub fn start(jobs: usize, files: usize, ends: Vec<usize>, dest: &Path) -> Split {
+        let start = Instant::now();
+        let missing = dest
+            .ancestors()
+            .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+            .map(Path::to_path_buf)
+            .collect();
+        let batch = (files / (jobs * 16)).clamp(1, 8);
+        let batches = files.div_ceil(batch);
+        let jobs = jobs.min(batches).clamp(1, 64);
+        let Ok(board) = Board::new(batches) else {
+            return Split::Serial;
+        };
+
+        let mut pipes = Vec::with_capacity(jobs);
+        for _ in 0..jobs {
+            match (pipe(), pipe()) {
+                (Ok(report), Ok(commit)) => pipes.push((report, commit)),
+                (report, commit) => {
+                    for (read, write) in report.into_iter().chain(commit) {
+                        close(read);
+                        close(write);
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = io::stdout().flush();
+        let mut workers = Vec::with_capacity(pipes.len());
+        for (k, &((report_read, report_write), (commit_read, commit_write))) in
+            pipes.iter().enumerate()
+        {
+            // SAFETY: prosessen er enkelttrådet her.
+            let pid = unsafe { libc::fork() };
+            if pid < 0 {
+                break;
+            }
+            if pid == 0 {
+                for (i, &((r, w), (cr, cw))) in pipes.iter().enumerate() {
+                    if i != k {
+                        close(r);
+                        close(w);
+                        close(cr);
+                        close(cw);
+                    }
+                }
+                close(report_read);
+                close(commit_write);
+                silence();
+                let mut ends: Vec<_> = ends
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &end)| end != usize::MAX)
+                    .map(|(file, &end)| (end, file))
+                    .collect();
+                ends.sort_unstable();
+                return Split::Child(Child {
+                    id: (k + 1) as u8,
+                    board,
+                    batch,
+                    claims: vec![0; batches],
+                    dirty: vec![false; files],
+                    ends,
+                    next_end: 0,
+                    reported: Vec::new(),
+                    staging: None,
+                    started: start,
+                    carried: Default::default(),
+                    // SAFETY: barnet eier disse endene alene.
+                    report: unsafe { File::from_raw_fd(report_write) },
+                    commit: unsafe { File::from_raw_fd(commit_read) },
+                });
+            }
+            // SAFETY: deskriptoren er gyldig og eies av forelderen.
+            unsafe { libc::fcntl(report_read, libc::F_SETFL, libc::O_NONBLOCK) };
+            workers.push(Worker {
+                id: (k + 1) as u8,
+                pid,
+                // SAFETY: forelderen eier disse endene alene.
+                report: Some(unsafe { File::from_raw_fd(report_read) }),
+                commit: Some(unsafe { File::from_raw_fd(commit_write) }),
+                buffer: Vec::new(),
+                ended: false,
+            });
+        }
+        for (i, &((report_read, report_write), (commit_read, commit_write))) in
+            pipes.iter().enumerate()
+        {
+            close(report_write);
+            close(commit_read);
+            if i >= workers.len() {
+                close(report_read);
+                close(commit_write);
+            }
+        }
+        if workers.is_empty() {
+            return Split::Serial;
+        }
+        let stats = std::env::var_os("RAVAC_JOBS_STATS")
+            .is_some()
+            .then(|| Stats {
+                start,
+                forked: start.elapsed().as_secs_f64(),
+                waited: 0.0,
+                children: Vec::new(),
+                footprints: Vec::new(),
+            });
+        Split::Parent(Parent {
+            workers,
+            board,
+            batch,
+            status: vec![UNKNOWN; files],
+            answered: vec![false; files],
+            carried: Default::default(),
+            staged: Vec::new(),
+            missing,
+            stats,
+        })
+    }
+
+    /// Barnet skriver ingenting; utskrift telles i stedet som støy (`console::printed`).
+    fn silence() {
+        std::panic::set_hook(Box::new(|_| exit(101)));
+        // SAFETY: stien er nullterminert; deskriptorene 1 og 2 erstattes.
+        unsafe {
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            if null >= 0 {
+                libc::dup2(null, 1);
+                libc::dup2(null, 2);
+                libc::close(null);
+            }
+        }
+    }
+
+    impl Parent {
+        /// Svaret for en fil står fast fra første spørsmål; tapes den etterpå, kompileres den
+        /// på nytt etter løkken (`lost`).
+        pub(super) fn clean(&mut self, file: usize) -> bool {
+            if self.status[file] == UNKNOWN {
+                let start = Instant::now();
+                while self.status[file] == UNKNOWN {
+                    if !self.pump() {
+                        self.status[file] = DIRTY;
+                    }
+                }
+                if let Some(stats) = &mut self.stats {
+                    stats.waited += start.elapsed().as_secs_f64();
+                }
+            }
+            if !self.answered[file] {
+                self.answered[file] = true;
+                if self.status[file] == LOST {
+                    self.status[file] = DIRTY;
+                }
+            }
+            matches!(self.status[file], CLEAN | LOST)
+        }
+
+        /// Venter på og leser meldinger. Usant når ingen barn har mer å si.
+        fn pump(&mut self) -> bool {
+            let mut fds: Vec<_> = self
+                .workers
+                .iter()
+                .filter(|w| !w.ended)
+                .filter_map(|w| w.report.as_ref())
+                .map(|f| libc::pollfd {
+                    fd: f.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            if fds.is_empty() {
+                return false;
+            }
+            // SAFETY: `fds` er en gyldig tabell med riktig lengde.
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+            if ready < 0 {
+                return io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            }
+            for k in 0..self.workers.len() {
+                let worker = &mut self.workers[k];
+                let Some(report) = &mut worker.report else {
+                    continue;
+                };
+                if worker.ended
+                    || !fds
+                        .iter()
+                        .any(|p| p.fd == report.as_raw_fd() && p.revents != 0)
+                {
+                    continue;
+                }
+                let mut chunk = [0; 4096];
+                let closed = loop {
+                    match report.read(&mut chunk) {
+                        Ok(0) => break true,
+                        Ok(n) => worker.buffer.extend_from_slice(&chunk[..n]),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(e) => break e.kind() != io::ErrorKind::WouldBlock,
+                    }
+                };
+                let buffer = std::mem::take(&mut worker.buffer);
+                let mut rest = buffer.as_slice();
+                let word = |bytes: &[u8], i: usize| {
+                    u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())
+                };
+                while rest.len() >= 12 && rest.len() - 12 >= word(rest, 2) as usize {
+                    let (file, kind, len) = (word(rest, 0), word(rest, 1), word(rest, 2) as usize);
+                    let payload = &rest[12..12 + len];
+                    rest = &rest[12 + len..];
+                    if self.workers[k].ended {
+                        break;
+                    }
+                    match (file, kind) {
+                        (END, MAGIC) => {
+                            let Some((elapsed, staged)) = parse_staged(payload) else {
+                                self.fail(k);
+                                break;
+                            };
+                            self.workers[k].ended = true;
+                            self.staged.extend(staged);
+                            if let Some(stats) = &mut self.stats {
+                                stats.children.push(elapsed as f64 / 1e3);
+                            }
+                        }
+                        (file, kind) if (file as usize) < self.status.len() => {
+                            let file = file as usize;
+                            self.status[file] = match (self.status[file], kind as u8) {
+                                (CLEAN, LOST) => LOST,
+                                (UNKNOWN, CLEAN | DIRTY) => kind as u8,
+                                (old, _) => old,
+                            };
+                            if self.status[file] == CLEAN && !payload.is_empty() {
+                                self.carried.insert(file, payload.to_vec());
+                            }
+                        }
+                        _ => {
+                            self.fail(k);
+                            break;
+                        }
+                    }
+                }
+                let rest = rest.to_vec();
+                self.workers[k].buffer = rest;
+                if closed && !self.workers[k].ended {
+                    self.fail(k);
+                }
+            }
+            true
+        }
+
+        /// Barnet døde: det som ikke er meldt er skittent, og det som er meldt rent er tapt.
+        fn fail(&mut self, k: usize) {
+            let worker = &mut self.workers[k];
+            worker.ended = true;
+            worker.report = None;
+            worker.commit = None;
+            let id = worker.id;
+            for batch in 0..self.board.len {
+                if self.board.owner(batch) != id {
+                    continue;
+                }
+                let files = batch * self.batch..((batch + 1) * self.batch).min(self.status.len());
+                for status in &mut self.status[files] {
+                    *status = match *status {
+                        UNKNOWN => DIRTY,
+                        CLEAN => LOST,
+                        other => other,
+                    };
+                }
+            }
+        }
+
+        pub(super) fn lost(&mut self) -> Vec<usize> {
+            while self.pump() {}
+            #[cfg(target_os = "macos")]
+            if let Some(stats) = &mut self.stats {
+                for pid in self
+                    .workers
+                    .iter()
+                    .map(|w| w.pid)
+                    .chain([std::process::id() as _])
+                {
+                    // SAFETY: nullstilt struktur av riktig type til `proc_pid_rusage`.
+                    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+                    let ok = unsafe {
+                        libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast())
+                    } == 0;
+                    if ok {
+                        stats
+                            .footprints
+                            .push(info.ri_lifetime_max_phys_footprint >> 20);
+                    }
+                }
+            }
+            let mut lost = Vec::new();
+            for (file, status) in self.status.iter_mut().enumerate() {
+                if *status == LOST {
+                    *status = DIRTY;
+                    lost.push(file);
+                }
+            }
+            lost
+        }
+
+        fn wait(&mut self) {
+            let mut peak = 0;
+            let mut total = 0;
+            let mut faults = 0;
+            for worker in self.workers.drain(..) {
+                drop(worker.commit);
+                drop(worker.report);
+                let mut status = 0;
+                // SAFETY: nullstilt rusage er gyldig.
+                let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+                loop {
+                    // SAFETY: venter på eget barn.
+                    let r = unsafe { libc::wait4(worker.pid, &mut status, 0, &mut usage) };
+                    if r >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                        break;
+                    }
+                }
+                let rss = usage.ru_maxrss as u64;
+                let rss = if cfg!(target_os = "macos") {
+                    rss
+                } else {
+                    rss * 1024
+                };
+                peak = peak.max(rss);
+                total += rss;
+                faults += usage.ru_minflt as u64;
+            }
+            if let Some(stats) = &self.stats {
+                let clean = self.status.iter().filter(|&&s| s == CLEAN).count();
+                eprintln!(
+                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}",
+                    stats.forked * 1e3,
+                    stats.children,
+                    stats.waited * 1e3,
+                    stats.start.elapsed().as_secs_f64() * 1e3,
+                    self.status.len(),
+                    peak >> 20,
+                    total >> 20,
+                    stats.footprints,
+                );
+            }
+        }
+    }
+
+    impl Drop for Parent {
+        fn drop(&mut self) {
+            self.wait();
+            for dir in &self.missing {
+                if std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}

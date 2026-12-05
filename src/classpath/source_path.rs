@@ -13,6 +13,10 @@ impl BadSource {
         !self.reported.replace(true)
     }
 
+    pub fn reported(&self) -> bool {
+        self.reported.get()
+    }
+
     pub fn message(&self, binary: &str, raw: bool) -> String {
         let name = binary.replace('/', ".");
         let simple = binary.rsplit('/').next().unwrap();

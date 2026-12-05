@@ -13,6 +13,7 @@ mod hash;
 mod lint;
 mod module;
 mod output;
+mod parallel;
 mod phases;
 mod processing;
 mod signature;
@@ -2441,6 +2442,31 @@ fn compile_sources(
     let mut nested_class_errors = false;
     let mut compiled = vec![];
     let mut reported = crate::hash::HashSet::default();
+    let files = inputs.len().min(emit_count);
+    let parallel = schedule.is_none()
+        && pending.is_empty()
+        && diagnostics.is_empty()
+        && errors.is_empty()
+        && member_errors.is_empty()
+        && header_errors.is_empty()
+        && duplicates.is_empty()
+        && !draw_diagnostics
+        && !track_keys
+        && binary.source_output.is_none()
+        && binary.dump_modifiers.is_none()
+        && !binary.dump_lambda_deduplication
+        && !binary.preview
+        && binary.source_level >= 9
+        && !binary.discovering()
+        && binary.fail_complete.is_none()
+        && binary.stop.allows(Phase::Generate, false)
+        && classes.this_escape.is_none()
+        && classes.resolution_notes.is_none()
+        && classes.simple_names.is_none()
+        && classes.qualified_parents.is_none()
+        && classes.bad_sources.is_empty()
+        && std::env::var_os("RAVAC_INFER_DEBUG").is_none()
+        && parallel_safe(&units, &origins, emit_count);
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
     let mut flush = |diagnostics: &mut Vec<_>,
                      reported_positions: &mut crate::hash::HashSet<_>,
@@ -2458,12 +2484,102 @@ fn compile_sources(
         }
     };
     let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
-    for i in sequence {
+    let mut split = match parallel::jobs(files) {
+        jobs if parallel && jobs > 1 => {
+            let mut ends = vec![usize::MAX; files];
+            for (position, &i) in sequence.iter().enumerate() {
+                if let Some(end) = ends.get_mut(origins[i]) {
+                    *end = position;
+                }
+            }
+            parallel::start(jobs, files, ends, dest)
+        }
+        _ => parallel::Split::Serial,
+    };
+    let _exit = split.exit_guard();
+    // Det et barn må la være uendret for at filen skal være ren: alt som meldes senere.
+    macro_rules! noise {
+        ($file:expr) => {{
+            let mut out = vec![
+                diagnostics.len(),
+                errors.len(),
+                flow_errors.len(),
+                capture_errors.len(),
+                scheduled_flow.len(),
+                resolution_notes.len(),
+                erasure_errors.len(),
+                lower_errors.len(),
+                flow_ends.len(),
+                escape_hosts.len(),
+                bad_classes.len(),
+                reported.len(),
+                reported_positions.len(),
+                member_errors.len(),
+                usize::from(schedule.is_some()),
+                console::printed(),
+                lint.warning_count,
+                lint.error_count,
+                grouped_names
+                    .iter()
+                    .flat_map(|(_, s)| s.name_parens.values())
+                    .filter(|g| g.used_as_type.get())
+                    .count(),
+            ];
+            warnings[$file].noise(&mut out);
+            classes.noise(&mut out);
+            out
+        }};
+    }
+    // Barnet: filen er skitten om noe annet enn filens egne lintvarsler endret seg, eller om
+    // varslene ikke kan sendes. Forelderen kompilerer den da på nytt, så barnet glemmer det
+    // som ble meldt.
+    macro_rules! settle {
+        ($file:expr, $before:expr) => {
+            if let Some((events, before)) = $before {
+                let added = &warnings[$file].events[events..];
+                let carried = (before == noise!($file))
+                    .then(|| lint::events::encode(added))
+                    .flatten();
+                match carried {
+                    Some(bytes) if !bytes.is_empty() => split.carry($file, bytes),
+                    Some(_) => {}
+                    None => {
+                        split.dirty($file);
+                        diagnostics.truncate(before[0]);
+                        errors.truncate(before[1]);
+                        flow_errors.truncate(before[2]);
+                        capture_errors.truncate(before[3]);
+                        scheduled_flow.truncate(before[4]);
+                        resolution_notes.truncate(before[5]);
+                        erasure_errors.truncate(before[6]);
+                        lower_errors.truncate(before[7]);
+                        if before[14] == 0 {
+                            schedule = None;
+                        }
+                        sort_class_diagnostics = false;
+                        nested_class_errors = false;
+                    }
+                }
+            }
+        };
+    }
+    for (position, &i) in sequence.iter().enumerate() {
+        split.advance(position);
         let class = &units[i];
         let file = origins[i];
         if file >= emit_count {
             continue;
         }
+        if split.skips(file) {
+            if let Some(bytes) = split.take_carried(file) {
+                let events = lint::events::decode(&bytes).ok_or("invalid worker message")?;
+                warnings[file].events.extend(events);
+            }
+            continue;
+        }
+        let before = split
+            .is_child()
+            .then(|| (warnings[file].events.len(), noise!(file)));
         if lint.enabled(lint::Category::Overloads, false) {
             compile::overloads::check(class, &classes, &mut warnings[file], draw_diagnostics);
         }
@@ -2472,6 +2588,7 @@ fn compile_sources(
         }
         let path = &inputs[file];
         if class.anonymous.is_some() || classes.local_hosts.contains_key(class.name.as_str()) {
+            settle!(file, before);
             continue;
         }
         let before_class = diagnostics.len();
@@ -2663,6 +2780,7 @@ fn compile_sources(
         }
         flush(&mut diagnostics, &mut reported_positions, i, usize::MAX);
         nested_class_errors |= class.enclosing.is_some() && diagnostics.len() > before_class;
+        settle!(file, before);
         if class.enclosing.is_none() {
             if let Some(mut entries) = member_errors.remove(&class.name) {
                 diagnostics.append(&mut entries);
@@ -2737,6 +2855,56 @@ fn compile_sources(
             }
             nested_class_errors = false;
             class_start = diagnostics.len();
+        }
+    }
+    if split.is_child() {
+        let order = WriteOrder::new(&units, &sequence, &classes);
+        let (staging, orders) = child_outputs(
+            &mut split, compiled, &units, &origins, &classes, &order, dest,
+        )?;
+        split.finish_child(staging, orders);
+    }
+    // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
+    // klasser fra filene før feilen: da kompileres også de rene.
+    if split.is_parent() {
+        let mut redo = vec![false; files];
+        for file in split.lost() {
+            redo[file] = true;
+        }
+        if schedule.is_some() {
+            for (file, redo) in redo.iter_mut().enumerate() {
+                *redo |= split.done(file);
+            }
+            split.abort();
+        }
+        for &i in &sequence {
+            let class = &units[i];
+            if origins[i] >= emit_count
+                || !redo[origins[i]]
+                || class.anonymous.is_some()
+                || classes.local_hosts.contains_key(class.name.as_str())
+            {
+                continue;
+            }
+            if let Ok(Some(output)) = compile::compile(class, &classes, None) {
+                compiled.push((class, output));
+            }
+            classes.plain_failure.take();
+            classes.plain_attr.take();
+            classes.preview_errors.take();
+            classes.lower_errors.take();
+            classes.erasure_errors.take();
+            classes.plain_flow.take();
+            classes.warnings.take();
+        }
+        if redo.contains(&true) {
+            // Samme skriverekkefølge som seriell, så første skrivefeil blir den samme.
+            let position: crate::hash::HashMap<_, _> = sequence
+                .iter()
+                .enumerate()
+                .map(|(position, &i)| (units[i].name.as_str(), position))
+                .collect();
+            compiled.sort_by_key(|(class, _)| position[class.name.as_str()]);
         }
     }
     diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));
@@ -3070,7 +3238,7 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     for (class, file) in units.iter().zip(origins) {
-        if file >= emit_count {
+        if file >= emit_count || split.done(file) {
             continue;
         }
         if let Some(anonymous) = &class.anonymous {
@@ -3082,15 +3250,25 @@ fn compile_sources(
             compiled.push((class, output));
         }
     }
+    let order = split
+        .is_parent()
+        .then(|| WriteOrder::new(&units, &sequence, &classes));
     let mut files = Vec::with_capacity(compiled.len());
+    let mut orders = Vec::new();
     let mut written = Vec::with_capacity(compiled.len());
     for (class, output) in compiled {
         files.push((
             dest.join(format!("{}.class", class.name)),
             output.finish(class, &classes)?,
         ));
+        if let Some(order) = &order {
+            orders.push(order.of(class, 0));
+        }
         if let Some(file) = classfile::synthetic::output(class, &classes, dest)? {
             files.push(file);
+            if let Some(order) = &order {
+                orders.push(order.of(class, 1));
+            }
         }
         written.push(class);
     }
@@ -3111,13 +3289,172 @@ fn compile_sources(
     }
     if let Some(module) = module.filter(|_| emit_descriptor) {
         files.push(module.class_file(binary, &classes, dest)?);
+        orders.push((3, 0, 0));
     }
-    output::write_files(&files)?;
+    if split.is_parent() {
+        let staged = split.staged();
+        let mut merged: Vec<_> = orders
+            .into_iter()
+            .zip(&files)
+            .map(|(order, (path, bytes))| (order, path.as_path(), output::Content::Bytes(bytes)))
+            .chain(
+                staged.iter().map(|(order, path, temp)| {
+                    (*order, path.as_path(), output::Content::Staged(temp))
+                }),
+            )
+            .collect();
+        merged.sort_by_key(|(order, _, _)| *order);
+        let merged: Vec<_> = merged
+            .into_iter()
+            .map(|(_, path, content)| (path, content))
+            .collect();
+        output::write_contents(&merged)?;
+    } else {
+        output::write_files(&files)?;
+    }
+    drop(split);
     // Prosessen avsluttes like etter. Å frigjøre syntakstrær og klassetabell tar målbar tid.
     std::mem::forget(files);
     std::mem::forget(classes);
     std::mem::forget(units);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Vilkår for fork som ikke følger av flaggene: klassefilnavn som skiller seg bare i store og små
+/// bokstaver gir rekkefølgeavhengig utdata, og felt som heter som `this$N` gjør
+/// `synthetic_conflict` avhengig av at alle klasser er kompilert i samme prosess.
+fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool {
+    let mut names = crate::hash::HashSet::default();
+    units.iter().zip(origins).all(|(class, &file)| {
+        names.insert(class.name.to_lowercase())
+            && (file >= emit_count
+                || class
+                    .fields
+                    .iter()
+                    .all(|f| f.offset.is_none() || !f.name.starts_with("this$")))
+    })
+}
+
+/// Barnets klassefiler for filene som fortsatt er rene, skrevet til en egen katalog.
+fn child_outputs<'u>(
+    split: &mut parallel::Split,
+    compiled: Vec<(&'u Class, compile::ClassOutput)>,
+    units: &'u [Class],
+    origins: &[usize],
+    classes: &classpath::Classes<'_>,
+    order: &WriteOrder<'_>,
+    dest: &Path,
+) -> Result<(Option<output::Staging>, Vec<parallel::Order>)> {
+    let file_of: crate::hash::HashMap<_, _> = units
+        .iter()
+        .zip(origins)
+        .map(|(class, &file)| (class.name.as_str(), file))
+        .collect();
+    let clean: crate::hash::HashSet<_> = split.clean_files().into_iter().collect();
+    let mut entries: Vec<_> = compiled
+        .into_iter()
+        .map(|(class, output)| (file_of[class.name.as_str()], class, output))
+        .collect();
+    for (name, output) in classes.local_outputs.take() {
+        let Some(&file) = file_of.get(name.as_str()) else {
+            continue;
+        };
+        match classes.get(&name) {
+            Ok(class) => entries.push((file, class, output)),
+            Err(_) => split.dirty(file),
+        }
+    }
+    for (class, &file) in units.iter().zip(origins) {
+        if let Some(anonymous) = &class.anonymous
+            && clean.contains(&file)
+        {
+            match anonymous.bytecode.get().and_then(|s| s.borrow_mut().take()) {
+                Some(output) => entries.push((file, class, output)),
+                None => split.dirty(file),
+            }
+        }
+    }
+    let mut outputs: std::collections::BTreeMap<usize, Vec<_>> =
+        clean.iter().map(|&file| (file, Vec::new())).collect();
+    for (file, class, output) in entries {
+        let Some(list) = outputs.get_mut(&file) else {
+            continue;
+        };
+        let bytes = output
+            .finish(class, classes)
+            .and_then(|bytes| Ok((bytes, classfile::synthetic::output(class, classes, dest)?)));
+        match bytes {
+            Ok((bytes, synthetic)) => {
+                list.push((
+                    order.of(class, 0),
+                    dest.join(format!("{}.class", class.name)),
+                    bytes,
+                ));
+                if let Some((path, bytes)) = synthetic {
+                    list.push((order.of(class, 1), path, bytes));
+                }
+            }
+            Err(_) => split.dirty(file),
+        }
+    }
+    let mut staging = output::Staging::new(dest).ok();
+    let mut orders = Vec::new();
+    for (file, list) in outputs {
+        if split.is_dirty(file) || list.is_empty() {
+            continue;
+        }
+        let (keys, list): (Vec<_>, Vec<_>) = list
+            .into_iter()
+            .map(|(key, path, bytes)| (key, (path, bytes)))
+            .unzip();
+        match staging.as_mut().map(|s| s.stage(list)) {
+            Some(Ok(_)) => orders.extend(keys),
+            _ => split.dirty(file),
+        }
+    }
+    Ok((staging, orders))
+}
+
+/// Rekkefølgen seriell kjøring skriver klassefilene i: navngitte klasser etter
+/// kompileringsrekkefølgen, så lokale, så anonyme etter enhetsrekkefølgen, så modulen.
+struct WriteOrder<'u> {
+    position: crate::hash::HashMap<&'u str, u64>,
+    index: crate::hash::HashMap<&'u str, u64>,
+    local: crate::hash::HashSet<&'u str>,
+}
+
+impl<'u> WriteOrder<'u> {
+    fn new(units: &'u [Class], sequence: &[usize], classes: &classpath::Classes<'_>) -> Self {
+        Self {
+            position: sequence
+                .iter()
+                .enumerate()
+                .map(|(position, &i)| (units[i].name.as_str(), position as u64))
+                .collect(),
+            index: units
+                .iter()
+                .enumerate()
+                .map(|(i, class)| (class.name.as_str(), i as u64))
+                .collect(),
+            local: units
+                .iter()
+                .map(|class| class.name.as_str())
+                .filter(|name| classes.local_hosts.contains_key(name))
+                .collect(),
+        }
+    }
+
+    fn of(&self, class: &Class, sub: u8) -> parallel::Order {
+        let name = class.name.as_str();
+        if class.anonymous.is_some() {
+            (2, self.index.get(name).copied().unwrap_or(u64::MAX), sub)
+        } else if self.local.contains(name) {
+            // Seriell rekkefølge kommer fra en hashtabell; stabil sortering beholder den.
+            (1, 0, 0)
+        } else {
+            (0, self.position.get(name).copied().unwrap_or(u64::MAX), sub)
+        }
+    }
 }
 
 /// Klasser inne i anonyme eller lokale klasser kompileres rett etter klassen som har dem i en

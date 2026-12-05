@@ -1,6 +1,18 @@
-use std::{borrow::Cow, ffi::OsString, fmt, sync::OnceLock};
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    fmt,
+    sync::OnceLock,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 static LINE_SEPARATOR: OnceLock<String> = OnceLock::new();
+static PRINTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Antall diagnoser skrevet så langt; fork-barn regner utskrift som støy.
+pub fn printed() -> usize {
+    PRINTED.load(Ordering::Relaxed)
+}
 
 pub fn configure(vm: &[OsString]) {
     let separator = vm
@@ -39,6 +51,7 @@ pub fn usage() {
 }
 
 pub fn diagnostic(args: fmt::Arguments<'_>) {
+    PRINTED.fetch_add(1, Ordering::Relaxed);
     if separator() == "\n" {
         eprintln!("{args}");
     } else {

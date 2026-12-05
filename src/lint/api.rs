@@ -17,6 +17,33 @@ pub struct Deprecation {
 }
 
 impl Deprecation {
+    pub(super) fn encode(&self, out: &mut super::events::Writer) {
+        out.option(self.processing_order);
+        out.option(self.order.map(|o| o.0));
+        out.option(self.order.map(|o| o.1));
+        out.option(self.order.map(|o| o.2));
+        out.flag(self.annotation_scan);
+        out.text(&self.symbol);
+        out.text(&self.owner);
+        out.flag(self.removal);
+    }
+
+    pub(super) fn decode(input: &mut super::events::Reader<'_>) -> Option<Self> {
+        let processing_order = input.option()?;
+        let order = (input.option()?, input.option()?, input.option()?);
+        Some(Self {
+            processing_order,
+            order: match order {
+                (Some(a), Some(b), Some(c)) => Some((a, b, c)),
+                _ => None,
+            },
+            annotation_scan: input.flag()?,
+            symbol: input.text()?,
+            owner: input.text()?,
+            removal: input.flag()?,
+        })
+    }
+
     fn new(
         symbol: String,
         owner: String,

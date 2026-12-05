@@ -2,20 +2,67 @@ use super::Result;
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::Path,
 };
 use zip::ZipArchive;
 
-// The ZIP reader seeks to its current position for each central directory entry.
+const BUFFER: usize = 8192;
+
+// Posisjonert lesing med egen posisjon: etter fork deler prosessene filoffset.
+// ZIP-leseren søker til gjeldende posisjon for hver oppføring i den sentrale katalogen.
 pub(super) struct ArchiveReader {
-    file: BufReader<File>,
+    file: File,
     position: u64,
+    buffer: Box<[u8]>,
+    start: u64,
+    filled: usize,
+}
+
+impl ArchiveReader {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            position: 0,
+            buffer: vec![0; BUFFER].into_boxed_slice(),
+            start: 0,
+            filled: 0,
+        }
+    }
+
+    fn read_at(&self, bytes: &mut [u8], offset: u64) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.read_at(bytes, offset)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            self.file.seek_read(bytes, offset)
+        }
+    }
 }
 
 impl Read for ArchiveReader {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let n = self.file.read(bytes)?;
+        let buffered = self.position.wrapping_sub(self.start);
+        if buffered >= self.filled as u64 {
+            if bytes.len() >= BUFFER {
+                let n = self.read_at(bytes, self.position)?;
+                self.position += n as u64;
+                return Ok(n);
+            }
+            let mut buffer = std::mem::take(&mut self.buffer);
+            let filled = self.read_at(&mut buffer, self.position);
+            self.buffer = buffer;
+            self.start = self.position;
+            self.filled = 0;
+            self.filled = filled?;
+        }
+        let offset = (self.position - self.start) as usize;
+        let n = bytes.len().min(self.filled - offset);
+        bytes[..n].copy_from_slice(&self.buffer[offset..offset + n]);
         self.position += n as u64;
         Ok(n)
     }
@@ -23,14 +70,14 @@ impl Read for ArchiveReader {
 
 impl Seek for ArchiveReader {
     fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
-        if let SeekFrom::Start(target) = target
-            && let Ok(delta) = i64::try_from(i128::from(target) - i128::from(self.position))
-        {
-            self.file.seek_relative(delta)?;
-            self.position = target;
-        } else {
-            self.position = self.file.seek(target)?;
-        }
+        let (base, delta) = match target {
+            SeekFrom::Start(target) => (target, 0),
+            SeekFrom::Current(delta) => (self.position, delta),
+            SeekFrom::End(delta) => (self.file.metadata()?.len(), delta),
+        };
+        self.position = base
+            .checked_add_signed(delta)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
         Ok(self.position)
     }
 
@@ -47,11 +94,7 @@ pub(super) struct Archive {
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
-        let mut zip = ZipArchive::new(ArchiveReader {
-            file: BufReader::new(file),
-            position: 0,
-        })
-        .map_err(|e| e.to_string())?;
+        let mut zip = ZipArchive::new(ArchiveReader::new(file)).map_err(|e| e.to_string())?;
         let mut versions = HashMap::default();
         if target != 0
             && let Some(index) = zip.index_for_name("META-INF/MANIFEST.MF")

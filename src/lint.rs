@@ -1,6 +1,7 @@
 use crate::syntax::ResourceSite;
 pub(crate) mod api;
 mod attribution;
+pub(crate) mod events;
 pub(crate) use attribution::{Order as AttributionOrder, retain_first_source_features};
 pub(crate) mod identity;
 pub(crate) mod preview;
@@ -311,6 +312,23 @@ pub(crate) struct SourceWarnings {
 }
 
 impl SourceWarnings {
+    /// Alt unntatt `events`, som et fork-barn kan sende videre.
+    pub fn noise(&self, out: &mut Vec<usize>) {
+        out.extend([
+            self.identity_types.len(),
+            self.serial_fields.len(),
+            self.raw_order.len(),
+            self.preview_imports.len(),
+            self.expression_annotations.len(),
+            self.used_types.len(),
+            self.used_types.values().map(Vec::len).sum(),
+            self.top_levels.len(),
+            self.deferred_type_uses.len(),
+            self.suppressed.len(),
+            self.pending.len(),
+        ]);
+    }
+
     pub fn reflective_preview(&mut self, offset: usize, symbol: String) {
         self.events.push(Warning {
             offset,

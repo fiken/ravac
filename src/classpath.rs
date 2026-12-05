@@ -624,6 +624,19 @@ impl Libraries {
     pub fn discovering(&self) -> bool {
         !self.path.borrow().sources.pending.is_empty()
     }
+
+    /// Tilstand som meldes senere eller avgjør om noe meldes; rene cacher er utelatt.
+    pub fn noise(&self, out: &mut Vec<usize>) {
+        let path = self.path.borrow();
+        out.extend([
+            path.preview_classes.len(),
+            path.sources.pending.len(),
+            self.unknown_target_classes.borrow().len(),
+            self.annotation_members.borrow().len(),
+            self.bad_classes.len(),
+            self.legacy_packages.borrow().len(),
+        ]);
+    }
 }
 
 pub enum FieldSearch<'b> {
@@ -675,7 +688,7 @@ pub struct Classes<'a> {
     pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub bad_sources: HashMap<String, BadSource>,
-    recovered_supers: FxFrozenMap<String, Box<Class>>,
+    recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
@@ -763,6 +776,30 @@ impl<'a> Classes<'a> {
         } else {
             message
         }
+    }
+
+    /// Som `Libraries::noise`, for kildetilstanden.
+    pub fn noise(&self, out: &mut Vec<usize>) {
+        self.libraries.noise(out);
+        out.extend([
+            usize::from(self.reported_pattern_features.get()),
+            self.primitive_pattern_classes.borrow().len(),
+            usize::from(self.generate_failed.get()),
+            usize::from(self.compressed_diagnostics.get()),
+            self.qualified_parents
+                .as_ref()
+                .map_or(0, |p| p.borrow().len()),
+            self.preview_errors.borrow().len(),
+            self.plain_attr.borrow().len(),
+            usize::from(self.plain_failure.borrow().is_some()),
+            self.lambda_notes.borrow().len(),
+            self.lower_errors.borrow().len(),
+            self.erasure_errors.borrow().len(),
+            self.plain_flow.borrow().len(),
+            self.warnings.borrow().len(),
+            self.recovered_supers.len(),
+            self.bad_sources.values().filter(|s| s.reported()).count(),
+        ]);
     }
 
     pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {
