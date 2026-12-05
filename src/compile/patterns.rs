@@ -33,10 +33,7 @@ impl TypedPattern {
     }
 
     pub fn dominates(&self, other: &Self, classes: &Classes<'_>) -> Result<bool> {
-        if !self.ty.reference() || !other.ty.reference() {
-            return Ok(self.ty == other.ty);
-        }
-        if !assignable(classes, &other.ty, &self.ty)? {
+        if !primitive_tests::unconditionally_exact(classes, &other.ty, &self.ty)? {
             return Ok(false);
         }
         let Some(prior) = &self.components else {
@@ -729,7 +726,7 @@ impl<'a> Context<'a, '_> {
             Some(format!(
                 "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {from_name}, {to_name})"
             ))
-        } else if !self.primitive_tests_enabled()
+        } else if self.classes.compiler_level < 23
             && (!from.reference() || !to.reference())
             && from != to
         {
@@ -838,6 +835,7 @@ fn covers_rows(
         return Ok(true);
     };
     let erased = first.erased();
+    let unboxed = conversions::unboxed(&erased);
     let mut wildcards = Vec::new();
     let mut records = Vec::new();
     for row in rows {
@@ -845,8 +843,15 @@ fn covers_rows(
             None => wildcards.push(row[1..].to_vec()),
             Some(p)
                 if p.components.is_none()
-                    && (p.ty == erased
-                        || erased.reference() && assignable(classes, &erased, &p.ty)?) =>
+                    && primitive_tests::unconditionally_exact(
+                        classes,
+                        if p.ty.reference() {
+                            &erased
+                        } else {
+                            unboxed.as_ref().unwrap_or(&erased)
+                        },
+                        &p.ty,
+                    )? =>
             {
                 wildcards.push(row[1..].to_vec())
             }

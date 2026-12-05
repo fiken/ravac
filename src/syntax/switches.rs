@@ -7,6 +7,7 @@ impl Parser<'_> {
             self.allow_yield_statement = true;
             self.require_feature("switch.expressions", self.pos - 1, 14);
         }
+        let selector_offset = self.words[self.pos].0;
         self.need("(")?;
         let selector = Box::new(self.expr(0)?);
         self.need(")")?;
@@ -144,6 +145,7 @@ impl Parser<'_> {
             });
         }
         Ok(Switch {
+            selector_offset,
             selector,
             groups,
             offset,

@@ -1562,6 +1562,7 @@ pub enum CaseLabel {
 #[derive(Clone)]
 pub struct Switch {
     pub offset: usize,
+    pub selector_offset: usize,
     pub end: usize,
     pub selector: Box<Expr>,
     pub groups: Vec<SwitchGroup>,
