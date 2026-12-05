@@ -778,6 +778,7 @@ pub fn compile(
     let mut pool = Pool::emitting();
     let mut methods = vec![];
     let mut delegates = HashMap::default();
+    let method_owners = calls::MethodOwners::default();
     for field in &class.fields {
         check_declared_type(
             &field.ty,
@@ -894,6 +895,7 @@ pub fn compile(
         }
         let mut uncaught = vec![];
         let mut context = Context::new(class, classes, method, &mut pool);
+        context.method_owners = method_owners.clone();
         context.serial_access = serial_access;
         context.uncaught = Some(&mut uncaught);
         context.diagnostics = diagnostics.as_deref_mut();
@@ -921,6 +923,7 @@ pub fn compile(
             let mut probe = Pool::default();
             let constructor = anonymous.make_constructor(flags);
             let mut context = Context::new(class, classes, &constructor, &mut probe);
+            context.method_owners = method_owners.clone();
             context.diagnostics = diagnostics.as_deref_mut();
             context.compile_method(&mut HashMap::default())?;
         }
@@ -931,6 +934,7 @@ pub fn compile(
             .constructor
             .get_or_init(|| anonymous.make_constructor(flags));
         let mut context = Context::new(class, classes, ctor, &mut pool);
+        context.method_owners = method_owners;
         context.serial_access = serial_access;
         context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
@@ -1340,6 +1344,9 @@ struct Context<'a, 'p> {
     /// har starten for hvert kall, innerst sist.
     argument_positions: Vec<usize>,
     argument_frames: Vec<usize>,
+    /// Klassene der metodene i en klasse slås opp, etter klassens adresse. Delt mellom
+    /// kontekstene for samme klasse og med prøvene deres.
+    method_owners: calls::MethodOwners<'a>,
     /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
     call_parens: Vec<Option<usize>>,
     branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
@@ -1435,6 +1442,7 @@ impl<'a, 'p> Context<'a, 'p> {
             recover_ambiguous_calls: false,
             argument_positions: vec![],
             argument_frames: vec![],
+            method_owners: Default::default(),
             call_parens: vec![],
             branch_call_errors: None,
             target_errors: HashMap::default(),
@@ -8055,6 +8063,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
         // Initialized first, so that the probe shares the caches instead of its own.

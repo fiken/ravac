@@ -316,6 +316,7 @@ impl<'a> Context<'a, '_> {
                 .or_else(|| anon.generic_parent.get())
                 .or(anon.diamond.then_some(&Type::Wildcard));
             let mut lookup = Context::new(class, self.classes, self.method, self.pool);
+            lookup.method_owners = self.method_owners.clone();
             lookup.diagnostics = self.diagnostics.as_deref_mut();
             let Some(mut candidates) = lookup.constructor_candidates(
                 parent,
@@ -719,6 +720,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<()> {
         let mut pool = Pool::default();
         let mut probe = Context::new(class, self.classes, self.method, &mut pool);
+        probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
         let mut inputs = Vec::new();
         for (i, ty) in params.iter().enumerate() {

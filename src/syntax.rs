@@ -512,7 +512,7 @@ impl Type {
         out
     }
 
-    fn push_descriptor(&self, out: &mut String) {
+    pub fn push_descriptor(&self, out: &mut String) {
         match self {
             Self::Boolean => out.push('Z'),
             Self::Char => out.push('C'),

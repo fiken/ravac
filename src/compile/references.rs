@@ -1351,6 +1351,7 @@ impl<'a> Context<'a, '_> {
             .then(|| self.prepare_synthetic(LambdaOrigin::Expression, key, &method, serial.take()));
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        inner.method_owners = self.method_owners.clone();
         inner.uncaught = Some(&mut uncaught);
         inner.lambda_throws = lambda_throws.as_deref();
         inner.lambda_site = Some(lambda.offset);
@@ -3265,6 +3266,7 @@ impl<'a> Context<'a, '_> {
             .map(|(i, t)| (format!("arg{i}"), t.clone()))
             .collect();
         let mut inner = Context::new(self.class, self.classes, &adapter, self.pool);
+        inner.method_owners = self.method_owners.clone();
         if from_this {
             inner.declare("this", &Type::Object(self.class.name.clone()))?;
         }

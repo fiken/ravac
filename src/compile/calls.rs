@@ -3,6 +3,9 @@ mod diagnostics;
 use super::*;
 use abstracts::{AbstractArity, MethodGroups};
 
+pub(super) type MethodOwners<'a> =
+    std::rc::Rc<std::cell::RefCell<HashMap<usize, std::rc::Rc<[&'a Class]>>>>;
+
 #[derive(Clone, Copy)]
 pub(super) enum ConstructorUse {
     New { diamond: bool },
@@ -1183,6 +1186,20 @@ impl<'a> Context<'a, '_> {
         Ok(self.call_candidates(owner, receiver, name, None, MethodAccess::All)?)
     }
 
+    fn hierarchy_owners(
+        &self,
+        class: &'a Class,
+        compute: impl FnOnce() -> crate::classpath::HierarchyResult<Vec<&'a Class>>,
+    ) -> crate::classpath::HierarchyResult<std::rc::Rc<[&'a Class]>> {
+        let key = std::ptr::from_ref(class) as usize;
+        if let Some(owners) = self.method_owners.borrow().get(&key) {
+            return Ok(owners.clone());
+        }
+        let owners: std::rc::Rc<[&'a Class]> = compute()?.into();
+        self.method_owners.borrow_mut().insert(key, owners.clone());
+        Ok(owners)
+    }
+
     fn class_method_groups(
         &self,
         super_host: Option<&'a Class>,
@@ -1193,22 +1210,29 @@ impl<'a> Context<'a, '_> {
         access: MethodAccess,
     ) -> crate::classpath::HierarchyResult<MethodGroups<'a>> {
         let scope = super_host.unwrap_or(self.class);
-        let mut owners = vec![owner];
-        if name != "<init>" {
-            let supers = self.classes.superclasses(&owner.name)?;
-            let mut interfaces = hierarchy::method_interfaces(owner, &supers, self.classes)?;
-            owners.extend(supers);
-            if owner.name != "java/lang/Object"
-                && let Some(object) = self.classes.find("java/lang/Object")?
-            {
-                if owner.flags & INTERFACE == 0 {
-                    owners.push(object);
-                } else {
-                    interfaces.push(object);
+        let cached;
+        let owners = if name == "<init>" {
+            std::slice::from_ref(&owner)
+        } else {
+            cached = self.hierarchy_owners(owner, || {
+                let mut owners = vec![owner];
+                let supers = self.classes.superclasses(&owner.name)?;
+                let mut interfaces = hierarchy::method_interfaces(owner, &supers, self.classes)?;
+                owners.extend(supers);
+                if owner.name != "java/lang/Object"
+                    && let Some(object) = self.classes.find("java/lang/Object")?
+                {
+                    if owner.flags & INTERFACE == 0 {
+                        owners.push(object);
+                    } else {
+                        interfaces.push(object);
+                    }
                 }
-            }
-            owners.extend(interfaces);
-        }
+                owners.extend(interfaces);
+                Ok(owners)
+            })?;
+            &cached[..]
+        };
         let mut group = MethodGroups::default();
         let mut seen = HashMap::default();
         for declaring in owners.iter().copied() {
@@ -1223,10 +1247,14 @@ impl<'a> Context<'a, '_> {
                 {
                     continue;
                 }
-                if !hierarchy::method_in_scope(method, declaring, owner, &owners) {
+                if !hierarchy::method_in_scope(method, declaring, owner, owners) {
                     continue;
                 }
-                let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
+                // Deskriptorene er prefiksfrie, så sammenstillingen skiller signaturene.
+                let mut signature = String::new();
+                for (_, ty) in &method.params {
+                    ty.push_descriptor(&mut signature);
+                }
                 let (first_owner, concrete) = seen.entry(signature).or_insert((declaring, false));
                 // Binærmetoder i samme klasse kan ha like parametere og ulike returtyper.
                 let fresh = std::ptr::eq(*first_owner, declaring)
