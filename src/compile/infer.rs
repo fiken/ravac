@@ -1064,7 +1064,7 @@ fn invocation(
             .zip(&params)
             .all(|(a, p)| attempt.compatible(a, p).is_ok())
         {
-            applicable = Some(attempt);
+            applicable = Some((attempt, false));
         }
     }
     if applicable.is_none() && varargs && actual.len() + 1 >= params.len() {
@@ -1081,10 +1081,10 @@ fn invocation(
                 .iter()
                 .all(|a| attempt.compatible(a, component).is_ok());
         if ok {
-            applicable = Some(attempt);
+            applicable = Some((attempt, true));
         }
     }
-    let mut solver = applicable?;
+    let (mut solver, expanded) = applicable?;
     let unchecked = solver.unchecked;
     let mut target_error = None;
     // javac injects no return constraints after an unchecked conversion.
@@ -1121,6 +1121,7 @@ fn invocation(
         }
         // javac erases the instantiated return type (JDK-8174249), not the declared one.
         return Some(generics::InferredCall {
+            expanded,
             params: inferred,
             result: Solver::apply(&result_type, &values).erased(),
             exceptions: (!thrown.is_empty()).then(|| {
@@ -1139,6 +1140,7 @@ fn invocation(
     inferred.extend(params.iter().map(|p| Solver::apply(p, &values)));
     let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
     Some(generics::InferredCall {
+        expanded,
         params: inferred,
         result: Solver::apply(&result_type, &values),
         exceptions: (!thrown.is_empty()).then_some(thrown),

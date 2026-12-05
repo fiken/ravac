@@ -144,3 +144,19 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn incompatible_varargs_targets_keep_the_applicable_invocation_phase() {
+    compare_diagnostics(
+        "varargs-inference-phase",
+        &[(
+            "Fixed.java",
+            r#"class Fixed {
+    static <T> T[] a(T... args) { return args; }
+    Object[][] fixed() { return a(new String[0]); }
+    String[] expanded() { return a(1, 2L); }
+}"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}

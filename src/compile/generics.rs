@@ -1997,6 +1997,7 @@ pub(super) fn from_target(
         params.push(ty(&mut inputs, &vars)?);
     }
     Some(InferredCall {
+        expanded: false,
         params,
         result: ty(&mut &*result, &vars)?,
         exceptions: throws_types(result, &vars),
@@ -2540,6 +2541,7 @@ fn common_type(
 
 #[derive(Clone)]
 pub(super) struct InferredCall {
+    pub expanded: bool,
     pub params: Vec<Type>,
     pub result: Type,
     pub exceptions: Option<Vec<Type>>,
@@ -2679,6 +2681,7 @@ pub(super) fn from_arguments(
         params.push(ty(&mut rest, &vars)?);
     }
     Some(InferredCall {
+        expanded,
         params,
         result: ty(&mut &*result, &vars)?,
         exceptions: throws_types(result, &vars),

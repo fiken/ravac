@@ -146,6 +146,7 @@ impl SelectedCall<'_, '_> {
         self.report_unchecked(classes, offset, end, positions);
         let method = self.method;
         if self.expand
+            && method.target_error.is_none()
             && let Some(Type::Array(element)) = method.params.last()
         {
             method.warn_varargs_array(classes, offset, end, element);
@@ -2124,12 +2125,11 @@ impl<'a> Context<'a, '_> {
                         &call.result,
                         method.inference_target.as_ref().unwrap_or(&method.result),
                         false,
-                    )? && self.compatible(&actual, &call.params, true)?
+                    )? && self.accepts_inferred_arguments(&actual, &call.params, call.expanded)?
                     // Applicability does not depend on the target type (JLS 15.12.2.2).
                     || call.target_error.is_some()
-                        && actual.len() == method.params.len()
-                        && !self.compatible(&actual, &method.params, true)?
-                        && self.compatible(&actual, &call.params, true)?)
+                        && !self.accepts_inferred_arguments(&actual, &method.params, call.expanded)?
+                        && self.accepts_inferred_arguments(&actual, &call.params, call.expanded)?)
             {
                 method.params = call.params;
                 method.result = call.result;
@@ -2424,6 +2424,29 @@ impl<'a> Context<'a, '_> {
         }
         Ok(true)
     }
+    fn accepts_inferred_arguments(
+        &self,
+        actual: &[Type],
+        params: &[Type],
+        expanded: bool,
+    ) -> Result<bool> {
+        if !expanded {
+            return Ok(actual.len() == params.len() && self.compatible(actual, params, true)?);
+        }
+        let Some((Type::Array(component), fixed)) = params.split_last() else {
+            return Ok(false);
+        };
+        if actual.len() < fixed.len() || !self.compatible(actual, fixed, true)? {
+            return Ok(false);
+        }
+        for arg in &actual[fixed.len()..] {
+            if !self.convertible(arg, component, true)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn compatible(&self, actual: &[Type], params: &[Type], loose: bool) -> Result<bool> {
         for (ty, param) in actual.iter().zip(params) {
             if !self.convertible(ty, param, loose)? {
