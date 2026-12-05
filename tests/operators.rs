@@ -4,6 +4,38 @@ use common::{Workspace, compare_diagnostics, jdk, ravac, success};
 use std::fs;
 
 #[test]
+fn null_and_numeric_conditional_boxes_before_unboxing() {
+    let output = common::compare_program(
+        "nullable-conditional",
+        r#"package demo;
+public class Main {
+    interface LongValue { long get(boolean flag); }
+    static int pick(Number n) { return 1; }
+    static int pick(long n) { return 2; }
+    public static void main(String[] args) {
+        LongValue value = b -> { return b ? 4 : null; };
+        System.out.println(value.get(true));
+        try { value.get(false); } catch (NullPointerException expected) { System.out.println("null"); }
+        Integer boxed = 3;
+        System.out.println(pick(false ? null : boxed));
+        boolean flag = false ? null : true;
+        System.out.println(flag);
+    }
+}"#,
+    );
+    assert_eq!(output, b"4\nnull\n1\ntrue\n");
+    let diagnostics = compare_diagnostics(
+        "nullable-narrowing",
+        &[(
+            "Bad.java",
+            "class Bad { static Byte narrow(boolean b) { return b ? 1 : null; } }",
+        )],
+        &[],
+    );
+    assert!(diagnostics.contains("java.lang.Integer, java.lang.Byte"));
+}
+
+#[test]
 fn invalid_operands_are_reported_at_the_operator() {
     compare_diagnostics(
         "operators",
