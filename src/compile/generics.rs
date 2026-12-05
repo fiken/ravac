@@ -383,19 +383,22 @@ fn source_instantiation<'t>(
             let Some(owner) = bound.hidden_owner() else {
                 return vars.get(name).cloned();
             };
-            let mut site = receiver;
-            while site.class_name().as_deref() != Some(owner) {
-                let Type::Member(outer, _) = site else {
-                    return None;
-                };
-                site = outer;
-            }
-            bindings(classes, classes.get(owner).ok()?, site)
-                .ok()?
-                .get(name)
-                .cloned()
+            hidden_binding(classes, receiver, owner, name)
         },
     ))
+}
+
+fn hidden_binding(classes: &Classes<'_>, mut site: &Type, owner: &str, name: &str) -> Option<Type> {
+    while site.class_name().as_deref() != Some(owner) {
+        let Type::Member(outer, _) = site else {
+            return None;
+        };
+        site = outer;
+    }
+    bindings(classes, classes.get(owner).ok()?, site)
+        .ok()?
+        .get(name)
+        .cloned()
 }
 
 #[derive(Default)]
@@ -421,18 +424,27 @@ impl<'a> ScopedBounds<'a> {
         method: &Method,
         site: impl FnOnce() -> Option<Type>,
     ) -> Self {
-        let declarations = owner
-            .source
-            .as_ref()
-            .filter(|source| !source.scoped_bounds.is_empty())
-            .and_then(|source| {
-                let span = method.source_span?;
-                source.scoped_bounds.range(span.start..span.name).next()
-            });
-        declarations.map_or_else(Self::default, |(_, bounds)| Self {
+        let declarations = Self::source_bounds(owner, method);
+        declarations.map_or_else(Self::default, |bounds| Self {
             declarations: bounds,
             receiver: site(),
         })
+    }
+
+    pub(super) fn source_bounds(
+        owner: &'a Class,
+        method: &Method,
+    ) -> Option<&'a [crate::syntax::ScopedTypeBound]> {
+        let source = owner
+            .source
+            .as_ref()
+            .filter(|s| !s.scoped_bounds.is_empty())?;
+        let span = method.source_span?;
+        source
+            .scoped_bounds
+            .range(span.start..span.name)
+            .next()
+            .map(|(_, bounds)| bounds.as_slice())
     }
 
     pub(super) fn read(
@@ -538,7 +550,7 @@ pub(super) fn instance_type_in(
             let (owner, site) = outer.as_ref()?;
             bindings(classes, owner, site).ok()
         });
-        let enclosing = |name: &str| enclosing.as_ref()?.get(name).cloned();
+        let enclosing = |name: &str, _: Option<&str>| enclosing.as_ref()?.get(name).cloned();
         let owner: std::rc::Rc<str> = class.name.as_str().into();
         let declaration = |name: &str| {
             Some(VariableDeclaration::lexical(
@@ -841,13 +853,17 @@ pub(super) fn member_signature(
     }
     let mut rest = signature;
     if signature.starts_with('<') {
-        let enclosing = |name: &str| vars.get(name).cloned();
+        let enclosing = |name: &str, hidden: Option<&str>| match hidden {
+            Some(owner) => hidden_binding(classes, actual.as_ref()?, owner, name),
+            None => vars.get(name).cloned(),
+        };
         let Some((formals, tail)) = formals(signature) else {
             return Ok(None);
         };
         let erroneous = owner.erroneous_formals(Some(method));
+        let declarations = ScopedBounds::source_bounds(owner, method).unwrap_or_default();
         let Some(own) =
-            crate::signature::qualified_parameters(signature, &[], &enclosing, &|name| {
+            crate::signature::qualified_parameters(signature, declarations, &enclosing, &|name| {
                 erroneous
                     .iter()
                     .any(|&i| formals.get(usize::from(i)).is_some_and(|p| p.0 == name))

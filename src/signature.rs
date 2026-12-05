@@ -133,13 +133,13 @@ pub(crate) fn scoped_parameters<'a>(
     signature: &'a str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
 ) -> Option<Vec<(&'a str, Type)>> {
-    qualified_parameters(signature, &[], enclosing, &|_| None)
+    qualified_parameters(signature, &[], &|name, _| enclosing(name), &|_| None)
 }
 
 pub(crate) fn qualified_parameters<'a>(
     signature: &'a str,
     scoped: &[ScopedTypeBound],
-    enclosing: &dyn Fn(&str) -> Option<Type>,
+    enclosing: &dyn Fn(&str, Option<&str>) -> Option<Type>,
     declaration: &dyn Fn(&str) -> Option<Rc<VariableDeclaration>>,
 ) -> Option<Vec<(&'a str, Type)>> {
     let (formals, _) = formals(signature)?;
@@ -167,14 +167,21 @@ pub(crate) fn resolve_parameters<'a>(
     prefix: &str,
     enclosing: &dyn Fn(&str) -> Option<Type>,
 ) -> Option<Bindings<'a>> {
-    resolve_parameters_in(formals, initial, prefix, enclosing, HashMap::new(), &[])
+    resolve_parameters_in(
+        formals,
+        initial,
+        prefix,
+        &|name, _| enclosing(name),
+        HashMap::new(),
+        &[],
+    )
 }
 
 fn resolve_parameters_in<'a>(
     formals: &[(&'a str, Vec<&'a str>)],
     initial: Bindings<'a>,
     prefix: &str,
-    enclosing: &dyn Fn(&str) -> Option<Type>,
+    enclosing: &dyn Fn(&str, Option<&str>) -> Option<Type>,
     origins: HashMap<&'a str, Rc<VariableDeclaration>>,
     scoped: &[ScopedTypeBound],
 ) -> Option<Bindings<'a>> {
@@ -204,7 +211,7 @@ struct ParameterResolver<'a, 'b> {
     links: HashMap<&'a str, Rc<VariableDeclaration>>,
     scoped: &'b [ScopedTypeBound],
     prefix: &'b str,
-    enclosing: &'b dyn Fn(&str) -> Option<Type>,
+    enclosing: &'b dyn Fn(&str, Option<&str>) -> Option<Type>,
 }
 
 impl ParameterResolver<'_, '_> {
@@ -213,7 +220,7 @@ impl ParameterResolver<'_, '_> {
             return Some(known.clone());
         }
         let Some((&name, &bounds)) = self.declarations.get_key_value(name) else {
-            return (self.enclosing)(name);
+            return (self.enclosing)(name, None);
         };
         let variable = format!("{}{name}", self.prefix);
         if self.visiting.contains(&name) {
@@ -236,8 +243,8 @@ impl ParameterResolver<'_, '_> {
                     return Some(crate::syntax::map_variable_bounds(
                         &source.ty,
                         &mut |n, b| {
-                            if b.hidden_owner().is_some() {
-                                None
+                            if let Some(owner) = b.hidden_owner() {
+                                (self.enclosing)(n, Some(owner))
                             } else {
                                 self.resolve(n)
                             }
@@ -277,7 +284,7 @@ impl ParameterResolver<'_, '_> {
                 );
             }
         }
-        Some((self.enclosing)(current)?.erased())
+        Some((self.enclosing)(current, None)?.erased())
     }
 }
 

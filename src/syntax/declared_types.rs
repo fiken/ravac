@@ -361,7 +361,10 @@ impl Parser<'_> {
             return Ok(signature);
         }
         signature.push('>');
-        let enclosing = |name: &str| {
+        let enclosing = |name: &str, hidden: Option<&str>| {
+            if hidden.is_some() {
+                return None;
+            }
             Some(Type::Variable(
                 name.into(),
                 self.type_variables.get(name)?.bound.clone(),

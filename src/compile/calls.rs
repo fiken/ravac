@@ -688,7 +688,7 @@ impl<'a> Candidate<'a> {
         self.fixed_parameters = true;
     }
 
-    fn binary_generic_parameters(
+    fn generic_member_parameters(
         &self,
         classes: &Classes<'_>,
         receiver: Option<&Type>,
@@ -697,6 +697,7 @@ impl<'a> Candidate<'a> {
             || self.raw_receiver
             || !self.generic()
             || self.owner.hierarchy_sites.is_some()
+                && generics::ScopedBounds::source_bounds(self.owner, self).is_none()
         {
             return Ok(None);
         }
@@ -2006,7 +2007,7 @@ impl<'a> Context<'a, '_> {
                             )
                             .or_else(|| {
                                 method
-                                    .binary_generic_parameters(self.classes, receiver_type)
+                                    .generic_member_parameters(self.classes, receiver_type)
                                     .ok()??
                                     .into_iter()
                                     .nth(param_index)
@@ -2771,7 +2772,7 @@ impl<'a> Context<'a, '_> {
             };
             if inferred.is_none()
                 && let Some(params) =
-                    method.binary_generic_parameters(self.classes, receiver_type)?
+                    method.generic_member_parameters(self.classes, receiver_type)?
             {
                 method.params = params;
             }
