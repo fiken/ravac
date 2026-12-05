@@ -12,6 +12,7 @@ import com.sun.tools.javac.comp.RoundCheck;
 import com.sun.tools.javac.comp.CompileStates.CompileState;
 import com.sun.tools.javac.tree.JCTree.JCCompilationUnit;
 import com.sun.tools.javac.util.Context;
+import com.sun.tools.javac.util.Log;
 import com.sun.tools.javac.platform.PlatformDescription;
 import com.sun.tools.javac.platform.PlatformDescription.PluginInfo;
 import javax.annotation.processing.Processor;
@@ -54,17 +55,35 @@ class ProcessorHost {
         }
     }
 
-    // The failed processing context still owns the entered trees and previously reported errors.
     static final class ProcessingCompiler extends com.sun.tools.javac.main.JavaCompiler {
-        ProcessingCompiler(Context context) { super(context); }
+        private final List<Output> generated;
+        ProcessingCompiler(Context context, List<Output> generated) { super(context); this.generated = generated; }
+
+        @Override public boolean continueAfterProcessAnnotations() {
+            if (shouldStopPolicyIfNoError == CompileState.PROCESS && !taskListener.isEmpty()) {
+                shouldStopPolicyIfNoError = CompileState.FLOW;
+                if (shouldStopPolicyIfError.isAfter(CompileState.FLOW)) shouldStopPolicyIfError = CompileState.FLOW;
+            }
+            return super.continueAfterProcessAnnotations();
+        }
 
         @Override public void processAnnotations(com.sun.tools.javac.util.List<JCCompilationUnit> roots,
                                                  Collection<String> classnames) {
             super.processAnnotations(roots, classnames);
+            if (errorCount() == 0 && shouldStopPolicyIfNoError == CompileState.FLOW && !taskListener.isEmpty()) {
+                var listeners = (ListenerModel)taskListener;
+                listeners.freezeInputs(generated);
+                ((ListenerModel.ModelLog)log).begin(listeners);
+            }
             if (errorCount() > 0 && continueAfterProcessAnnotations()) {
                 shouldStopPolicyIfNoError = CompileState.ATTR;
                 if (shouldStopPolicyIfError.isAfter(CompileState.LOWER)) shouldStopPolicyIfError = CompileState.LOWER;
             }
+        }
+
+        @Override public void reportDeferredDiagnostics() {
+            super.reportDeferredDiagnostics();
+            ((ListenerModel.ModelLog)log).finish();
         }
     }
 
@@ -164,9 +183,10 @@ class ProcessorHost {
             var context = new Context();
             var deprecated = new ArrayList<RoundCheck.Use>();
             if (!only && process) {
+                ListenerModel.install(context);
                 RoundCheck.install(context, deprecated::add);
                 context.put(ProcessingCompiler.compilerKey,
-                        (Context.Factory<com.sun.tools.javac.main.JavaCompiler>) ProcessingCompiler::new);
+                        (Context.Factory<com.sun.tools.javac.main.JavaCompiler>) c -> new ProcessingCompiler(c, generated));
             }
             var task = ((JavacTool) compiler).getTask(null, only ? files : new TrackingFiles(), null,
                     options, classes, files.getJavaFileObjectsFromStrings(sources), context);
@@ -210,9 +230,11 @@ class ProcessorHost {
                     for (var use : deprecated) use.write(entries);
                 }
             }
+            var listeners = !only && process ? (ListenerModel)com.sun.tools.javac.api.MultiTaskListener.instance(context) : null;
+            if (listeners != null) listeners.write(scratch, (ListenerModel.ModelLog)Log.instance(context));
             try (var manifest = Files.newOutputStream(scratch.resolve("sources"))) {
                 for (Output file : generated) {
-                    if (!file.written) continue;
+                    if (!file.written || listeners != null && !listeners.input(file)) continue;
                     Path path = Path.of(file.toUri());
                     if (file.getKind() == JavaFileObject.Kind.SOURCE) {
                         manifest.write(path.toString().getBytes(StandardCharsets.UTF_8));

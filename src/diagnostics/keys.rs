@@ -72,6 +72,17 @@ pub(crate) struct Message {
 }
 
 impl Message {
+    pub fn is_error(&self) -> bool {
+        self.key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("compiler.err."))
+    }
+
+    pub fn is_note(&self) -> bool {
+        self.key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("compiler.note."))
+    }
     pub fn raw_key(raw: &str) -> Option<&str> {
         let raw = raw.strip_prefix("- ").unwrap_or(raw);
         let key = raw.split_once(':').map_or(raw, |(key, _)| key);

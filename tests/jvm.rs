@@ -12376,13 +12376,15 @@ fn annotation_processors_generate_sources_resources_and_binary_dependencies() {
     )
     .unwrap();
     fs::write(w.0.join("Gen.java"), r#"
+import com.sun.source.tree.ReturnTree;
+import com.sun.source.util.*;
 import java.util.Set;
 import javax.annotation.processing.*;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.*;
 import javax.tools.StandardLocation;
 @SupportedAnnotationTypes("*")
-@SupportedOptions("label")
+@SupportedOptions({"label", "fail"})
 public class Gen extends AbstractProcessor {
     private int rounds;
     public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
@@ -12390,6 +12392,26 @@ public class Gen extends AbstractProcessor {
         Filer filer = processingEnv.getFiler();
         try {
             if (round.processingOver()) {
+                var trees = Trees.instance(processingEnv);
+                JavacTask.instance(processingEnv).addTaskListener(new TaskListener() {
+                    public void finished(TaskEvent e) {
+                        if (e.getKind() != TaskEvent.Kind.ANALYZE ||
+                            !e.getTypeElement().getQualifiedName().contentEquals("p.First")) return;
+                        new TreePathScanner<Void,Void>() {
+                            public Void visitReturn(ReturnTree tree, Void p) {
+                                System.out.println(trees.getTypeMirror(new TreePath(getCurrentPath(), tree.getExpression())));
+                                return null;
+                            }
+                        }.scan(trees.getPath(e.getTypeElement()), null);
+                        if (processingEnv.getOptions().containsKey("fail")) {
+                            processingEnv.getMessager().printMessage(javax.tools.Diagnostic.Kind.ERROR, "listener failed");
+                            return;
+                        }
+                        try (var out = filer.createSourceFile("p.Late").openWriter()) {
+                            out.write("package p; class Late { Missing value; }");
+                        } catch (java.io.IOException ex) { throw new AssertionError(ex); }
+                    }
+                });
                 try (var out = filer.createResource(StandardLocation.CLASS_OUTPUT, "", "result.txt").openWriter()) {
                     out.write(processingEnv.getOptions().get("label") + ":" + rounds);
                 }
@@ -12444,7 +12466,7 @@ public class Gen extends AbstractProcessor {
         let generated = w.0.join(dest).join("generated");
         fs::create_dir_all(&generated).unwrap();
         fs::write(generated.join("Old.java"), "invalid stale source").unwrap();
-        success(
+        let output = success(
             compiler
                 .current_dir(&w.0)
                 .env("JDK_JAVAC_OPTIONS", "--release 17")
@@ -12460,10 +12482,20 @@ public class Gen extends AbstractProcessor {
                 .arg(&generated)
                 .arg("Main.java"),
         );
+        assert_eq!(
+            output.stdout,
+            if mode == "-proc:full" {
+                &b"int\n"[..]
+            } else {
+                &[]
+            }
+        );
         let out = w.0.join(dest);
         assert_eq!(fs::read_to_string(out.join("result.txt")).unwrap(), "ran:3");
         assert!(out.join("dep/Value.class").exists());
         assert!(generated.join("p/Next.java").exists());
+        assert_eq!(generated.join("p/Late.java").exists(), mode == "-proc:full");
+        assert!(!out.join("p/Late.class").exists());
         for class in ["Main", "First", "Next"] {
             assert_eq!(
                 out.join(format!("p/{class}.class")).exists(),
@@ -12482,6 +12514,35 @@ public class Gen extends AbstractProcessor {
                 b"42\n"
             );
         }
+    }
+    fs::write(w.0.join("Good.java"), "class Good {}").unwrap();
+    for (dest, mut compiler) in [
+        ("listener-error", Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        ("reference-error", jdk("javac")),
+    ] {
+        let output = compiler
+            .current_dir(&w.0)
+            .args([
+                "-proc:full",
+                "-XDrawDiagnostics",
+                "--processor-path",
+                "processors",
+                "-Alabel=ran",
+                "-Afail",
+                "-d",
+                dest,
+                "Good.java",
+                "Main.java",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            output.stderr,
+            b"- compiler.err.proc.messager: listener failed\n1 error\n"
+        );
+        assert!(w.0.join(dest).join("Good.class").exists());
+        assert!(!w.0.join(dest).join("p/First.class").exists());
     }
     success(
         Command::new(env!("CARGO_BIN_EXE_ravac"))
