@@ -721,7 +721,18 @@ fn run() -> Result<ExitCode> {
     }
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
-        None if versions.source >= 9 && !multi_module_layout => classpath::compiled_module(&dest)?,
+        None if versions.source >= 9 && !multi_module_layout => {
+            match classpath::compiled_module(&dest, versions.latest, draw_diagnostics) {
+                Ok(module) => module,
+                Err(classpath::CompiledModuleError::Read(error)) => return Err(error),
+                Err(classpath::CompiledModuleError::Diagnostic(message)) => {
+                    lint.expected.report(Some("compiler.err.cant.access"));
+                    let status = module::Report::failure(message).print(&mut lint);
+                    lint.print_counts();
+                    return Ok(lint.expected.finish(status));
+                }
+            }
+        }
         None => None,
     };
     if let Some((reader, _)) = &module_options.module {

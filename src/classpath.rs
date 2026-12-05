@@ -3,6 +3,7 @@ mod archive;
 mod bad_class;
 use bad_class::{BadClassFile, BadMember};
 mod image;
+mod module_error;
 mod module_path;
 mod modules;
 mod releases;
@@ -1883,9 +1884,18 @@ pub(crate) enum Slot<'a> {
 }
 
 pub(crate) fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
+    read_pool(r, Slot::Other, |slot, _| slot)
+}
+
+fn read_pool<'a, T: Copy>(
+    r: &mut Reader<'a>,
+    unused: T,
+    entry: impl Fn(Slot<'a>, &'a [u8]) -> T,
+) -> Result<Vec<T>> {
     let count = usize::from(r.u2()?);
-    let mut slots = vec![Slot::Other];
+    let mut slots = vec![unused];
     while slots.len() < count {
+        let start = r.0;
         let slot = match r.u1()? {
             1 => {
                 let n = r.u2()?;
@@ -1899,18 +1909,8 @@ pub(crate) fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
                 r.bytes(4)?;
                 Slot::Other
             }
-            5 => {
-                slots.push(Slot::Long(i64::from_be_bytes(
-                    r.bytes(8)?.try_into().unwrap(),
-                )));
-                Slot::Other
-            }
-            6 => {
-                slots.push(Slot::Double(u64::from_be_bytes(
-                    r.bytes(8)?.try_into().unwrap(),
-                )));
-                Slot::Other
-            }
+            5 => Slot::Long(i64::from_be_bytes(r.bytes(8)?.try_into().unwrap())),
+            6 => Slot::Double(u64::from_be_bytes(r.bytes(8)?.try_into().unwrap())),
             15 => {
                 r.bytes(3)?;
                 Slot::Other
@@ -1923,7 +1923,10 @@ pub(crate) fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
             }
             tag => return Err(format!("unknown constant pool tag {tag}")),
         };
-        slots.push(slot);
+        slots.push(entry(slot, start));
+        if matches!(slot, Slot::Long(_) | Slot::Double(_)) {
+            slots.push(unused);
+        }
     }
     Ok(slots)
 }
@@ -2560,17 +2563,32 @@ pub fn platform_version(home: &Path) -> Option<u8> {
     releases::version(home).ok()
 }
 
+pub(crate) enum CompiledModuleError {
+    Diagnostic(String),
+    Read(String),
+}
+
 /// The module whose descriptor is already compiled into `output`, with the modules it requires.
-pub(crate) fn compiled_module(output: &Path) -> Result<Option<(String, Vec<String>)>> {
+pub(crate) fn compiled_module(
+    output: &Path,
+    latest: u8,
+    raw: bool,
+) -> std::result::Result<Option<(String, Vec<String>)>, CompiledModuleError> {
     let path = output.join("module-info.class");
     match fs::read(&path) {
-        Ok(bytes) => {
-            let descriptor = modules::Descriptor::decode(&bytes)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok(Some((descriptor.name, descriptor.requires)))
-        }
+        Ok(bytes) => modules::Descriptor::decode(&bytes)
+            .map(|descriptor| Some((descriptor.name, descriptor.requires)))
+            .map_err(
+                |error| match module_error::diagnostic(&bytes, &path, latest, raw) {
+                    Some(message) => CompiledModuleError::Diagnostic(message),
+                    None => CompiledModuleError::Read(format!("{}: {error}", path.display())),
+                },
+            ),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(e) => Err(CompiledModuleError::Read(format!(
+            "{}: {e}",
+            path.display()
+        ))),
     }
 }
 

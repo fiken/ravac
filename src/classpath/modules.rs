@@ -86,7 +86,10 @@ impl Descriptor {
         if r.u4()? != 0xcafebabe {
             return Err("invalid module-info header".into());
         }
-        r.bytes(4)?;
+        r.u2()?;
+        if r.u2()? < 53 {
+            return Err("expected module class file version 53 or newer".into());
+        }
         let constants = pool(&mut r)?;
         let symbol = |slot, module| -> Result<String> {
             let index = match (constants.get(usize::from(slot)), module) {
