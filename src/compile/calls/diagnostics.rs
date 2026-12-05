@@ -6,6 +6,7 @@ use crate::diagnostics::{TypePrinter, print_types};
 struct Argument<'e> {
     incompatible_block: std::cell::Cell<Option<usize>>,
     nested_error: Option<Inapplicable>,
+    invalid_raw_target: bool,
     inference: Option<Box<crate::diagnostics::where_clauses::InferredArgument>>,
     expr: Option<&'e Expr>,
     ty: Option<Type>,
@@ -845,6 +846,28 @@ impl Context<'_, '_> {
                 clauses.scope(self.classes, Declaration(method.owner, Some(method.method)));
             crate::diagnostics::names::type_parameters(self.classes, vars)
         };
+        if let Some(index) = args.iter().position(|arg| arg.invalid_raw_target)
+            && let Some(target) = method.functional_parameter(index)
+        {
+            let why = self.invalid_ground(target);
+            let varargs = method.is_varargs_element(index, target);
+            let mut failure = Inapplicable::deferred_argument(why.clone(), varargs);
+            if !vars.is_empty() {
+                let reason = format!(
+                    "(compiler.misc.infer.{}: {shown_vars}, {why})",
+                    if varargs {
+                        "varargs.argument.mismatch"
+                    } else {
+                        "no.conforming.assignment.exists"
+                    }
+                );
+                failure.mismatch = Some((MismatchSite::Parens, reason.clone()));
+                failure.reason = reason;
+            } else if !varargs {
+                failure.mismatch = Some((MismatchSite::Argument(index), why));
+            }
+            return Ok(Some(failure));
+        }
         let Some(params) = method.parameters_for(args.len(), method.flags & VARARGS != 0)? else {
             return Ok(Some(Inapplicable {
                 reason: if vars.is_empty() {
@@ -1803,6 +1826,27 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         };
         let (known, recovery) = evaluated.unzip();
+        let raw_failure = match (&candidates, evaluated) {
+            (RejectedCandidates::Selected(_), Some((actual, errors))) => {
+                errors.invalid_raw_target.map(|i| (i, &actual[i]))
+            }
+            _ => None,
+        };
+        let recovery = recovery.filter(|_| raw_failure.is_none());
+        if self.diagnostics.is_none()
+            && let Some((index, target)) = raw_failure
+        {
+            let at = self
+                .argument_positions
+                .last()
+                .and_then(|ps| ps.get(index))
+                .copied()
+                .unwrap_or(pos);
+            let reason =
+                BodyError::InvalidFunctionalGround(target.clone()).plain_message(self.classes);
+            self.plain_call_error(at, reason, "compiler.err.prob.found.req")?;
+            return Ok(true);
+        }
         let failed = args.iter().any(|arg| {
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
@@ -1895,9 +1939,12 @@ impl<'a> Context<'a, '_> {
                 .append(&mut branch_errors);
             return Ok(true);
         }
-        let Some(arguments) = self.diagnostic_arguments(args, known, pos) else {
+        let Some(mut arguments) = self.diagnostic_arguments(args, known, pos) else {
             return Ok(false);
         };
+        if let Some((index, _)) = raw_failure {
+            arguments[index].invalid_raw_target = true;
+        }
         let mut void_argument = false;
         for argument in &arguments {
             if argument.ty == Some(Type::Void)
