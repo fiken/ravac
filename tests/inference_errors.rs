@@ -32,6 +32,26 @@ fn lambda_results_constrain_inference_after_overload_resolution() {
 }
 
 #[test]
+fn ordinary_diamond_return_shares_the_callers_inference_variables() {
+    compare_diagnostics(
+        "inference-errors-lambda-diamond",
+        &[(
+            "T.java",
+            r#"class T {
+    static class Box<X> {}
+    static class Numeric<X extends Number> extends Box<X> {}
+    interface Make<P, R> { Box<R> make(P value); }
+    static <P, R> Box<R> create(Make<P, R> f, P p) { return f.make(p); }
+    Box<Integer> valid = create(s -> new Numeric<>(), "");
+    Box<?> wildcard = create(s -> { return new Numeric<>(); }, "");
+    Box<String> invalid = create(s -> new Numeric<>(), "");
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn target_type_that_conflicts_with_inferred_bounds_is_reported_at_the_call() {
     compare_diagnostics(
         "inference-errors-target",

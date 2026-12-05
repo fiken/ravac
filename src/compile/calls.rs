@@ -2155,6 +2155,18 @@ impl<'a> Context<'a, '_> {
         if !errors.deferred.is_empty()
             && let Some(diagnostics) = self.diagnostics.as_deref()
         {
+            let has_bound_error = || {
+                methods.iter().any(|method| {
+                    let inputs = args
+                        .iter()
+                        .zip(&actual)
+                        .map(|(expr, ty)| (Some(expr), Some(ty)));
+                    method.generic()
+                        && !method.fixed_parameters
+                        && infer::lambda_bound_error(self, method, receiver_type, inputs).is_some()
+                })
+            };
+            let mut lambda_bounds = None;
             let body_errors: Vec<_> = errors
                 .deferred
                 .iter()
@@ -2173,6 +2185,11 @@ impl<'a> Context<'a, '_> {
                                         || !lambda.explicit_types.is_empty())
                             }
                             BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
+                            BodyError::Inference(..)
+                                if (lambda.offset..=lambda.body_end).contains(&error.offset) =>
+                            {
+                                *lambda_bounds.get_or_insert_with(has_bound_error)
+                            }
                             _ => false,
                         }
                     })
