@@ -8,6 +8,7 @@ import javax.tools.*;
 import com.sun.source.util.Plugin;
 import com.sun.tools.javac.api.BasicJavacTask;
 import com.sun.tools.javac.api.JavacTool;
+import com.sun.tools.javac.comp.RoundCheck;
 import com.sun.tools.javac.comp.CompileStates.CompileState;
 import com.sun.tools.javac.tree.JCTree.JCCompilationUnit;
 import com.sun.tools.javac.util.Context;
@@ -161,7 +162,9 @@ class ProcessorHost {
                 }
             }
             var context = new Context();
+            var deprecated = new ArrayList<RoundCheck.Use>();
             if (!only && process) {
+                RoundCheck.install(context, deprecated::add);
                 context.put(ProcessingCompiler.compilerKey,
                         (Context.Factory<com.sun.tools.javac.main.JavaCompiler>) ProcessingCompiler::new);
             }
@@ -200,6 +203,11 @@ class ProcessorHost {
                     Throwable cause = e.getCause() == null ? e : e.getCause();
                     cause.printStackTrace(System.err);
                     return 3;
+                }
+            }
+            if (!deprecated.isEmpty()) {
+                try (var entries = Files.newBufferedWriter(scratch.resolve("deprecated"))) {
+                    for (var use : deprecated) use.write(entries);
                 }
             }
             try (var manifest = Files.newOutputStream(scratch.resolve("sources"))) {

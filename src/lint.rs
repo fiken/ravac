@@ -15,6 +15,7 @@ use std::path::PathBuf;
 #[derive(Default)]
 pub(crate) struct Lint {
     pub expected: crate::diagnostics::keys::ExpectedKeys,
+    pub round_deprecations: api::RoundDeprecations,
     pub formatter: Option<crate::diagnostics::names::FormatterOptions>,
     pub layout: Option<crate::diagnostics::layout::Layout>,
     pub warning_limit: crate::diagnostics::DiagnosticLimit,
@@ -912,12 +913,24 @@ impl Lint {
         let mut seen = HashSet::new();
         let mut attr_warned = false;
         for (i, source) in sources.iter_mut().enumerate() {
+            self.round_deprecations.apply(&paths[i], &texts[i], source);
             let order = |event: &Warning| {
                 let flow = matches!(
                     event.kind,
                     WarningKind::Fallthrough
                         | WarningKind::AbruptFinally
                         | WarningKind::UnusedResource(..)
+                );
+                let (anchor, group, position) = event.order();
+                let processing_order = match &event.kind {
+                    WarningKind::Deprecated(usage) => usage.processing_order,
+                    _ => None,
+                };
+                let declaration_order = (
+                    anchor,
+                    group,
+                    processing_order.unwrap_or(usize::MAX),
+                    position,
                 );
                 if flow
                     && let Some((name, span)) = source
@@ -931,10 +944,9 @@ impl Lint {
                         .flatten()
                         .and_then(|c| c.hierarchy_sites.as_ref())
                         .map_or(span.end - 1, |s| s.end);
-                    (end, flow, event.order())
+                    (end, flow, declaration_order)
                 } else {
-                    let order = event.order();
-                    (order.0, flow, order)
+                    (anchor, flow, declaration_order)
                 }
             };
             source.events.sort_by_cached_key(&order);
@@ -1056,7 +1068,8 @@ impl Lint {
                     let Some(message) = event.kind.message(classes, raw) else {
                         continue;
                     };
-                    if seen.insert((i, event.offset, message.clone())) {
+                    let previous_round = matches!(&event.kind, WarningKind::Deprecated(usage) if usage.processing_order.is_some());
+                    if previous_round || seen.insert((i, event.offset, message.clone())) {
                         let key = self
                             .expected
                             .active()

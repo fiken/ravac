@@ -12456,6 +12456,93 @@ public class Gen extends AbstractProcessor {
 }
 
 #[test]
+fn annotation_processing_preserves_deprecation_across_rounds() {
+    let w = Workspace::new("processing-deprecation");
+    fs::write(
+        w.0.join("Generate.java"),
+        r#"
+import java.util.Set;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.TypeElement;
+@SupportedAnnotationTypes("*")
+@SupportedOptions("deprecated")
+public class Generate extends AbstractProcessor {
+    boolean generated;
+    public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        if (!generated) {
+            generated = true;
+            try (var out = processingEnv.getFiler().createSourceFile("Base").openWriter()) {
+                if (processingEnv.getOptions().containsKey("deprecated")) out.write("@Deprecated ");
+                out.write("class Base {}");
+            } catch (java.io.IOException e) { throw new RuntimeException(e); }
+        }
+        return false;
+    }
+}
+"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-proc:none", "-d", "proc", "Generate.java"]),
+    );
+    fs::write(
+        w.0.join("Use.java"),
+        r#"/*🦀*/ class Use extends \u0042ase {
+        java.util.Map<Base,Base> value;
+        @SuppressWarnings("deprecation") Base ignored;
+        void body() { Base local; }
+    }
+    record Pair(Base value) { Pair(Base value) { this.value = value; } }"#,
+    )
+    .unwrap();
+    for folder in ["javac", "ravac"] {
+        fs::create_dir(w.0.join(folder)).unwrap();
+        fs::write(w.0.join(folder).join("keep"), b"untouched").unwrap();
+    }
+    for deprecated in [true, false, false] {
+        let compile = |mut cmd: Command, dir: &str| {
+            cmd.current_dir(&w.0).args([
+                "--release",
+                "21",
+                "-processorpath",
+                "proc",
+                "-processor",
+                "Generate",
+                "-d",
+                dir,
+                "-cp",
+                dir,
+                "-XDrawDiagnostics",
+                "-Xlint:deprecation",
+            ]);
+            if deprecated {
+                cmd.arg("-Adeprecated");
+            }
+            let result = cmd.arg("Use.java").output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            String::from_utf8(result.stderr).unwrap()
+        };
+        assert_eq!(
+            compile(Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+            compile(jdk("javac"), "javac")
+        );
+        assert_eq!(fs::read(w.0.join("ravac/keep")).unwrap(), b"untouched");
+        assert_eq!(
+            fs::read(w.0.join("ravac/Base.java")).unwrap(),
+            fs::read(w.0.join("javac/Base.java")).unwrap()
+        );
+    }
+}
+
+#[test]
 fn processor_failures_stop_compilation_and_preserve_exit_codes() {
     let w = Workspace::new("processor-errors");
     fs::write(
