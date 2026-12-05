@@ -1400,3 +1400,55 @@ class Main {
     );
     assert_eq!(output, b"3\nimplicit\ntyped\n");
 }
+
+#[test]
+fn a_branch_cannot_supply_its_own_functional_target_variable() {
+    let source = r#"class Test {
+    interface F { boolean get(); }
+    static boolean ok() { return true; }
+    static boolean ok(int n) { return false; }
+    static <T> void one(T a) {}
+    static <T> void two(T a, T b) {}
+    static <T> void other(T a, int b) {}
+    static <T> void linked(T a, T b, int n) {}
+    void test(boolean p, F good) {
+        one(p ? Test::ok : good);
+        one(p ? good : () -> true);
+        one(switch (p ? 1 : 0) { case 1 -> good; default -> Test::ok; });
+        two(() -> true, p ? Test::ok : good);
+        two(p ? Test::ok : good, () -> true);
+        other(p ? Test::ok : good, "bad");
+        linked(() -> true, p ? Test::ok : good, "bad");
+    }
+}"#;
+    let errors = compare_diagnostics(
+        "unconstrained-functional-branch",
+        &[("Test.java", source)],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.not.a.functional.intf: java.lang.Object"));
+}
+
+#[test]
+fn a_sibling_argument_or_invocation_target_can_supply_a_functional_type() {
+    let output = compare_program(
+        "functional-variable-arguments",
+        r#"package demo;
+class Main {
+    interface F { String get(); }
+    static <T> T first(T a, T b) { return a; }
+    @SafeVarargs static <T> T spread(T... xs) { return xs[0]; }
+    static <T> T id(T x) { return x; }
+    static String run(boolean flag) {
+        F f = () -> "f";
+        Object a = first(flag ? () -> "a" : f, f);
+        Object b = spread(flag ? () -> "b" : f, f);
+        Object c = spread(f, flag ? () -> "c" : f);
+        F d = id(flag ? () -> "d" : f);
+        return ((F) a).get() + ((F) b).get() + ((F) c).get() + d.get();
+    }
+    public static void main(String[] args) { System.out.println(run(true) + "/" + run(false)); }
+}"#,
+    );
+    assert_eq!(output, b"abfd/ffff\n");
+}
