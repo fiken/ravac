@@ -842,7 +842,11 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
-        if self.try_load_lexical_this(owner)? {
+        self.load_lexical_this_at(owner, None)
+    }
+
+    fn load_lexical_this_at(&mut self, owner: &Class, site: Option<usize>) -> Result<()> {
+        if self.try_load_lexical_this(owner, site)? {
             Ok(())
         } else if self.method.flags & STATIC != 0 {
             Err("this requires an instance".into())
@@ -851,9 +855,27 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn try_load_lexical_this(&mut self, owner: &Class) -> Result<bool> {
+    pub(super) fn try_load_lexical_this(
+        &mut self,
+        owner: &Class,
+        site: Option<usize>,
+    ) -> Result<bool> {
         let mut scope = self.class;
-        if scope.name != owner.name
+        let captured =
+            self.before_super && scope.name != owner.name && self.method.flags & STATIC != 0;
+        let probing = captured && self.probing_types;
+        if probing {
+            let Some(outer) = scope.outer_instance() else {
+                return Ok(false);
+            };
+            self.code.op(0x01, 1);
+            scope = self.classes.get(outer)?;
+        } else if captured
+            && let Some((slot, ty)) = self.slot(&format!("<enclosing:{}>", owner.name))
+        {
+            self.code.load(slot, &ty)?;
+            return Ok(true);
+        } else if scope.name != owner.name
             && let Some(outer) = scope.outer_instance()
             && self.method.name == "<init>"
             && let Some((slot, _)) = self.slot("<outer>")
@@ -905,19 +927,33 @@ impl<'a> Context<'a, '_> {
                     .ok_or("invalid enclosing instance")?,
             )?;
         }
+        if probing
+            && let references::ReceiverUses::Observe(receivers) = self.lambda_receivers
+            && let Some(site) = site.or(self.attribution_site)
+        {
+            receivers.borrow_mut().push((site, owner.name.clone()));
+        }
         Ok(true)
     }
 
     /// Laster ytre instans for `class`. Som javacs `makeThis`/`makeOwnerThis`: lokale klasser
     /// krever eksakt leksikalsk klasse, nøstede klasser godtar subtyper.
     pub(super) fn load_enclosing_instance(&mut self, class: &Class) -> Result<()> {
+        self.load_enclosing_instance_at(class, None)
+    }
+
+    pub(super) fn load_enclosing_instance_at(
+        &mut self,
+        class: &Class,
+        site: Option<usize>,
+    ) -> Result<()> {
         let scope = self.enclosing_instance(class)?.ok_or_else(|| {
             format!(
                 "{} needs an enclosing instance",
                 class.outer_instance().unwrap_or_default()
             )
         })?;
-        self.load_lexical_this(scope)
+        self.load_lexical_this_at(scope, site)
     }
 
     /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs

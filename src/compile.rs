@@ -1195,6 +1195,7 @@ struct Context<'a, 'p> {
     attribution_site: Option<usize>,
     in_initializer_block: bool,
     before_super: bool,
+    lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
     assignment_value_site: Option<usize>,
     /// The next call is cast to its own type rather than to its target, as javac
@@ -1284,6 +1285,7 @@ impl<'a, 'p> Context<'a, 'p> {
             attribution_site: method.source_span.map(|s| s.body),
             in_initializer_block: false,
             before_super: false,
+            lambda_receivers: Default::default(),
             failed_value_site: None,
             assignment_value_site: None,
             own_result: false,
@@ -2144,6 +2146,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.probing_types
             && self.thrown.is_none()
             && self.observe.is_none()
+            && !matches!(self.lambda_receivers, references::ReceiverUses::Observe(_))
             && !self.own_result
             && matches!(expr, Expr::Call(..) | Expr::New(_, _, true, _))
         {
@@ -2828,7 +2831,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.field_reference(owner, scoped.receiver, field, offset)?;
             let mut capture = scoped.capture;
             if field.flags & STATIC == 0 {
-                if self.try_load_lexical_this(scoped.receiver)? {
+                if self.try_load_lexical_this(scoped.receiver, offset)? {
                     if let Some(c) = capture {
                         c.used.set(true);
                     }
@@ -4120,7 +4123,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let is_static = method.flags & STATIC != 0;
         match (has_instance, is_static) {
             (Some(false) | None, false) => {
-                if has_instance == Some(false) || !self.try_load_lexical_this(owner)? {
+                if has_instance == Some(false)
+                    || !self.try_load_lexical_this(owner, site.map(|s| s.selector))?
+                {
                     let errors = if saved.types.is_empty() {
                         &call.errors
                     } else {
@@ -4392,7 +4397,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 u8::from(enclosing) + u8::from(qualifier.is_some())
             }
             AllocationOuter::Enclosing if owner.outer_instance().is_some() => {
-                self.load_enclosing_instance(owner)?;
+                self.load_enclosing_instance_at(owner, Some(allocation_args.offset))?;
                 1
             }
             AllocationOuter::Enclosing => 0,
@@ -5522,7 +5527,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some(error) = error {
                     self.case_error(*offset, error)?;
                     self.code.op(0x01, 1);
-                } else if !self.try_load_lexical_this(class)? {
+                } else if !self.try_load_lexical_this(class, Some(*offset))? {
                     self.non_static_variable("this", Some(*offset))?;
                     self.code.op(0x01, 1);
                 }

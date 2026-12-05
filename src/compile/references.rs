@@ -34,6 +34,14 @@ fn descriptor(params: &[Type], result: &Type) -> String {
     )
 }
 
+#[derive(Default, Clone, Copy)]
+pub(super) enum ReceiverUses<'p> {
+    #[default]
+    None,
+    Observe(&'p std::cell::RefCell<Vec<(usize, String)>>),
+    Lower(&'p [(usize, String)]),
+}
+
 fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Method {
     Method {
         deprecated: false,
@@ -928,17 +936,55 @@ impl<'a> Context<'a, '_> {
             captures.push(ty.clone());
             method_params.push((name.to_owned(), ty));
         }
-        // Before super() a lambda reaches the enclosing instance through the
-        // constructor's, which it captures after the locals like javac.
-        if self.before_super && self.lambda_needs_receiver(lambda)? {
-            let outer = self
+        let captured_locals = method_params.len();
+        let needs_outer = self.before_super && self.lambda_needs_receiver(lambda)?;
+        let observed = if needs_outer
+            && !self.probing_types
+            && matches!(self.lambda_receivers, ReceiverUses::None)
+        {
+            let owners = std::cell::RefCell::new(Vec::new());
+            let analyzed = {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                probe.lexical_method = self.lexical_method;
+                probe.lambda_receivers = ReceiverUses::Observe(&owners);
+                probe.lambda(lambda, target, argument).is_ok()
+            };
+            analyzed.then(|| {
+                let mut uses = owners.into_inner();
+                uses.sort_by_key(|(site, _)| *site);
+                uses
+            })
+        } else {
+            None
+        };
+        let receiver_uses = observed
+            .as_deref()
+            .map(ReceiverUses::Lower)
+            .unwrap_or(self.lambda_receivers);
+        if needs_outer {
+            if let ReceiverUses::Lower(uses) = receiver_uses {
+                let start = uses.partition_point(|(site, _)| *site < lambda.offset);
+                let end = uses.partition_point(|(site, _)| *site <= lambda.body_end);
+                let mut seen = HashSet::new();
+                for (_, owner) in &uses[start..end] {
+                    if !seen.insert(owner.as_str()) {
+                        continue;
+                    }
+                    self.load_lexical_this(self.classes.get(owner)?)?;
+                    let name = format!("<enclosing:{owner}>");
+                    let ty = Type::Object(owner.clone());
+                    captures.push(ty.clone());
+                    method_params.push((name, ty));
+                }
+            } else if let Some((slot, ty)) = self
                 .slot("<outer>")
                 .filter(|_| self.method.name == "<init>")
-                .or_else(|| self.slot("<capture:<outer>>"));
-            if let Some((slot, ty)) = outer {
+                .or_else(|| self.slot("<capture:<outer>>"))
+            {
                 self.code.load(slot, &ty)?;
                 captures.push(ty.clone());
-                method_params.push(("<capture:<outer>>".to_string(), ty));
+                method_params.push(("<capture:<outer>>".to_owned(), ty));
             }
         }
         let mut method = lambda_method("lambda$".into(), is_static, result.clone(), sam);
@@ -994,6 +1040,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.lexical_method = self.lexical_method;
+        inner.lambda_receivers = receiver_uses;
         inner.attribution_site = Some(lambda.offset);
         inner.probes = self.probes.clone();
         inner.diagnostics = self.diagnostics.as_deref_mut();
@@ -1159,7 +1206,7 @@ impl<'a> Context<'a, '_> {
         let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
-            .then(|| self.serial_lambda_prefix(sam_owner, &method.params[..capture_count]));
+            .then(|| self.serial_lambda_prefix(sam_owner, &method.params[..captured_locals]));
         let source = self.classes.source_output.as_ref().filter(|_| {
             self.pool.emitting && !self.probing_types && functional.alternate.is_none()
         });
@@ -3326,7 +3373,7 @@ impl<'a> Context<'a, '_> {
         } else if name == "<init>"
             && let Some(outer) = receiver.outer_instance()
         {
-            self.load_enclosing_instance(receiver)?;
+            self.load_enclosing_instance_at(receiver, Some(offset))?;
             captures.push(Type::Object(outer.into()));
         }
         if name == "<init>" {

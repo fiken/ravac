@@ -34,6 +34,47 @@ fn lambdas_in_super_arguments_capture_the_enclosing_instance() {
 }
 
 #[test]
+fn constructor_lambdas_capture_each_lexical_receiver_in_first_use_order() {
+    let output = compare_program(
+        "lambda-super-receivers",
+        r#"package demo;
+        import java.util.function.IntSupplier;
+        public class Main {
+            int first = 5;
+            class Middle {
+                int second = 7;
+                class Deep {
+                    Deep(IntSupplier f) {System.out.println(f.getAsInt());}
+                    Deep() { this(() -> read(() -> read(() -> second) + first)); }
+                    static int read(IntSupplier f) {return f.getAsInt();}
+                }
+                class Inner {
+                    Inner(IntSupplier cb) { System.out.println(cb.getAsInt()); }
+                    Inner(int n) { this(() -> n + Middle.this.second + first + second); }
+                    Inner(long n) { this(() -> first); }
+                    Inner(short n) { this(() -> { int first = 1; return first; }); }
+                }
+            }
+            public static void main(String[] args) {
+                Main root = new Main();
+                Middle middle = root.new Middle();
+                middle.new Inner(3);
+                middle.new Inner(0L);
+                middle.new Inner((short) 1);
+                middle.new Deep();
+                java.util.Arrays.stream(Middle.Inner.class.getDeclaredMethods())
+                    .sorted(java.util.Comparator.comparing(java.lang.reflect.Method::getName))
+                    .forEach(m -> System.out.println(java.util.Arrays.toString(m.getParameterTypes())));
+            }
+        }"#,
+    );
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "22\n5\n1\n12\n[int, class demo.Main$Middle, class demo.Main]\n[class demo.Main]\n[]\n"
+    );
+}
+
+#[test]
 fn merged_abstract_methods_take_the_subsignature_and_specific_return() {
     let output = compare_program(
         "lambda-sam-merge",
