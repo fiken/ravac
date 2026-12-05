@@ -117,7 +117,12 @@ impl<'a> WhereClauses<'a> {
         }
     }
 
-    fn variable(&mut self, classes: &'a Classes<'_>, name: &str, scope: Declaration<'a>) {
+    pub(crate) fn variable(
+        &mut self,
+        classes: &'a Classes<'_>,
+        name: &str,
+        scope: Declaration<'a>,
+    ) {
         let Some((scope, Type::Variable(_, bound))) = scope.parameter(classes, name) else {
             return;
         };
@@ -152,6 +157,14 @@ impl<'a> WhereClauses<'a> {
             let ordinal = count(&self.variables[..=index]);
             format!("compiler.misc.type.var: {name}, {ordinal}")
         })
+    }
+
+    pub fn variable_label(&self, name: &str, scope: Declaration<'_>) -> Option<String> {
+        let i = self
+            .variables
+            .iter()
+            .position(|(n, _, owner)| n == name && owner.same(scope))?;
+        self.label(i)
     }
 
     pub fn labels(&self) -> Vec<(String, Type, String)> {

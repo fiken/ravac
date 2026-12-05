@@ -2393,18 +2393,38 @@ impl<'a> Context<'a, '_> {
             if let Some(&Some(paren)) = self.call_parens.last() {
                 match &selected.target_error {
                     Some(reason) => {
-                        let suffix = if self.classes.where_clauses {
-                            use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
-                            let mut clauses = WhereClauses::default();
-                            clauses.formals(
-                                self.classes,
-                                Declaration(selected.owner, Some(selected.method)),
-                            );
-                            clauses.render(self.classes)
-                        } else {
-                            String::new()
+                        let joint = match context {
+                            CallContext::Target(target)
+                                if !self.probing_types && self.diagnostics.is_some() =>
+                            {
+                                infer::nested_target_error(
+                                    self,
+                                    selected,
+                                    receiver_type,
+                                    args,
+                                    expand,
+                                    target,
+                                )
+                            }
+                            _ => None,
                         };
-                        self.target_errors.insert(paren, (reason.clone(), suffix))
+                        let error = joint.unwrap_or_else(|| {
+                            let suffix = if self.classes.where_clauses {
+                                use crate::diagnostics::where_clauses::{
+                                    Declaration, WhereClauses,
+                                };
+                                let mut clauses = WhereClauses::default();
+                                clauses.formals(
+                                    self.classes,
+                                    Declaration(selected.owner, Some(selected.method)),
+                                );
+                                clauses.render(self.classes)
+                            } else {
+                                String::new()
+                            };
+                            (reason.clone(), suffix)
+                        });
+                        self.target_errors.insert(paren, error)
                     }
                     None => self.target_errors.remove(&paren),
                 };

@@ -3,6 +3,31 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_invocations_keep_the_variables_that_constrain_the_result() {
+    let source = r#"import java.util.List;
+class T {
+    static <U extends T,T> T read(List<? super U> list) { return null; }
+    static <T> T id(T value) { return value; }
+    static <T> T next(T value) { return value; }
+    void test(List<Integer> list) {
+        Integer ok = next(id(read(list)));
+        Number wide = id(read(list));
+        String wrong = next(id(read(list)));
+    }
+}"#;
+    for flags in [
+        &[][..],
+        &["--diags=formatterOptions=disambiguateTvars,where"],
+    ] {
+        compare_diagnostics(
+            "inference-nested-result-bounds",
+            &[("T.java", source)],
+            flags,
+        );
+    }
+}
+
+#[test]
 fn inferred_upper_bounds_precede_declared_bounds_in_source_order() {
     compare_diagnostics(
         "inference-upper-bound-order",
