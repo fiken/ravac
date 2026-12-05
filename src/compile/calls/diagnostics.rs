@@ -135,7 +135,9 @@ impl Context<'_, '_> {
                         }
                         _ => None,
                     };
-                    if ty.is_none() && display.is_none() {
+                    if ty.is_none()
+                        && (display.is_none() || self.deferred_functional_arm(expr) != Some(true))
+                    {
                         return None;
                     }
                     (
@@ -168,6 +170,19 @@ impl Context<'_, '_> {
                 let left = self.deferred_functional_arm(yes)?;
                 let right = self.deferred_functional_arm(no)?;
                 Some(left || right)
+            }
+            Expr::Switch(switch) => {
+                self.probe_value_type(&switch.selector)?;
+                for result in specificity::switch_results(switch) {
+                    if matches!(
+                        result,
+                        Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                    ) || self.deferred_functional_arm(result)?
+                    {
+                        return Some(true);
+                    }
+                }
+                Some(false)
             }
             _ => self
                 .probe_value_type(expr)

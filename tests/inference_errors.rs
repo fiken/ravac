@@ -114,6 +114,7 @@ fn conditional_and_switch_reference_inputs_participate_in_applicability() {
         first(b ? C::wide : C::wide, 1);
         last(1, b ? C::wide : C::wide);
         first(switch (k) { default -> C::wide; }, 1);
+        first(b ? C::wide : switch (k) { default -> C::wide; }, 1);
         last(1, switch (k) { default -> { yield C::wide; } });
         just(b ? (Integer n) -> {} : C::wide);
         first(b ? C::wide : (Integer n) -> {}, 1);
