@@ -2328,7 +2328,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::ArrayConstructor(array, offset, annotations) => {
                 if !array.reifiable() {
                     self.case_error(*offset, BodyError::GenericArray)?;
-                    self.code.op(0x01, 1);
+                    self.code.default_value(ty);
                     return Ok(ty.clone());
                 }
                 if usage != FunctionalUse::DirectArgument
@@ -2483,6 +2483,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     ConditionalContext::Argument(_) | ConditionalContext::Assignment(_)
                 )
                 && s.diagnostic_count() > first_error
+                && !infer::standalone_conditional(s, yes, no)
             {
                 for (expr, arm) in [first_arm, last_arm].into_iter().zip(site.arms) {
                     s.wrap_arm_mismatches(
@@ -5700,42 +5701,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     vec![argument],
                 ))
             }
-            Expr::ReferenceCast(ty, value, site, annotations)
-                if ty.numeric() || *ty == Type::Boolean =>
-            {
-                let (from, _) = self.cast_operand(value, ty, *site, annotations)?;
-                if self.discard_failed_value(value, &from) {
-                    self.code.default_value(ty);
-                    return Ok(ty.clone());
-                }
-                if from.numeric() && ty.numeric() {
-                    self.convert_numeric(&from, ty);
-                    self.narrow_integer(ty);
-                } else if from == *ty || conversions::unboxed(&from).is_some() {
-                    self.convert(&from, ty)?;
-                } else {
-                    let (name, _) = conversions::wrapper(ty).unwrap();
-                    let boxed = Type::Object(name.into());
-                    if from == Type::Null || !reference_cast(self.classes, &from, &boxed)? {
-                        if self.report_mismatch(&from, ty, Some(site.operand)) {
-                            return Ok(ty.clone());
-                        }
-                        return Err(format!("invalid cast from {from:?} to {ty:?}"));
-                    }
-                    self.checkcast(&boxed)?;
-                    self.convert(&boxed, ty)?;
-                }
-                self.instruction_annotations(annotations)?;
-                Ok(ty.clone())
-            }
             Expr::ReferenceCast(ty, value, site, annotations) => {
-                let name = ty.class_name().ok_or("expected reference cast")?;
-                self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
-                self.check_intersection_implementation(ty, site.cast)?;
-                if matches!(
-                    value.as_ref(),
-                    Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
-                ) {
+                if ty.reference() {
+                    self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
+                    self.check_intersection_implementation(ty, site.cast)?;
+                }
+                if value.functional_site().is_some() {
                     self.checked_expr(value, ty)?;
                     if let Type::Intersection(bounds) = ty {
                         let class =
@@ -5752,6 +5723,28 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(ty.clone());
                 }
                 let (actual, erased) = self.cast_operand(value, ty, *site, annotations)?;
+                if ty.numeric() || *ty == Type::Boolean {
+                    if actual.numeric() && ty.numeric() {
+                        self.convert_numeric(&actual, ty);
+                        self.narrow_integer(ty);
+                    } else if actual == *ty || conversions::unboxed(&actual).is_some() {
+                        self.convert(&actual, ty)?;
+                    } else {
+                        let (name, _) = conversions::wrapper(ty).unwrap();
+                        let boxed = Type::Object(name.into());
+                        if actual == Type::Null || !reference_cast(self.classes, &actual, &boxed)? {
+                            if self.report_mismatch(&actual, ty, Some(site.operand)) {
+                                return Ok(ty.clone());
+                            }
+                            return Err(format!("invalid cast from {actual:?} to {ty:?}"));
+                        }
+                        self.checkcast(&boxed)?;
+                        self.convert(&boxed, ty)?;
+                    }
+                    self.instruction_annotations(annotations)?;
+                    return Ok(ty.clone());
+                }
+                let name = ty.class_name().ok_or("expected reference cast")?;
                 if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
                     self.convert(&actual, ty)?;
                     self.instruction_annotations(annotations)?;

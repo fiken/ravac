@@ -323,12 +323,7 @@ impl Context<'_, '_> {
                             BodyError::LambdaReturn(from.clone(), to.clone(), self.lambda_site);
                     }
                     BodyError::FunctionalTarget(reason)
-                        if match expr {
-                            Expr::Lambda(l) => error.offset == l.offset,
-                            Expr::MethodReference(_, _, site, _)
-                            | Expr::ArrayConstructor(_, site, ..) => error.offset == *site,
-                            _ => false,
-                        } =>
+                        if expr.functional_site() == Some(error.offset) =>
                     {
                         error.kind = BodyError::TargetMismatch {
                             site: self.lambda_site.unwrap_or(error.offset),
@@ -382,14 +377,10 @@ impl Context<'_, '_> {
             return;
         };
         let target = match expr {
-            Expr::Lambda(lambda) => Some(lambda.offset),
-            Expr::MethodReference(_, _, site, _) | Expr::ArrayConstructor(_, site, ..) => {
-                Some(*site)
-            }
             Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
             Expr::Conditional(_, _, _, site) => Some(site.question),
             Expr::Switch(switch) => Some(switch.offset),
-            _ => offset,
+            _ => expr.functional_site().or(offset),
         };
         for error in &mut errors[first..] {
             let site = match &error.kind {
@@ -405,7 +396,7 @@ impl Context<'_, '_> {
             };
             if site != target
                 && !matches!(expr, Expr::ReferenceCast(_, value, ..)
-                    if matches!(value.as_ref(), Expr::MethodReference(_, _, pos, _) | Expr::ArrayConstructor(_, pos, ..) if Some(*pos) == site))
+                    if site.is_some() && value.functional_site() == site)
             {
                 continue;
             }
