@@ -1665,6 +1665,7 @@ impl Expr {
                 | Self::New(..)
                 | Self::Anonymous(..)
                 | Self::MemberNew(..)
+                | Self::Erroneous(_)
         )
     }
 
@@ -5660,13 +5661,47 @@ impl<'a> Parser<'a> {
                 parenthesized,
             });
         }
-        let stmt = if let Some(local) = self.local_declaration(false)? {
-            self.local_declarations(local, false)?
-        } else {
-            self.parse_statement_expression()?
+        let start = self.pos;
+        let stmt = match self.local_declaration(false) {
+            Ok(Some(local)) => self.local_declarations(local, false)?,
+            Ok(None) => self.parse_statement_expression()?,
+            Err(_) if self.recover_primitive_type_statement(start) => {
+                return Ok(Stmt::Eval(Expr::Erroneous(self.words[start].0)));
+            }
+            Err(err) => return Err(err),
         };
         self.end_statement();
         Ok(stmt)
+    }
+    fn recover_primitive_type_statement(&mut self, start: usize) -> bool {
+        if !primitive_keyword(self.words[start].1)
+            || !matches!(&self.syntax_error, Some((_, DeclarationError::Expected(tokens))) if tokens == &["<identifier>"])
+        {
+            return false;
+        }
+        let Some(end) = self.skip_type(start) else {
+            return false;
+        };
+        let bracket = self.after_annotations(end);
+        let unclosed = self.words[bracket].1 == "[" && self.pos == bracket + 1;
+        if self.pos != end && !unclosed {
+            return false;
+        }
+        self.syntax_error = None;
+        let first = self.after_annotations(start + 1);
+        let site = if self.words[first].1 == "[" {
+            first
+        } else {
+            start
+        };
+        self.declaration_errors
+            .push((self.words[site].0, DeclarationError::NotStatement));
+        if unclosed {
+            self.skip_to_statement();
+        } else {
+            self.end_statement();
+        }
+        true
     }
     fn starts_yield_statement(&self) -> bool {
         if !self.allow_yield_statement {
@@ -6004,6 +6039,17 @@ impl<'a> Parser<'a> {
             other => Stmt::Eval(other),
         })
     }
+    fn missing_list_separator(&mut self, expected: &[&str]) -> Result<()> {
+        if !self.peek().is_empty()
+            && self
+                .syntax_error_end
+                .is_some_and(|end| self.previous_end() <= end)
+        {
+            return Ok(());
+        }
+        Err(self.expected(expected))
+    }
+
     fn array_initializer(
         &mut self,
         ty: Type,
@@ -6027,7 +6073,10 @@ impl<'a> Parser<'a> {
             if self.take("}") {
                 break;
             }
-            self.need(",")?;
+            if !self.take(",") {
+                self.missing_list_separator(&["}"])?;
+                break;
+            }
         }
         if !ty.reifiable() {
             self.declaration_errors
@@ -6057,7 +6106,8 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 if !self.take(",") {
-                    return Err(self.expected(&[")", ","]));
+                    self.missing_list_separator(&[")", ","])?;
+                    break;
                 }
             }
         }
@@ -6477,6 +6527,17 @@ impl<'a> Parser<'a> {
                 None => None,
             };
             let mut annotations = self.type_annotations(TypeTarget::New)?;
+            if constructor_types.is_some() && primitive_keyword(self.peek()) {
+                self.report_syntax_error(
+                    self.previous_end(),
+                    DeclarationError::Expected(vec!["<identifier>".into()]),
+                );
+                self.report_syntax_error(
+                    self.words[self.pos].0,
+                    DeclarationError::Expected(vec!["(".into(), "[".into()]),
+                );
+                return Ok(Expr::Erroneous(start));
+            }
             let leading = annotations.len();
             let type_start = self.pos;
             let end = self.end_of_name();
