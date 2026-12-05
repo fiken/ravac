@@ -1062,7 +1062,10 @@ fn compile_sources(
         && lint.enabled(lint::Category::DanglingDocComments, false))
     .then_some(!lint.disable_line_doc_comments);
     let names = elsa::sync::FrozenVec::new();
-    let (mut sources, declarations): (Vec<_>, Vec<_>) = map_source_files(inputs.len(), |i| {
+    let debug_lines = binary.debug.lines;
+    let mut declarations = Vec::with_capacity(inputs.len());
+    let mut line_starts = Vec::with_capacity(inputs.len());
+    let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::with_doc_comments(
             &texts[i],
             release,
@@ -1082,10 +1085,20 @@ fn compile_sources(
             source.omit_types(&spans);
         }
         let declarations = source.declarations(&inputs[i])?;
-        Ok((source, declarations))
+        let starts = if debug_lines {
+            texts[i].line_starts()
+        } else {
+            vec![]
+        };
+        Ok((source, declarations, starts))
     })?
     .into_iter()
-    .unzip();
+    .map(|(source, decls, starts)| {
+        declarations.push(decls);
+        line_starts.push(starts);
+        source
+    })
+    .collect();
     for source in &mut sources {
         if release >= 25 && !source.unnamed_sites.is_empty() {
             source.base_imports = binary.system_modules()?.base_exports.clone();
@@ -1590,11 +1603,7 @@ fn compile_sources(
                                 .to_string_lossy()
                                 .into_owned()
                         }),
-                        starts: if binary.debug.lines {
-                            texts[i].line_starts()
-                        } else {
-                            vec![]
-                        },
+                        starts: std::mem::take(&mut line_starts[i]),
                     });
                     if !source.name_parens.is_empty() {
                         grouped_names.push((i, source.clone()));
@@ -3317,6 +3326,7 @@ fn compile_sources(
     std::mem::forget(files);
     std::mem::forget(classes);
     std::mem::forget(units);
+    std::mem::forget(warnings);
     Ok(ExitCode::SUCCESS)
 }
 

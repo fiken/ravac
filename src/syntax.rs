@@ -2307,6 +2307,9 @@ impl Compare {
 }
 
 fn identifier(word: &str) -> bool {
+    if word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+        return true;
+    }
     let Some(first) = word.chars().next() else {
         return false;
     };
@@ -3303,6 +3306,9 @@ impl<'a> Parser<'a> {
         }
     }
     fn name(&mut self) -> Result<String> {
+        self.name_word().map(Into::into)
+    }
+    fn name_word(&mut self) -> Result<std::borrow::Cow<'a, str>> {
         let name = self.peek();
         // javac gjenoppretter overalt; vi gjør det bare der navnet avslutter en deklarator.
         if let Some(keyword) = ["enum", "assert"].into_iter().find(|k| *k == name)
@@ -3313,7 +3319,7 @@ impl<'a> Parser<'a> {
                 DeclarationError::KeywordAsIdentifier(keyword),
             ));
             self.pos += 1;
-            return Ok(format!("<error:{}>", self.pos));
+            return Ok(format!("<error:{}>", self.pos).into());
         }
         if !identifier(name) {
             return Err(self.expected(&["<identifier>"]));

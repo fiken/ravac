@@ -244,7 +244,7 @@ impl Parser<'_> {
         if self.take("package") {
             let offset = self.words[self.pos - 1].0;
             loop {
-                let name = self.name()?;
+                let name = self.name_word()?;
                 self.package.push_str(&name);
                 self.package.push('/');
                 if !self.take(".") {
@@ -267,7 +267,7 @@ impl Parser<'_> {
             let offset = self.words[self.pos - 1].0;
             let is_static = self.take("static");
             let start = self.pos;
-            let mut name = self.name()?;
+            let mut name = self.name_word()?.into_owned();
             let mut qualifier_offset = self.words[start].0;
             let mut wildcard = false;
             while self.take(".") {
@@ -277,7 +277,7 @@ impl Parser<'_> {
                 }
                 qualifier_offset = self.words[self.pos - 1].0;
                 name.push('/');
-                name.push_str(&self.name()?);
+                name.push_str(&self.name_word()?);
             }
             if !wildcard && !name.contains('/') {
                 self.expected_after_token(DeclarationError::MissingImportDot);

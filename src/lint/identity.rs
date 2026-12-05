@@ -98,7 +98,7 @@ impl SourceWarnings {
 }
 
 pub(super) fn resolve(source: &mut SourceWarnings, classes: &Classes<'_>) {
-    for site in std::mem::take(&mut source.identity_types) {
+    for site in &source.identity_types {
         if requires(&site.ty, classes, &mut HashSet::default()) {
             source.events.push(Warning {
                 offset: site.offset,
