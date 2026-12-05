@@ -1490,7 +1490,19 @@ pub(super) fn argument_context(
             } else {
                 ctx.callback_result(method, arg, &parameter, &marker)
             }
-            .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))?;
+            .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))
+            .or_else(|| {
+                let Expr::Lambda(_) = arg else {
+                    return None;
+                };
+                let (_, inputs, result) = ctx.functional_signature(&parameter).ok()?;
+                if inputs.iter().any(|input| input.signature().contains('#'))
+                    || !result.signature().contains(&marker.signature())
+                {
+                    return None;
+                }
+                callback_default(method, &marker)
+            })?;
             vars.insert(name, inferred);
         }
     }

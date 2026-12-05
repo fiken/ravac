@@ -190,6 +190,27 @@ impl Context<'_, '_> {
         )))
     }
 
+    fn expression_conversion_reason(
+        &self,
+        expr: Option<&Expr>,
+        from: &Type,
+        to: &Type,
+    ) -> Result<Option<String>> {
+        let reason = self.conversion_reason(from, to)?;
+        if reason.is_some()
+            && let Some(expr @ Expr::Call(_, _, _, None, Some(site))) = expr
+        {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            if probe.invocation_expr(expr, CallContext::Target(to)).is_ok()
+                && let Some((inference, _)) = probe.target_errors.remove(&site.arguments)
+            {
+                return Ok(Some(inference));
+            }
+        }
+        Ok(reason)
+    }
+
     fn compact_argument_reason(
         &self,
         index: usize,
@@ -246,7 +267,9 @@ impl Context<'_, '_> {
             let found = match self.conditional_mismatch(branch, to)? {
                 Some(found) => Some(found),
                 None => match self.type_probe(&mut Pool::default()).expr(branch) {
-                    Ok(ty) => self.conversion_reason(&ty, to)?.map(|why| (pos, why)),
+                    Ok(ty) => self
+                        .expression_conversion_reason(Some(branch), &ty, to)?
+                        .map(|why| (pos, why)),
                     Err(_) => return Ok(None),
                 },
             };
@@ -314,7 +337,7 @@ impl Context<'_, '_> {
         site: &mut MismatchSite,
     ) -> Result<Option<String>> {
         if let Some(from) = &arg.ty {
-            let reason = self.conversion_reason(from, to)?;
+            let reason = self.expression_conversion_reason(arg.expr, from, to)?;
             if reason.is_some()
                 && let Some((_, diamond)) = arg
                     .expr
