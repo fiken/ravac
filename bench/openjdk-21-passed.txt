@@ -676,6 +676,7 @@ tools/javac/T8160156/LetExpressionsAreUnnecessarilyGeneratedTest.java
 tools/javac/T8161277/IsSameTypeWildcardTest.java
 tools/javac/T8161383/LookingForOperatorSymbolsAtWrongPlaceTest.java
 tools/javac/T8170667/ParameterProcessor.java
+tools/javac/T8171325/NPEClearingLocalClassNameIndexesTest.java
 tools/javac/T8171332/Processor.java
 tools/javac/T8171528/DuplicatedAnnotatedPackagesTest.java
 tools/javac/T8173955/MessageForClassTest.java
