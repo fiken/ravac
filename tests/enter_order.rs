@@ -412,6 +412,55 @@ fn missing_local_type_preserves_independent_attribution_errors() {
 }
 
 #[test]
+fn failed_local_arguments_preserve_independent_errors_and_flow() {
+    let source = r#"class C {
+    void use(String s, int n) {}
+    String text() { return ""; }
+    void test(boolean b) {
+        Missing u;
+        int a = use(u, b ? 1.0 : 2);
+        int c = use(u, b ? 1 : text());
+        int d = use(u, b ? null : 1);
+        int e = use((u == 0), b ? 1 : 2);
+        Object ref = u[0]::call;
+        pair(u, Unknown::no);
+        pair(u, Hidden.empty());
+        pair(other, u);
+    }
+    void pair(String a, String b) {}
+}
+class Hidden { private static void empty() {} }"#;
+    let workspace = Workspace::new("failed-local-plain");
+    std::fs::write(workspace.0.join("C.java"), source).unwrap();
+    for (flags, count) in [(&[][..], 5), (&["-XDshould-stop.at=FLOW"][..], 6)] {
+        compare_diagnostics("failed-local-flow", &[("C.java", source)], flags);
+        let output = ravac()
+            .current_dir(&workspace.0)
+            .args(flags)
+            .arg("C.java")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let plain = String::from_utf8(output.stderr).unwrap();
+        assert!(plain.contains("symbol:   class Missing"), "{plain}");
+        assert!(plain.contains("symbol:   variable other"), "{plain}");
+        assert!(plain.ends_with(&format!("{count} errors\n")), "{plain}");
+        assert!(plain.contains("symbol:   variable Unknown"), "{plain}");
+        assert!(plain.contains("'void' type not allowed here"), "{plain}");
+        assert!(
+            plain.contains("empty() has private access in Hidden"),
+            "{plain}"
+        );
+        if count == 6 {
+            assert!(
+                plain.contains("C.java:6:21: variable u might not have been initialized"),
+                "{plain}"
+            );
+        }
+    }
+}
+
+#[test]
 fn duplicate_variables_follow_declaration_and_initializer_scopes() {
     compare_diagnostics(
         "duplicate-variable-scopes",

@@ -790,8 +790,9 @@ impl AssignmentError {
             format!("compiler.err.{key}{separator}{name}")
         } else {
             match self {
-                Self::Uninitialized | Self::DefaultConstructor => {
-                    format!("variable {name} may be uninitialized")
+                Self::Uninitialized => format!("variable {name} might not have been initialized"),
+                Self::DefaultConstructor => {
+                    format!("variable {name} not initialized in the default constructor")
                 }
                 Self::AssignedInLoop => format!("cannot reassign final local {name} in loop"),
                 Self::AlreadyAssigned => format!("variable {name} may already be assigned"),

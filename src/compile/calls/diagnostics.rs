@@ -801,6 +801,23 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         };
         let (known, recovery) = evaluated.unzip();
+        let failed = args.iter().any(|arg| {
+            let mut pool = Pool::default();
+            let mut probe = self.type_probe(&mut pool);
+            probe.expr(arg).is_ok() && probe.failed_value(arg)
+        });
+        if failed || self.diagnostics.is_some() {
+            let mut unknown = false;
+            for arg in args {
+                unknown |= self.report_reference_argument_errors(arg);
+            }
+            if failed {
+                self.diagnose_argument_expressions(args, false);
+            }
+            if failed || unknown {
+                return Ok(true);
+            }
+        }
         if self.diagnostics.is_none() {
             if self.pool.emitting && matches!(candidates, RejectedCandidates::Explicit(..)) {
                 let Some(arguments) = self.diagnostic_arguments(args, known) else {
@@ -846,22 +863,6 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(false);
         }
-        // Et argument som er en referanse til et ukjent navn, er feilen javac melder.
-        let mut unknown = false;
-        for arg in args {
-            unknown |= self.report_reference_argument_errors(arg);
-        }
-        if unknown {
-            return Ok(true);
-        }
-        if args.iter().any(|arg| {
-            let mut pool = Pool::default();
-            let mut probe = self.type_probe(&mut pool);
-            probe.expr(arg).is_ok() && probe.failed_value(arg)
-        }) {
-            self.diagnose_argument_expressions(args, false);
-            return Ok(true);
-        }
         let mut branch_errors = vec![];
         for arg in args
             .iter()
@@ -888,10 +889,7 @@ impl<'a> Context<'a, '_> {
             if argument.ty == Some(Type::Void)
                 && let Some(Expr::Call(_, _, _, _, Some(site))) = argument.expr
             {
-                self.case_error(
-                    site.arguments,
-                    BodyError::Invocation("compiler.err.void.not.allowed.here".into()),
-                )?;
+                self.attribution_error(site.arguments, BodyError::VoidNotAllowed);
                 void_argument = true;
             }
         }

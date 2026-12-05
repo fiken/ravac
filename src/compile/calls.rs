@@ -89,6 +89,10 @@ pub(super) fn deferred_argument(arg: &Expr) -> bool {
 }
 
 impl ArgumentErrors {
+    pub(super) fn invalid_value(&self) -> bool {
+        self.erroneous || self.failed_value
+    }
+
     pub(super) fn record(
         &mut self,
         ctx: &Context<'_, '_>,
@@ -99,12 +103,12 @@ impl ArgumentErrors {
     ) {
         let end = ctx.diagnostic_count();
         let failed_value = ctx.failed_value(arg);
+        self.failed_value |= failed_value;
         if start >= end {
             self.erroneous |= failed_value;
             return;
         }
         self.erroneous |= erroneous_value(arg, ty);
-        self.failed_value |= failed_value;
         let grouped = ctx
             .class
             .source
@@ -2395,6 +2399,23 @@ impl<'a> Context<'a, '_> {
                 errors,
                 expand,
             }));
+        }
+        if errors.failed_value && actual.contains(&Type::Void) {
+            for (ty, arg) in actual.iter().zip(args) {
+                if *ty == Type::Void
+                    && let Expr::Call(_, _, _, _, Some(site)) = arg
+                {
+                    self.ordered_attribution_error(
+                        offset.unwrap_or(site.arguments),
+                        site.arguments,
+                        BodyError::VoidNotAllowed,
+                    );
+                }
+            }
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                errors.finish(diagnostics, ArgumentOrder::Source);
+            }
+            return Ok(None);
         }
         if errors.erroneous
             || self.report_inapplicable(
