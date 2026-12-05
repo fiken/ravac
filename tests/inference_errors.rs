@@ -1208,3 +1208,27 @@ class Test {
         compare_diagnostics("nested-lambda-return-inference", &sources, flags);
     }
 }
+
+#[test]
+fn nested_callback_bound_errors_use_the_enclosing_parameter() {
+    compare_diagnostics(
+        "nested-callback-outer-bounds",
+        &[(
+            "T.java",
+            r#"import java.util.List;
+import java.util.function.Function;
+import java.util.function.Supplier;
+class T {
+    <A> void list(List<A> values) {}
+    void fixed(List<?> values) {}
+    <B, C> C map(C input, Function<B, C> project) { return input; }
+    <D> D get(Supplier<D> supplier) { return supplier.get(); }
+    void test() {
+        list(map("a", x -> get(() -> "ok")));
+        fixed(map("a", x -> get(new Missing() {})));
+    }
+}"#,
+        )],
+        &[],
+    );
+}
