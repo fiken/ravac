@@ -277,7 +277,12 @@ public class Main {
     }
 
     public static void main(String[] args) {
-        System.out.println(run() + new Main().instance.get() + new Main(1).arrays.apply(2).length);
+        class Local {
+            Supplier<String> field = (Supplier<String> & java.io.Serializable) () -> "local";
+            static Runnable task = () -> {};
+        }
+        Local.task.run();
+        System.out.println(run() + new Main().instance.get() + new Main(1).arrays.apply(2).length + new Local().field.get());
     }
 
     Main() {}
@@ -291,13 +296,11 @@ public class Main {
 "#,
     )
     .unwrap();
-    let lambdas = |classes: &Path| {
-        let mut names: Vec<_> = methods(classes, "demo.Main")
+    let lambdas = |classes: &Path, class: &str| {
+        let mut names: Vec<_> = methods(classes, class)
             .into_iter()
-            .filter_map(|(header, _)| {
-                let name = header.split('(').next()?.rsplit(' ').next()?.to_string();
-                name.starts_with("lambda$").then_some(name)
-            })
+            .map(|(header, _)| header)
+            .filter(|header| header.contains(" lambda$"))
             .collect();
         names.sort();
         names
@@ -311,7 +314,9 @@ public class Main {
     );
     success(ravac().arg("-d").arg(&ours).arg(&file));
     assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
-    assert_eq!(lambdas(&ours), lambdas(&reference));
+    for class in ["demo.Main", "demo.Main$1Local"] {
+        assert_eq!(lambdas(&ours, class), lambdas(&reference, class));
+    }
 }
 
 #[test]

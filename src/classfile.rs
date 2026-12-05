@@ -113,7 +113,7 @@ pub struct Pool {
     synthetic_bodies: HashMap<(usize, String), LambdaMember>,
     pub long_string_reported: bool,
     pub invalid_parameters: bool,
-    serial_lambda_counts: HashMap<String, usize>,
+    lambda_name_counts: HashMap<String, usize>,
     pub deserialize_cases: Vec<DeserializeCase>,
     bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
     indices: HashMap<Constant, u16>,
@@ -131,25 +131,39 @@ impl Pool {
             ..Self::default()
         }
     }
-    pub fn lambda_name(&mut self, class: &Class, enclosing: &str) -> String {
-        let enclosing = match enclosing {
-            "<clinit>" => "static",
-            "<init>" => "new",
-            name => name,
+    pub fn lambda_name(
+        &mut self,
+        class: &Class,
+        enclosing: &str,
+        descriptor: &str,
+        per_method: bool,
+    ) -> String {
+        let prefix = format!("lambda${enclosing}$");
+        let next = if per_method {
+            self.lambda_name_counts.entry(prefix.clone()).or_default()
+        } else {
+            &mut self.lambda_count
         };
         loop {
-            let name = format!("lambda${enclosing}${}", self.lambda_count);
-            self.lambda_count += 1;
-            if !class.methods.iter().any(|m| m.name == name) {
+            let name = format!("{prefix}{next}");
+            *next += 1;
+            if !class
+                .methods
+                .iter()
+                .any(|m| m.name == name && (!per_method || m.descriptor() == descriptor))
+            {
                 return name;
             }
         }
     }
-    /// `prefix` er `lambda$<metode>$<hash>$`; javac teller per prefiks fra 1.
-    pub fn serial_lambda_name(&mut self, prefix: String) -> String {
-        let count = self.serial_lambda_counts.entry(prefix.clone()).or_default();
-        *count += 1;
-        format!("{prefix}{count}")
+    pub fn indexed_lambda_name(&mut self, prefix: String, start: usize) -> String {
+        let next = self
+            .lambda_name_counts
+            .entry(prefix.clone())
+            .or_insert(start);
+        let name = format!("{prefix}{next}");
+        *next += 1;
+        name
     }
     pub fn synthetic_body(&self, key: usize, descriptor: &str) -> Option<LambdaMember> {
         self.synthetic_bodies
