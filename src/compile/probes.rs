@@ -94,7 +94,7 @@ fn contains_capture(ty: &Type) -> bool {
     }
 }
 
-impl Context<'_, '_> {
+impl<'a> Context<'a, '_> {
     pub(super) fn accepts_target(&self, arg: &Expr, target: &Type) -> bool {
         let check = || {
             self.type_probe(&mut Pool::default())
@@ -114,13 +114,18 @@ impl Context<'_, '_> {
 
     pub(super) fn recover_lambda_targets(&self, arg: &Expr, targets: &mut Vec<&Type>) {
         let mut pool = Pool::default();
-        let mut probe = self.type_probe(&mut pool);
+        let probe = self.recovery_probe(&mut pool);
+        targets.retain(|target| probe.accepts_target(arg, target));
+    }
+
+    pub(super) fn recovery_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
+        let mut probe = self.type_probe(pool);
         // Gjenopprettede kall kan få andre typer enn i en vanlig anvendelighetsprøve.
         let ordinary = self.probes.get().unwrap().borrow();
         ordinary.recovery.get_or_init(Default::default);
         probe.probes = ordinary.recovery.clone();
         probe.recover_ambiguous_calls = true;
-        targets.retain(|target| probe.accepts_target(arg, target));
+        probe
     }
 
     pub(super) fn probe_lambda<T: Clone>(

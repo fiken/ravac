@@ -1819,6 +1819,22 @@ impl<'a> Context<'a, '_> {
                         (param, Some(method))
                     }
                 };
+                let recovered = selected
+                    .filter(|m| deferred && m.generic() && self.diagnostic_count() > first_error)
+                    .and_then(|method| {
+                        infer::argument_target(
+                            &self.recovery_probe(&mut Pool::default()),
+                            method,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            match context {
+                                CallContext::Target(t) => Some(t),
+                                _ => None,
+                            },
+                        )
+                    });
+                let param = recovered.as_ref().unwrap_or(param);
                 if deferred
                     && matches!(check, ArgumentCheck::Applicability)
                     && let Expr::Lambda(lambda) = arg
