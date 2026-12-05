@@ -239,7 +239,7 @@ impl Printer<'_, '_> {
         owner: &crate::syntax::Class,
         field: &crate::syntax::Field,
     ) -> Option<Printed> {
-        let ty = crate::compile::field_type(self.classes, owner, receiver, field).ok()?;
+        let (ty, _) = crate::compile::field_type(self.classes, owner, receiver, field).ok()?;
         let mut value = Printed::new(text, ty);
         value.erased = field.ty.erased();
         Some(value)

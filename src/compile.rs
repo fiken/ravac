@@ -2976,7 +2976,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Member<'a>> {
         if let Some(Expr::Super(qualifier, site)) = receiver {
             let target = self.super_receiver(qualifier.as_deref(), *site, &[])?;
-            return self.super_field(target, name, offset);
+            return self.super_field(target, name, offset, usage);
         }
         let mut denied = None;
         if receiver.is_none()
@@ -3031,11 +3031,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     capture = None;
                 }
             }
-            let ty = generics::field_type(
-                self.classes,
+            let ty = self.accessed_field_type(
                 owner,
                 &generics::instance_type(self.classes, scoped.receiver)?,
                 field,
+                usage,
+                offset,
             )?;
             return Ok(Member::Field(reference, field, address_type, ty, capture));
         }
@@ -3203,6 +3204,10 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             qualifier
         };
+        let ty = match receiver_type.as_ref() {
+            Some(actual) => self.accessed_field_type(owner, actual, field, usage, offset)?,
+            None => field.ty.clone(),
+        };
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
             if loaded {
@@ -3228,12 +3233,36 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if !loaded {
             self.load_this()?;
         }
-        let ty = match receiver_type {
-            Some(actual) => generics::field_type(self.classes, owner, &actual, field)?,
-            None => field.ty.clone(),
-        };
         Ok(Member::Field(reference, field, address_type, ty, None))
     }
+    fn accessed_field_type(
+        &self,
+        owner: &Class,
+        receiver: &Type,
+        field: &Field,
+        usage: FieldUse,
+        offset: Option<usize>,
+    ) -> Result<Type> {
+        let (ty, erased) = generics::field_type(self.classes, owner, receiver, field)?;
+        if erased
+            && usage == FieldUse::Write
+            && self.pool.emitting
+            && let Some(offset) = offset
+        {
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset,
+                    kind: crate::lint::WarningKind::RawField {
+                        name: field.name.clone(),
+                        owner: owner.name.clone(),
+                    },
+                });
+        }
+        Ok(ty)
+    }
+
     fn qualified_field(
         &self,
         owner: &'a Class,

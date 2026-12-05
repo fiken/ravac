@@ -144,6 +144,7 @@ impl<'a> Context<'a, '_> {
         target: SuperReceiver<'a>,
         name: &str,
         offset: Option<usize>,
+        usage: FieldUse,
     ) -> Result<Member<'a>> {
         if target.owner.flags & INTERFACE != 0 {
             if !target.erroneous {
@@ -203,7 +204,16 @@ impl<'a> Context<'a, '_> {
         if field.flags & STATIC != 0 {
             self.code.op(0x57, -1);
         }
-        let ty = generics::field_type(self.classes, owner, &actual, field)?;
+        let site = if target.host.name != self.class.name
+            && field.flags & STATIC == 0
+            && matches!(actual, Type::Object(_))
+        {
+            let enclosing = generics::instance_type(self.classes, self.class)?;
+            generics::as_super(self.classes, &enclosing, &target.owner.name)?.unwrap_or(actual)
+        } else {
+            actual
+        };
+        let ty = self.accessed_field_type(owner, &site, field, usage, offset)?;
         Ok(Member::Field(reference, field, target.host, ty, None))
     }
 

@@ -604,7 +604,7 @@ pub(crate) fn field_type(
     owner: &Class,
     receiver: &Type,
     field: &Field,
-) -> Result<Type> {
+) -> Result<(Type, bool)> {
     if field.flags & STATIC == 0
         && (owner.outer_instance().is_some()
             || owner.signature.as_ref().is_some_and(|s| s.starts_with('<')))
@@ -619,19 +619,19 @@ pub(crate) fn field_type(
                     if let Some(ty) =
                         ty(&mut signature.as_str(), &bindings(classes, owner, &actual)?)
                     {
-                        return Ok(ty);
+                        return Ok((ty, false));
                     }
                 }
-                Some(Type::Object(_))
-                    if owner.signature.as_ref().is_some_and(|s| s.starts_with('<')) =>
+                Some(actual @ Type::Object(_))
+                    if has_erased_supertypes(classes, owner, &actual)? =>
                 {
-                    return Ok(field.ty.erased());
+                    return Ok((field.ty.erased(), true));
                 }
                 _ => (),
             }
         }
     }
-    Ok(field.ty.clone())
+    Ok((field.ty.clone(), false))
 }
 
 /// Medlemssignaturen med mottakerens typeargumenter og metodens egne typevariabler.
