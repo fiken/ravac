@@ -81,6 +81,7 @@ tools/javac/7023703/T7023703pos.java
 tools/javac/7024568/T7024568.java
 tools/javac/7079713/TestCircularClassfile.java
 tools/javac/7085024/T7085024.java
+tools/javac/7086595/T7086595.java
 tools/javac/7102515/T7102515.java
 tools/javac/7118412/ShadowingTest.java
 tools/javac/7129225/TestImportStar.java
@@ -272,6 +273,7 @@ tools/javac/Diagnostics/6722234/T6722234b.java
 tools/javac/Diagnostics/6722234/T6722234c.java
 tools/javac/Diagnostics/6722234/T6722234d.java
 tools/javac/Diagnostics/6769027/T6769027.java
+tools/javac/Diagnostics/6860795/T6860795.java
 tools/javac/Diagnostics/6862608/T6862608a.java
 tools/javac/Diagnostics/6862608/T6862608b.java
 tools/javac/Diagnostics/6864382/T6864382.java
@@ -693,6 +695,7 @@ tools/javac/T8199744/IncorrectMsgQualifiedReceiverTest.java
 tools/javac/T8199910.java
 tools/javac/T8202597/NotionalInterfaceNotBeingInducedTest.java
 tools/javac/T8203277/PreflowShouldVisitLambdaOrDiamondInsideLambdaTest.java
+tools/javac/T8203338/CheckWellFormednessIntersectionTypesTest.java
 tools/javac/T8203486/SkipInferenceForNonFunctionalInterfTest.java
 tools/javac/T8203813/WrongReceiverTest.java
 tools/javac/T8203892/CheckTargetIsNotAddedAsMarkerInterfaceTest.java
@@ -815,8 +818,10 @@ tools/javac/analyzer/DiamondFields.java
 tools/javac/analyzer/DoNoRunAnalyzersWhenException.java
 tools/javac/analyzer/LambdaWithMethod.java
 tools/javac/analyzer/StuckLambdas.java
+tools/javac/annotations/6214965/T6214965.java
 tools/javac/annotations/6359949/T6359949.java
 tools/javac/annotations/6359949/T6359949a.java
+tools/javac/annotations/6365854/T6365854.java
 tools/javac/annotations/6550655/T6550655.java
 tools/javac/annotations/6881115/T6881115.java
 tools/javac/annotations/8145489/T8145489.java
@@ -1019,7 +1024,9 @@ tools/javac/annotations/typeAnnotations/failures/IncompleteArray.java
 tools/javac/annotations/typeAnnotations/failures/IndexArray.java
 tools/javac/annotations/typeAnnotations/failures/LazyConstantValue.java
 tools/javac/annotations/typeAnnotations/failures/LintCast.java
+tools/javac/annotations/typeAnnotations/failures/OldArray.java
 tools/javac/annotations/typeAnnotations/failures/Scopes.java
+tools/javac/annotations/typeAnnotations/failures/StaticFields.java
 tools/javac/annotations/typeAnnotations/failures/T8008751.java
 tools/javac/annotations/typeAnnotations/failures/T8009360.java
 tools/javac/annotations/typeAnnotations/failures/T8011722.java
@@ -1970,6 +1977,7 @@ tools/javac/generics/inference/7086586/T7086586b.java
 tools/javac/generics/inference/7086601/T7086601a.java
 tools/javac/generics/inference/7086601/T7086601b.java
 tools/javac/generics/inference/7154127/T7154127.java
+tools/javac/generics/inference/7177306/T7177306a.java
 tools/javac/generics/inference/7177306/T7177306b.java
 tools/javac/generics/inference/7177306/T7177306c.java
 tools/javac/generics/inference/7177306/T7177306d.java
@@ -2357,6 +2365,7 @@ tools/javac/lambda/LambdaScope01.java
 tools/javac/lambda/LambdaScope02.java
 tools/javac/lambda/LambdaScope03.java
 tools/javac/lambda/LambdaScope04.java
+tools/javac/lambda/LambdaScope05.java
 tools/javac/lambda/LambdaTestStrictFP.java
 tools/javac/lambda/LambdaTestStrictFPFlag.java
 tools/javac/lambda/LambdaTestStrictFPMethod.java
@@ -2483,6 +2492,7 @@ tools/javac/lambda/T8025290/ExplicitVSImplicitLambdaTest.java
 tools/javac/lambda/T8025816/CrashMethodReferenceWithSiteTypeVarTest.java
 tools/javac/lambda/T8031967.java
 tools/javac/lambda/T8037935/LambdaWithBinOpConstRefToConstString.java
+tools/javac/lambda/T8038182/CrashFunctionDescriptorExceptionTest.java
 tools/javac/lambda/T8038420/LambdaIncrement.java
 tools/javac/lambda/T8041704/ErrorMessageTest.java
 tools/javac/lambda/T8042759/ImplicitLambdaConsideredForApplicabilityTest.java
