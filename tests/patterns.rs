@@ -488,6 +488,33 @@ fn erroneous_record_patterns_still_attribute_components_and_following_statements
 }
 
 #[test]
+fn final_on_record_patterns_and_component_bindings_matches_javac() {
+    for pattern in [
+        "final Box(String s)",
+        "Box(final Box(String s))",
+        "Box(@A Box(final))",
+        "Box(final Box(final))",
+        "Box(final , String s)",
+    ] {
+        let source = format!(
+            "class P {{ @interface A {{}} record Box(Object x) {{}} boolean f(Object x) {{ return x instanceof {pattern}; }} }}"
+        );
+        compare_diagnostics("final-record-pattern", &[("P.java", &source)], &[]);
+    }
+    if success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        for body in ["return s;", "s = s.trim(); return s;"] {
+            let source = format!(
+                "class P {{ record Box(Object x) {{}} String f(Object x) {{ switch (x) {{ case Box(Box(final String s)) -> {{ {body} }} default -> {{ return null; }} }} }} }}"
+            );
+            compare_diagnostics("final-pattern-binding", &[("P.java", &source)], &[]);
+        }
+    }
+}
+
+#[test]
 fn distinguishes_parenthesized_constants_from_case_patterns() {
     let output = compare_diagnostics(
         "parenthesized-case-constants",
