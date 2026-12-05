@@ -1051,14 +1051,14 @@ pub(super) fn overrides<'a>(
     classes: &Classes<'_>,
     pool: &mut Pool,
     bridges: &mut Bridges<'a>,
-    forbidden_overrides: &[usize],
+    invalid_overrides: &[usize],
 ) -> Result<bool> {
-    let forbidden = !forbidden_overrides.is_empty()
+    let invalid = !invalid_overrides.is_empty()
         && method
             .source_span
-            .is_some_and(|span| forbidden_overrides.contains(&span.name));
+            .is_some_and(|span| invalid_overrides.contains(&span.name));
     if method.flags & STATIC != 0
-        || method.flags & PRIVATE != 0 && !forbidden
+        || method.flags & PRIVATE != 0 && !invalid
         || method.name.starts_with('<')
     {
         return Ok(false);
@@ -1098,8 +1098,14 @@ pub(super) fn overrides<'a>(
                 continue;
             }
             let compatible = return_substitutable(classes, &method.ret, &ret)? || adapted();
-            if forbidden {
+            if invalid {
                 found |= compatible;
+                if compatible
+                    && method.flags & (PRIVATE | ABSTRACT) == 0
+                    && prior.flags & ABSTRACT != 0
+                {
+                    bridges.implemented_without_bridge.push(prior);
+                }
                 continue;
             }
             if prior.flags & FINAL != 0 {

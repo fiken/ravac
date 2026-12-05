@@ -806,7 +806,7 @@ pub(super) struct ClashDiagnostics {
     pub issues: Vec<(usize, String)>,
     pub recoverable: bool,
     pub class_issue_count: usize,
-    pub forbidden_overrides: Vec<usize>,
+    pub invalid_overrides: Vec<usize>,
 }
 
 pub(super) fn check(
@@ -820,7 +820,7 @@ pub(super) fn check(
     let mut errors = vec![];
     let mut implementations = vec![];
     let mut recoverable_errors = 0;
-    let mut forbidden_overrides = Vec::new();
+    let mut invalid_overrides = Vec::new();
     let branches: Vec<_> = class
         .parent
         .iter()
@@ -880,6 +880,10 @@ pub(super) fn check(
                         if let Some((prior, problem)) =
                             declared_problem(classes, &receiver, m, &ancestor)
                         {
+                            if matches!(problem, overrides::OverrideProblem::Throws(_)) {
+                                invalid_overrides.push(m.method.source_span.unwrap().name);
+                                recoverable_errors += 1;
+                            }
                             errors.push((
                                 m.method.source_span.unwrap().name,
                                 problem.message(classes, &receiver, m, prior, raw),
@@ -946,8 +950,9 @@ pub(super) fn check(
                     ));
                 }
                 match problem {
-                    overrides::OverrideProblem::Forbidden(_) => {
-                        forbidden_overrides.push(site);
+                    overrides::OverrideProblem::Forbidden(_)
+                    | overrides::OverrideProblem::Throws(_) => {
+                        invalid_overrides.push(site);
                         recoverable_errors += 1;
                     }
                     overrides::OverrideProblem::Access(_) if !incompatible_return => {
@@ -1023,6 +1028,6 @@ pub(super) fn check(
         issues: errors,
         recoverable,
         class_issue_count,
-        forbidden_overrides,
+        invalid_overrides,
     })
 }
