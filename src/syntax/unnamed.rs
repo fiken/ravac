@@ -7,15 +7,11 @@ impl<'a> Source<'a> {
             return Ok(self.scan_declarations(|_| {}));
         }
         let mut first = None;
-        let mut misplaced_import = false;
         let mut uses = Vec::new();
         let mut invalid = Vec::new();
         let declarations = self.scan_declarations(|start| {
             let pos = super::annotations::after_modifiers(&self.words, start);
             let word = self.words[pos].1;
-            if word == "import" && first.is_some() && uses.is_empty() {
-                misplaced_import = true;
-            }
             if matches!(word, "" | "package" | "import" | "module" | "open") {
                 return;
             }
@@ -46,7 +42,7 @@ impl<'a> Source<'a> {
                 invalid.push(self.words[pos].0);
             }
         });
-        if uses.is_empty() || self.compiler_release >= 25 && misplaced_import {
+        if uses.is_empty() {
             return Ok(declarations);
         }
         let simple = path

@@ -96,6 +96,12 @@ fn missing_tokens_are_reported_where_javac_reports_them() {
 
 #[test]
 fn header_recovery_resumes_at_imports_and_type_declarations() {
+    let javac = common::success(common::jdk("javac").arg("-version"));
+    let releases = if javac.stdout.starts_with(b"javac 25") {
+        &["21", "25"][..]
+    } else {
+        &["21"][..]
+    };
     for (name, source) in [
         (
             "annotated_header",
@@ -110,13 +116,14 @@ fn header_recovery_resumes_at_imports_and_type_declarations() {
             "import static java.util.Map.; ;;import java.util.List; class X {}",
         ),
         ("top_level_items", "bogus; class X {} more;"),
+        (
+            "late_import_before_compact_members",
+            "class Prelude {} import java.util.List; List<String> list; void main() {}",
+        ),
     ] {
-        compare(
-            name,
-            "X.java",
-            source,
-            &["--release", "21", "-XDrawDiagnostics"],
-        );
+        for release in releases {
+            compare(name, "X.java", source, &["--release", release]);
+        }
     }
 }
 

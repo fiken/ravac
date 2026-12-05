@@ -3713,7 +3713,7 @@ impl<'a> Parser<'a> {
         let annotated_package = loop {
             match self.import_declarations() {
                 Ok(package) => break package,
-                Err(_) if !self.compact_unit_allowed() && self.recover_syntax_error() => {
+                Err(_) if self.recover_syntax_error() => {
                     self.skip_top_level(true);
                     if !matches!(self.peek(), "import" | ";") {
                         break None;
@@ -3782,8 +3782,12 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    fn compact_unit_allowed(&self) -> bool {
-        self.release >= 25 && self.source.package_offset().is_none()
+    fn unexpected_top_level(&self) -> DeclarationError {
+        if self.release >= 25 && self.source.package_offset().is_none() {
+            DeclarationError::ExpectedTypeOrMember
+        } else {
+            DeclarationError::ExpectedTopLevel(self.release)
+        }
     }
     fn strictfp_warning(&mut self, offset: usize) {
         if self.release < 17 {
@@ -3883,10 +3887,7 @@ impl<'a> Parser<'a> {
             if self.peek().is_empty() {
                 return Err(self.syntax_failure(offset, DeclarationError::PrematureEof));
             }
-            if self.compact_unit_allowed() {
-                return Err(self.syntax_failure(offset, DeclarationError::ExpectedTypeOrMember));
-            }
-            self.report_syntax_error(offset, DeclarationError::ExpectedTopLevel(self.release));
+            self.report_syntax_error(offset, self.unexpected_top_level());
             self.skip_top_level(false);
             return Ok(None);
         }
@@ -4541,6 +4542,14 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.take(";") {
+                continue;
+            }
+            if self.peek() == "import"
+                && class.enclosing.is_none()
+                && !self.source.unnamed_sites.is_empty()
+            {
+                self.report_syntax_error(self.words[self.pos].0, self.unexpected_top_level());
+                self.skip_top_level(false);
                 continue;
             }
             self.type_variables.clone_from(&class_variables);
