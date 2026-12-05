@@ -255,7 +255,10 @@ impl Parser<'_> {
             let package = self.package.trim_end_matches('/').to_owned();
             self.package_issue(offset, package);
         }
-        let mut file = FileImports::default();
+        let mut file = FileImports {
+            base_imports: self.source.base_imports.clone(),
+            ..Default::default()
+        };
         if self.source.implicit_str {
             file.static_members
                 .insert("STR".into(), vec!["java/lang/StringTemplate".into()]);

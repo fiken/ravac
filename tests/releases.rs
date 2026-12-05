@@ -267,3 +267,68 @@ import com.sun.source.tree.Tree.Kind;
     );
     common::compare_diagnostics("release-preview-final", &api, &["--release", "17"]);
 }
+
+#[test]
+fn compact_sources_keep_their_class_flags_and_import_java_base() {
+    if !success(jdk("javac").arg("-version"))
+        .stdout
+        .starts_with(b"javac 25")
+    {
+        return;
+    }
+    let w = Workspace::new("compact-source");
+    let source = w.0.join("Compact.java");
+    fs::write(
+        &source,
+        r#"import java.sql.*;
+enum State { OK }
+class Compact {}
+void main() {
+    List<State> states = List.of(State.OK);
+    System.out.println(states.get(0));
+    System.out.println(Date.class.getName());
+    System.out.println(getClass().isSynthetic());
+}"#,
+    )
+    .unwrap();
+    let mut outputs = vec![];
+    for (name, mut compiler) in [("javac", jdk("javac")), ("ravac", common::ravac())] {
+        let out = w.0.join(name);
+        success(
+            compiler
+                .args(["--release", "25", "-d"])
+                .arg(&out)
+                .arg(&source),
+        );
+        assert_eq!(
+            &fs::read(out.join("Compact.class")).unwrap()[4..8],
+            &[0, 0, 0, 69]
+        );
+        assert!(out.join("Compact$State.class").is_file());
+        outputs.push(
+            success(
+                jdk("java")
+                    .args(["-Xverify:all", "-cp"])
+                    .arg(out)
+                    .arg("Compact"),
+            )
+            .stdout,
+        );
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0], b"OK\njava.sql.Date\nfalse\n");
+    for (name, code) in [
+        ("var.java", "void main() {}"),
+        ("bad-name.java", "void main() {}"),
+        ("Compact.java", "void main() { Compact.this.hashCode(); }"),
+        ("Compact.java", "<T> Compact(T value) {} void main() {}"),
+        ("Compact.java", "private void main() {}"),
+    ] {
+        common::compare_diagnostics("compact-source-name", &[(name, code)], &["--release", "25"]);
+    }
+    common::compare_diagnostics(
+        "compact-source-release",
+        &[("Compact.java", "enum E {}\nvoid main() {}")],
+        &["--release", "24"],
+    );
+}

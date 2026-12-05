@@ -721,6 +721,7 @@ pub struct SupertypeSite {
 
 #[derive(Default)]
 pub struct HierarchySites {
+    implicit_class: bool,
     pub start: usize,
     pub inner_depth: usize,
     pub unresolved_supertype: bool,
@@ -783,6 +784,12 @@ pub struct Class {
 }
 
 impl Class {
+    pub fn implicitly_declared(&self) -> bool {
+        self.hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| s.implicit_class)
+    }
+
     pub(crate) fn erroneous_formals(&self, method: Option<&Method>) -> &[u8] {
         let Some(source) = self
             .source
@@ -1146,6 +1153,7 @@ impl TypeVariable {
 
 #[derive(Default)]
 struct FileImports {
+    base_imports: Option<std::sync::Arc<[String]>>,
     singles: HashMap<String, Vec<imports::Single>>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
@@ -1343,6 +1351,21 @@ impl Imports {
                 .is_some_and(|flags| flags & PUBLIC != 0)
         {
             consider(platform)?;
+        }
+        if let Some(binary) = found {
+            return Ok((binary, true));
+        }
+        let mut found = None;
+        for prefix in self.file.base_imports.as_deref().unwrap_or_default() {
+            let binary = format!("{prefix}/{name}");
+            if (lookup.package_type)(&binary, PackageLookup::Simple)?
+                .is_some_and(|flags| flags & PUBLIC != 0)
+            {
+                if let Some(previous) = found {
+                    return Err(TypeLookupError::Ambiguous(name.into(), [previous, binary]));
+                }
+                found = Some(binary);
+            }
         }
         Ok(match found {
             Some(binary) => (binary, true),
@@ -2656,6 +2679,7 @@ struct Parser<'a> {
 }
 
 pub struct Source<'a> {
+    pub base_imports: Option<std::sync::Arc<[String]>>,
     pub implicit_str: bool,
     pub compiler_release: u8,
     pub preview: bool,
@@ -2678,6 +2702,7 @@ impl<'a> Source<'a> {
     ) -> Result<Self> {
         let mut source = Self {
             release,
+            base_imports: None,
             implicit_str: false,
             compiler_release: release,
             preview: false,
@@ -2785,8 +2810,10 @@ impl<'a> Source<'a> {
                 "class" | "record" | "enum" | "interface"
                     if scopes.last().is_none_or(Option::is_some) =>
                 {
-                    if let Some(&(_, simple)) = words.get(i + 1)
-                        && (type_identifier(simple, release) || simple == "yield")
+                    if let Some(&(pos, simple)) = words.get(i + 1)
+                        && (type_identifier(simple, release)
+                            || simple == "yield"
+                            || word == "class" && pos == words[i].0)
                     {
                         let binary = match scopes.last() {
                             Some(Some((owner, interface))) => {
@@ -3986,6 +4013,9 @@ impl<'a> Parser<'a> {
             None
         };
         let mut sites = HierarchySites {
+            implicit_class: self.release >= 25
+                && owner.is_none()
+                && !self.source.unnamed_sites.is_empty(),
             strict_context: self.strict_context || (self.release < 17 && flags & STRICTFP != 0),
             declaration: self.words[self.pos].0,
             start: self.words[self.pos].0,
@@ -4030,7 +4060,20 @@ impl<'a> Parser<'a> {
         } else {
             self.need("class")?;
         }
-        let simple = self.declared_type_name()?;
+        let simple = if owner.is_none()
+            && self.source.compiler_release >= 25
+            && !self.source.unnamed_sites.is_empty()
+        {
+            let (offset, name) = self.words[self.pos];
+            self.pos += 1;
+            if !identifier(name) || name == "_" || !name.chars().skip(1).all(identifiers::part) {
+                self.declaration_errors
+                    .push((offset, DeclarationError::BadFileName(name.into())));
+            }
+            name.into()
+        } else {
+            self.declared_type_name()?
+        };
         let name = binary.unwrap_or_else(|| match owner {
             Some(owner) => format!("{owner}${simple}"),
             None => format!("{}{simple}", self.package),
@@ -4688,7 +4731,7 @@ impl<'a> Parser<'a> {
             let return_missing_start = self.checks.enter_issues.len();
             let (ty, name, name_offset) = if constructor {
                 if !self.check_underscore_identifier() {
-                    if self.peek() != simple {
+                    if self.peek() != simple || class.implicitly_declared() {
                         self.report_syntax_error(
                             return_offset,
                             DeclarationError::MissingReturnType,
@@ -7893,7 +7936,7 @@ impl<'a> Parser<'a> {
                     expr => path(expr).ok_or("expected an enclosing type name before .this")?,
                 };
                 self.variable_use("this");
-                expr = Expr::EnclosingThis(self.qualified(&name)?, *offset);
+                expr = Expr::EnclosingThis(self.named_type(first, &name, &[], None)?, *offset);
                 continue;
             }
             let after = self.after_annotations(self.pos);
