@@ -104,6 +104,7 @@ pub(super) enum AbstractMethods<'a> {
     None,
     One(&'a Class, &'a Method),
     Multiple,
+    Conflicting(Vec<(&'a Class, &'a Method)>),
 }
 
 /// Parametre og returtype sett fra målet.
@@ -145,7 +146,10 @@ pub(super) fn joint_abstract_methods<'a>(
         for (_, other_method, (other_params, other)) in &open {
             if (method.generic() && !other_method.generic())
                 || !subsignature(params, other_params)
-                || !super::assignable(classes, ret, other)?
+                || !(ret == other
+                    || ret.reference()
+                        && other.reference()
+                        && super::assignable(classes, ret, other)?)
             {
                 fits = false;
                 break;
@@ -155,14 +159,18 @@ pub(super) fn joint_abstract_methods<'a>(
             return Ok(AbstractMethods::One(owner, method));
         }
     }
-    if interfaces.len() > 1 && !open.is_empty() {
-        return Ok(AbstractMethods::Multiple);
+    if open.is_empty() {
+        return Ok(AbstractMethods::None);
     }
-    Ok(open
-        .first()
-        .map_or(AbstractMethods::None, |&(owner, method, _)| {
-            AbstractMethods::One(owner, method)
-        }))
+    if let [interface] = interfaces {
+        let methods = open
+            .into_iter()
+            .map(|(owner, method, _)| (owner, method))
+            .collect::<Vec<_>>();
+        let receiver = generics::instance_type(classes, interface)?;
+        return Ok(clashes::merged_descriptor(classes, &receiver, methods));
+    }
+    Ok(AbstractMethods::Multiple)
 }
 
 fn functional_closure<'a>(
@@ -320,6 +328,9 @@ pub(super) fn functional_problem(
             )));
         }
         AbstractMethods::One(..) => return Ok(None),
+        AbstractMethods::Conflicting(methods) => {
+            return clashes::descriptor_conflict(classes, interface, &methods, true).map(Some);
+        }
         AbstractMethods::None => "no.abstracts",
         AbstractMethods::Multiple => "incompatible.abstracts",
     };
@@ -332,6 +343,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn functional_method(
         &self,
         interface: &'a Class,
+        site: Option<usize>,
     ) -> Result<(&'a Class, &'a Method)> {
         if interface.flags & (INTERFACE | ANNOTATION) != INTERFACE
             || matches!(interface.sealing, Sealing::Sealed(_))
@@ -341,6 +353,23 @@ impl<'a> Context<'a, '_> {
         match joint_abstract_methods(self.classes, &[interface])? {
             AbstractMethods::One(owner, method) => Ok((owner, method)),
             AbstractMethods::None => Err(format!("{} has no abstract method", interface.name)),
+            AbstractMethods::Conflicting(methods) => {
+                let plain = clashes::descriptor_conflict(self.classes, interface, &methods, false)?;
+                if let Some(site) = site
+                    && self.pool.emitting
+                    && !self.probing_types
+                    && self.diagnostics.is_none()
+                {
+                    return Err(self.classes.plain_error(site, plain, || {
+                        format!(
+                            "compiler.err.prob.found.req: {}",
+                            clashes::descriptor_conflict(self.classes, interface, &methods, true)
+                                .unwrap_or_default()
+                        )
+                    }));
+                }
+                Err(plain)
+            }
             AbstractMethods::Multiple => {
                 Err(format!("{} has multiple abstract methods", interface.name))
             }
@@ -357,7 +386,7 @@ impl<'a> Context<'a, '_> {
             )))
         };
         if target.intersection_bounds().is_some() {
-            return if self.functional_descriptor(target).is_ok() {
+            return if self.functional_descriptor(target, None).is_ok() {
                 Ok(None)
             } else {
                 not_functional(target)
@@ -589,7 +618,7 @@ impl<'a> Context<'a, '_> {
         &self,
         target: &Type,
     ) -> Result<(&'a Method, Vec<Type>, Type)> {
-        let descriptor = self.functional_descriptor(target)?;
+        let descriptor = self.functional_descriptor(target, None)?;
         let ground = self
             .ground_target(descriptor.component)
             .map_err(|ty| self.invalid_ground(&ty))?;
@@ -916,6 +945,7 @@ impl<'a> Context<'a, '_> {
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.uncaught = Some(&mut uncaught);
         inner.lambda_throws = lambda_throws.as_deref();
+        inner.lambda_site = Some(lambda.offset);
         inner.lambda_argument = argument;
         if self.classes.lint_try {
             for (name, _) in &method.params[..capture_count] {
@@ -1014,12 +1044,25 @@ impl<'a> Context<'a, '_> {
                 inner.emit_return()?;
             }
             LambdaBody::Block(stmts) => {
+                let first = inner.diagnostic_count();
                 if inner.statements(stmts)? {
                     if result != Type::Void {
-                        return Err("lambda can finish without returning a value".into());
+                        inner.case_error(
+                            lambda.offset,
+                            BodyError::MissingLambdaReturn(result.clone(), Some(lambda.offset)),
+                        )?;
+                        inner.code.default_value(&result);
                     }
                     inner.source_line(Some(lambda.body_end));
                     inner.emit_return()?;
+                }
+                if argument && !lambda.params.is_empty() && lambda.explicit_types.is_empty()
+                    && inner.diagnostics.as_ref().is_some_and(|errors| errors[first..].iter().any(|e| matches!(e.kind, BodyError::MissingLambdaReturn(_, Some(site)) if site == lambda.offset))) {
+                    let mut returns = vec![];
+                    specificity::return_expressions(stmts, &mut returns);
+                    if !returns.is_empty() {
+                        inner.case_error(lambda.body_offset, BodyError::IncompatibleLambdaBlock)?;
+                    }
                 }
             }
         }
@@ -1959,14 +2002,27 @@ impl<'a> Context<'a, '_> {
                 specificity::return_expressions(statements, &mut returns);
                 returns.is_empty()
             }
-            LambdaBody::Block(statements) => specificity::simple_fallthrough(statements)
-                .map_or_else(
-                    || {
-                        self.lambda_returns(lambda, &params, sam, probes::ReturnMode::Shape)
-                            .is_some()
-                    },
-                    |falls| !falls,
-                ),
+            LambdaBody::Block(statements) => {
+                self.value_block_shape(lambda, statements, &params, sam)
+                    == Some(probes::ValueBlock::Compatible)
+            }
+        }
+    }
+
+    pub(super) fn value_block_shape(
+        &self,
+        lambda: &Lambda,
+        statements: &[Statement],
+        params: &[Type],
+        sam: &Method,
+    ) -> Option<probes::ValueBlock> {
+        use probes::ValueBlock;
+        match specificity::simple_fallthrough(statements) {
+            Some(true) => Some(ValueBlock::FallsThrough),
+            Some(false) => Some(ValueBlock::Compatible),
+            None => self
+                .lambda_returns(lambda, params, sam, probes::ReturnMode::Shape)
+                .map(|r| r.block),
         }
     }
 
@@ -2073,6 +2129,7 @@ impl<'a> Context<'a, '_> {
                 }
                 probe.inferred_returns = Some(probes::LambdaReturns {
                     mode,
+                    block: probes::ValueBlock::Compatible,
                     deferred: false,
                     types: vec![],
                     diamonds: vec![],
@@ -2091,7 +2148,13 @@ impl<'a> Context<'a, '_> {
                         probe.method = &block_method;
                         probe.before_super = false;
                         if probe.block(statements).ok()? {
-                            return None;
+                            if mode != probes::ReturnMode::Shape {
+                                return None;
+                            }
+                            let shape = &mut probe.inferred_returns.as_mut()?.block;
+                            if *shape == probes::ValueBlock::Compatible {
+                                *shape = probes::ValueBlock::FallsThrough;
+                            }
                         }
                     }
                 }

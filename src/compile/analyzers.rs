@@ -515,7 +515,7 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         let interface = self.classes.get(&anonymous.interfaces[0]).ok()?;
-        self.functional_method(interface).ok()?;
+        self.functional_method(interface, None).ok()?;
         // Medlemstyper arvet fra grensesnittet er i skop i den anonyme klassen, men ikke i en
         // lambda. Typenavn er alt oppløst, så proben ville ikke oppdaget at de forsvinner.
         let mut nested = vec![];

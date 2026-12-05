@@ -433,3 +433,46 @@ class C {
         compare_diagnostics("void-expression-targets", &[("C.java", source)], &[mode]);
     }
 }
+
+#[test]
+fn value_block_lambdas_report_missing_returns_in_context() {
+    let source = r#"import java.util.function.*;
+class C {
+    static boolean b;
+    static void take(Supplier<Integer> s) {}
+    static void map(Function<String,String> f) {}
+    void run() {
+        Supplier<Integer> a = () -> { if (b) return; };
+        Supplier<Integer> c = () -> { if (b) return 3; };
+        take(() -> { while (b) {} });
+        take(() -> { if (b) return; return 3; });
+        take(() -> { try { return 3; } finally { if (b) return; } });
+        take(() -> { for (;;) {} });
+        map(s -> { return; });
+        map(s -> { if (b) return s; });
+        Supplier<Supplier<Integer>> nested = () -> () -> {};
+        Supplier<Integer> choice = b ? () -> {} : () -> 3;
+    }
+}"#;
+    compare_diagnostics("lambda-missing-return", &[("C.java", source)], &[]);
+}
+
+#[test]
+fn unmergeable_descriptors_list_the_declared_signatures() {
+    let source = r#"import java.util.*;
+class C {
+    interface A { <T extends Number> Set<T> f(T t) throws Exception; }
+    interface B { <U extends Number> List<U> f(U u) throws java.io.IOException; }
+    interface F extends A, B {}
+    F field = (x) -> { throw new Error(); };
+    interface I { int run(); }
+    interface J { long run(); }
+    interface Broken extends I, J {}
+    Broken ref = System::nanoTime;
+}"#;
+    compare_diagnostics(
+        "incompatible-lambda-descriptors",
+        &[("C.java", source)],
+        &[],
+    );
+}

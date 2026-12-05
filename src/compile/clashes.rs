@@ -268,6 +268,90 @@ impl<'a> Member<'a> {
     }
 }
 
+pub(super) fn merged_descriptor<'a>(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    methods: Vec<(&'a Class, &'a Method)>,
+) -> references::AbstractMethods<'a> {
+    use references::AbstractMethods;
+    let Some(signatures) = methods
+        .iter()
+        .map(|&(owner, method)| Member::new(owner, method).adapt(classes, receiver, "M"))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return AbstractMethods::Multiple;
+    };
+    let first = &signatures[0];
+    if !signatures
+        .iter()
+        .all(|other| first.subsignature(other) || other.subsignature(first))
+    {
+        return AbstractMethods::Multiple;
+    }
+    if let Some(i) = signatures.iter().position(|candidate| {
+        signatures.iter().all(|other| {
+            candidate.subsignature(other) && returns::can_return(classes, candidate, other)
+        })
+    }) {
+        return AbstractMethods::One(methods[i].0, methods[i].1);
+    }
+    AbstractMethods::Conflicting(methods)
+}
+
+pub(super) fn descriptor_conflict(
+    classes: &Classes<'_>,
+    interface: &Class,
+    methods: &[(&Class, &Method)],
+    raw: bool,
+) -> Result<String> {
+    let symbol = classes.display_name(&interface.name, raw);
+    let symbol = if raw {
+        &symbol
+    } else {
+        symbol.rsplit('.').next().unwrap()
+    };
+    let mut descriptors = Vec::new();
+    for &(owner, method) in methods {
+        let receiver = generics::instance_type(classes, owner)?;
+        let sig = Member::new(owner, method)
+            .adapt(classes, &receiver, "M")
+            .ok_or("invalid descriptor signature")?;
+        let mut printer = crate::diagnostics::TypePrinter::new(classes).qualified(raw);
+        let params = printer.print_types(&sig.params);
+        let result = printer.print(&sig.result);
+        let thrown = printer.print_types(&sig.throws);
+        let desc = if raw {
+            let suffix = if thrown.is_empty() { "" } else { ".throws" };
+            format!(
+                "(compiler.misc.descriptor{suffix}: {}, {params}, {result}, {thrown})",
+                method.name
+            )
+        } else {
+            let throws = if thrown.is_empty() {
+                String::new()
+            } else {
+                format!(" throws {thrown}")
+            };
+            format!(
+                "      descriptor: {result} {}({params}){throws}",
+                method.name
+            )
+        };
+        descriptors.push(sig.restore_names(desc));
+    }
+    Ok(if raw {
+        format!(
+            "(compiler.misc.incompatible.descs.in.functional.intf: kindname.interface, {symbol},{{{}}})",
+            descriptors.join(",")
+        )
+    } else {
+        format!(
+            "incompatible types: incompatible function descriptors found in interface {symbol}\n{}",
+            descriptors.join("\n")
+        )
+    })
+}
+
 pub(super) fn inherited_override_problem(
     classes: &Classes<'_>,
     receiver: &Type,

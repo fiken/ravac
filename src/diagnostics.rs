@@ -935,6 +935,8 @@ pub enum BodyError {
     /// An invocation whose inference failed with the target type (`prob.found.req`).
     Inference(String, String),
     LambdaReturn(Type, Type),
+    MissingLambdaReturn(Type, Option<usize>),
+    IncompatibleLambdaBlock,
     /// Typeavvik i en gren av et poly-uttrykk: `conditional` eller `switch.expression`.
     ArmMismatch(&'static str, Type, Type),
     Incomparable(Type, Type),
@@ -976,6 +978,13 @@ impl BodyDiagnostic {
     }
 }
 
+pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> String {
+    format!(
+        "(compiler.misc.incompatible.ret.type.in.lambda: (compiler.misc.missing.ret.val: {}))",
+        TypePrinter::new(classes).print(result)
+    )
+}
+
 impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
@@ -987,6 +996,13 @@ impl BodyError {
             Self::Assignment(kind, name) => kind.message(name, false),
             Self::MemberTypeQualifier(kind) => {
                 format!("unexpected type\n  required: class,package\n  found:    {kind}")
+            }
+            Self::IncompatibleLambdaBlock => {
+                "lambda body is neither value nor void compatible".into()
+            }
+            Self::MissingLambdaReturn(..) => {
+                "incompatible types: bad return type in lambda expression\n    missing return value"
+                    .into()
             }
             Self::ConstructorQualifier(kind) => {
                 format!("unexpected type\n  required: class\n  found:    {kind}")
@@ -1119,6 +1135,8 @@ impl BodyError {
             BodyError::InitializerCompletion => {
                 return "compiler.err.initializer.must.be.able.to.complete.normally".into();
             }
+            BodyError::IncompatibleLambdaBlock => return "compiler.err.lambda.body.neither.value.nor.void.compatible".into(),
+            BodyError::MissingLambdaReturn(result, _) => return format!("compiler.err.prob.found.req: {}", missing_lambda_return(classes, result)),
             BodyError::MissingReturn => return "compiler.err.missing.ret.stmt".into(),
             BodyError::UnreachableStatement => return "compiler.err.unreachable.stmt".into(),
             BodyError::MethodDeclaration(message)

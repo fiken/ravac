@@ -33,9 +33,17 @@ pub(super) enum ReturnMode {
     Pertinence,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ValueBlock {
+    Compatible,
+    FallsThrough,
+    BareReturn,
+}
+
 #[derive(Clone)]
 pub(super) struct LambdaReturns {
     pub mode: ReturnMode,
+    pub block: ValueBlock,
     pub deferred: bool,
     pub types: Vec<Type>,
     pub diamonds: Vec<infer::ReturnedDiamond>,

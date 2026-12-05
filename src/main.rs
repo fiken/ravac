@@ -1571,7 +1571,7 @@ fn compile_sources(
         })
         .transpose()?;
     let module_report = module.as_ref().map(|m| &m.report);
-    if draw_diagnostics {
+    if draw_diagnostics || track_keys {
         classes.diagnostic_sources.extend(
             units
                 .iter()
