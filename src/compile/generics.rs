@@ -365,6 +365,66 @@ pub(super) fn bindings<'a>(
     Ok(vars)
 }
 
+// A classfile signature uses the same name for a hidden enclosing parameter and the visible one.
+fn source_instantiation<'t>(
+    classes: &Classes<'_>,
+    receiver: impl FnOnce() -> Option<&'t Type>,
+    declared: &Type,
+    vars: &Bindings<'_>,
+) -> Option<Type> {
+    if !contains_variable(
+        declared,
+        &|v| matches!(v, Type::Variable(_, b) if b.hidden_owner().is_some()),
+    ) {
+        return None;
+    }
+    let receiver = receiver()?;
+    Some(crate::syntax::map_variable_bounds(
+        declared,
+        &|name, bound| {
+            let Some(owner) = bound.hidden_owner() else {
+                return vars.get(name).cloned();
+            };
+            let mut site = receiver;
+            while site.class_name().as_deref() != Some(owner) {
+                let Type::Member(outer, _) = site else {
+                    return None;
+                };
+                site = outer;
+            }
+            bindings(classes, classes.get(owner).ok()?, site)
+                .ok()?
+                .get(name)
+                .cloned()
+        },
+    ))
+}
+
+pub(super) fn specialize_method(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+    vars: &Bindings<'_>,
+    params: &mut [Type],
+    result: &mut Type,
+) {
+    if receiver.is_none() || owner.hierarchy_sites.is_none() {
+        return;
+    }
+    let actual =
+        std::cell::LazyCell::new(|| as_super(classes, receiver?, &owner.name).ok().flatten());
+    let specialize = |declared: &Type, to: &mut Type| {
+        if let Some(ty) = source_instantiation(classes, || actual.as_ref(), declared, vars) {
+            *to = ty;
+        }
+    };
+    specialize(&method.ret, result);
+    for (value, (_, declared)) in params.iter_mut().rev().zip(method.params.iter().rev()) {
+        specialize(declared, value);
+    }
+}
+
 pub(super) fn wildcard_upper(
     classes: &Classes<'_>,
     owner: &str,
@@ -572,12 +632,6 @@ fn instantiated_parents(classes: &Classes<'_>, class: &Class, actual: &Type) -> 
     Ok(parents
         .enumerate()
         .map(|(i, name)| {
-            if let Some(parent) = crate::signature::bound(&mut signature)
-                .and_then(|mut sig| ty(&mut sig, &vars))
-                .filter(|t| t.class_name().as_deref() == Some(name))
-            {
-                return parent;
-            }
             let declared = class.hierarchy_sites.as_ref().and_then(|sites| {
                 let site = if i == 0 && class.parent.is_some() {
                     sites.parent.as_ref()
@@ -588,6 +642,14 @@ fn instantiated_parents(classes: &Classes<'_>, class: &Class, actual: &Type) -> 
                 };
                 site?.declared_type.as_deref()
             });
+            if let Some(parent) = crate::signature::bound(&mut signature)
+                .and_then(|mut sig| ty(&mut sig, &vars))
+                .filter(|t| t.class_name().as_deref() == Some(name))
+            {
+                return declared
+                    .and_then(|d| source_instantiation(classes, || Some(actual), d, &vars))
+                    .unwrap_or(parent);
+            }
             if let Some(declared) = declared {
                 return map_variables(declared, &|name, _| vars.get(name).cloned());
             }
@@ -672,8 +734,10 @@ pub(crate) fn field_type(
         if signature != field.ty.descriptor() {
             match as_super(classes, receiver, &owner.name)? {
                 Some(actual @ (Type::Parameterized(..) | Type::Member(..))) => {
+                    let vars = bindings(classes, owner, &actual)?;
                     if let Some(ty) =
-                        ty(&mut signature.as_str(), &bindings(classes, owner, &actual)?)
+                        source_instantiation(classes, || Some(&actual), &field.ty, &vars)
+                            .or_else(|| ty(&mut signature.as_str(), &vars))
                     {
                         return Ok((ty, false));
                     }
@@ -701,8 +765,9 @@ pub(super) fn member_signature(
         return Ok(None);
     };
     let mut vars = Bindings::new();
-    if let Some(actual) = as_super(classes, receiver, &owner.name)? {
-        vars = bindings(classes, owner, &actual)?;
+    let actual = as_super(classes, receiver, &owner.name)?;
+    if let Some(actual) = &actual {
+        vars = bindings(classes, owner, actual)?;
     }
     let mut rest = signature;
     if signature.starts_with('<') {
@@ -722,25 +787,14 @@ pub(super) fn member_signature(
         vars.extend(own);
         rest = tail;
     }
-    let Some(mut rest) = rest.strip_prefix('(') else {
-        return Ok(None);
-    };
-    let hidden = hidden_parameters(owner, method);
-    let mut params: Vec<_> = method
-        .params
-        .iter()
-        .take(hidden)
-        .map(|(_, ty)| ty.clone())
-        .collect();
-    while !rest.starts_with(')') {
-        let Some(param) = ty(&mut rest, &vars) else {
-            return Ok(None);
-        };
-        params.push(param);
-    }
-    Ok(ty(&mut &rest[1..], &vars)
-        .filter(|_| params.len() == method.params.len())
-        .map(|ret| (params, ret)))
+    Ok(read_member_types(
+        classes,
+        actual.as_ref(),
+        method,
+        rest,
+        &vars,
+        hidden_parameters(owner, method),
+    ))
 }
 
 pub(super) fn method_types(
@@ -749,30 +803,53 @@ pub(super) fn method_types(
     receiver: Option<&Type>,
     method: &Method,
 ) -> Result<Option<(Vec<Type>, Type)>> {
-    let Some(mut sig) = method
+    let Some(signature) = method
         .binary_signature
         .as_deref()
-        .and_then(|s| s.strip_prefix('('))
+        .filter(|s| s.starts_with('('))
     else {
         return Ok(None);
     };
-    let mut vars = Bindings::new();
-    if let Some(receiver) = receiver
-        && let Some(actual) = as_super(classes, receiver, &owner.name)?
-    {
-        vars = bindings(classes, owner, &actual)?;
+    let actual = receiver
+        .map(|r| as_super(classes, r, &owner.name))
+        .transpose()?
+        .flatten();
+    let vars = match &actual {
+        Some(actual) => bindings(classes, owner, actual)?,
+        None => Bindings::new(),
+    };
+    Ok(read_member_types(
+        classes,
+        actual.as_ref(),
+        method,
+        signature,
+        &vars,
+        0,
+    ))
+}
+
+fn read_member_types(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    method: &Method,
+    signature: &str,
+    vars: &Bindings<'_>,
+    hidden: usize,
+) -> Option<(Vec<Type>, Type)> {
+    let mut rest = signature.strip_prefix('(')?;
+    let specialize = |declared: &Type, parsed: Type| {
+        source_instantiation(classes, || receiver, declared, vars).unwrap_or(parsed)
+    };
+    let mut params = Vec::with_capacity(method.params.len());
+    for (_, declared) in &method.params {
+        if params.len() < hidden {
+            params.push(declared.clone());
+        } else {
+            params.push(specialize(declared, ty(&mut rest, vars)?));
+        }
     }
-    let mut params = vec![];
-    while !sig.starts_with(')') {
-        let Some(param) = ty(&mut sig, &vars) else {
-            return Ok(None);
-        };
-        params.push(param);
-    }
-    let result = ty(&mut &sig[1..], &vars);
-    Ok(result
-        .filter(|_| params.len() == method.params.len())
-        .map(|r| (params, r)))
+    let result = ty(&mut rest.strip_prefix(')')?, vars)?;
+    Some((params, specialize(&method.ret, result)))
 }
 
 fn bind_result<'a>(
@@ -2050,7 +2127,16 @@ pub(super) fn from_target(
             ),
         );
     }
-    let pattern = ty(&mut &*result, &symbols)?;
+    let mut pattern = ty(&mut &*result, &symbols)?;
+    specialize_method(
+        classes,
+        owner,
+        receiver,
+        method,
+        &symbols,
+        &mut [],
+        &mut pattern,
+    );
     let mut values = HashMap::new();
     target_bindings(classes, &pattern, target, &mut values)?;
     if values.values().any(|b| b.exact.is_none()) {
@@ -2245,11 +2331,21 @@ pub(super) fn from_target(
     while !inputs.is_empty() {
         params.push(ty(&mut inputs, &vars)?);
     }
+    let mut ret = ty(&mut &*result, &vars)?;
+    specialize_method(
+        classes,
+        owner,
+        receiver,
+        method,
+        &vars,
+        &mut params,
+        &mut ret,
+    );
     Some(InferredCall {
         unchecked: false,
         expanded: false,
         params,
-        result: ty(&mut &*result, &vars)?,
+        result: ret,
         exceptions: throws_types(result, &vars),
         target_error: None,
     })
@@ -2368,7 +2464,16 @@ pub(super) fn explicit_arguments(
     while !inputs.is_empty() {
         params.push(ty(&mut inputs, &vars).ok_or(ExplicitArgumentError::Signature)?);
     }
-    let ret = ty(&mut result, &vars).ok_or(ExplicitArgumentError::Signature)?;
+    let mut ret = ty(&mut result, &vars).ok_or(ExplicitArgumentError::Signature)?;
+    specialize_method(
+        classes,
+        method.owner,
+        receiver,
+        method,
+        &vars,
+        &mut params,
+        &mut ret,
+    );
     if !result.is_empty() {
         let mut exceptions = vec![];
         while !result.is_empty() {
@@ -3020,6 +3125,15 @@ pub(super) fn from_arguments(
     }
     let exceptions = throws_types(result, &vars);
     let mut result = ty(&mut &*result, &vars)?;
+    specialize_method(
+        classes,
+        owner,
+        receiver,
+        method,
+        &vars,
+        &mut params,
+        &mut result,
+    );
     if project_local {
         result = result.upward_projection().unwrap_or(result);
     }
@@ -3080,13 +3194,13 @@ pub(super) fn callback_call(
     let Some(mut sig) = sig.strip_prefix('(') else {
         return Ok(None);
     };
-    let Some(parameter) = ty(&mut sig, &vars) else {
+    let Some(mut parameter) = ty(&mut sig, &vars) else {
         return Ok(None);
     };
     let Some(mut sig) = sig.strip_prefix(')') else {
         return Ok(None);
     };
-    let Some(result) = ty(&mut sig, &vars) else {
+    let Some(mut result) = ty(&mut sig, &vars) else {
         return Ok(None);
     };
     let mut exceptions = vec![];
@@ -3104,6 +3218,15 @@ pub(super) fn callback_call(
             return Ok(None);
         }
     }
+    specialize_method(
+        classes,
+        owner,
+        receiver,
+        method,
+        &vars,
+        std::slice::from_mut(&mut parameter),
+        &mut result,
+    );
     Ok(Some(CallbackCall {
         variable: marker,
         parameter,

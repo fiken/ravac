@@ -1379,7 +1379,16 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let mut parts = result.split('^');
         let mut ret = parts.next()?;
-        let result = ty(&mut ret, &vars)?;
+        let mut result = ty(&mut ret, &vars)?;
+        generics::specialize_method(
+            self.classes,
+            owner,
+            receiver,
+            method,
+            &vars,
+            &mut params,
+            &mut result,
+        );
         let thrown = parts
             .map(|mut t| ty(&mut t, &vars))
             .collect::<Option<Vec<_>>>()?;

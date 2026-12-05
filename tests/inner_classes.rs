@@ -389,6 +389,61 @@ fn qualified_this_preserves_the_declarations_of_shadowed_variables() {
 }
 
 #[test]
+fn implicit_member_owners_preserve_shadowed_type_parameters() {
+    let output = common::compare_program(
+        "shadowed-member-owner",
+        r#"package demo;
+class Base<X extends CharSequence> {
+    X text;
+    class Item<Y> { X outer() { return text; } }
+}
+public class Main<T extends CharSequence> extends Base<T> {
+    class Nested<T extends Number> {
+        Item<T> item = Main.this.new Item<T>();
+        <U> Item<U> map(U value) { return Main.this.new Item<>(); }
+        <U> Item<U> copy(Item<U> supplied) { return supplied; }
+        <U> Item<U> supply(java.util.function.Supplier<U> f) { return map(f.get()); }
+        String read() {
+            return select(item.outer()) + select(map(1).outer())
+                + select(this.<T>copy(item).outer()) + select(supply(() -> 1).outer());
+        }
+    }
+    static String select(CharSequence value) { return value.toString(); }
+    static String select(Number value) { return "number"; }
+    public static void main(String[] args) {
+        Main<String> outer = new Main<>();
+        outer.text = "ok";
+        System.out.println(outer.new Nested<Integer>().read());
+    }
+}"#,
+    );
+    assert_eq!(output, b"okokokok\n");
+    let diagnostics = common::compare_diagnostics(
+        "wrong-shadowed-member-owner",
+        &[(
+            "Outer.java",
+            r#"class Outer<T> {
+    class Nested<T> {
+        Outer<T>.Nested<T> wrong() { return new Nested<T>(); }
+        Nested<T> foreign(Outer<T> supplied) { return supplied.new Nested<T>(); }
+        <U> Nested<U> map(U u) { return new Nested<U>(); }
+    }
+    void reject(Outer<String>.Nested<Integer> nested) {
+        Outer<Integer>.Nested<Long> wrong = nested.map(2L);
+    }
+}
+class Bound<T extends Comparable<T>> {
+    class Nested<T extends Comparable<T>> {
+        Bound<T>.Nested<T> wrong() { return new Nested<>(); }
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert!(diagnostics.contains("4 errors"));
+}
+
+#[test]
 fn qualified_this_accepts_a_dotted_type_name() {
     compare_classes(
         "inner-dotted-this",
