@@ -277,6 +277,7 @@ tools/javac/Diagnostics/6722234/T6722234b.java
 tools/javac/Diagnostics/6722234/T6722234c.java
 tools/javac/Diagnostics/6722234/T6722234d.java
 tools/javac/Diagnostics/6769027/T6769027.java
+tools/javac/Diagnostics/6799605/T6799605.java
 tools/javac/Diagnostics/6860795/T6860795.java
 tools/javac/Diagnostics/6862608/T6862608a.java
 tools/javac/Diagnostics/6862608/T6862608b.java
@@ -1268,6 +1269,7 @@ tools/javac/capture/Capture1.java
 tools/javac/capture/Capture2.java
 tools/javac/capture/Capture3.java
 tools/javac/capture/Capture5.java
+tools/javac/capture/Martin.java
 tools/javac/capture/T6594284.java
 tools/javac/cast/4916620/T4916620.java
 tools/javac/cast/5034609/T5034609.java
@@ -1887,6 +1889,7 @@ tools/javac/generics/diamond/MultipleInferenceHooksTest.java
 tools/javac/generics/diamond/ScopeCopyCanGetAlteredTest.java
 tools/javac/generics/diamond/T6951833.java
 tools/javac/generics/diamond/T8041713/DiamondPlusUnexistingMethodRefCrashTest.java
+tools/javac/generics/diamond/neg/Neg01.java
 tools/javac/generics/diamond/neg/Neg02.java
 tools/javac/generics/diamond/neg/Neg03.java
 tools/javac/generics/diamond/neg/Neg04.java
@@ -1956,6 +1959,7 @@ tools/javac/generics/inference/6278587/T6278587Neg.java
 tools/javac/generics/inference/6302954/T6456971.java
 tools/javac/generics/inference/6302954/T6476073.java
 tools/javac/generics/inference/6302954/X.java
+tools/javac/generics/inference/6315770/T6315770.java
 tools/javac/generics/inference/6356673/T6365166.java
 tools/javac/generics/inference/6356673/Test.java
 tools/javac/generics/inference/6359106/T6359106.java
@@ -2010,6 +2014,7 @@ tools/javac/generics/inference/8058199/T8058199.java
 tools/javac/generics/inference/8058511/T8058511a.java
 tools/javac/generics/inference/8058511/T8058511b.java
 tools/javac/generics/inference/8058511/T8058511c.java
+tools/javac/generics/inference/8062977/T8062977.java
 tools/javac/generics/inference/8067767/T8067767.java
 tools/javac/generics/inference/8077306/T8077306.java
 tools/javac/generics/inference/8078024/T8078024.java
@@ -2435,7 +2440,9 @@ tools/javac/lambda/MethodReference37.java
 tools/javac/lambda/MethodReference38.java
 tools/javac/lambda/MethodReference39.java
 tools/javac/lambda/MethodReference40.java
+tools/javac/lambda/MethodReference41.java
 tools/javac/lambda/MethodReference42.java
+tools/javac/lambda/MethodReference43.java
 tools/javac/lambda/MethodReference44.java
 tools/javac/lambda/MethodReference45.java
 tools/javac/lambda/MethodReference46.java
@@ -2459,6 +2466,7 @@ tools/javac/lambda/MethodReference64.java
 tools/javac/lambda/MethodReference65.java
 tools/javac/lambda/MethodReference66.java
 tools/javac/lambda/MethodReference67.java
+tools/javac/lambda/MethodReference68.java
 tools/javac/lambda/MethodReference69.java
 tools/javac/lambda/MethodReference70.java
 tools/javac/lambda/MethodReference71.java
@@ -2559,6 +2567,7 @@ tools/javac/lambda/TargetType22.java
 tools/javac/lambda/TargetType23.java
 tools/javac/lambda/TargetType24.java
 tools/javac/lambda/TargetType25.java
+tools/javac/lambda/TargetType28.java
 tools/javac/lambda/TargetType29.java
 tools/javac/lambda/TargetType30.java
 tools/javac/lambda/TargetType31.java
@@ -2679,6 +2688,7 @@ tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaNPE2.java
 tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaVerify1.java
 tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaVerify2.java
 tools/javac/lambda/methodReference/MethodRefNewInnerInLambdaVerify2simple.java
+tools/javac/lambda/methodReference/MethodRefNewInnerRawTest.java
 tools/javac/lambda/methodReference/MethodRefQualifier1.java
 tools/javac/lambda/methodReference/MethodRefSingleRefEvalBridge.java
 tools/javac/lambda/methodReference/MethodRefStuck2.java
@@ -3016,6 +3026,7 @@ tools/javac/parser/SingleCommaAnnotationValue.java
 tools/javac/parser/SingleCommaAnnotationValueFail.java
 tools/javac/parser/StringFoldingPosTest.java
 tools/javac/parser/StringFoldingTest.java
+tools/javac/parser/T4881269.java
 tools/javac/parser/T4910483.java
 tools/javac/parser/extend/JavacExtensionTest.java
 tools/javac/patterns/AnnotationErrors.java
@@ -3043,6 +3054,7 @@ tools/javac/patterns/Exhaustiveness.java
 tools/javac/patterns/GenericRecordDeconstructionPattern.java
 tools/javac/patterns/Guards.java
 tools/javac/patterns/GuardsErrors.java
+tools/javac/patterns/ImpossibleTypeTest.java
 tools/javac/patterns/InferenceUnitTest.java
 tools/javac/patterns/InstanceofTotalPattern.java
 tools/javac/patterns/LambdaCannotCapturePatternVariables.java
@@ -3084,6 +3096,7 @@ tools/javac/patterns/StablePatternDesugaring.java
 tools/javac/patterns/SwitchErrors.java
 tools/javac/patterns/Switches.java
 tools/javac/patterns/T8291657.java
+tools/javac/patterns/T8309054.java
 tools/javac/patterns/TranslationTest.java
 tools/javac/patterns/TypedDeconstructionPatternExc.java
 tools/javac/patterns/UncheckedWarningOnMatchesTest.java
