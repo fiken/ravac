@@ -1950,11 +1950,7 @@ impl<'a> Context<'a, '_> {
             let declared = if raw.is_some() {
                 Some(declaration.declared_params())
             } else if declaration.generic() && !declaration.raw_receiver {
-                declaration
-                    .binary_signature
-                    .as_deref()
-                    .and_then(crate::signature::warning_parameters)
-                    .map(|(_, params)| params)
+                declaration.declared_parameters(self.classes, receiver)?
             } else {
                 None
             };
