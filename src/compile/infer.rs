@@ -3226,12 +3226,12 @@ fn scoped_branch(expr: &Expr) -> bool {
 }
 
 /// Infer all result expressions against the same invocation parameter, retaining each capture for attribution.
-pub(super) fn captured_call_argument(
+pub(super) fn captured_call_argument<'e>(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     prefix: &[Type],
-    args: &[Expr],
+    args: &'e [Expr],
     prefix_errors: &[usize],
     target: Option<&Type>,
 ) -> Option<(Type, Vec<CapturedCall>)> {
@@ -3279,82 +3279,95 @@ pub(super) fn captured_call_argument(
     let hidden = generics::hidden_parameters(method.owner, method);
     let prefix = prefix.get(hidden..)?;
     let previous = previous.get(hidden..)?;
-    let expanded = method.flags & VARARGS != 0 && prefix.len() + args.len() >= params.len();
-    if expanded {
-        calls::expand_varargs(&mut params, prefix.len() + args.len())?;
-    }
-    if prefix.len() + args.len() != params.len() || proper(&params[prefix.len()]) {
-        return None;
-    }
-    for (i, ((expr, ty), param)) in previous.iter().zip(prefix).zip(&params).enumerate() {
-        // A previously attributed diamond no longer carries its fresh class variables.
-        if branch
-            && expr.uses_diamond()
-            && !prefix_errors.contains(&(hidden + i))
-            && !erroneous_value(expr, ty)
-        {
-            solver.operand(ctx, expr, param)?;
-        } else {
-            solver.compatible(ty, param).ok()?;
+    let total = prefix.len() + args.len();
+    let solve = |mut solver: Solver<'_, '_, 'e>, params: &[Type], expanded| {
+        if proper(params.get(prefix.len())?) {
+            return None;
         }
-    }
-    let formal = &params[prefix.len()];
-    for (_, _, ty) in &calls {
-        solver.return_compatible(ty, formal).ok()?;
-    }
-    for expr in other {
-        let first = solver.deferred.len();
-        scopes.with_scope(ctx, expr, |arm| solver.operand(arm, expr, formal))?;
-        scopes.inherit(expr, &solver.deferred[first..]);
-    }
-    solver.lift_arguments(ctx, tail, &params[prefix.len() + 1..])?;
-    // Dependent declarations must keep the original capture when checking the other arguments.
-    if solver.dependent_declarations() {
-        return None;
-    }
-    solver.incorporate_declared(outer)?;
-    let deferred = solver.deferred.clone();
-    solver.reduce_deferred_in(ctx, &scopes);
-    if branch && (0..first).any(|i| solver.vars[i].capture.is_some() && solver.cyclic(i)) {
-        return None;
-    }
-    let values = if let Some(target) = target
-        .or(method.inference_target.as_ref())
-        .filter(|t| **t != Type::Void)
-    {
-        let mut attempt = solver.clone();
-        if let Some(values) = attempt
-            .return_compatible(&result, target)
-            .ok()
-            .and_then(|_| attempt.solve())
+        for (i, ((expr, ty), param)) in previous.iter().zip(prefix).zip(params).enumerate() {
+            // A previously attributed diamond no longer carries its fresh class variables.
+            if branch
+                && expr.uses_diamond()
+                && !prefix_errors.contains(&(hidden + i))
+                && !erroneous_value(expr, ty)
+            {
+                solver.operand(ctx, expr, param)?;
+            } else {
+                solver.compatible(ty, param).ok()?;
+            }
+        }
+        let formal = &params[prefix.len()];
+        for (_, _, ty) in &calls {
+            solver.return_compatible(ty, formal).ok()?;
+        }
+        for &expr in &other {
+            let first = solver.deferred.len();
+            scopes.with_scope(ctx, expr, |arm| solver.operand(arm, expr, formal))?;
+            scopes.inherit(expr, &solver.deferred[first..]);
+        }
+        solver.lift_arguments(ctx, tail, &params[prefix.len() + 1..])?;
+        // Dependent declarations must keep the original capture when checking the other arguments.
+        if solver.dependent_declarations() {
+            return None;
+        }
+        solver.incorporate_declared(outer.clone())?;
+        let deferred = solver.deferred.clone();
+        solver.reduce_deferred_in(ctx, &scopes);
+        if branch && (0..first).any(|i| solver.vars[i].capture.is_some() && solver.cyclic(i)) {
+            return None;
+        }
+        let values = if let Some(target) = target
+            .or(method.inference_target.as_ref())
+            .filter(|t| **t != Type::Void)
         {
-            values
+            let mut attempt = solver.clone();
+            if let Some(values) = attempt
+                .return_compatible(&result, target)
+                .ok()
+                .and_then(|_| attempt.solve())
+            {
+                values
+            } else {
+                let formals = method.parameters_for(arity, expanded).ok()??;
+                ctx.type_probe(&mut Pool::default())
+                    .checked_expr(arg, formals.get(index)?)
+                    .ok()?;
+                solver.solve()?
+            }
         } else {
-            let formals = method.parameters_for(arity, expanded).ok()??;
-            ctx.type_probe(&mut Pool::default())
-                .checked_expr(arg, formals.get(index)?)
-                .ok()?;
             solver.solve()?
+        };
+        if deferred.iter().any(|d| {
+            !scopes.with_scope(ctx, d.expr, |ctx| {
+                ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values))
+            })
+        }) {
+            return None;
         }
-    } else {
-        solver.solve()?
+        let inferred = calls
+            .iter()
+            .map(|(expr, declared, lifted)| CapturedCall {
+                site: std::ptr::from_ref(*expr) as usize,
+                target: Solver::apply(&declared, &values),
+                actual: Solver::apply(&lifted, &values),
+            })
+            .collect();
+        Some((Solver::apply(formal, &values), inferred))
     };
-    if deferred.iter().any(|d| {
-        !scopes.with_scope(ctx, d.expr, |ctx| {
-            ctx.accepts_target(d.expr, &Solver::apply(&d.formal, &values))
-        })
-    }) {
+    if method.flags & VARARGS == 0 {
+        return (total == params.len()).then(|| solve(solver, &params, false))?;
+    }
+    if total == params.len()
+        && let Some(fixed) = solve(solver.clone(), &params, false)
+    {
+        return Some(fixed);
+    }
+    if total + 1 < params.len() {
         return None;
     }
-    let inferred = calls
-        .into_iter()
-        .map(|(expr, declared, lifted)| CapturedCall {
-            site: std::ptr::from_ref(expr) as usize,
-            target: Solver::apply(&declared, &values),
-            actual: Solver::apply(&lifted, &values),
-        })
-        .collect();
-    Some((Solver::apply(formal, &values), inferred))
+    calls::expand_varargs(&mut params, total)?;
+    params.truncate(total);
+    solve(solver, &params, true)
 }
 
 /// The target type for the argument expression `args[0]`, passed to `method` after
