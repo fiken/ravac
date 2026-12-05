@@ -13,6 +13,7 @@ class T {
         Integer ok = next(id(read(list)));
         Number wide = id(read(list));
         String wrong = next(id(read(list)));
+        Object[] array = id(read(list));
     }
 }"#;
     for flags in [

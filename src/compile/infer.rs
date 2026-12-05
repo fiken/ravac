@@ -717,6 +717,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let list = |kind: Bound| {
             let mut shown = Vec::new();
             for bound in var.diagnostic_bounds(kind) {
+                if self.trace.is_some() {
+                    shown.push(bound);
+                    continue;
+                }
                 let bound = ivar(bound)
                     .and_then(|i| self.vars[i].eq.iter().find(|t| proper(t)))
                     .unwrap_or(bound);
