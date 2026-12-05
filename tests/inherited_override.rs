@@ -677,3 +677,25 @@ class Private extends Parent {
         &[],
     );
 }
+
+#[test]
+fn incompatible_throws_preserves_body_attribution() {
+    compare_diagnostics(
+        "override-throws-body",
+        &[(
+            "Parent.java",
+            r#"interface Parent<T> { T value(); }
+class Child implements Parent<Number> {
+    @Override public Integer value() throws Exception { return "bad"; }
+    Parent<String> nested = new Parent<>() {
+        @Override public String value() throws Exception { return 42; }
+    };
+}
+class Base { public final Long value() { return null; } }
+class Multiple extends Base implements Parent<Number> {
+    @Override public Integer value() throws Exception { return "bad"; }
+}"#,
+        )],
+        &[],
+    );
+}

@@ -676,7 +676,7 @@ pub fn compile(
         mut issues,
         mut recoverable,
         class_issue_count,
-        forbidden_overrides,
+        invalid_overrides,
     } = clashes::check(class, &inherited, classes, raw)?;
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()
@@ -811,7 +811,7 @@ pub fn compile(
             classes,
             &mut pool,
             &mut bridges,
-            &forbidden_overrides,
+            &invalid_overrides,
         )?;
         let requires_override = method.override_site.is_some()
             || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
