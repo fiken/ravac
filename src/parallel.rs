@@ -5,7 +5,6 @@
 //! enhetene i vanlig rekkefølge samtidig, venter på svaret for hver fil og kompilerer de
 //! skitne selv, så diagnoser og utdata blir som ved seriell kjøring.
 
-use crate::output::Draft;
 use std::path::Path;
 
 /// Skriverekkefølgen ved seriell kjøring: (gruppe, posisjon, delnummer).
@@ -68,13 +67,24 @@ impl Split {
         self.is_child().then(|| ExitGuard)
     }
 
-    /// Kalles først for hver posisjon i rekkefølgen; barnet melder filene som er ferdige.
-    pub fn advance(&mut self, position: usize) {
+    /// Kalles først for hver posisjon i rekkefølgen; barnet melder filene som er ferdige og
+    /// gir de som ble meldt rene.
+    pub fn advance(&mut self, position: usize) -> Vec<usize> {
         #[cfg(unix)]
         if let Split::Child(child) = self {
-            child.advance(position);
+            return child.advance(position);
         }
         let _ = position;
+        Vec::new()
+    }
+
+    /// Barnet: skriver én ren fils klassefiler (nøkkel, mål, byter) i bakgrunnen.
+    pub fn write_file(&mut self, file: usize, files: Vec<(u64, std::path::PathBuf, Vec<u8>)>) {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            return child.write_file(file, files);
+        }
+        let _ = (file, files);
     }
 
     /// Barnet: filer andre eier, og filer som alt er skitne. Forelderen: filer et barn
@@ -176,14 +186,11 @@ impl Split {
     }
 
     /// Melder sene feil til forelderen og venter på svaret om bygget. Returnerer aldri.
-    pub fn finish_child(self, draft: Draft) -> ! {
+    pub fn finish_child(self) -> ! {
         match self {
             #[cfg(unix)]
-            Split::Child(child) => child.finish(draft),
-            _ => {
-                drop(draft);
-                unreachable!()
-            }
+            Split::Child(child) => child.finish(),
+            _ => unreachable!(),
         }
     }
 }
@@ -196,10 +203,11 @@ pub struct ExitGuard;
 impl Drop for ExitGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
-        // SAFETY: barnet avslutter uten å skrive noe; forelderen regner filene som skitne.
-        unsafe {
-            libc::_exit(70)
-        };
+        {
+            drop(unix::stop_writer());
+            // SAFETY: barnet har fjernet det det skrev; forelderen regner filene som skitne.
+            unsafe { libc::_exit(70) };
+        }
     }
 }
 
@@ -215,13 +223,55 @@ pub use unix::{Child, Parent, start};
 mod unix {
     use super::{CLEAN, Split};
     use crate::output::Draft;
+    use std::cell::Cell;
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, RawFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+    use std::sync::{Mutex, mpsc};
     use std::time::Instant;
+
+    type Files = Vec<(u64, PathBuf, Vec<u8>)>;
+
+    /// Barnets skrivetråd: skriver rene filer mens kompileringen fortsetter, og gir utkastet
+    /// og filene som ikke kunne skrives.
+    struct Writer {
+        sender: mpsc::Sender<(usize, Files)>,
+        thread: std::thread::JoinHandle<(Draft, Vec<usize>)>,
+    }
+
+    static WRITER: Mutex<Option<Writer>> = Mutex::new(None);
+
+    thread_local! {
+        static WRITING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn spawn_writer() -> Option<Writer> {
+        let (sender, receiver) = mpsc::channel::<(usize, Files)>();
+        let thread = std::thread::Builder::new()
+            .spawn(move || {
+                WRITING.set(true);
+                let mut draft = Draft::default();
+                let mut failed = Vec::new();
+                for (file, files) in receiver {
+                    if !draft.write(files) {
+                        failed.push(file);
+                    }
+                }
+                (draft, failed)
+            })
+            .ok()?;
+        Some(Writer { sender, thread })
+    }
+
+    /// Venter på skrivetråden. `None` om den aldri startet eller døde.
+    pub(super) fn stop_writer() -> Option<(Draft, Vec<usize>)> {
+        let writer = WRITER.try_lock().ok()?.take()?;
+        drop(writer.sender);
+        writer.thread.join().ok()
+    }
 
     const UNKNOWN: u8 = 0;
     const DIRTY: u8 = 2;
@@ -365,11 +415,13 @@ mod unix {
         fn send(&mut self, bytes: &[u8]) {
             if self.report.write_all(bytes).is_err() {
                 drop(self.draft.take());
+                drop(stop_writer());
                 exit(1);
             }
         }
 
-        pub(super) fn advance(&mut self, position: usize) {
+        pub(super) fn advance(&mut self, position: usize) -> Vec<usize> {
+            let mut clean_files = Vec::new();
             while let Some(&(end, file)) = self.ends.get(self.next_end)
                 && end < position
             {
@@ -378,6 +430,7 @@ mod unix {
                     let clean = !self.dirty[file];
                     let mut message = Vec::new();
                     if clean {
+                        clean_files.push(file);
                         self.reported.push(file);
                         let events = self.carried.remove(&file).unwrap_or_default();
                         record(&mut message, file as u32, CLEAN.into(), &events);
@@ -387,9 +440,27 @@ mod unix {
                     self.send(&message);
                 }
             }
+            clean_files
         }
 
-        pub(super) fn finish(mut self, draft: Draft) -> ! {
+        pub(super) fn write_file(&mut self, file: usize, files: Files) {
+            let mut writer = WRITER.lock().unwrap();
+            if writer.is_none() {
+                *writer = spawn_writer();
+            }
+            let sent = writer
+                .as_ref()
+                .is_some_and(|w| w.sender.send((file, files)).is_ok());
+            if !sent {
+                self.dirty[file] = true;
+            }
+        }
+
+        pub(super) fn finish(mut self) -> ! {
+            let (draft, failed) = stop_writer().unwrap_or_default();
+            for file in failed {
+                self.dirty[file] = true;
+            }
             self.draft = Some(draft);
             self.advance(usize::MAX);
             let mut message = Vec::new();
@@ -617,7 +688,12 @@ mod unix {
     /// Barnet skriver ingenting; utskrift telles i stedet som støy (`console::printed`). Det
     /// holder heller ikke kallerens standardstrømmer åpne.
     fn silence() {
-        std::panic::set_hook(Box::new(|_| exit(101)));
+        std::panic::set_hook(Box::new(|_| {
+            if !WRITING.get() {
+                drop(stop_writer());
+            }
+            exit(101)
+        }));
         // SAFETY: stien er nullterminert; deskriptorene 0–2 erstattes.
         unsafe {
             let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);

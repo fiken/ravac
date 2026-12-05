@@ -2529,6 +2529,9 @@ fn compile_sources(
         _ => parallel::Split::Serial,
     };
     let _exit = split.exit_guard();
+    let mut child_outputs = split
+        .is_child()
+        .then(|| ChildOutputs::new(&units, &origins, &sequence, &classes, dest));
     // Det et barn må la være uendret for at filen skal være ren: alt som meldes senere.
     macro_rules! noise {
         ($file:expr) => {{
@@ -2597,7 +2600,11 @@ fn compile_sources(
         };
     }
     for (position, &i) in sequence.iter().enumerate() {
-        split.advance(position);
+        for file in split.advance(position) {
+            if let Some(outputs) = &mut child_outputs {
+                outputs.emit(file, &mut split, &classes);
+            }
+        }
         let class = &units[i];
         let file = origins[i];
         if file >= emit_count {
@@ -2684,7 +2691,10 @@ fn compile_sources(
         }
         match output {
             Ok(None) => (),
-            Ok(Some(output)) => compiled.push((class, output)),
+            Ok(Some(output)) => match &mut child_outputs {
+                Some(outputs) => outputs.compiled(file, class, output),
+                None => compiled.push((class, output)),
+            },
             Err(ref err)
                 if failure
                     .as_ref()
@@ -2890,12 +2900,9 @@ fn compile_sources(
             class_start = diagnostics.len();
         }
     }
-    if split.is_child() {
-        let order = WriteOrder::new(&units, &sequence, &classes);
-        let draft = child_outputs(
-            &mut split, compiled, &units, &origins, &classes, &order, dest,
-        )?;
-        split.finish_child(draft);
+    if let Some(outputs) = child_outputs {
+        outputs.finish(&mut split, &classes);
+        split.finish_child();
     }
     // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
     // klasser fra filene før feilen: da kompileres også de rene.
@@ -3361,74 +3368,111 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
 
 /// Skriver barnets klassefiler for filene som fortsatt er rene. Filer som ikke kan skrives,
 /// blir skitne.
-fn child_outputs<'u>(
-    split: &mut parallel::Split,
-    compiled: Vec<(&'u Class, compile::ClassOutput)>,
-    units: &'u [Class],
-    origins: &[usize],
-    classes: &classpath::Classes<'_>,
-    order: &WriteOrder<'_>,
-    dest: &Path,
-) -> Result<output::Draft> {
-    let file_of: crate::hash::HashMap<_, _> = units
-        .iter()
-        .zip(origins)
-        .map(|(class, &file)| (class.name.as_str(), file))
-        .collect();
-    let clean: crate::hash::HashSet<_> = split.clean_files().into_iter().collect();
-    let mut entries: Vec<_> = compiled
-        .into_iter()
-        .map(|(class, output)| (file_of[class.name.as_str()], class, output))
-        .collect();
-    for (name, output) in classes.local_outputs.take() {
-        let Some(&file) = file_of.get(name.as_str()) else {
-            continue;
-        };
-        match classes.get(&name) {
-            Ok(class) => entries.push((file, class, output)),
-            Err(_) => split.dirty(file),
-        }
-    }
-    for (class, &file) in units.iter().zip(origins) {
-        if let Some(anonymous) = &class.anonymous
-            && clean.contains(&file)
-        {
-            match anonymous.bytecode.get().and_then(|s| s.borrow_mut().take()) {
-                Some(output) => entries.push((file, class, output)),
-                None => split.dirty(file),
+/// Et fork-barns klassefiler. En fil skrives når alle enhetene i den er kompilert og den er
+/// meldt ren; utdataene til en fil avhenger bare av klasser i samme fil.
+struct ChildOutputs<'u, 'd> {
+    file_of: crate::hash::HashMap<&'u str, usize>,
+    anonymous: crate::hash::HashMap<usize, Vec<&'u Class>>,
+    compiled: crate::hash::HashMap<usize, Vec<(&'u Class, compile::ClassOutput)>>,
+    local: crate::hash::HashMap<usize, Vec<(&'u Class, compile::ClassOutput)>>,
+    emitted: crate::hash::HashSet<usize>,
+    order: WriteOrder<'u>,
+    dest: &'d Path,
+}
+
+impl<'u, 'd> ChildOutputs<'u, 'd> {
+    fn new(
+        units: &'u [Class],
+        origins: &[usize],
+        sequence: &[usize],
+        classes: &classpath::Classes<'_>,
+        dest: &'d Path,
+    ) -> Self {
+        let mut anonymous: crate::hash::HashMap<_, Vec<_>> = Default::default();
+        for (class, &file) in units.iter().zip(origins) {
+            if class.anonymous.is_some() {
+                anonymous.entry(file).or_default().push(class);
             }
         }
+        Self {
+            file_of: units
+                .iter()
+                .zip(origins)
+                .map(|(class, &file)| (class.name.as_str(), file))
+                .collect(),
+            anonymous,
+            compiled: Default::default(),
+            local: Default::default(),
+            emitted: Default::default(),
+            order: WriteOrder::new(units, sequence, classes),
+            dest,
+        }
     }
-    let mut outputs: std::collections::BTreeMap<usize, Vec<_>> =
-        clean.iter().map(|&file| (file, Vec::new())).collect();
-    for (file, class, output) in entries {
-        let Some(list) = outputs.get_mut(&file) else {
-            continue;
-        };
-        let bytes = output
-            .finish(class, classes)
-            .and_then(|bytes| Ok((bytes, classfile::synthetic::output(class, classes, dest)?)));
-        match bytes {
-            Ok((bytes, synthetic)) => {
-                list.push((
-                    parallel::key(order.of(class, 0)),
-                    dest.join(format!("{}.class", class.name)),
+
+    fn compiled(&mut self, file: usize, class: &'u Class, output: compile::ClassOutput) {
+        self.compiled.entry(file).or_default().push((class, output));
+    }
+
+    fn emit(
+        &mut self,
+        file: usize,
+        split: &mut parallel::Split,
+        classes: &'u classpath::Classes<'_>,
+    ) {
+        for (name, output) in classes.local_outputs.take() {
+            let Some(&owner) = self.file_of.get(name.as_str()) else {
+                continue;
+            };
+            match classes.get(&name) {
+                Ok(class) => self.local.entry(owner).or_default().push((class, output)),
+                Err(_) => split.dirty(owner),
+            }
+        }
+        if !self.emitted.insert(file) || split.is_dirty(file) {
+            return;
+        }
+        let mut entries = self.compiled.remove(&file).unwrap_or_default();
+        entries.extend(self.local.remove(&file).unwrap_or_default());
+        for &class in self.anonymous.get(&file).into_iter().flatten() {
+            match class
+                .anonymous
+                .as_ref()
+                .and_then(|a| a.bytecode.get())
+                .and_then(|s| s.borrow_mut().take())
+            {
+                Some(output) => entries.push((class, output)),
+                None => return split.dirty(file),
+            }
+        }
+        let mut list = Vec::with_capacity(entries.len());
+        for (class, output) in entries {
+            let bytes = output.finish(class, classes).and_then(|bytes| {
+                Ok((
                     bytes,
-                ));
-                if let Some((path, bytes)) = synthetic {
-                    list.push((parallel::key(order.of(class, 1)), path, bytes));
-                }
+                    classfile::synthetic::output(class, classes, self.dest)?,
+                ))
+            });
+            let Ok((bytes, synthetic)) = bytes else {
+                return split.dirty(file);
+            };
+            list.push((
+                parallel::key(self.order.of(class, 0)),
+                self.dest.join(format!("{}.class", class.name)),
+                bytes,
+            ));
+            if let Some((path, bytes)) = synthetic {
+                list.push((parallel::key(self.order.of(class, 1)), path, bytes));
             }
-            Err(_) => split.dirty(file),
+        }
+        split.write_file(file, list);
+    }
+
+    /// Skriver de rene filene som ikke ble meldt underveis.
+    fn finish(mut self, split: &mut parallel::Split, classes: &'u classpath::Classes<'_>) {
+        for file in split.clean_files() {
+            self.emit(file, split, classes);
         }
     }
-    let mut draft = output::Draft::default();
-    for (file, list) in outputs {
-        if !split.is_dirty(file) && !draft.write(list) {
-            split.dirty(file);
-        }
-    }
-    Ok(draft)
 }
 
 /// Rekkefølgen seriell kjøring skriver klassefilene i: navngitte klasser etter
