@@ -115,23 +115,24 @@ fn decode(raw: &[u8], utf8: bool) -> Cow<'_, str> {
     }
 }
 
-/// Bakoversøk etter en signatur i `[floor, end)`.
+/// Bakoversøk etter en signatur foran `start`. Første vindu er lite, for sluttposten ligger
+/// som regel helt sist.
 struct Backward<'a> {
     file: &'a File,
     buffer: Vec<u8>,
     start: u64,
     len: usize,
-    floor: u64,
+    window: usize,
 }
 
 impl<'a> Backward<'a> {
-    fn new(file: &'a File, floor: u64, end: u64) -> Self {
+    fn new(file: &'a File, end: u64) -> Self {
         Self {
             file,
             buffer: vec![],
             start: end,
             len: 0,
-            floor,
+            window: 1 << 10,
         }
     }
 
@@ -141,11 +142,12 @@ impl<'a> Backward<'a> {
                 self.len = i;
                 return Ok(Some(self.start + i as u64));
             }
-            if self.start <= self.floor {
+            if self.start == 0 {
                 return Ok(None);
             }
             let end = self.start + self.len.min(3) as u64;
-            let start = end.saturating_sub(CHUNK as u64).max(self.floor);
+            let start = end.saturating_sub(self.window as u64);
+            self.window = CHUNK;
             self.buffer.resize((end - start) as usize, 0);
             read_exact_at(self.file, &mut self.buffer, start)?;
             self.start = start;
@@ -192,7 +194,7 @@ struct End {
 
 /// Første brukbare sluttpost bakover fra `end`, som `spec::find_central_directory`.
 fn find_end(file: &File, length: u64, end: u64) -> Result<End> {
-    let mut candidates = Backward::new(file, 0, end);
+    let mut candidates = Backward::new(file, end);
     let mut error: Option<String> = None;
     while let Some(position) = candidates.next(b"PK\x05\x06").map_err(|_| IO)? {
         let mut eocd = [0; 22];
