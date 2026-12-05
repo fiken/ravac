@@ -229,7 +229,6 @@ impl Context<'_, '_> {
                 .map(|d| d.split_off(first_diagnostic));
             common_types.push((common, diagnostics));
         }
-        let before = self.conditional;
         let initial = self.finals.clone();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
@@ -248,7 +247,6 @@ impl Context<'_, '_> {
             exits.push(self.code.jump(0xa7, 0));
         }
         let mut joined = normal.then(|| self.finals.clone());
-        self.conditional = true;
         let outer_events = self.thrown.replace(vec![]);
         for (i, (catch, (common, pending))) in catches.iter().zip(common_types).enumerate() {
             if let (Some(errors), Some(pending)) = (&mut self.diagnostics, pending) {
@@ -371,7 +369,6 @@ impl Context<'_, '_> {
         for event in catch_events {
             self.escape(event)?;
         }
-        self.conditional = before;
         let continues = joined.is_some();
         self.finals = joined.unwrap_or(initial);
         for exit in exits {
