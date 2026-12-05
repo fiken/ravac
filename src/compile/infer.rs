@@ -1957,8 +1957,15 @@ pub(super) fn from_arguments(
 /// numeric or `null` is typed standalone (JLS 15.25).
 pub(super) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Expr, no: &Expr) -> bool {
     let operand = |e: &Expr| {
-        if matches!(e, Expr::Null) {
-            return true;
+        match e {
+            Expr::Null => return true,
+            Expr::Conditional(_, yes, no, _) => return standalone_conditional(ctx, yes, no),
+            Expr::ReferenceCast(ty, ..) => {
+                return ty.numeric()
+                    || *ty == Type::Boolean
+                    || conversions::wrapper_primitive(ty).is_some();
+            }
+            _ => {}
         }
         if poly(e) || ctx.method_variable_result(e) {
             return false;

@@ -1893,6 +1893,14 @@ impl Expr {
         )
     }
 
+    pub fn functional_site(&self) -> Option<usize> {
+        match self {
+            Self::Lambda(lambda) => Some(lambda.offset),
+            Self::MethodReference(_, _, site, _) | Self::ArrayConstructor(_, site) => Some(*site),
+            _ => None,
+        }
+    }
+
     pub fn member_offset(&self) -> Option<usize> {
         match self {
             Self::ScopedName(_, _, offset)

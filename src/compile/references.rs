@@ -499,7 +499,7 @@ impl<'a> Context<'a, '_> {
     }
 
     /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
-    /// legger `null` på stakken. Gir `false` når feilen må gå som vanlig `Err`.
+    /// legger måltypens standardverdi på stakken.
     pub(super) fn report_functional_target(
         &mut self,
         target: &Type,
@@ -3441,6 +3441,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         offset: usize,
         qualified: bool,
+        target: &Type,
         error: BodyError,
     ) -> Result<()> {
         if let BodyError::Invocation(message) | BodyError::FunctionalTarget(message) = &error {
@@ -3450,7 +3451,7 @@ impl<'a> Context<'a, '_> {
         if !qualified {
             self.code.op(0x57, -1);
         }
-        self.code.op(0x01, 1);
+        self.code.default_value(target);
         Ok(())
     }
 
@@ -3467,7 +3468,7 @@ impl<'a> Context<'a, '_> {
             && (name == "<init>" || !self.bound_name(var)?)
         {
             self.case_error(*site, BodyError::StaticTypeVariable(var.clone()))?;
-            self.code.op(0x01, 1);
+            self.code.default_value(target);
             return Ok(());
         }
         let argument = usage == FunctionalUse::DirectArgument;
@@ -3479,13 +3480,18 @@ impl<'a> Context<'a, '_> {
                     offset,
                     Self::invalid_reference_receiver(ty, name, types, &[]),
                 )?;
-                self.code.op(0x01, 1);
+                self.code.default_value(target);
                 return Ok(());
             }
             if ty.direct_wildcard().is_some()
                 && let Some(message) = self.instantiation_error(self.reference_class(ty)?, ty)
             {
-                return self.reference_diagnostic(*site, true, BodyError::Invocation(message));
+                return self.reference_diagnostic(
+                    *site,
+                    true,
+                    target,
+                    BodyError::Invocation(message),
+                );
             }
         }
         if name == "<init>"
@@ -3497,7 +3503,7 @@ impl<'a> Context<'a, '_> {
             if before == self.diagnostic_count() {
                 self.case_error(offset, BodyError::ConstructorQualifier(kind))?;
             }
-            self.code.op(0x01, 1);
+            self.code.default_value(target);
             return Ok(());
         }
         if !argument && self.report_functional_target(target, offset, Some(base))? {
@@ -3508,7 +3514,7 @@ impl<'a> Context<'a, '_> {
         let key = std::ptr::from_ref(base) as usize;
         let functional = match self.functional_target(target, offset) {
             Err(_) if self.report_unknown_reference_qualifier(base)? => {
-                self.code.op(0x01, 1);
+                self.code.default_value(target);
                 return Ok(());
             }
             result => result?,
@@ -3569,7 +3575,7 @@ impl<'a> Context<'a, '_> {
             && qualified
             && let Type::Variable(var, _) = &owner_type
         {
-            return self.reference_diagnostic(offset, true, BodyError::Invocation(format!("compiler.err.type.found.req: (compiler.misc.type.parameter: {var}), (compiler.misc.type.req.class.array)")));
+            return self.reference_diagnostic(offset, true, target, BodyError::Invocation(format!("compiler.err.type.found.req: (compiler.misc.type.parameter: {var}), (compiler.misc.type.req.class.array)")));
         }
         let receiver = self.reference_class(&owner_type)?;
         if name == "<init>"
@@ -3586,6 +3592,7 @@ impl<'a> Context<'a, '_> {
             return self.reference_diagnostic(
                 offset,
                 qualified,
+                target,
                 BodyError::Invocation("compiler.err.invalid.mref: kindname.constructor, (compiler.misc.mref.infer.and.explicit.params)".into()),
             );
         }
@@ -3620,6 +3627,7 @@ impl<'a> Context<'a, '_> {
                         return self.reference_diagnostic(
                             offset,
                             qualified,
+                            target,
                             BodyError::Invocation(message),
                         );
                     }
@@ -3646,6 +3654,7 @@ impl<'a> Context<'a, '_> {
                 return self.reference_diagnostic(
                     offset,
                     qualified,
+                    target,
                     BodyError::FunctionalTarget(reason),
                 );
             }
@@ -3742,6 +3751,7 @@ impl<'a> Context<'a, '_> {
                 return self.reference_diagnostic(
                     offset,
                     qualified,
+                    target,
                     BodyError::FunctionalTarget(reason),
                 );
             }
@@ -3762,6 +3772,7 @@ impl<'a> Context<'a, '_> {
                 return self.reference_diagnostic(
                     offset,
                     qualified,
+                    target,
                     BodyError::FunctionalTarget(format!(
                         "(compiler.misc.incompatible.ret.type.in.mref: {reason})"
                     )),
@@ -3804,6 +3815,7 @@ impl<'a> Context<'a, '_> {
                     return self.reference_diagnostic(
                         offset,
                         qualified,
+                        target,
                         BodyError::Invocation(format!(
                             "compiler.err.incompatible.thrown.types.in.mref: {types}"
                         )),

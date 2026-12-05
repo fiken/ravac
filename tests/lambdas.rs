@@ -763,3 +763,25 @@ fn a_type_variable_cannot_be_implemented_by_a_functional_expression() {
     );
     assert!(errors.contains("compiler.misc.not.a.functional.intf: X"));
 }
+
+#[test]
+fn primitive_casts_give_functional_operands_a_target() {
+    compare_diagnostics(
+        "primitive-functional-casts",
+        &[(
+            "Test.java",
+            r#"class Test {
+    boolean choose(boolean flag) { return flag ? false : (boolean) (() -> false); }
+    long number() { return (long) (Integer::valueOf); }
+    double array() { return (double) (String[]::new); }
+    int unknown() { return (int) (missing::apply); }
+    double badArray() { return (double) (java.util.List<String>[]::new); }
+    long badReceiver() { return (long) (1L::new); }
+    Object standalone = true ? (int) Test::number : 1;
+    Object poly = true ? new Object() : (double) (() -> 1);
+    Object typedSwitch = switch (1) { default -> (int) Test::number; };
+}"#,
+        )],
+        &["-Xlint:cast"],
+    );
+}
