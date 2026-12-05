@@ -30,11 +30,12 @@ impl Calls {
             (site, reference),
             Target {
                 owner: owner.name.clone(),
-                declaration: method.source_span.map(|s| s.name),
+                declaration: method.source_span.as_deref().map(|s| s.name),
                 flags: method.flags,
                 constructor: method.name == "<init>",
                 signature: method
                     .source_span
+                    .as_deref()
                     .is_none()
                     .then(|| (method.name.clone(), method.descriptor())),
             },
@@ -215,7 +216,9 @@ pub(crate) fn check(
                     && m.flags & (PUBLIC | PROTECTED) != 0
                     && !source.is_suppressed(
                         Category::ThisEscape,
-                        m.source_span.map_or(span.declaration, |s| s.name),
+                        m.source_span
+                            .as_deref()
+                            .map_or(span.declaration, |s| s.name),
                     )
             })
             .peekable();
@@ -320,7 +323,7 @@ impl<'a> Analyzer<'a> {
                 .class
                 .methods
                 .iter()
-                .find(|m| m.source_span.is_some_and(|s| s.name == decl))
+                .find(|m| m.source_span.as_deref().is_some_and(|s| s.name == decl))
             else {
                 return false;
             };
@@ -378,7 +381,7 @@ impl<'a> Analyzer<'a> {
             c.methods
                 .iter()
                 .find(|m| {
-                    m.source_span.map(|s| s.name) == t.declaration
+                    m.source_span.as_deref().map(|s| s.name) == t.declaration
                         && (t.declaration.is_some() || t.constructor && m.name == "<init>")
                 })
                 .map(|m| (c, m))
@@ -443,6 +446,7 @@ impl<'a> Analyzer<'a> {
             if method.name == "<init>"
                 && method
                     .source_span
+                    .as_deref()
                     .is_some_and(|s| self.source.is_suppressed(Category::ThisEscape, s.name))
             {
                 return NONE;

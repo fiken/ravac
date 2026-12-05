@@ -1097,6 +1097,7 @@ pub(super) fn overrides<'a>(
     let invalid = !invalid_overrides.is_empty()
         && method
             .source_span
+            .as_deref()
             .is_some_and(|span| invalid_overrides.contains(&span.name));
     if method.flags & STATIC != 0
         || method.flags & PRIVATE != 0 && !invalid

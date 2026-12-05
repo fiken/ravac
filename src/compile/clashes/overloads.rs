@@ -45,6 +45,7 @@ pub(crate) fn check(
                     && !(m.owner.name == class.name
                         && m.method
                             .source_span
+                            .as_deref()
                             .is_some_and(|s| warnings.is_suppressed(Category::Overloads, s.name)))
             })
             .collect();
@@ -100,7 +101,8 @@ pub(crate) fn check(
                 let offset = [a, b]
                     .iter()
                     .find_map(|m| {
-                        (m.owner.name == class.name).then_some(m.method.source_span?.name)
+                        (m.owner.name == class.name)
+                            .then_some(m.method.source_span.as_deref()?.name)
                     })
                     .unwrap_or(site.declaration);
                 warnings.events.push(Warning {

@@ -347,7 +347,7 @@ pub(super) fn deprecated_methods(
             continue;
         }
         let offset = if own {
-            implementation.method.source_span.unwrap().name
+            implementation.method.source_span.as_deref().unwrap().name
         } else {
             site.declaration
         };
@@ -385,14 +385,16 @@ pub(super) fn declared_problem<'a>(
                 receiver,
                 m,
                 p,
-                m.method.source_span.unwrap().name,
+                m.method.source_span.as_deref().unwrap().name,
                 if p.owner.flags & INTERFACE != 0 {
                     m.owner
                         .hierarchy_sites
                         .as_ref()
-                        .map_or(m.method.source_span.unwrap().name, |s| s.declaration)
+                        .map_or(m.method.source_span.as_deref().unwrap().name, |s| {
+                            s.declaration
+                        })
                 } else {
-                    m.method.source_span.unwrap().name
+                    m.method.source_span.as_deref().unwrap().name
                 },
                 warnings,
             );

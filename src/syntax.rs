@@ -841,7 +841,7 @@ impl Class {
             return &[];
         };
         let declaration = if let Some(method) = method {
-            method.source_span.map(|s| s.start..s.name)
+            method.source_span.as_deref().map(|s| s.start..s.name)
         } else {
             self.hierarchy_sites.as_ref().map(|s| s.formals.clone())
         };
@@ -985,7 +985,7 @@ impl Class {
 
     pub fn field_initializer<'a>(&'a self, field: &'a Field) -> Option<&'a LocatedExpr> {
         if field.flags & STATIC == 0 {
-            return field.initializer.as_ref();
+            return field.initializer.as_deref();
         }
         let init = self.methods.iter().find(|m| m.name == "<clinit>")?;
         init.body.iter().find_map(|s| match &s.kind {
@@ -1561,7 +1561,7 @@ pub enum Literal {
 pub struct Field {
     pub offset: Option<usize>,
     pub binary_signature: Option<String>,
-    pub initializer: Option<LocatedExpr>,
+    pub initializer: Option<Box<LocatedExpr>>,
     pub annotations: Vec<Annotation>,
     pub deprecated: bool,
     pub constant: std::cell::OnceCell<Literal>,
@@ -1587,7 +1587,7 @@ pub struct MethodSpan {
 pub struct Method {
     pub deprecated: bool,
     pub binary_metadata: Option<std::num::NonZeroUsize>,
-    pub source_span: Option<MethodSpan>,
+    pub source_span: Option<Box<MethodSpan>>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
     pub override_site: Option<usize>,
@@ -5288,7 +5288,7 @@ impl<'a> Parser<'a> {
                                 });
                         }
                         if flags & STATIC == 0 {
-                            initializer = Some(expr);
+                            initializer = Some(Box::new(expr));
                         } else {
                             static_init
                                 .push(Stmt::InitStatic(class.fields.len(), expr).at(name_offset));
@@ -5862,7 +5862,7 @@ impl<'a> Parser<'a> {
                     name_offset,
                 ),
                 binary_metadata: None,
-                source_span: Some(MethodSpan {
+                source_span: Some(Box::new(MethodSpan {
                     compact_constructor: compact,
                     record_delegates,
                     start: declaration_start,
@@ -5871,7 +5871,7 @@ impl<'a> Parser<'a> {
                     body: body_start,
                     end: parameter_semicolon.unwrap_or(self.words[self.pos - 1].0),
                     default_value,
-                }),
+                })),
                 parameter_annotations,
                 annotations,
                 binary_signature,
@@ -5916,7 +5916,7 @@ impl<'a> Parser<'a> {
             for m in class.methods.iter_mut().filter(|m| m.name == "<init>") {
                 let visible = m.flags & (PUBLIC | PROTECTED);
                 if visible != 0
-                    && let Some(span) = &m.source_span
+                    && let Some(span) = m.source_span.as_deref()
                 {
                     let modifier = if visible & PUBLIC != 0 {
                         "public"

@@ -129,7 +129,7 @@ impl Completion {
                 .map(|f| (f.offset.unwrap_or(0), &f.ty, &f.annotations, None))
                 .chain(c.methods.iter().map(|m| {
                     (
-                        m.source_span.map_or(usize::MAX, |s| s.start),
+                        m.source_span.as_deref().map_or(usize::MAX, |s| s.start),
                         &m.ret,
                         &m.annotations,
                         Some(m),

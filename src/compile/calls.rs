@@ -3267,6 +3267,7 @@ impl<'a> Context<'a, '_> {
                     let offset = self
                         .method
                         .source_span
+                        .as_deref()
                         .filter(|_| implicit_super)
                         .map_or(offset, |s| s.body);
                     let invocation = resolution::Invocation {

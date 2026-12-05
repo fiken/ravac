@@ -499,6 +499,7 @@ impl EnterIssue {
                 let member = if *method {
                     class.methods.iter().find(|m| {
                         m.source_span
+                            .as_deref()
                             .is_some_and(|s| s.start <= self.offset && self.offset < s.name)
                     })
                 } else {

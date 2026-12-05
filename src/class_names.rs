@@ -203,6 +203,7 @@ pub(crate) fn defined(
                 }
                 None => parent.methods.iter().find(|m| {
                     m.source_span
+                        .as_deref()
                         .zip(site)
                         .is_some_and(|(span, pos)| span.body <= pos && pos < span.end)
                 }),

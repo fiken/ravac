@@ -968,7 +968,7 @@ impl<'a> Classes<'a> {
             return None;
         }
         self.duplicate_methods
-            .get(&(owner.name.as_str(), method.source_span?.name))
+            .get(&(owner.name.as_str(), method.source_span.as_deref()?.name))
             .copied()
     }
 

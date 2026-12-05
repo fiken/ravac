@@ -2986,10 +2986,11 @@ fn compile_sources(
                     .hierarchy_sites
                     .as_ref()
                     .is_some_and(|s| s.declaration == error.offset)
-                    || class
-                        .methods
-                        .iter()
-                        .any(|m| m.source_span.is_some_and(|s| s.name == error.offset)))
+                    || class.methods.iter().any(|m| {
+                        m.source_span
+                            .as_deref()
+                            .is_some_and(|s| s.name == error.offset)
+                    }))
             {
                 header_offsets.push(error.offset);
             }
@@ -3072,7 +3073,7 @@ fn compile_sources(
                         class
                             .methods
                             .iter()
-                            .filter_map(|m| m.source_span.map(|s| s.start)),
+                            .filter_map(|m| m.source_span.as_deref().map(|s| s.start)),
                     );
                     members.sort_unstable();
                     diagnostics[class_start..].sort_by_key(|(_, offset, _)| {

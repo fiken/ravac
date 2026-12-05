@@ -231,6 +231,7 @@ impl super::ScopingAnnotations {
                 use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
                 let method = host.methods.iter().find(|m| {
                     m.source_span
+                        .as_deref()
                         .is_some_and(|span| (span.start..=span.end).contains(&site.offset))
                 });
                 let mut clauses = WhereClauses::default();

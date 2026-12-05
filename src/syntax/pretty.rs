@@ -147,7 +147,7 @@ impl Printer<'_, '_> {
                 members.push((0, ctor.clone()));
                 continue;
             }
-            let pos = m.source_span.map_or(0, |span| span.name);
+            let pos = m.source_span.as_deref().map_or(0, |span| span.name);
             members.push((pos, self.method(simple, m)?));
         }
         for &nested in self.members.get(c.name.as_str()).into_iter().flatten() {
@@ -368,7 +368,7 @@ impl Printer<'_, '_> {
 
     fn method(&mut self, simple: &str, method: &Method) -> Option<String> {
         let ctor = method.name == "<init>";
-        let mods = if let Some(span) = method.source_span {
+        let mods = if let Some(span) = method.source_span.as_deref() {
             self.modifiers(span.start, span.name)
         } else if ctor {
             if self.class.flags & super::PUBLIC != 0 {
@@ -385,9 +385,11 @@ impl Printer<'_, '_> {
         };
         let doc = method
             .source_span
+            .as_deref()
             .map_or_else(String::new, |span| self.doc(span.start, "    "));
         self.spelling = method
             .source_span
+            .as_deref()
             .map_or(0..0, |span| span.start..span.name);
         if method.generic() && !ctor {
             let words = &self.source.words;
@@ -415,7 +417,7 @@ impl Printer<'_, '_> {
         }
         out.push('(');
         let mut header = &self.source.words[0..0];
-        if let Some(span) = method.source_span {
+        if let Some(span) = method.source_span.as_deref() {
             let words = &self.source.words;
             let start = words.partition_point(|w| w.0 <= span.name);
             let end = words.partition_point(|w| w.0 < span.body);

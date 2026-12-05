@@ -215,9 +215,9 @@ pub(crate) fn check(
         }
     }
     for method in &class.methods {
-        if let Some(span) = method.source_span {
+        if let Some(span) = method.source_span.as_deref() {
             check.member = span.name;
-            check.method(method, span)?;
+            check.method(method, *span)?;
         }
     }
     Ok(())
@@ -328,7 +328,7 @@ impl Checker<'_> {
         {
             return false;
         }
-        let init = field.initializer.as_ref().or_else(|| {
+        let init = field.initializer.as_deref().or_else(|| {
             self.class
                 .methods
                 .iter()

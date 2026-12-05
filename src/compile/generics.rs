@@ -439,7 +439,7 @@ impl<'a> ScopedBounds<'a> {
             .source
             .as_ref()
             .filter(|s| !s.scoped_bounds.is_empty())?;
-        let span = method.source_span?;
+        let span = method.source_span.as_deref()?;
         source
             .scoped_bounds
             .range(span.start..span.name)

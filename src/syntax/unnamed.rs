@@ -90,7 +90,7 @@ impl<'a> Source<'a> {
         }
         top.methods
             .iter()
-            .filter_map(|m| m.source_span.map(|s| s.name))
+            .filter_map(|m| m.source_span.as_deref().map(|s| s.name))
             .chain(top.fields.iter().filter_map(|f| f.offset))
             .min()
             .unwrap_or(first)

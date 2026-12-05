@@ -219,7 +219,7 @@ impl FreeNames<'_, '_> {
             members.push((b.offset, Member::Block(&b.body)));
         }
         for m in &c.methods {
-            let offset = m.source_span.as_ref().map_or(usize::MAX, |s| s.start);
+            let offset = m.source_span.as_deref().map_or(usize::MAX, |s| s.start);
             members.push((offset, Member::Method(m)));
         }
         if let Some(host) = self.classes.local_hosts.get(c.name.as_str()) {

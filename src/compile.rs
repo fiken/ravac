@@ -602,7 +602,7 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
             class
                 .methods
                 .iter()
-                .filter_map(|m| Some(m.source_span?.start)),
+                .filter_map(|m| Some(m.source_span.as_deref()?.start)),
         )
         .collect();
     starts.extend(class.initializer_blocks.iter().map(|b| b.offset));
@@ -716,7 +716,7 @@ pub fn compile(
         );
     }
     for method in &class.methods {
-        if let Some(span) = method.source_span
+        if let Some(span) = method.source_span.as_deref()
             && span.body == span.end
             && !span.default_value
             && method.flags & (NATIVE | ABSTRACT) == 0
@@ -859,7 +859,9 @@ pub fn compile(
         if static_override
             || requires_override && !object_string && !overrides && component.is_none()
         {
-            if let (Some(errors), Some(span)) = (diagnostics.as_deref_mut(), method.source_span) {
+            if let (Some(errors), Some(span)) =
+                (diagnostics.as_deref_mut(), method.source_span.as_deref())
+            {
                 let (offset, message) = invalid_override(method, span.name);
                 errors.push(BodyDiagnostic {
                     offset,
@@ -872,7 +874,7 @@ pub fn compile(
                 ));
             }
         }
-        if let Some(span) = method.source_span {
+        if let Some(span) = method.source_span.as_deref() {
             if let Some(error) = safe_varargs::check_declaration(classes, class, method, span.name)
             {
                 let Some(errors) = diagnostics.as_deref_mut() else {
@@ -904,7 +906,7 @@ pub fn compile(
                 .compile_method(&mut delegates)
                 .map_err(|err| format!("{}: {err}", method.name))?,
         );
-        if class.anonymous.is_some() && method.source_span.is_some() {
+        if class.anonymous.is_some() && method.source_span.as_deref().is_some() {
             anonymous_method_uncaught.append(&mut uncaught);
         } else if let Some(errors) = diagnostics.as_deref_mut() {
             errors.append(&mut uncaught);
@@ -1023,6 +1025,7 @@ pub fn compile(
             };
             let offset = method
                 .source_span
+                .as_deref()
                 .map(|s| s.name)
                 .or_else(|| class.hierarchy_sites.as_ref().map(|s| s.declaration))
                 .unwrap_or_default();
@@ -1407,7 +1410,7 @@ impl<'a, 'p> Context<'a, 'p> {
             inferring: None,
             declaring: None,
             initializing_field: None,
-            attribution_site: method.source_span.map(|s| s.body),
+            attribution_site: method.source_span.as_deref().map(|s| s.body),
             in_initializer_block: false,
             before_super: false,
             early_return: None,
@@ -1493,6 +1496,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ty,
                 method
                     .source_span
+                    .as_deref()
                     .and_then(|s| Some(TypeUseSite::Parameter(s.name, index.checked_sub(hidden)?))),
             )?;
             self.push_local(name, ty);
@@ -1504,7 +1508,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.check_declared_type(
             &method.ret,
-            method.source_span.map(|s| TypeUseSite::At(s.name)),
+            method
+                .source_span
+                .as_deref()
+                .map(|s| TypeUseSite::At(s.name)),
         )?;
         if self.local_slots() > 255 {
             return Err("too many method parameters".into());
@@ -1516,7 +1523,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut initializer_annotations = None;
         let mut body = method.body.as_slice();
         if method.name == "<init>" {
-            self.source_line(method.source_span.map(|s| s.body).or_else(|| {
+            self.source_line(method.source_span.as_deref().map(|s| s.body).or_else(|| {
                 self.class
                     .hierarchy_sites
                     .as_ref()
@@ -1530,7 +1537,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .position(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
                 .filter(|&index| index == 0 || self.classes.compiler_level >= 22);
             if let Some(components) = &self.class.components
-                && let Some(span) = method.source_span
+                && let Some(span) = method.source_span.as_deref()
                 && !method
                     .params
                     .iter()
@@ -1669,6 +1676,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     _ => self
                         .method
                         .source_span
+                        .as_deref()
                         .map(|span| span.body)
                         .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration)),
                 };
@@ -1956,7 +1964,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         if let Some(before) = before {
                             let stmt = Statement {
                                 offset: init.offset,
-                                kind: Stmt::InitStatic(index, init.clone()),
+                                kind: Stmt::InitStatic(index, (**init).clone()),
                             };
                             self.analyze(&stmt, &before);
                         }
@@ -1977,22 +1985,24 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(offset) = self.early_return {
             self.constructor_placement(
                 offset,
-                ConstructorPlacement::Return(method.source_span.map_or(offset, |s| s.end)),
+                ConstructorPlacement::Return(
+                    method.source_span.as_deref().map_or(offset, |s| s.end),
+                ),
             );
         }
         self.finish_record_region(parameter_scope, falls)?;
         if falls {
             if method.ret != Type::Void {
                 self.flow_issue(
-                    method.source_span.map(|s| s.end),
+                    method.source_span.as_deref().map(|s| s.end),
                     BodyError::MissingReturn,
                     || "missing return value on some paths".into(),
                 )?;
                 self.close_scoped_locals(parameter_scope)?;
                 return Ok(None);
             }
-            self.check_finals(method.source_span.map(|s| s.end))?;
-            let end = match method.source_span {
+            self.check_finals(method.source_span.as_deref().map(|s| s.end))?;
+            let end = match method.source_span.as_deref() {
                 Some(span) => Some(span.end),
                 None => self.initializer_end(method),
             };
@@ -2007,7 +2017,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.move_initializer_annotations_last(start, end);
         }
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref())
-            && let Some(span) = method.source_span
+            && let Some(span) = method.source_span.as_deref()
         {
             self.code
                 .cover(0, coverage.range(span.body, span.end + 1), 2);
@@ -2090,7 +2100,9 @@ impl<'a, 'p> Context<'a, 'p> {
     fn check_finals(&mut self, offset: Option<usize>) -> Result<()> {
         for field in &self.class.fields {
             if self.tracks_final(field) && !self.finals.definite.contains(&field.name) {
-                let error = if self.method.name == "<init>" && self.method.source_span.is_none() {
+                let error = if self.method.name == "<init>"
+                    && self.method.source_span.as_deref().is_none()
+                {
                     AssignmentError::DefaultConstructor
                 } else {
                     AssignmentError::Uninitialized
@@ -2120,6 +2132,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self
                     .lexical_method
                     .source_span
+                    .as_deref()
                     .is_some_and(|s| s.compact_constructor))
             && !(field.flags & STATIC != 0
                 && self.initializing_field.is_some()
@@ -5732,7 +5745,7 @@ impl<'a, 'p> Context<'a, 'p> {
             for method in &anon.methods {
                 if method.flags & PRIVATE == 0
                     && !method.name.starts_with('<')
-                    && let Some(span) = method.source_span
+                    && let Some(span) = method.source_span.as_deref()
                 {
                     let (offset, key) = invalid_override(method, span.name);
                     self.attribution_error(offset, BodyError::MethodDeclaration(key.into()));

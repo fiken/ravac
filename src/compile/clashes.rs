@@ -519,7 +519,7 @@ pub(crate) fn check_duplicate_methods(
             .map_err(Clone::clone)
     };
     for (index, method) in owner.methods.iter().enumerate() {
-        let Some(span) = method.source_span else {
+        let Some(span) = method.source_span.as_deref() else {
             continue;
         };
         let member = Member::new(owner, method);
@@ -854,7 +854,7 @@ pub(super) fn check(
             if method.flags & (0x0040 | 0x1000) != 0
                 || classes.duplicate_method(owner, method) == Some(DuplicateMethod::Hidden)
                 || if declared {
-                    method.source_span.is_none()
+                    method.source_span.as_deref().is_none()
                 } else {
                     method.name.starts_with('<')
                         || class.flags & INTERFACE != 0
@@ -881,11 +881,12 @@ pub(super) fn check(
                             declared_problem(classes, &receiver, m, &ancestor)
                         {
                             if matches!(problem, overrides::OverrideProblem::Throws(_)) {
-                                invalid_overrides.push(m.method.source_span.unwrap().name);
+                                invalid_overrides
+                                    .push(m.method.source_span.as_deref().unwrap().name);
                                 recoverable_errors += 1;
                             }
                             errors.push((
-                                m.method.source_span.unwrap().name,
+                                m.method.source_span.as_deref().unwrap().name,
                                 problem.message(classes, &receiver, m, prior, raw),
                             ));
                         }
@@ -914,7 +915,7 @@ pub(super) fn check(
             .count();
         if let Some(m) = enum_finalize(class, group, n) {
             errors.push((
-                m.method.source_span.unwrap().name,
+                m.method.source_span.as_deref().unwrap().name,
                 if raw {
                     "compiler.err.enum.no.finalize".into()
                 } else {
@@ -927,7 +928,7 @@ pub(super) fn check(
             overrides::deprecated_methods(classes, class, &receiver, group, n);
         }
         for m in &group[..n] {
-            let site = m.method.source_span.unwrap().name;
+            let site = m.method.source_span.as_deref().unwrap().name;
             if let Some(message) = declared_clash(classes, &receiver, m, &group[n..], raw) {
                 errors.push((site, message));
                 name_clash = true;
