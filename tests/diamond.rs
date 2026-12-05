@@ -63,6 +63,34 @@ fn invalid_diamonds_match_javac() {
 }
 
 #[test]
+fn diamond_errors_inside_constructor_arguments_match_javac() {
+    compare_diagnostics(
+        "diamond-erroneous-constructor-argument",
+        &[(
+            "Main.java",
+            r#"class Main<T> {
+    class Inner {}
+    static class Box<V> { <U> Box(U arg) {} }
+    Main(int i) {}
+    Main(boolean b) {}
+    Main() { this(new Object<>()); }
+    Main(long x) { this(new Box<>(x)); }
+    Main(short x) { this(new Box<>(x) {}); }
+    void test(Main<String> other) {
+        other.new Inner<>(missing);
+        new Object<>(() -> {});
+        new Object<>(this::toString);
+        new Object<>(true ? () -> {} : () -> {});
+        new Object<>() { void extra() {} };
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn diamond_constructor_argument_bounds_match_javac() {
     compare_diagnostics(
         "diamond-constructor-bounds",

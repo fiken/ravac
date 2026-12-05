@@ -419,7 +419,11 @@ fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result
 
 /// Et navn eller kall som ikke kunne løses, får typen `null` i stedet for javacs feiltype.
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
-    *ty == Type::Null && (matches!(expr, Expr::Call(..)) || expr.member_offset().is_some())
+    *ty == Type::Null
+        && (matches!(
+            expr,
+            Expr::Call(..) | Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+        ) || expr.member_offset().is_some())
 }
 
 fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
@@ -544,6 +548,20 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
     }
     starts.sort_unstable();
     errors.sort_by_key(|error| starts.partition_point(|&start| start <= error.offset));
+}
+
+fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
+    match method.override_site {
+        Some(site) if method.flags & STATIC != 0 => (
+            site,
+            "compiler.err.static.methods.cannot.be.annotated.with.override",
+        ),
+        Some(site) => (site, "compiler.err.method.does.not.override.superclass"),
+        None => (
+            name_site,
+            "compiler.err.anonymous.diamond.method.does.not.override.superclass: (compiler.misc.diamond.anonymous.methods.implicitly.override)",
+        ),
+    }
 }
 
 pub fn compile(
@@ -748,19 +766,7 @@ pub fn compile(
             || requires_override && !object_string && !overrides && component.is_none()
         {
             if let (Some(errors), Some(span)) = (diagnostics.as_deref_mut(), method.source_span) {
-                let (offset, message) = if let Some(offset) = method.override_site {
-                    let key = if static_override {
-                        "compiler.err.static.methods.cannot.be.annotated.with.override"
-                    } else {
-                        "compiler.err.method.does.not.override.superclass"
-                    };
-                    (offset, key)
-                } else {
-                    (
-                        span.name,
-                        "compiler.err.anonymous.diamond.method.does.not.override.superclass: (compiler.misc.diamond.anonymous.methods.implicitly.override)",
-                    )
-                };
+                let (offset, message) = invalid_override(method, span.name);
                 errors.push(BodyDiagnostic {
                     offset,
                     kind: BodyError::MethodDeclaration(message.into()),
@@ -4582,6 +4588,21 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(Type::Object(binary));
         }
+        if args.diamond.is_some()
+            && self.reject_nongeneric_diamond(
+                inner,
+                args,
+                Some(&receiver),
+                anonymous
+                    .as_ref()
+                    .map(|name| self.classes.get(name))
+                    .transpose()?,
+            )?
+        {
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
         if self.reject_explicit_diamond(inner, args)? {
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
@@ -4818,6 +4839,90 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(true)
     }
 
+    fn reject_nongeneric_diamond(
+        &mut self,
+        class: &Class,
+        args: &InvocationArgs,
+        receiver: Option<&Type>,
+        anonymous: Option<&Class>,
+    ) -> Result<bool> {
+        let Some(offset) = args.diamond else {
+            return Ok(false);
+        };
+        if class
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+        {
+            return Ok(false);
+        }
+        let outer = if let Some(name) = class.outer_instance() {
+            let lexical;
+            let receiver = if let Some(receiver) = receiver {
+                Some(receiver)
+            } else if let Some((scope, _)) = self.enclosing_instance_from(class, false)? {
+                lexical = generics::instance_type(self.classes, scope)?;
+                Some(&lexical)
+            } else {
+                None
+            };
+            receiver
+                .map(|ty| generics::as_super(self.classes, ty, name))
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
+        let raw_outer = if let Some(Type::Object(name)) = &outer {
+            self.classes.class_parameters(name)? != ClassParameters::None
+        } else {
+            false
+        };
+        let leaf = Type::Object(class.name.clone());
+        let owner = match outer {
+            Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
+                Type::Member(outer.into(), leaf.into())
+            }
+            _ => leaf,
+        };
+        let error = if anonymous.is_some() && self.classes.source_level < 9 {
+            BodyError::AnonymousDiamondSource(owner)
+        } else {
+            BodyError::NonGenericDiamond(owner)
+        };
+        self.attribution_error(offset, error);
+        if raw_outer {
+            self.attribution_error(
+                args.offset,
+                BodyError::Invocation(
+                    DeclarationError::RawEnclosingType.message(self.diagnostics.is_some()),
+                ),
+            );
+        }
+        self.diagnose_constructor_arguments(args, false);
+        if let Some(anon) = anonymous {
+            if class.flags & INTERFACE != 0
+                && receiver.is_none()
+                && let Some(sites) = &anon.hierarchy_sites
+            {
+                self.attribution_error(
+                    sites.start,
+                    BodyError::Invocation("compiler.err.no.intf.expected.here".into()),
+                );
+            }
+            for method in &anon.methods {
+                if method.flags & PRIVATE == 0
+                    && !method.name.starts_with('<')
+                    && let Some(span) = method.source_span
+                {
+                    let (offset, key) = invalid_override(method, span.name);
+                    self.attribution_error(offset, BodyError::MethodDeclaration(key.into()));
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn rejected_diamond(
         &mut self,
         owner: &Class,
@@ -4847,7 +4952,11 @@ impl<'a, 'p> Context<'a, 'p> {
             let _ = probe.expr(arg);
         }
         if let Some(errors) = &mut self.diagnostics {
-            errors.extend(diagnostics);
+            errors.extend(
+                diagnostics
+                    .into_iter()
+                    .filter(|e| !matches!(e.kind, BodyError::UnexpectedFunctional(_))),
+            );
         }
     }
 
@@ -4889,31 +4998,21 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.reject_wildcard_creation(owner, args, None)? {
             return Ok(Type::Null);
         }
-        if let Some(class) = self.classes.find(&name)?
-            && self.reject_explicit_diamond(class, args)?
-        {
-            self.code.op(0x01, 1);
-            return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
-        }
-        if let Some(offset) = args.diamond
-            && self.diagnostics.is_some()
-            && !self.probing_types
-            && matches!(owner, Type::Object(_))
+        if args.diamond.is_some()
             && let Some(class) = self.classes.find(&name)?
-            && !class
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
         {
-            let printed = crate::diagnostics::TypePrinter::new(self.classes).print(owner);
-            self.case_error(
-                offset,
-                BodyError::Invocation(format!(
-                    "compiler.err.cant.apply.diamond.1: {printed}, (compiler.misc.diamond.non.generic: {printed})"
-                )),
-            )?;
-            self.code.op(0x01, 1);
-            return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
+            let enclosing = match owner {
+                Type::Member(outer, _) => Some(outer.as_ref()),
+                _ => None,
+            };
+            if self.reject_nongeneric_diamond(class, args, enclosing, None)? {
+                self.code.op(0x01, 1);
+                return Ok(Type::Null);
+            }
+            if self.reject_explicit_diamond(class, args)? {
+                self.code.op(0x01, 1);
+                return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
+            }
         }
         let diamond = if args.diamond.is_some() {
             let class = self.classes.get(&name)?;
@@ -5489,8 +5588,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if self.diagnostics.is_none() || self.probing_types {
                     return Err("method reference requires a target interface".into());
                 }
-                let message = format!("compiler.err.unexpected.{kind}");
-                self.case_error(offset, BodyError::Invocation(message))?;
+                self.case_error(offset, BodyError::UnexpectedFunctional(kind))?;
                 self.failed_value_site = Some(offset);
                 self.code.op(0x01, 1);
                 Ok(Type::Object("java/lang/Object".into()))
