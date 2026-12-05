@@ -1296,8 +1296,13 @@ fn compile_sources(
                     || !source_checks[i].type_applications.is_empty()
                     || !source_checks[i].name_parens.is_empty()
                     || !source_checks[i].call_arguments.is_empty()
+                    || source_checks[i]
+                        .annotations
+                        .iter()
+                        .any(|a| a.in_body && !a.arguments.is_empty())
                 {
                     let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
+                        local_annotation_values: Default::default(),
                         preview: uses_preview,
                         coverage: source_checks[i]
                             .coverage_sites

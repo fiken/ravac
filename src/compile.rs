@@ -2100,6 +2100,68 @@ impl<'a, 'p> Context<'a, 'p> {
         self.record_unchecked(&actual, ty, value.offset, None, true)?;
         self.convert_assignment(&actual, ty, &value.expr)
     }
+    fn check_local_annotations(
+        &mut self,
+        local: &LocalDecl,
+        init: Option<&LocatedExpr>,
+    ) -> Result<()> {
+        if local.annotations.is_empty() || self.probing_types {
+            return Ok(());
+        }
+        let Some(source) = self.class.source.as_deref() else {
+            return Ok(());
+        };
+        let deferred = source.local_annotation_values.borrow();
+        let Some(values) = deferred.get(&local.name_offset) else {
+            return Ok(());
+        };
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        // The variable is in scope in its annotation before an inferred type is available.
+        let mut ty = local.ty.clone().unwrap_or(Type::Null);
+        probe.push_local(&local.name, &ty);
+        if local.readonly
+            && let Some(init) = init
+            && let Ok(Some(value)) = probe.constant(&init.expr)
+        {
+            if local.ty.is_none() {
+                ty = value.ty();
+                probe.locals.last_mut().unwrap().1 = ty.clone();
+            }
+            if let Some(literal) = value.into_field(&ty) {
+                probe.local_constants.insert(local.name.clone(), literal);
+            }
+        }
+        let mut errors = vec![];
+        for value in values {
+            if !value.references_local(|name| probe.locals.iter().rev().any(|(n, _)| n == name)) {
+                continue;
+            }
+            let constant = probe.constant(&value.expr).unwrap_or(None);
+            let found = if let Some(c) = &constant {
+                Some(c.ty())
+            } else if ty == Type::Null
+                && matches!(value.expr.as_ref(), Expr::Name(name, _) if name == &local.name)
+            {
+                None
+            } else if let Ok(ty) = probe.expr(&value.expr) {
+                Some(ty)
+            } else {
+                continue;
+            };
+            if let Some(error) = value.check(self.classes, found, constant)? {
+                errors.push(BodyDiagnostic {
+                    offset: value.offset,
+                    kind: BodyError::AnnotationValue(error),
+                });
+            }
+        }
+        for error in errors {
+            self.attribution_error(error.offset, error.kind);
+        }
+        Ok(())
+    }
+
     fn check_erroneous_initializer(&mut self, expr: &Expr) -> Result<()> {
         match expr {
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => (),
@@ -7387,6 +7449,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let declaring = self.declaring.replace(local.name.clone());
                 if let Some(ty) = &local.ty {
                     self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+                    self.check_local_annotations(local, init.as_ref())?;
                 }
                 self.check_unique_local(&local.name, Some(local.name_offset), false)?;
                 let ty = match (&local.ty, init) {

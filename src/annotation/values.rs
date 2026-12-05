@@ -47,7 +47,7 @@ impl DefaultSite {
     }
 }
 
-enum Problem {
+pub(crate) enum Problem {
     NotAnnotationType(String),
     Incompatible(String, String, bool),
     MustBeAnnotation,
@@ -66,14 +66,14 @@ enum Problem {
 }
 
 impl Problem {
-    fn message(self, raw: bool) -> String {
+    pub(crate) fn message(&self, raw: bool) -> String {
         match (self, raw) {
             (Self::NotAnnotationType(ty), true) => {
                 format!("compiler.err.not.annotation.type: {ty}")
             }
             (Self::NotAnnotationType(ty), false) => format!("{ty} is not an annotation type"),
             (Self::Incompatible(from, to, numeric), true) => {
-                let key = if numeric {
+                let key = if *numeric {
                     "possible.loss.of.precision"
                 } else {
                     "inconvertible.types"
@@ -130,7 +130,7 @@ impl Problem {
             ),
             (Self::UnknownElement(key, owner), false) => format!("unknown @{owner} element {key}"),
             (Self::InaccessibleField(name, owner, flags), raw) => {
-                crate::diagnostics::member_access_message(&name, &owner, flags, raw)
+                crate::diagnostics::member_access_message(name, owner, *flags, raw)
             }
             (Self::UnknownVariable(name, None), true) => {
                 format!("compiler.err.cant.resolve: kindname.variable, {name}, , ")
@@ -164,6 +164,118 @@ struct Operand {
     enum_constant: bool,
 }
 
+enum AttributedOperand {
+    Known(Operand),
+    Deferred,
+    Invalid,
+}
+
+pub(crate) struct DeferredValue {
+    pub offset: usize,
+    pub expr: Rc<Expr>,
+    expected: Type,
+}
+
+impl DeferredValue {
+    pub fn references_local(&self, mut bound: impl FnMut(&str) -> bool) -> bool {
+        let mut found = false;
+        visit_members(&self.expr, &mut |mut expr| {
+            while let Expr::Field(base, _, _) = expr {
+                expr = base;
+            }
+            if let Expr::Name(name, _) = expr {
+                found |= bound(name);
+            }
+        });
+        found
+    }
+
+    pub fn check(
+        &self,
+        classes: &Classes,
+        ty: Option<Type>,
+        constant: Option<Constant>,
+    ) -> Result<Option<Problem>> {
+        Operand {
+            ty,
+            constant,
+            enum_constant: false,
+        }
+        .check(classes, &self.expr, &self.expected)
+    }
+}
+
+impl Operand {
+    fn check(mut self, classes: &Classes, expr: &Expr, expected: &Type) -> Result<Option<Problem>> {
+        let erased = match expected {
+            Type::Parameterized(name, _) => Some(name.as_str()),
+            Type::Object(name) => Some(name.as_str()),
+            _ => None,
+        };
+        if expected.numeric()
+            || *expected == Type::Boolean
+            || matches!(expected, Type::Object(name) if name == "java/lang/String")
+        {
+            let constant = self.constant.take();
+            let known = constant.is_some();
+            if let Some(found) = &self.ty
+                && !constant_compatible(classes, found, constant, expected)?
+            {
+                return Ok(Some(incompatible(classes, found, expected)));
+            } else if !known {
+                return Ok(Some(Problem::MustBeConstant));
+            }
+        } else if erased == Some(CLASS) {
+            if let Some(found) = &self.ty
+                && (found.class_name().as_deref() != Some(CLASS)
+                    || !crate::compile::assignable(classes, found, expected)?)
+            {
+                return Ok(Some(incompatible(classes, found, expected)));
+            } else if !matches!(expr, Expr::ClassLiteral(..)) {
+                return Ok(Some(Problem::MustBeClassLiteral));
+            }
+        } else if let Some(name) = erased
+            && classes.find(name)?.is_some_and(|c| c.flags & ENUM != 0)
+        {
+            if let Some(found) = &self.ty
+                && !crate::compile::assignable(classes, found, expected)?
+            {
+                return Ok(Some(incompatible(classes, found, expected)));
+            } else if !self.enum_constant {
+                return Ok(Some(Problem::MustBeEnumConstant));
+            }
+        } else {
+            return Ok(Some(Problem::NotAllowableType));
+        }
+        Ok(None)
+    }
+}
+
+fn incompatible(classes: &Classes, found: &Type, expected: &Type) -> Problem {
+    let print = |t: &Type| crate::diagnostics::print_types(classes, std::slice::from_ref(t));
+    Problem::Incompatible(
+        print(found),
+        print(expected),
+        found.numeric() && expected.numeric(),
+    )
+}
+
+fn constant_compatible(
+    classes: &Classes,
+    found: &Type,
+    constant: Option<Constant>,
+    expected: &Type,
+) -> Result<bool> {
+    if let Some(value) = constant {
+        return Ok(value.into_field(expected).is_some());
+    }
+    Ok(crate::compile::assignable(classes, found, expected)?
+        || crate::compile::unboxed(found)
+            .map(|p| crate::compile::assignable(classes, &p, expected))
+            .transpose()?
+            .unwrap_or(false))
+}
+
 /// Attribuerer annotasjonsverdier som javacs `Annotate` før kroppene typesjekkes.
 pub(super) struct Attribution<'u, 'c, 'e> {
     uses: &'u [UseSite],
@@ -173,6 +285,7 @@ pub(super) struct Attribution<'u, 'c, 'e> {
     raw: bool,
     /// Gjeldende annotasjon står i en metodekropp; ukjente navn kan da være lokale variabler.
     body: bool,
+    pub(super) local_declaration: Option<usize>,
     emit: &'e mut dyn FnMut(usize, String),
     warn_preview: &'e mut dyn FnMut(usize, String),
 }
@@ -194,6 +307,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             host,
             raw,
             body: false,
+            local_declaration: None,
             emit,
             warn_preview,
         }
@@ -422,88 +536,40 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         &mut self,
         expected: Option<&Type>,
         offset: usize,
-        expr: &Expr,
+        expr: &Rc<Expr>,
         scope: Option<&str>,
     ) -> Result<()> {
-        let Some(mut operand) = self.operand(expr, scope)? else {
-            return Ok(());
-        };
-        let Some(expected) = expected else {
-            return Ok(());
-        };
-        let erased = match expected {
-            Type::Parameterized(name, _) => Some(name.as_str()),
-            Type::Object(name) => Some(name.as_str()),
-            _ => None,
-        };
-        if expected.numeric()
-            || *expected == Type::Boolean
-            || matches!(expected, Type::Object(name) if name == "java/lang/String")
-        {
-            let constant = operand.constant.take();
-            let known = constant.is_some();
-            if let Some(found) = &operand.ty
-                && !self.constant_compatible(found, constant, expected)?
-            {
-                self.incompatible(offset, found, expected);
-            } else if !known {
-                self.report(offset, Problem::MustBeConstant);
+        match (self.operand(expr, scope)?, expected) {
+            (AttributedOperand::Known(operand), Some(expected)) => {
+                if let Some(problem) = operand.check(self.classes, expr, expected)? {
+                    self.report(offset, problem);
+                }
             }
-        } else if erased == Some(CLASS) {
-            if let Some(found) = &operand.ty
-                && (found.class_name().as_deref() != Some(CLASS)
-                    || !crate::compile::assignable(self.classes, found, expected)?)
+            (AttributedOperand::Deferred, Some(expected))
+                if let Some(declaration) = self.local_declaration
+                    && let Some(source) = self.host.and_then(|c| c.source.as_deref()) =>
             {
-                self.incompatible(offset, found, expected);
-            } else if !matches!(expr, Expr::ClassLiteral(..)) {
-                self.report(offset, Problem::MustBeClassLiteral);
+                source
+                    .local_annotation_values
+                    .borrow_mut()
+                    .entry(declaration)
+                    .or_default()
+                    .push(DeferredValue {
+                        offset,
+                        expr: expr.clone(),
+                        expected: expected.clone(),
+                    });
             }
-        } else if let Some(name) = erased
-            && self
-                .classes
-                .find(name)?
-                .is_some_and(|c| c.flags & ENUM != 0)
-        {
-            if let Some(found) = &operand.ty
-                && !crate::compile::assignable(self.classes, found, expected)?
-            {
-                self.incompatible(offset, found, expected);
-            } else if !operand.enum_constant {
-                self.report(offset, Problem::MustBeEnumConstant);
-            }
-        } else {
-            self.report(offset, Problem::NotAllowableType);
+            _ => {}
         }
         Ok(())
     }
 
-    fn incompatible(&mut self, offset: usize, found: &Type, expected: &Type) {
-        let numeric = found.numeric() && expected.numeric();
-        let problem = Problem::Incompatible(self.print(found), self.print(expected), numeric);
-        self.report(offset, problem);
-    }
-
-    fn constant_compatible(
-        &self,
-        found: &Type,
-        constant: Option<Constant>,
-        expected: &Type,
-    ) -> Result<bool> {
-        if let Some(value) = constant {
-            return Ok(value.into_field(expected).is_some());
-        }
-        Ok(crate::compile::assignable(self.classes, found, expected)?
-            || crate::compile::unboxed(found)
-                .map(|p| crate::compile::assignable(self.classes, &p, expected))
-                .transpose()?
-                .unwrap_or(false))
-    }
-
-    fn operand(&mut self, expr: &Expr, scope: Option<&str>) -> Result<Option<Operand>> {
+    fn operand(&mut self, expr: &Expr, scope: Option<&str>) -> Result<AttributedOperand> {
         let mut complete = true;
         let mut failure = None;
         visit_members(expr, &mut |member| {
-            if failure.is_some() || !complete {
+            if failure.is_some() {
                 return;
             }
             match self.member(member, scope) {
@@ -534,21 +600,21 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         });
         if let Some((offset, problem)) = failure {
             self.report(offset, problem);
-            return Ok(None);
+            return Ok(AttributedOperand::Invalid);
         }
         if !complete {
-            return Ok(None);
+            return Ok(AttributedOperand::Deferred);
         }
         if let Expr::ClassLiteral(ty, _) = expr {
             if !self.resolved(ty)? {
-                return Ok(None);
+                return Ok(AttributedOperand::Invalid);
             }
             let argument = match crate::compile::wrapper(ty) {
                 Some((wrapper, _)) => Type::Object(wrapper.into()),
                 None if *ty == Type::Void => Type::Object("java/lang/Void".into()),
                 None => ty.clone(),
             };
-            return Ok(Some(Operand {
+            return Ok(AttributedOperand::Known(Operand {
                 ty: Some(Type::Parameterized(CLASS.into(), vec![argument])),
                 constant: None,
                 enum_constant: false,
@@ -581,7 +647,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 _ => {}
             }
         }
-        Ok(Some(operand))
+        Ok(AttributedOperand::Known(operand))
     }
 
     fn member(&self, expr: &Expr, scope: Option<&str>) -> Result<Member<'c>> {
@@ -633,7 +699,19 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 } else {
                     self.classes.search_package_field(owner, name, context)?
                 };
-                if let FieldSearch::Inaccessible(declaring, field) = search {
+                let inaccessible = match search {
+                    FieldSearch::Inaccessible(owner, field) => Some((owner, field)),
+                    FieldSearch::Found(owner, field)
+                        if field.flags & crate::syntax::PRIVATE != 0
+                            && !self
+                                .classes
+                                .member_accessible(context, owner, field.flags)? =>
+                    {
+                        Some((owner, field))
+                    }
+                    _ => None,
+                };
+                if let Some((declaring, field)) = inaccessible {
                     return Ok(Member::Missing(
                         offset.map_or(0, |site| site.selector),
                         Problem::InaccessibleField(

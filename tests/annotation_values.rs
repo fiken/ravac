@@ -169,3 +169,46 @@ fn class_literals_of_implicitly_generic_members_are_erased() {
         "demo.Main$Generic$Inner\ndemo.Main$Generic$Inner\n"
     );
 }
+
+#[test]
+fn local_annotation_values_use_the_variable_scope() {
+    compare_diagnostics(
+        "local-annotation-operands",
+        &[(
+            "Main.java",
+            r#"@interface Text { String value(); }
+            @interface Count { int value(); }
+            @interface Kind { Class<?> value(); }
+            @interface Choice { E value(); }
+            @interface Nested { Text value(); }
+            enum E { A }
+            class Main {
+                static final int field = 1;
+                void m() {
+                    @Count(field) int a=1, field=2;
+                    @Text(first) var first = "";
+                    @Kind(kind) var kind = Object.class;
+                    @Choice(choice) var choice = E.A;
+                    @Nested(@Text(n)) var n = "";
+                    @Text(c + "!") final var c = "";
+                    @Count(c) int wrong = 0;
+                    @Count(wrong) int mutable = 0;
+                    @Text(c) int ok = 0;
+                    @Text(noInit) var noInit;
+                    @Text(badInit) var badInit = missing;
+                }
+            }"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "local-annotation-field-access",
+        &[(
+            "Fields.java",
+            r#"@interface Count { int value(); }
+            class Hidden { private static final int secret = 1; }
+            class Fields { void m() { final int n = 1; @Count(n + Hidden.secret) var x=2; } }"#,
+        )],
+        &[],
+    );
+}

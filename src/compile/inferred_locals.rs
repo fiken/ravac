@@ -30,6 +30,7 @@ impl Context<'_, '_> {
             Some(Expr::MethodReference(..)) => "local.mref.missing.target",
             Some(Expr::ArrayInit(.., false)) => "local.array.missing.target",
             Some(expr) => {
+                self.check_local_annotations(local, init)?;
                 let reported = Rc::new(Cell::new(false));
                 let outer = self.inferring.replace(InferredLocal {
                     name: local.name.clone(),

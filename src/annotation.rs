@@ -5,6 +5,7 @@ mod values;
 pub use repeatable::check_containers;
 pub use targets::declaration_sites;
 pub use values::{DefaultSite, ValueSite};
+pub(crate) use values::{DeferredValue, Problem as ValueError};
 
 #[derive(Clone)]
 pub struct Annotation {
@@ -103,8 +104,15 @@ pub fn attribute(
             &mut preview,
         );
         if body {
+            let locals: HashMap<_, _> = checks
+                .variables
+                .iter()
+                .filter(|v| v.kind == "LOCAL_VARIABLE")
+                .map(|v| (v.offset, v.name_offset))
+                .collect();
             for (index, site) in uses.iter().enumerate() {
                 if !site.nested && site.in_body {
+                    attribution.local_declaration = locals.get(&site.offset).copied();
                     attribution.annotation(index, None)?;
                 }
             }
