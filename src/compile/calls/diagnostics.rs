@@ -446,10 +446,14 @@ impl Context<'_, '_> {
             }));
         };
         if !vars.is_empty()
-            && args
-                .iter()
-                .any(|arg| matches!(arg.expr, Some(Expr::Lambda(_))))
-            && let Some((deferred, reason)) = infer::lambda_bound_error(
+            && args.iter().any(|arg| match arg.expr {
+                Some(Expr::Lambda(_)) => true,
+                Some(Expr::MethodReference(base, name, _, _)) => {
+                    !self.inexact_reference(base, name)
+                }
+                _ => false,
+            })
+            && let Some((deferred, reason)) = infer::functional_bound_error(
                 self,
                 method,
                 receiver,

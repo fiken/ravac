@@ -1272,7 +1272,7 @@ fn invocation(
     })
 }
 
-pub(super) fn lambda_bound_error<'e>(
+pub(super) fn functional_bound_error<'e>(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
@@ -1298,16 +1298,33 @@ pub(super) fn lambda_bound_error<'e>(
         {
             return None;
         }
-        let deferred = if let Expr::Lambda(lambda) = arg {
-            if let Ok((_, inputs, _)) = ctx.functional_signature(&param)
-                && (lambda.params.len() != inputs.len()
-                    || !ctx.compatible_lambda_shape(lambda, &param))
-            {
-                return None;
+        let deferred = match arg {
+            Expr::Lambda(lambda) => {
+                if let Ok((_, inputs, _)) = ctx.functional_signature(&param)
+                    && (lambda.params.len() != inputs.len()
+                        || !ctx.compatible_lambda_shape(lambda, &param))
+                {
+                    return None;
+                }
+                ctx.deferred_lambda(lambda)
             }
-            ctx.deferred_lambda(lambda)
-        } else {
-            false
+            Expr::MethodReference(base, name, _, _) => {
+                if !ctx.potentially_compatible(base, name, &param) {
+                    return None;
+                }
+                let deferred = ctx.inexact_reference(base, name);
+                if !deferred {
+                    let mut alone = solver.clone();
+                    if alone.argument(ctx, arg, &param).is_some() {
+                        let grounded = Solver::apply(&param, &alone.solve()?);
+                        if !ctx.accepts_target(arg, &grounded) {
+                            return None;
+                        }
+                    }
+                }
+                deferred
+            }
+            _ => false,
         };
         arguments.push((arg, param, deferred));
     }
@@ -1322,9 +1339,6 @@ pub(super) fn lambda_bound_error<'e>(
             }
             for (arg, param, _) in arguments.iter().filter(|(_, _, later)| *later == phase) {
                 if solver.argument(ctx, arg, param).is_none() {
-                    if !matches!(arg, Expr::Lambda(_)) {
-                        return None;
-                    }
                     let reason = solver.failure_message()?;
                     let lifted = solver.vars.len() > ordered.vars.len();
                     let target = target.filter(|_| phase);
@@ -1627,7 +1641,8 @@ impl<'e> Solver<'_, '_, 'e> {
                     let mut attempt = self.clone();
                     if attempt.compatible(p, d).is_ok() {
                         *self = attempt;
-                    } else if exact && !d.reference() {
+                    } else if exact {
+                        *self = attempt;
                         return None;
                     }
                 }

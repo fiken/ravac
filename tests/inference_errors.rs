@@ -3,6 +3,29 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn exact_reference_inputs_constrain_neighboring_arguments() {
+    compare_diagnostics(
+        "inference-reference-inputs",
+        &[(
+            "T.java",
+            r#"class T {
+            interface Name<X> { String name(X value); }
+            static class Foo { String name() { return "foo"; } int size() { return 0; } }
+            @SafeVarargs static <X> void use(Name<X> f, X... values) { }
+            static <X> void first(X value, Name<X> f) { }
+            void test() {
+                use(Foo::name, new Foo());
+                use(Foo::name, 1);
+                first(1, Foo::name);
+                use(Foo::size, 1);
+            }
+        }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn dependent_result_bounds_preserve_array_subtyping() {
     compare_diagnostics(
         "inference-array-targets",
