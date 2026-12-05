@@ -485,6 +485,28 @@ fn explicit_method_arguments_explain_plain_diagnostics() {
 }
 
 #[test]
+fn block_returns_are_checked_against_the_selected_lambda_target() {
+    let source = r#"class Calls {
+    interface Text { String get(int n); }
+    interface Value { Object get(int n); }
+    interface Small { byte get(int n); }
+    static void choose(Text t) {}
+    static void choose(Value v) {}
+    static void only(Text t) {}
+    static void small(Small s, String text) {}
+    static <T> T make() { return null; }
+    void check(boolean condition) {
+        choose(n -> { return (Object) null; });
+        only(n -> { if (condition) return make(); return n; });
+        only(n -> { return condition ? "" : n; });
+        small((int n) -> { return 1; }, 2);
+    }
+}"#;
+    let diagnostics = compare_diagnostics("selected-block-return", &[("Calls.java", source)], &[]);
+    assert!(diagnostics.contains("5 errors"));
+}
+
+#[test]
 fn rejected_invocations_report_deferred_arguments_after_overload_resolution() {
     let source = r#"class Hidden {
     private static Object value() { return null; }
