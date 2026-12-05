@@ -2259,6 +2259,13 @@ pub struct AnnotatedVariable {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryTarget {
+    Statement,
+    Member,
+    MethodBody,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpressionMode {
     Assignment,
     ArrayDimension,
@@ -4083,7 +4090,7 @@ impl<'a> Parser<'a> {
             }
             enum_body.bad_separator = true;
         }
-        while !self.take("}") {
+        'members: while !self.take("}") {
             if self.peek().is_empty() {
                 // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
                 return Err(self.expected(&["}"]));
@@ -4279,14 +4286,14 @@ impl<'a> Parser<'a> {
             let return_validations = self.raw_validations.len();
             let return_annotations_start = annotations.len();
             let return_missing_start = self.checks.enter_issues.len();
-            let (ty, name) = if constructor {
+            let (ty, name, name_offset) = if constructor {
                 if self.peek() != simple {
                     self.report_syntax_error(return_offset, DeclarationError::MissingReturnType);
                 } else if flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
                     return Err("invalid constructor declaration".into());
                 }
                 self.pos += 1;
-                (Type::Void, "<init>".into())
+                (Type::Void, "<init>".into(), return_offset)
             } else {
                 let ty = if self.take("void") {
                     Type::Void
@@ -4315,7 +4322,7 @@ impl<'a> Parser<'a> {
                                     Some((_, _, DeclarationError::IllegalStartOfType))
                                 ) =>
                         {
-                            self.skip_to_member_or_statement(false);
+                            self.skip_to(RecoveryTarget::Member);
                             if self.words[self.pos].0 != declaration_start
                                 && self.recover_syntax_error()
                             {
@@ -4335,26 +4342,34 @@ impl<'a> Parser<'a> {
                 if self.skip_illegal_tokens() {
                     continue;
                 }
-                if self.peek() == ";" {
+                if self.peek() == ";" && ty != Type::Void {
                     self.expected_after_token(DeclarationError::MissingIdentifier);
                     self.pos += 1;
                     continue;
                 }
+                let name_offset = self.words[self.pos].0;
                 let name = match self.name() {
                     Ok(name) => name,
                     Err(err) if !self.recover_syntax_error() => return Err(err),
-                    Err(_) if matches!(self.peek(), "=" | "," | "[" | "(") => {
+                    Err(_) if ty == Type::Void || matches!(self.peek(), "=" | "," | "[" | "(") => {
                         format!("<error:{}>", self.pos)
                     }
                     Err(_) => {
-                        self.skip_to_member_or_statement(false);
+                        self.skip_to(RecoveryTarget::Member);
                         continue;
                     }
                 };
-                (ty, name)
+                (ty, name, name_offset)
             };
-            let name_offset = self.words[self.pos - 1].0;
             if self.skip_illegal_tokens() {
+                continue;
+            }
+            if !constructor && ty == Type::Void && self.peek() != "(" {
+                let error = self.expected_here(&["("]);
+                if !self.recover_syntax_error() {
+                    return Err(error);
+                }
+                self.skip_to(RecoveryTarget::Member);
                 continue;
             }
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
@@ -4433,9 +4448,11 @@ impl<'a> Parser<'a> {
                     self.static_boundary = self.generic_owners.len();
                     self.parameterized_context = false;
                 }
-                if !formals.is_empty() || ty == Type::Void || override_site.is_some() {
+                if !formals.is_empty() || override_site.is_some() {
                     return Err("expected field with a value type".into());
                 }
+                let invalid_record_field = class.components.is_some() && flags & STATIC == 0;
+                let field_start = class.fields.len();
                 let mut name = name;
                 let type_issues = return_missing_start..self.checks.enter_issues.len();
                 let first_name = name_offset;
@@ -4494,7 +4511,7 @@ impl<'a> Parser<'a> {
                                 .push(Stmt::InitStatic(class.fields.len(), expr).at(name_offset));
                         }
                     }
-                    if !fields.insert(name.clone()) {
+                    if !invalid_record_field && !fields.insert(name.clone()) {
                         self.duplicate_field(name_offset, &name, &mut class);
                     }
                     self.warnings.scope(
@@ -4530,13 +4547,17 @@ impl<'a> Parser<'a> {
                                 self.previous_end(),
                                 DeclarationError::MissingSemicolon,
                             );
-                            self.skip_to_member_or_statement(false);
+                            self.skip_to(RecoveryTarget::Member);
                         }
                         break;
                     }
                     name_offset = self.words[self.pos].0;
                     self.copy_type_arguments(first_name, name_offset);
                     name = self.name()?;
+                }
+                if invalid_record_field {
+                    class.fields.truncate(field_start);
+                    self.report_syntax_error(first_name, DeclarationError::RecordInstanceField);
                 }
                 continue;
             }
@@ -4597,13 +4618,10 @@ impl<'a> Parser<'a> {
                         2 * parameter_start + 1,
                     ));
                     let issues_before = self.checks.enter_issues.len();
-                    let parameter = if self.peek() == "void"
-                        && (self.words[self.pos + 1].1 == "..."
-                            || identifier(self.words[self.pos + 1].1))
-                    {
+                    let void_parameter = self.take("void");
+                    let parameter = if void_parameter {
                         self.declaration_errors
-                            .push((self.words[self.pos].0, DeclarationError::VoidParameter));
-                        self.pos += 1;
+                            .push((self.words[type_start].0, DeclarationError::VoidParameter));
                         Type::Object("java/lang/Object".into())
                     } else {
                         self.locate_type_arguments(
@@ -4612,8 +4630,11 @@ impl<'a> Parser<'a> {
                         )?
                     };
                     self.annotate_raw_type(type_start, &parameter, &modifiers, true)?;
-                    let (dims, varargs) =
-                        self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
+                    let (dims, varargs) = if void_parameter && self.peek() != "..." {
+                        (0, false)
+                    } else {
+                        self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?
+                    };
                     let param_site = self.words[self.pos].0;
                     self.warnings.deferred_type_uses.push(Deferral::new(
                         self.words[type_start].0..param_site,
@@ -4689,7 +4710,16 @@ impl<'a> Parser<'a> {
                     }
                     first_parameter.get_or_insert(param_site);
                     let method_name = &name;
-                    let mut name = self.name()?;
+                    let missing_name = void_parameter && matches!(self.peek(), "[" | "@");
+                    let mut name = if missing_name {
+                        self.report_syntax_error(
+                            self.previous_end(),
+                            DeclarationError::MissingIdentifier,
+                        );
+                        format!("<error:{}>", self.pos)
+                    } else {
+                        self.name()?
+                    };
                     // Første parameter kan være en mottaker; et kvalifisert navn uten `this` er feil.
                     let dotted = params.is_empty() && self.peek() == ".";
                     while params.is_empty()
@@ -4749,6 +4779,17 @@ impl<'a> Parser<'a> {
                             vararg_site = first_parameter;
                         }
                     }
+                    if missing_name && !matches!(self.peek(), "," | ")") {
+                        self.report_syntax_error(
+                            self.previous_end(),
+                            DeclarationError::ParameterDelimiter,
+                        );
+                        self.skip_to(RecoveryTarget::MethodBody);
+                        if self.peek() != "{" {
+                            continue 'members;
+                        }
+                        break;
+                    }
                     if !matches!(self.peek(), "," | ")")
                         && self.words.get(self.pos + 1).is_some_and(|w| w.1 == ")")
                     {
@@ -4771,6 +4812,16 @@ impl<'a> Parser<'a> {
             if let Some(site) = annotation_param_site {
                 self.declaration_errors
                     .push((site, DeclarationError::AnnotationParameters));
+            }
+            if ty == Type::Void && matches!(self.peek(), "[" | "@") {
+                self.report_syntax_error(
+                    self.previous_end(),
+                    DeclarationError::Expected(vec![";".into()]),
+                );
+                self.skip_to(RecoveryTarget::MethodBody);
+                if self.peek() != "{" {
+                    continue;
+                }
             }
             let ty = if matches!(self.peek(), "[" | "@") && ty != Type::Void {
                 return_offset = self.words[self.pos].0;
@@ -5242,9 +5293,9 @@ impl<'a> Parser<'a> {
         }
     }
     fn skip_to_statement(&mut self) {
-        self.skip_to_member_or_statement(true);
+        self.skip_to(RecoveryTarget::Statement);
     }
-    fn skip_to_member_or_statement(&mut self, statements: bool) {
+    fn skip_to(&mut self, target: RecoveryTarget) {
         loop {
             let token = self.peek();
             if token == ";" {
@@ -5252,7 +5303,7 @@ impl<'a> Parser<'a> {
                 return;
             }
             if token.is_empty()
-                || identifier(token)
+                || target != RecoveryTarget::MethodBody && identifier(token)
                 || primitive_keyword(token)
                 || matches!(
                     token,
@@ -5277,7 +5328,7 @@ impl<'a> Parser<'a> {
                         | "void"
                         | "_"
                 )
-                || statements
+                || target == RecoveryTarget::Statement
                     && matches!(
                         token,
                         "case"

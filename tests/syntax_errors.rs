@@ -137,6 +137,56 @@ fn void_parameters_and_varargs_are_diagnosed() {
 }
 
 #[test]
+fn void_arrays_recover_at_the_next_member() {
+    compare(
+        "void_arrays",
+        "A.java",
+        r#"class A {
+    void [] value;
+    void[][] get(void[][] x) { return null; }
+    void trailing()[] {}
+    int later = ;
+}"#,
+        &[],
+    );
+    compare(
+        "void_array_parameter_list",
+        "A.java",
+        "class A { void f(int a, void[] b, int c) {} }",
+        &[],
+    );
+    compare(
+        "void_array_record",
+        "R.java",
+        "record R(int i) { void[] n, m; void[] x , y; }",
+        &[],
+    );
+    compare(
+        "void_array_annotation",
+        "A.java",
+        "@interface A { void[[] n(int x) throws Exception {} }",
+        &["-Xmaxerrs", "1"],
+    );
+    for flags in [&[][..], &["-XDshould-stop.at=FLOW"][..]] {
+        compare(
+            "void_array_annotation_phase",
+            "T.java",
+            "@interface T { int f(int p) throws Exception; } class A { void m() { int x = ; } }",
+            flags,
+        );
+    }
+    compare_diagnostics(
+        "record_field_keeps_later_checks",
+        &[
+            ("R.java", "record R() { int x; }"),
+            ("A.java", "class A { Unknown a; }"),
+        ],
+        &["-XDshould-stop.at=FLOW"],
+    );
+    compare("void_member_eof", "A.java", "interface A { void m", &[]);
+}
+
+#[test]
 fn check_errors_are_reported_without_syntax_errors() {
     compare(
         "modifiers",
