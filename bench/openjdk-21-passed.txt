@@ -2069,6 +2069,7 @@ tools/javac/generics/inference/CaptureLowerBoundNeg.java
 tools/javac/generics/inference/CaptureUpperBoundDeref.java
 tools/javac/generics/inference/CheckNoTimeoutException.java
 tools/javac/generics/inference/EagerReturnTypeResolution/EagerReturnTypeResolutionTesta.java
+tools/javac/generics/inference/EagerReturnTypeResolution/EagerReturnTypeResolutionTestb.java
 tools/javac/generics/inference/EagerReturnTypeResolution/PrimitiveTypeBoxingTest.java
 tools/javac/generics/inference/IntersectThrownTypesTest.java
 tools/javac/generics/inference/LowerBoundGLB.java
@@ -2593,6 +2594,7 @@ tools/javac/lambda/TargetType17.java
 tools/javac/lambda/TargetType18.java
 tools/javac/lambda/TargetType19.java
 tools/javac/lambda/TargetType20.java
+tools/javac/lambda/TargetType21.java
 tools/javac/lambda/TargetType22.java
 tools/javac/lambda/TargetType23.java
 tools/javac/lambda/TargetType24.java
