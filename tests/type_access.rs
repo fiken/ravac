@@ -730,6 +730,106 @@ class Use {
 }
 
 #[test]
+fn a_same_signature_method_in_another_package_can_leave_an_abstract_requirement() {
+    use common::{Workspace, jdk, success};
+    use std::fs;
+
+    let api = [
+        (
+            "p/A.java",
+            "package p; public abstract class A { abstract String f(); }",
+        ),
+        (
+            "q/B.java",
+            "package q; public abstract class B extends p.A { public String f(){return \"B\";} }",
+        ),
+        (
+            "p/Generic.java",
+            "package p; public abstract class Generic<T>{ abstract T convert(T x); }",
+        ),
+        (
+            "p/Exposed.java",
+            "package p; public abstract class Exposed extends Generic<String> { @Override protected abstract String convert(String x); }",
+        ),
+        (
+            "q/Body.java",
+            "package q; public abstract class Body extends p.Exposed { @Override public String convert(String x) { return x; } }",
+        ),
+        (
+            "p/Late.java",
+            "package p; public abstract class Late<S extends CharSequence> extends Generic<S> { public abstract String convert(String s); }",
+        ),
+        (
+            "q/LateBody.java",
+            "package q; public abstract class LateBody<S extends CharSequence> extends p.Late<S> { public String convert(String x){return x;} }",
+        ),
+    ];
+    let clients = [
+        (
+            "z/BadLate.java",
+            "package z; public class BadLate extends q.LateBody<String> {}",
+        ),
+        (
+            "z/Leaf.java",
+            "package z; public class Leaf extends q.Body {}",
+        ),
+        ("q/Wrong.java", "package q; public class Wrong extends B {}"),
+        (
+            "z/Wrong.java",
+            "package z; public class Wrong extends q.B {}",
+        ),
+        (
+            "p/Right.java",
+            "package p; public class Right extends q.B {}",
+        ),
+    ];
+    let source = compare_diagnostics(
+        "abstract-package-contract-source",
+        &[api.as_slice(), clients.as_slice()].concat(),
+        &[],
+    );
+    assert!(source.ends_with("3 errors\n"));
+    let lib = Workspace::new("abstract-package-contract");
+    let mut compiler = jdk("javac");
+    compiler
+        .current_dir(&lib.0)
+        .args(["--release", "21", "-d", "."]);
+    for (name, text) in api {
+        let file = lib.0.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+        compiler.arg(name);
+    }
+    success(&mut compiler);
+    assert_eq!(
+        source,
+        compare_diagnostics(
+            "abstract-package-contract-binary",
+            &clients,
+            &["-cp", lib.0.to_str().unwrap()]
+        )
+    );
+}
+
+#[test]
+fn specializing_an_inherited_implementation_emits_both_bridges() {
+    let source = r#"package demo;
+        abstract class A<T> { abstract Number f(T x); }
+        abstract class B<S extends CharSequence> extends A<S> { public abstract Integer f(S x); }
+        abstract class M<S extends CharSequence> extends B<S> { public Integer f(String x) { return 4; } }
+        public class Main extends M<String> {
+            public static void main(String[] args) throws Exception {
+                for (Class<?> type : new Class<?>[]{CharSequence.class, Object.class})
+                    System.out.println(Main.class.getDeclaredMethod("f", type).isBridge());
+            }
+        }"#;
+    assert_eq!(
+        common::compare_program("specialized-package-bridges", source),
+        b"true\ntrue\n"
+    );
+}
+
+#[test]
 fn package_private_methods_stop_at_the_first_foreign_superclass() {
     let hierarchy = [
         (

@@ -839,6 +839,21 @@ pub(super) fn check_implementations<'a>(
                 bridges.generated.insert((required.name.clone(), signature));
                 continue;
             }
+            if required.flags & (PUBLIC | PROTECTED) == 0
+                && declared.is_some_and(|(_, m)| std::ptr::eq(m, required))
+                && supers.iter().take_while(|c| c.name != owner.name).any(|c| {
+                    package(&c.name) == package(&owner.name)
+                        && c.methods.iter().any(|m| {
+                            m.name == required.name
+                                && m.flags & (PRIVATE | STATIC | ABSTRACT) == ABSTRACT
+                                && generics::instance_type(classes, c).is_ok_and(|site| {
+                                    clashes::adapted_return(classes, &site, c, m, owner, required)
+                                })
+                        })
+                })
+            {
+                continue;
+            }
             if class.is_enum_declaration()
                 && matches!(&class.sealing, Sealing::Sealed(children)
                     if children.len() == class.fields.iter().filter(|f| f.flags & ENUM != 0).count())
@@ -993,7 +1008,10 @@ fn inherited_bridge<'a>(
     classes: &Classes<'_>,
 ) -> Result<bool> {
     for parent in supers {
-        if !classes.is_subtype(&parent.name, &owner.name)? {
+        if required.flags & (PUBLIC | PROTECTED) == 0
+            && package(&parent.name) != package(&owner.name)
+            || !classes.is_subtype(&parent.name, &owner.name)?
+        {
             continue;
         }
         let receiver = parent.declaration_type();
