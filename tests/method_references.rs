@@ -285,14 +285,35 @@ fn inaccessible_method_references_report_access() {
         &[
             (
                 "p1/C.java",
-                "package p1; public class C { void m() { } private static void p() { } }",
+                r#"package p1; public class C {
+                    void m() {}
+                    private static void p() {}
+                    public static class Base { public void inherited() {} }
+                    private static class Hidden extends Base {
+                        public static void stat() {}
+                        public <T extends Number> void generic(T t) {}
+                        public void over(int i) {}
+                        public void over(String s) {}
+                    }
+                    public static class Visible extends Hidden {}
+                    public static Visible visible;
+                    public static Hidden value;
+                    public static Hidden[][] values;
+                }"#,
             ),
             (
                 "demo/Main.java",
                 r#"package demo;
                 class Main {
+                    static void take(java.util.function.IntConsumer f) {}
                     void test(p1.C c) {
                         Runnable r = c::m;
+                        Runnable valid = p1.C.visible::inherited;
+                        Runnable inherited = p1.C.value::inherited;
+                        java.util.function.Consumer<Integer> generic = p1.C.value::generic;
+                        Runnable stat = p1.C.value::stat;
+                        java.util.function.Supplier<Object> clone = p1.C.values::clone;
+                        take(p1.C.value::over);
                     }
                 }"#,
             ),

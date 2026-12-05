@@ -1047,9 +1047,12 @@ impl<'a> Context<'a, '_> {
         self.inapplicable_message(
             owner,
             ReceiverType::Explicit(Some(receiver)),
-            match explicit {
-                Some(types) => RejectedCandidates::Explicit(candidates, types),
-                None => RejectedCandidates::Overloads(candidates),
+            if !self.reference_site_accessible(owner, receiver)? {
+                RejectedCandidates::InaccessibleReceiver(candidates, explicit)
+            } else if let Some(types) = explicit {
+                RejectedCandidates::Explicit(candidates, types)
+            } else {
+                RejectedCandidates::Overloads(candidates)
             },
             &arguments,
             compact,
@@ -1112,15 +1115,20 @@ impl<'a> Context<'a, '_> {
         let raw_constructor = raw == Some(references::RawConstructor::Infer);
         let explicit = match candidates {
             RejectedCandidates::Explicit(_, args) => Some(args),
+            RejectedCandidates::InaccessibleReceiver(_, args) => args,
             _ => None,
         };
-        let inaccessible = matches!(candidates, RejectedCandidates::Inaccessible(_));
+        let inaccessible_receiver =
+            matches!(candidates, RejectedCandidates::InaccessibleReceiver(..));
+        let inaccessible =
+            inaccessible_receiver || matches!(candidates, RejectedCandidates::Inaccessible(_));
         let (attempted, method_name, imported, diamond) = match candidates {
             RejectedCandidates::Selected(m) => {
                 (std::slice::from_ref(m), m.name.as_str(), m.imported, false)
             }
             RejectedCandidates::Overloads(methods)
             | RejectedCandidates::Explicit(methods, _)
+            | RejectedCandidates::InaccessibleReceiver(methods, _)
             | RejectedCandidates::Inaccessible(methods) => {
                 let Some(first) = methods.first() else {
                     return Ok(None);
@@ -1138,7 +1146,9 @@ impl<'a> Context<'a, '_> {
         } else {
             method_name
         };
-        let alternatives = if matches!(candidates, RejectedCandidates::Selected(_)) {
+        let alternatives = if inaccessible_receiver
+            || matches!(candidates, RejectedCandidates::Selected(_))
+        {
             attempted.to_vec()
         } else if constructor {
             self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
@@ -1240,21 +1250,26 @@ impl<'a> Context<'a, '_> {
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
         let mut last_strict_access = false;
         let mut deferred_access = false;
+        let infer_arguments = if inaccessible_receiver {
+            infer::from_arguments
+        } else {
+            generics::from_arguments
+        };
         for declaration in &alternatives {
             let selected = attempted
                 .iter()
                 .find(|m| std::ptr::eq(m.method, declaration.method));
             let mut inferred;
-            let m = if let Some(m) = selected {
+            let m = if let Some(m) = selected.filter(|_| !inaccessible_receiver) {
                 m
             } else if let (Some(raw), Some(types)) = (raw, &types) {
                 inferred = declaration.clone();
                 raw.instantiate(self.classes, receiver, &mut inferred, types);
                 &inferred
-            } else if constructor
+            } else if (constructor || inaccessible_receiver && explicit.is_none())
                 && declaration.generic()
                 && let Some(types) = &types
-                && let Some(call) = generics::from_arguments(
+                && let Some(call) = infer_arguments(
                     self.classes,
                     owner,
                     receiver,
@@ -1332,12 +1347,13 @@ impl<'a> Context<'a, '_> {
             );
             drop(_method_names);
             let access = reason.is_none()
-                && ((inaccessible || constructor && selected.is_none())
-                    && !self.classes.member_accessible(
-                        self.class,
-                        m.owner,
-                        m.flags & !PROTECTED,
-                    )?
+                && (inaccessible_receiver
+                    || (inaccessible || constructor && selected.is_none())
+                        && !self.classes.member_accessible(
+                            self.class,
+                            m.owner,
+                            m.flags & !PROTECTED,
+                        )?
                     || !constructor
                         && !self.classes.protected_receiver_accessible(
                             m.access_from,
@@ -1366,7 +1382,14 @@ impl<'a> Context<'a, '_> {
                         format!("<{vars}>{access_symbol}")
                     };
                 }
-                let message = if m.flags & (PRIVATE | PROTECTED) == 0 {
+                let message = if inaccessible_receiver {
+                    let location = if matches!(receiver, Some(Type::Array(_))) && name == "clone" {
+                        "Array"
+                    } else {
+                        &declaring
+                    };
+                    format!("not.def.access.class.intf.cant.access: {access_symbol}, {location}")
+                } else if m.flags & (PRIVATE | PROTECTED) == 0 {
                     format!("not.def.public.cant.access: {access_symbol}, {declaring}")
                 } else {
                     let modifier = if m.flags & PRIVATE != 0 {
