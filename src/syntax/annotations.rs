@@ -144,7 +144,9 @@ impl Parser<'_> {
                 let mut value_offset = self.words[self.pos].0;
                 let target_list = name == "java/lang/annotation/Target"
                     && key.as_deref().is_none_or(|k| k == "value");
-                let (value, site) = self.annotation_value_at(&mut value_offset, target_list)?;
+                let (value, site) = self.with_annotation_scan(None, |p| {
+                    p.annotation_value_at(&mut value_offset, target_list)
+                })?;
                 if !named {
                     offset = value_offset;
                 }

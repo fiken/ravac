@@ -105,6 +105,41 @@ class Base { @Deprecated void old() { } }
 }
 
 #[test]
+fn deprecated_expression_annotations_follow_the_type_tree() {
+    let source = r#"
+import java.lang.annotation.*;
+@Deprecated @Target(ElementType.TYPE_USE) @interface A { }
+@interface Mark { int value(); }
+class Outer { class Inner { } }
+class T {
+    @A String @A [] [] field = new @A String @A [0] @A [];
+    @SuppressWarnings("deprecation") Object quiet = new @A Object();
+    Object value(Object x) {
+        Runnable r = () -> {
+            @A Object a = null;
+            @A boolean b = x instanceof @A String;
+        };
+        @SuppressWarnings("deprecation") Object hidden = (@A String) x;
+        @Mark((@A int) 1) Object visible = new @A String();
+        Object nested = (@A Outer.@A Inner) x;
+        Object intersection = (java.util.@A List<@A String> & java.util.@A RandomAccess) x;
+        return (@A String @A []) x;
+    }
+}
+"#;
+    for flags in [
+        &["-Xlint:deprecation"][..],
+        &["-Xlint:deprecation", "-Xmaxwarns", "3", "-Werror"],
+    ] {
+        compare_diagnostics(
+            "deprecated-expression-annotations",
+            &[("T.java", source)],
+            flags,
+        );
+    }
+}
+
+#[test]
 fn duplicate_package_infos_are_reported_like_javac() {
     let annotated = "@Deprecated\npackage a.bc;\n";
     let plain = "package a.bc;\n";
