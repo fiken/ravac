@@ -1279,8 +1279,8 @@ pub(super) fn uninferred_diamond(
     };
     let mut values = Vec::new();
     let constructor = ctor.binary_signature.as_deref().and_then(formals);
-    for (params, signature, scope) in std::iter::once((class_parameters, "", ""))
-        .chain(constructor.map(|(params, signature)| (params, signature, "ctor.")))
+    for (params, signature, method) in std::iter::once((class_parameters, "", None))
+        .chain(constructor.map(|(params, signature)| (params, signature, Some(ctor))))
     {
         for ((name, _), value) in params.iter().zip(&known[values.len()..]) {
             vars.remove(name);
@@ -1293,7 +1293,14 @@ pub(super) fn uninferred_diamond(
             .filter(|(name, _)| !vars.contains_key(name))
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect();
-        default_bounds(classes, pending, signature, &mut vars);
+        let scoped = method.map_or_else(ScopedBounds::default, |method| {
+            ScopedBounds::from_site(owner, method, || {
+                let receiver = Type::Parameterized(owner.name.clone(), values.clone());
+                Some(super::infer::qualify_diamond(enclosing, receiver))
+            })
+        });
+        default_bounds(classes, &scoped, pending, signature, &mut vars);
+        let scope = if method.is_some() { "ctor." } else { "" };
         let prefix = format!("{}{site}.{scope}", crate::syntax::FRESH_VARIABLE);
         vars = crate::signature::resolve_parameters(&params, vars, &prefix, &|_| None)?;
         values.extend(params.iter().map(|(name, _)| vars[name].clone()));

@@ -3689,7 +3689,7 @@ pub(super) struct DiamondConstructor {
     pub unchecked_params: Option<std::rc::Rc<[Type]>>,
 }
 
-fn qualify_diamond(enclosing: Option<&Type>, result: Type) -> Type {
+pub(super) fn qualify_diamond(enclosing: Option<&Type>, result: Type) -> Type {
     match enclosing {
         Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
             Type::Member(Box::new(outer.clone()), Box::new(result))
