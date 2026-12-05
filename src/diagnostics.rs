@@ -173,6 +173,7 @@ pub enum DeclarationError {
     RecordOldArray,
     NotStatement,
     ParenthesizedQualifier,
+    ConditionEnd,
     MissingIdentifier,
     MissingReturnType,
     MissingExpression,
@@ -294,6 +295,7 @@ impl DeclarationError {
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
                 | Self::MissingBindingName
+                | Self::ConditionEnd
                 | Self::CaseLabelEnd
         ) || matches!(self, Self::RestrictedType(name, RestrictedUse::Declaration(_)) if name == "yield")
             || matches!(self, Self::Feature(feature, ..) if *feature != "records")
@@ -332,6 +334,7 @@ impl DeclarationError {
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
                 | Self::MissingBindingName
+                | Self::ConditionEnd
                 | Self::CaseLabelEnd
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
@@ -426,6 +429,7 @@ impl DeclarationError {
             }
             (Self::NotStatement, true) => "compiler.err.not.stmt".into(),
             (Self::NotStatement, false) => "not a statement".into(),
+            (Self::ConditionEnd, _) => Self::Expected(vec![")".into()]).message(raw),
             (Self::ParameterDelimiter, true) => "compiler.err.expected3: ',', ')', '['".into(),
             (Self::ParameterDelimiter, false) => "expected ',', ')' or '['".into(),
             (Self::MissingType, true) => "compiler.err.illegal.start.of.type".into(),

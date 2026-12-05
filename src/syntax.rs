@@ -5789,10 +5789,20 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             self.need("(")?;
             let condition = self.expr(0)?;
-            self.need(")")?;
+            let closed = self.take(")");
+            if !closed {
+                self.report_syntax_error(self.previous_end(), DeclarationError::ConditionEnd);
+            }
             let body_offset = self.words[self.pos].0;
             let empty = self.peek() == ";";
-            let yes = self.flow_arm()?;
+            let yes = match self.flow_arm() {
+                Ok(body) => body,
+                Err(_) if !closed && self.recover_syntax_error() => {
+                    self.skip_to_statement();
+                    vec![]
+                }
+                Err(error) => return Err(error),
+            };
             if is_loop {
                 return Ok(Stmt::Loop(Some(condition), yes, vec![], body_offset));
             }
