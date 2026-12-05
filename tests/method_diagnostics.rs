@@ -2,6 +2,28 @@ mod common;
 
 use common::compare_diagnostics;
 
+#[test]
+fn rejected_generic_methods_show_the_receiver_type_arguments() {
+    compare_diagnostics(
+        "generic-method-receiver-formals",
+        &[(
+            "C.java",
+            r#"import java.util.List;
+            class C<X> {
+                <Z> void call(X x, Z z) {}
+                <Z> void check(C<List<Z>> receiver, Z value, List<Z> valid, List<String> invalid) {
+                    receiver.call(valid, value);
+                    receiver.call(invalid, value);
+                }
+            }
+            class D extends C<String> {
+                void check() { call(1, this); }
+            }"#,
+        )],
+        &[],
+    );
+}
+
 const CALLS: &str = r#"class Calls {
     void one(String s) {}
     void two(int i) {}
