@@ -1606,8 +1606,8 @@ impl<'a, 'p> Context<'a, 'p> {
                                         calls::ReceiverType::Lexical(Some(&receiver)),
                                         &mut candidates,
                                         args,
-                                        constructor_site,
-                                        last_arg,
+                                        (constructor_site, last_arg),
+                                        None,
                                     )
                                 })?
                             else {
@@ -1636,6 +1636,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                     constructor_site.or(access_site),
                                     calls::ArgumentCheck::Invocation {
                                         unchecked: saved.unchecked,
+                                        explicit: None,
                                     },
                                 )
                             })?
@@ -3184,11 +3185,21 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver_type: calls::ReceiverType,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
-        offset: Option<usize>,
-        last: Option<usize>,
+        (offset, last): (Option<usize>, Option<usize>),
+        explicit: Option<&[Type]>,
     ) -> Result<Option<Vec<Type>>> {
-        let result =
-            self.branch_parameter_types(owner, receiver_type, candidates, args, offset, last);
+        let check = calls::ArgumentCheck::Invocation {
+            unchecked: false,
+            explicit,
+        };
+        let result = self.branch_parameter_types(
+            owner,
+            receiver_type,
+            candidates,
+            args,
+            (offset, last),
+            check,
+        );
         if self.diagnostics.is_some() && !self.probing_types {
             let fails = result.as_ref().map_or(true, |params| {
                 params.len() < args.len()
@@ -3202,7 +3213,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self.report_inapplicable(
                     owner,
                     receiver_type,
-                    calls::RejectedCandidates::Overloads(candidates),
+                    check.rejected(candidates),
                     args,
                     None,
                     offset,
@@ -3220,8 +3231,8 @@ impl<'a, 'p> Context<'a, 'p> {
         receiver_type: calls::ReceiverType,
         candidates: &mut [calls::Candidate<'a>],
         args: &[Expr],
-        offset: Option<usize>,
-        last: Option<usize>,
+        (offset, last): (Option<usize>, Option<usize>),
+        check: calls::ArgumentCheck,
     ) -> Result<Vec<Type>> {
         if candidates.iter().all(|m| {
             m.params.len() == args.len()
@@ -3250,7 +3261,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 args,
                 CallContext::Infer,
                 offset,
-                calls::ArgumentCheck::Invocation { unchecked: false },
+                check,
             )?
             .ok_or("inapplicable invocation")?;
         if self.pool.emitting
@@ -3497,6 +3508,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }) {
             return Ok(self.failed_call_value(context, &Type::Null, site, None));
         }
+        let diagnose_lookup = self.diagnostics.is_some()
+            || types.is_some() && self.pool.emitting && !self.probing_types;
         let super_call = super_target.is_some();
         let mut inaccessible_array = false;
         let mut receiver_type = None;
@@ -3512,7 +3525,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (scope, None)
                 } else {
                     let mut methods = self.imported_methods(name, Some(args.len()))?;
-                    if methods.is_empty() && self.diagnostics.is_some() {
+                    if methods.is_empty() && diagnose_lookup {
                         methods = self.imported_methods(name, None)?;
                     }
                     let owner = methods.first().map_or(self.class, |m| m.qualifier);
@@ -3598,7 +3611,7 @@ impl<'a, 'p> Context<'a, 'p> {
             None if let Some(target) = super_target => {
                 let mut methods =
                     self.lookup_super_methods(target, receiver_type.as_ref(), name, args.len())?;
-                if methods.is_empty() && self.diagnostics.is_some() {
+                if methods.is_empty() && diagnose_lookup {
                     methods = self.lookup_class_methods_from(
                         Some(target.host),
                         owner,
@@ -3613,7 +3626,7 @@ impl<'a, 'p> Context<'a, 'p> {
             None => {
                 let methods =
                     self.lookup_candidates(owner, receiver_type.as_ref(), name, Some(args.len()))?;
-                if methods.is_empty() && self.diagnostics.is_some() {
+                if methods.is_empty() && diagnose_lookup {
                     self.lookup_candidates(owner, receiver_type.as_ref(), name, None)?
                 } else {
                     methods
@@ -3693,17 +3706,32 @@ impl<'a, 'p> Context<'a, 'p> {
             for arg in &types.args {
                 check_type(arg, self.classes)?;
             }
-            candidates.retain_mut(|m| {
-                m.fixed_parameters
-                    || generics::explicit_arguments(
-                        self.classes,
-                        receiver_type.as_ref(),
-                        m,
+            let rejected = candidates
+                .extract_if(.., |m| {
+                    !m.fixed_parameters
+                        && generics::explicit_arguments(
+                            self.classes,
+                            receiver_type.as_ref(),
+                            m,
+                            &types.args,
+                        )
+                        .is_err()
+                })
+                .last();
+            if let Some(rejected) = rejected.filter(|_| candidates.is_empty()) {
+                if self.report_inapplicable(
+                    owner,
+                    selection_receiver,
+                    calls::RejectedCandidates::Explicit(
+                        std::slice::from_ref(&rejected),
                         &types.args,
-                    )
-                    .is_some()
-            });
-            if candidates.is_empty() {
+                    ),
+                    args,
+                    None,
+                    site.map(|s| s.selector),
+                )? {
+                    return Ok(self.failed_call_value(context, &Type::Null, site, has_instance));
+                }
                 return Err(format!(
                     "no overload of {name} accepts these explicit type arguments"
                 ));
@@ -3752,8 +3780,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 selection_receiver,
                 &mut candidates,
                 args,
-                site.map(|s| s.selector),
-                site.map(|s| s.last),
+                (site.map(|s| s.selector), site.map(|s| s.last)),
+                types.map(|t| t.args.as_slice()),
             )?
             else {
                 return Ok(self.failed_call_value(
@@ -3791,6 +3819,7 @@ impl<'a, 'p> Context<'a, 'p> {
             site.map(|s| s.selector),
             calls::ArgumentCheck::Invocation {
                 unchecked: saved.unchecked,
+                explicit: types.map(|t| t.args.as_slice()),
             },
         )?
         else {
@@ -4123,8 +4152,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 calls::ReceiverType::Explicit(receiver),
                 candidates,
                 args,
-                Some(allocation_args.offset),
-                Some(allocation_args.last),
+                (Some(allocation_args.offset), Some(allocation_args.last)),
+                None,
             )?
             else {
                 self.code.op(0x57, -1);
@@ -4175,6 +4204,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(allocation_args.offset),
                 calls::ArgumentCheck::Invocation {
                     unchecked: saved.unchecked,
+                    explicit: None,
                 },
             )
         })?

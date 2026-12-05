@@ -57,6 +57,7 @@ pub(super) enum ReferenceError {
     Invalid(String),
     /// En hel javac-feil ved referansen.
     Diagnostic(String),
+    Plain(String),
     Other(String),
 }
 
@@ -1219,7 +1220,7 @@ impl<'a> Context<'a, '_> {
                 unbound,
                 (owner, owner_type),
                 &params[0],
-                name,
+                (name, explicit),
                 (&params[1..], params),
             ));
         } else {
@@ -1247,7 +1248,7 @@ impl<'a> Context<'a, '_> {
                 failed,
                 (owner, owner_type),
                 owner_type,
-                name,
+                (name, explicit),
                 (params, params),
             )),
         }
@@ -1299,7 +1300,7 @@ impl<'a> Context<'a, '_> {
         for mut method in methods {
             if let Some(explicit) = explicit
                 && generics::explicit_arguments(self.classes, Some(receiver), &mut method, explicit)
-                    .is_none()
+                    .is_err()
             {
                 continue;
             }
@@ -1479,7 +1480,7 @@ impl<'a> Context<'a, '_> {
         search: ReferenceSearch<'a>,
         (owner, owner_type): (&'a Class, &Type),
         receiver: &Type,
-        name: &str,
+        (name, explicit): (&str, Option<&[Type]>),
         (args, shown): (&[Type], &[Type]),
     ) -> ReferenceError {
         let candidates = match search {
@@ -1489,7 +1490,9 @@ impl<'a> Context<'a, '_> {
             ReferenceSearch::Failed(candidates) => candidates,
         };
         // Diagnosen bygges bare der den kan meldes, ikke i prober.
-        if self.diagnostics.is_none() {
+        if self.diagnostics.is_none()
+            && (explicit.is_none() || self.probing_types || !self.pool.emitting)
+        {
             return format!("no compatible method reference {name}").into();
         }
         let printed = crate::diagnostics::print_types(self.classes, shown);
@@ -1520,10 +1523,22 @@ impl<'a> Context<'a, '_> {
                 "compiler.err.invalid.mref: kindname.method, (compiler.misc.{reason})"
             ));
         }
-        match self.reference_inapplicable((owner, receiver), &candidates, name, args, &printed) {
-            Ok(Some(reason)) => ReferenceError::Invalid(format!(
-                "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.{reason}))"
-            )),
+        match self.reference_inapplicable(
+            (owner, receiver),
+            &candidates,
+            (name, explicit),
+            args,
+            &printed,
+        ) {
+            Ok(Some(message)) => match message.plain {
+                Some(plain) => ReferenceError::Plain(format!(
+                    "incompatible types: invalid method reference\n    {plain}"
+                )),
+                None => ReferenceError::Invalid(format!(
+                    "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.{}))",
+                    message.text
+                )),
+            },
             _ => fallback(),
         }
     }
@@ -2870,6 +2885,16 @@ impl<'a> Context<'a, '_> {
                 let recover = !argument && report;
                 let reason = match error {
                     ReferenceError::Invalid(reason) if recover => reason,
+                    ReferenceError::Plain(message) => {
+                        self.classes.plain_attr_error(offset, message, || {
+                            "compiler.err.prob.found.req".into()
+                        });
+                        if !qualified {
+                            self.code.op(0x57, -1);
+                        }
+                        self.code.op(0x01, 1);
+                        return Ok(());
+                    }
                     // En feil ved selve referansen, ikke ved målet, meldes også i argumenter.
                     ReferenceError::Diagnostic(message) if report => {
                         return self.reference_diagnostic(offset, qualified, message);
