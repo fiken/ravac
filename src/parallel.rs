@@ -613,6 +613,7 @@ mod unix {
                 close(report_read);
                 close(commit_write);
                 silence();
+                crate::alloc::use_fresh_heap();
                 let mut ends: Vec<_> = ends
                     .iter()
                     .enumerate()

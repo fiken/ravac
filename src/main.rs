@@ -1,5 +1,6 @@
 #[macro_use]
 mod console;
+mod alloc;
 mod annotation;
 mod arguments;
 mod class_names;
@@ -3593,7 +3594,7 @@ fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
 }
 
 #[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static GLOBAL: alloc::Allocator = alloc::Allocator;
 
 fn main() -> ExitCode {
     let code = match run() {
