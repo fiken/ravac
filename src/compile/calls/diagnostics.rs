@@ -2060,6 +2060,66 @@ impl<'a> Context<'a, '_> {
         })
     }
 
+    fn order_rejected_methods(
+        &self,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        methods: &mut [Candidate<'a>],
+    ) -> Result<()> {
+        let Some(first) = methods.first() else {
+            return Ok(());
+        };
+        if methods.iter().any(|m| !std::ptr::eq(m.owner, first.owner)) {
+            let supers = self.classes.superclasses(&owner.name)?;
+            let (interfaces, default_only) =
+                hierarchy::interface_closure(owner, &supers, self.classes)?;
+            let mut defaults: HashSet<_> = interfaces[default_only.unwrap_or(interfaces.len())..]
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            let bounds = receiver.and_then(Type::intersection_bounds);
+            if let Some(bounds) = bounds {
+                let mut pending = bounds.to_vec();
+                while let Some(bound) = pending.pop() {
+                    if let Some(nested) = bound.intersection_bounds() {
+                        pending.extend_from_slice(nested);
+                        continue;
+                    }
+                    let interface = self.object(bound)?;
+                    if interface.flags & INTERFACE != 0 {
+                        defaults.remove(interface.name.as_str());
+                        for parent in hierarchy::interfaces(interface, &[], self.classes)? {
+                            defaults.remove(parent.name.as_str());
+                        }
+                    }
+                }
+            }
+            let mut ranks = HashMap::new();
+            methods.sort_by_cached_key(|m| {
+                let phase = if bounds.is_none()
+                    && owner.flags & INTERFACE != 0
+                    && m.owner.name == "java/lang/Object"
+                {
+                    0
+                } else if bounds.is_none() && m.owner.name == owner.name {
+                    4
+                } else if m.owner.flags & INTERFACE == 0 {
+                    3
+                } else if defaults.contains(m.owner.name.as_str()) {
+                    1
+                } else {
+                    2
+                };
+                (
+                    phase,
+                    generics::hierarchy_rank(self.classes, &m.owner.name, &mut ranks),
+                    std::cmp::Reverse(self.classes.qualified_name(&m.owner.name)),
+                )
+            });
+        }
+        Ok(())
+    }
+
     fn inapplicable_message(
         &self,
         owner: &'a Class,
@@ -2129,6 +2189,7 @@ impl<'a> Context<'a, '_> {
                     methods.push(m.clone());
                 }
             }
+            self.order_rejected_methods(owner, receiver, &mut methods)?;
             methods
         };
         let with_where = top_level && self.classes.where_clauses;

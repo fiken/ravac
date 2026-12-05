@@ -613,7 +613,7 @@ pub(super) fn method_interfaces<'a>(
     Ok(interfaces)
 }
 
-fn interface_closure<'a>(
+pub(super) fn interface_closure<'a>(
     class: &'a Class,
     supers: &[&'a Class],
     classes: &'a Classes<'_>,
