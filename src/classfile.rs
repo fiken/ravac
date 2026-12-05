@@ -98,6 +98,12 @@ pub struct DeserializeCase {
     pub factory: u16,
 }
 
+pub struct PoolCheckpoint {
+    items: usize,
+    bootstraps: usize,
+    dependents: usize,
+}
+
 #[derive(Default)]
 pub struct Pool {
     pub emitting: bool,
@@ -125,6 +131,35 @@ pub struct Pool {
 }
 
 impl Pool {
+    fn dependent_count(&self) -> usize {
+        self.synthetic_methods.len()
+            + self.access_methods.len()
+            + self.lambda_methods.len()
+            + self.deserialize_cases.len()
+    }
+
+    pub fn checkpoint(&self) -> PoolCheckpoint {
+        PoolCheckpoint {
+            items: self.items.len(),
+            bootstraps: self.bootstraps.len(),
+            dependents: self.dependent_count(),
+        }
+    }
+
+    pub fn discard_unused(&mut self, from: PoolCheckpoint) {
+        // En syntetisk metode kan referere til konstanter fra den døde koden.
+        if self.dependent_count() != from.dependents {
+            return;
+        }
+        self.bootstraps.truncate(from.bootstraps);
+        for (i, constant) in self.items.drain(from.items..).enumerate() {
+            self.indices.remove(&constant);
+            let index = (from.items + i + 1) as u16;
+            self.descriptors.remove(&index);
+            self.bootstrap_entries.remove(&index);
+        }
+    }
+
     pub fn emitting() -> Self {
         Self {
             emitting: true,

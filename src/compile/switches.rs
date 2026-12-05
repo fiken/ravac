@@ -434,7 +434,7 @@ impl Context<'_, '_> {
                 self.code.jump(0x9f, -2)
             }
             Key::Text(s) => {
-                self.code.ldc(self.pool.string(s));
+                self.emit_string(s);
                 self.code.op(0x5f, 0);
                 let equals =
                     self.pool

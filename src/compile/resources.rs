@@ -247,6 +247,7 @@ impl Context<'_, '_> {
         cleanup: impl FnOnce(&mut Self) -> Result<bool>,
     ) -> Result<bool> {
         let scope = self.locals.len();
+        let prologue = self.code.position();
         let value = self.begin_cleanup(None)?;
         let throwable = Type::Object("java/lang/Throwable".into());
         let primary = self.declare(&format!("<exception:{scope}>"), &throwable)?;
@@ -263,6 +264,7 @@ impl Context<'_, '_> {
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         let writes = self.protected_writes.pop().unwrap();
         let protected = self.resources.pop().unwrap();
+        let empty = cleanup_span.is_some() && self.code.empty_since(start);
         if start == self.code.position() {
             self.code.op(0x00, 0);
         }
@@ -309,7 +311,12 @@ impl Context<'_, '_> {
             self.finals.merge(state.clone());
         }
         let cleanup_entry = self.finals.clone();
+        if empty {
+            self.code.discard_empty_try(prologue);
+            self.truncate_locals(scope);
+        }
         let falls = cleanup(self)?;
+        let dispatch = self.code.position();
         let mut rethrow = None;
         if falls {
             for event in body_exceptions {
@@ -379,6 +386,9 @@ impl Context<'_, '_> {
         if normal {
             self.finals
                 .resume_after_cleanup(&normal_state, &cleanup_entry);
+        }
+        if empty {
+            self.code.discard_empty_try(dispatch);
         }
         self.truncate_locals(scope);
         Ok(normal && falls)
