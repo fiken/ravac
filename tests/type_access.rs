@@ -728,3 +728,30 @@ class Use {
         &[],
     );
 }
+
+#[test]
+fn package_private_methods_stop_at_the_first_foreign_superclass() {
+    let hierarchy = [
+        (
+            "p/Root.java",
+            "package p; public abstract class Root<T> { abstract T apply(T x); T gen(T x){return x;} public static String dispatch(Root<String> r){return r.gen(\"base\");} String get(String s){return s;} public String get(Object o){return \"public\";} static int pick(String s){return 1;} public static int pick(Object o){return 2;} static int lost(){return 0;} int local(){return 0;} }",
+        ),
+        (
+            "q/Middle.java",
+            "package q; public abstract class Middle extends p.Root<String> {}",
+        ),
+        (
+            "p/Leaf.java",
+            "package p; public class Leaf extends q.Middle { @Override String apply(String x){return x;} @Override String gen(String x){return \"leaf\";} }",
+        ),
+    ];
+    let mut good = hierarchy.to_vec();
+    good.extend([
+        ("p/Use.java", "package p; import static p.Leaf.*; public class Use { public static String run(){Leaf l=new Leaf(); java.util.function.Function<String,String> f=l::get; return Root.dispatch(l)+f.apply(\"ref\")+l.get(\"call\")+pick(\"import\")+Leaf.pick(\"select\");}}"),
+        ("demo/Main.java", "package demo; public class Main {public static void main(String[] x){System.out.println(p.Use.run());}}"),
+    ]);
+    common::compare_class_files("package-method-path", &good, &["p.Leaf"]);
+    let mut bad = hierarchy.to_vec();
+    bad.push(("p/Bad.java", "package p; import static p.Leaf.*; class Bad extends Leaf {int x=lost()+Leaf.lost()+this.local();}"));
+    assert!(compare_diagnostics("missing-package-methods", &bad, &[]).ends_with("3 errors\n"));
+}

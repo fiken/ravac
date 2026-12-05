@@ -1113,13 +1113,13 @@ impl<'a> Context<'a, '_> {
         let interfaces = hierarchy::method_interfaces(owner, &parents, self.classes)?;
         if self.probing_types
             || std::iter::once(owner)
-                .chain(parents)
+                .chain(parents.iter().copied())
                 .chain(interfaces)
                 .any(|c| {
                     c.methods.iter().any(|m| {
                         m.name == name
                             && lookup_method(c, m)
-                            && hierarchy::method_in_scope(m, c, owner)
+                            && hierarchy::method_in_scope(m, c, owner, &parents)
                             && (!intersection || hierarchy::inheritable_method(m, c))
                     })
                 })

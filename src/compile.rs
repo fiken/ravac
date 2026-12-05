@@ -746,7 +746,7 @@ pub fn compile(
         }
         return Ok(None);
     }
-    let mut bridges = HashSet::new();
+    let mut bridges = hierarchy::Bridges::default();
     let serial_access = crate::lint::serial::AccessScope::for_class(class, classes)?;
     let mut pool = Pool::emitting();
     let mut methods = vec![];
@@ -949,7 +949,7 @@ pub fn compile(
         }
         return Err(message);
     }
-    if !bridges.is_empty()
+    if !bridges.generated.is_empty()
         && let Some(output) = &classes.source_output
     {
         output.bridge_owners.borrow_mut().insert(class.name.clone());

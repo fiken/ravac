@@ -877,11 +877,15 @@ impl<'a> Context<'a, '_> {
                     continue;
                 };
                 let supers = self.classes.superclasses(&owner.name)?;
-                found_name |= std::iter::once(owner).chain(supers).any(|c| {
-                    c.methods
-                        .iter()
-                        .any(|m| m.name == name && statically_importable(m.flags, &c.name, package))
-                });
+                found_name |= std::iter::once(owner)
+                    .chain(supers.iter().copied())
+                    .any(|c| {
+                        c.methods.iter().any(|m| {
+                            m.name == name
+                                && statically_importable(m.flags, &c.name, package)
+                                && hierarchy::method_in_scope(m, c, owner, &supers)
+                        })
+                    });
                 for mut m in self.lookup_class_methods_from(None, owner, None, name, arity)? {
                     if statically_importable(m.flags, &m.owner.name, package)
                         && !methods
@@ -1121,7 +1125,7 @@ impl<'a> Context<'a, '_> {
         }
         let mut group = MethodGroups::default();
         let mut seen = HashMap::new();
-        for declaring in owners {
+        for declaring in owners.iter().copied() {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if !lookup_method(declaring, method)
                     || self.classes.duplicate_method(declaring, method)
@@ -1133,7 +1137,7 @@ impl<'a> Context<'a, '_> {
                 {
                     continue;
                 }
-                if !hierarchy::method_in_scope(method, declaring, owner) {
+                if !hierarchy::method_in_scope(method, declaring, owner, &owners) {
                     continue;
                 }
                 let signature: Vec<_> = method.params.iter().map(|(_, t)| t.descriptor()).collect();
