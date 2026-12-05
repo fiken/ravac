@@ -1878,6 +1878,8 @@ tools/javac/generics/diamond/7030150/GenericConstructorAndDiamondTest.java
 tools/javac/generics/diamond/7030687/ParserTest.java
 tools/javac/generics/diamond/7046778/DiamondAndInnerClassTest.java
 tools/javac/generics/diamond/7057297/T7057297.java
+tools/javac/generics/diamond/8065986/T8065986a.java
+tools/javac/generics/diamond/8065986/T8065986b.java
 tools/javac/generics/diamond/MultipleInferenceHooksTest.java
 tools/javac/generics/diamond/ScopeCopyCanGetAlteredTest.java
 tools/javac/generics/diamond/T6951833.java
@@ -2542,6 +2544,7 @@ tools/javac/lambda/TargetType19.java
 tools/javac/lambda/TargetType20.java
 tools/javac/lambda/TargetType22.java
 tools/javac/lambda/TargetType23.java
+tools/javac/lambda/TargetType24.java
 tools/javac/lambda/TargetType25.java
 tools/javac/lambda/TargetType29.java
 tools/javac/lambda/TargetType30.java
@@ -2734,6 +2737,7 @@ tools/javac/lambda/typeInference/InferenceTest3.java
 tools/javac/lambda/typeInference/InferenceTest4.java
 tools/javac/lambda/typeInference/InferenceTest6.java
 tools/javac/lambda/typeInference/InferenceTest789.java
+tools/javac/lambda/typeInference/InferenceTest_neg1_2.java
 tools/javac/lambda/typeInference/combo/TypeInferenceComboTest.java
 tools/javac/lambdaShapes/org/openjdk/tests/javac/FDTest.java
 tools/javac/lambdaShapes/org/openjdk/tests/separate/AttributeInjector.java
@@ -3070,6 +3074,7 @@ tools/javac/platform/NoProfileAnnotationWarning.java
 tools/javac/platform/NonExportedSuperTypes.java
 tools/javac/platform/NonPublicAnnotations.java
 tools/javac/platform/NumericalComparatorTest.java
+tools/javac/platform/PlatformProviderTest.java
 tools/javac/platform/PreviewAPIsWithRelease.java
 tools/javac/platform/ReleaseModulesAndTypeElement.java
 tools/javac/platform/createsymbols/CreateSymbolsTest.java
