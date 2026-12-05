@@ -802,17 +802,25 @@ fn enum_finalize<'g>(class: &Class, group: &'g [Member<'g>], n: usize) -> Option
         .then_some(m)
 }
 
+pub(super) struct ClashDiagnostics {
+    pub issues: Vec<(usize, String)>,
+    pub recoverable: bool,
+    pub class_issue_count: usize,
+    pub forbidden_overrides: Vec<usize>,
+}
+
 pub(super) fn check(
     class: &Class,
     inherited: &[&Class],
     classes: &Classes<'_>,
     raw: bool,
-) -> Result<(Vec<(usize, String)>, bool)> {
+) -> Result<ClashDiagnostics> {
     let mut groups = Groups::default();
     let receiver = generics::instance_type(classes, class)?;
     let mut errors = vec![];
     let mut implementations = vec![];
     let mut recoverable_errors = 0;
+    let mut forbidden_overrides = Vec::new();
     let branches: Vec<_> = class
         .parent
         .iter()
@@ -937,10 +945,16 @@ pub(super) fn check(
                         missing_method(classes, class, prior.owner, prior.method, raw),
                     ));
                 }
-                recoverable_errors += usize::from(
-                    !incompatible_return
-                        && matches!(problem, overrides::OverrideProblem::Access(_)),
-                );
+                match problem {
+                    overrides::OverrideProblem::Forbidden(_) => {
+                        forbidden_overrides.push(site);
+                        recoverable_errors += 1;
+                    }
+                    overrides::OverrideProblem::Access(_) if !incompatible_return => {
+                        recoverable_errors += 1;
+                    }
+                    _ => {}
+                }
                 let issue = (site, problem.message(classes, &receiver, m, prior, raw));
                 if (prior.owner.flags & INTERFACE != 0 || prior.method.flags & ABSTRACT != 0)
                     && (m.method.flags | prior.method.flags) & STATIC == 0
@@ -999,10 +1013,16 @@ pub(super) fn check(
             .as_ref()
             .is_some_and(|s| *site <= s.declaration)
     });
+    let class_issue_count = class_end + implementations.len();
     errors.splice(
         class_end..class_end,
         implementations.into_iter().map(|(_, _, issue)| issue),
     );
     let recoverable = errors.len() == recoverable_errors;
-    Ok((errors, recoverable))
+    Ok(ClashDiagnostics {
+        issues: errors,
+        recoverable,
+        class_issue_count,
+        forbidden_overrides,
+    })
 }

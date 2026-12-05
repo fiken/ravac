@@ -672,7 +672,12 @@ pub fn compile(
         }
     }
     let header_start = diagnostics.as_deref().map_or(0, |errors| errors.len());
-    let (mut issues, mut recoverable) = clashes::check(class, &inherited, classes, raw)?;
+    let clashes::ClashDiagnostics {
+        mut issues,
+        mut recoverable,
+        class_issue_count,
+        forbidden_overrides,
+    } = clashes::check(class, &inherited, classes, raw)?;
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()
         && let Some(sites) = &class.hierarchy_sites
@@ -780,7 +785,6 @@ pub fn compile(
     }
     let mut anonymous_init = None;
     let mut anonymous_method_uncaught = vec![];
-    let class_start = diagnostics.as_ref().map_or(0, |errors| errors.len());
     for method in &class.methods {
         if class.anonymous.is_some() && method.name == "<init>" {
             anonymous_init = Some(methods.len());
@@ -800,8 +804,15 @@ pub fn compile(
             && method.params.is_empty()
             && method.ret == Type::Object("java/lang/String".into())
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
-        let overrides =
-            hierarchy::overrides(class, method, &inherited, classes, &mut pool, &mut bridges)?;
+        let overrides = hierarchy::overrides(
+            class,
+            method,
+            &inherited,
+            classes,
+            &mut pool,
+            &mut bridges,
+            &forbidden_overrides,
+        )?;
         let requires_override = method.override_site.is_some()
             || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                 && method.flags & PRIVATE == 0
@@ -877,7 +888,7 @@ pub fn compile(
         }
     }
     if let Some(errors) = diagnostics.as_deref_mut() {
-        sort_by_member(class, &mut errors[class_start..]);
+        sort_by_member(class, &mut errors[header_start + class_issue_count..]);
     }
     if let Some(index) = anonymous_init {
         let anonymous = class.anonymous.as_ref().unwrap();
