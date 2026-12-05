@@ -969,8 +969,7 @@ impl Parser<'_> {
                         && declared.class_parameter
                         && declared.owner_depth == self.imports.lexical_owners.len()
                 {
-                    self.declaration_errors
-                        .push((dot, DeclarationError::TypeVariableDereference));
+                    self.invalid_type_use(dot, DeclarationError::TypeVariableDereference);
                     (self.lookup.member)(&owner, &name)?
                         .unwrap_or_else(|| "java/lang/Object".into())
                 } else {
@@ -1408,8 +1407,7 @@ impl Parser<'_> {
             return Ok(Expr::erroneous(offset));
         }
         if !ty.reifiable() {
-            self.declaration_errors
-                .push((offset, DeclarationError::GenericArray));
+            self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
         Ok(Expr::NewArray(ty, lengths, levels))
     }

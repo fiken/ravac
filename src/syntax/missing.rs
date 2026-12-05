@@ -44,7 +44,7 @@ pub struct EnterIssue {
 enum Problem {
     NonReferenceArgument(String),
     TypeArity(TypeArity),
-    TypeVariableApplication(String),
+    InvalidTypeUse(DeclarationError),
     SupertypeKind(crate::diagnostics::bounds::SupertypeKind),
     Ambiguous(String, [String; 2]),
     BadClass(String),
@@ -330,7 +330,7 @@ impl EnterIssue {
     pub(super) fn invalid_application(&self) -> bool {
         matches!(
             self.problem,
-            Problem::TypeArity(_) | Problem::TypeVariableApplication(_)
+            Problem::TypeArity(_) | Problem::InvalidTypeUse(DeclarationError::ClassRequired(_))
         )
     }
 
@@ -420,11 +420,7 @@ impl EnterIssue {
                     format!("unexpected type: reference required, found {ty}")
                 }));
             }
-            Problem::TypeVariableApplication(name) => {
-                return Ok(Some(
-                    DeclarationError::ClassRequired(name.clone()).message(raw),
-                ));
-            }
+            Problem::InvalidTypeUse(error) => return Ok(Some(error.message(raw))),
             Problem::TypeArity(error) => return Ok(Some(error.message(classes, raw))),
             Problem::SupertypeKind(error) => return Ok(Some(error.message(classes, raw))),
             Problem::Missing {
@@ -1065,11 +1061,15 @@ impl Parser<'_> {
         Type::Object("java/lang/Object".into())
     }
 
+    pub(super) fn invalid_type_use(&mut self, offset: usize, error: DeclarationError) {
+        self.record_enter_issue(offset, Problem::InvalidTypeUse(error));
+    }
+
     pub(super) fn invalid_variable_application(&mut self, offset: usize, base: &str) -> bool {
         let Some(name) = base.strip_prefix('T').and_then(|s| s.strip_suffix(';')) else {
             return false;
         };
-        self.record_enter_issue(offset, Problem::TypeVariableApplication(name.to_owned()));
+        self.invalid_type_use(offset, DeclarationError::ClassRequired(name.to_owned()));
         true
     }
 

@@ -27,6 +27,26 @@ fn type_variables_where_javac_requires_a_class() {
 }
 
 #[test]
+fn invalid_parent_keeps_independent_constructor_errors() {
+    compare_diagnostics(
+        "invalid-parent-constructor",
+        &[(
+            "Q.java",
+            r#"class Q<T> extends T {
+    Q() { super(1); int n = "x"; }
+    Q(int n) { super(unknown); }
+    Q(long n) { super(missing()); }
+}
+class I<T> implements T { I() { super(1); } }
+@interface A extends int[], Runnable {}
+@interface B extends Runnable, int[] {}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn class_type_variables_in_static_contexts_match_javac() {
     compare_diagnostics(
         "type-variable-static",
