@@ -272,6 +272,45 @@ public class Main {
 }
 
 #[test]
+fn instantiated_functional_descriptors_obey_recursive_bounds() {
+    let diagnostics = compare_diagnostics(
+        "instantiated-functional-bounds",
+        &[(
+            "C.java",
+            r#"class C {
+    interface Bound<T extends Comparable<T>> { void use(T t); }
+    interface Loose<T> { void use(T t); }
+    interface Marker<T extends Comparable<T>> {}
+    static <T extends Comparable<T>> void bounded(Bound<T> f) {}
+    static <T extends Comparable<T>> void loose(Loose<T> f) {}
+    static class Raw implements Comparable { public int compareTo(Object v) { return 0; } }
+    static class Good implements Comparable<Good> { public int compareTo(Good v) { return 0; } }
+    @SuppressWarnings("unchecked") void test() {
+        bounded((Raw r) -> {});
+        bounded((Good g) -> {});
+        loose((Raw r) -> {});
+        Bound<Raw> b = r -> {};
+        Bound<Raw> ref = this::raw;
+        var marker = (Loose<Raw> & Marker<Raw>) this::raw;
+        var sam = (Bound<Raw> & java.io.Serializable) (Raw r) -> {};
+        var wildcard = (Loose<Raw> & Marker<?>) this::raw;
+        Loose<Bound<Raw>> nested = this::acceptObject;
+    }
+    void raw(Raw r) {}
+    void acceptObject(Object o) {}
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("no.suitable.functional.intf.inst")
+            .count(),
+        6
+    );
+}
+
+#[test]
 fn lambda_classes_check_inherited_object_implementations() {
     let errors = compare_diagnostics(
         "lambda-object-default",

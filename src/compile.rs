@@ -130,61 +130,30 @@ fn validate_type(
             validate_type(arg, classes, sites, diagnostics)?;
         }
         let site = sites.next_if(|application| application.ty == *ty);
-        let bindings = generics::bindings(classes, class, ty)?;
-        'arguments: for (index, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
-            if *arg == Type::Wildcard {
-                continue;
-            }
-            for sig in bounds {
-                let limit = crate::signature::ty(&mut &**sig, &bindings)
-                    .ok_or("unsupported type parameter bound")?;
-                let captured_bound = || {
-                    let mut captured =
-                        generics::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
-                    // Capture checks the inner formal against the enclosing declaration (Types.capture).
-                    if let Type::Member(outer, _) = &mut captured {
-                        let enclosing =
-                            classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
-                        **outer = generics::instance_type(classes, enclosing)?;
-                    }
-                    let bindings = generics::bindings(classes, class, &captured)?;
-                    crate::signature::ty(&mut &**sig, &bindings)
-                        .ok_or_else(|| "unsupported captured parameter bound".into())
-                };
-                let valid = generics::argument_within_bound(
-                    classes,
-                    arg,
-                    &limit,
-                    matches!(ty, Type::Member(..)) && sig.starts_with('T'),
-                    captured_bound,
-                )?;
-                if !valid {
-                    let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
-                        return Err(format!(
-                            "expected {}, found {}",
-                            limit.signature(),
-                            arg.signature()
-                        ));
-                    };
-                    let before = errors.len();
-                    let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
-                    for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
-                        if i == index
-                            || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
-                        {
-                            errors.push(BodyDiagnostic {
-                                offset: site.arguments[i],
-                                kind: BodyError::MethodDeclaration(format!(
-                                    "compiler.err.not.within.bounds: {printed}, {formal}"
-                                )),
-                            });
-                        }
-                    }
-                    let count = errors.len() - before;
-                    errors[first..].rotate_right(count);
-                    break 'arguments;
+        if let Some((index, limit)) = invalid_type_bound(classes, ty, class, &formals, args)? {
+            let arg = &args[index];
+            let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
+                return Err(format!(
+                    "expected {}, found {}",
+                    limit.signature(),
+                    arg.signature()
+                ));
+            };
+            let before = errors.len();
+            let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
+            for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
+                if i == index || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
+                {
+                    errors.push(BodyDiagnostic {
+                        offset: site.arguments[i],
+                        kind: BodyError::MethodDeclaration(format!(
+                            "compiler.err.not.within.bounds: {printed}, {formal}"
+                        )),
+                    });
                 }
             }
+            let count = errors.len() - before;
+            errors[first..].rotate_right(count);
         }
     }
     if let Type::Object(name) = ty
@@ -194,6 +163,49 @@ fn validate_type(
         classes.get(name)?;
     }
     Ok(())
+}
+
+fn invalid_type_bound(
+    classes: &Classes<'_>,
+    ty: &Type,
+    class: &Class,
+    formals: &[(&str, Vec<&str>)],
+    args: &[Type],
+) -> Result<Option<(usize, Type)>> {
+    let bindings = generics::bindings(classes, class, ty)?;
+    for (index, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
+        if *arg == Type::Wildcard {
+            continue;
+        }
+        for sig in bounds {
+            let limit = crate::signature::ty(&mut &**sig, &bindings)
+                .ok_or("unsupported type parameter bound")?;
+            let captured_bound = || {
+                let mut captured =
+                    generics::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
+                // Capture checks the inner formal against the enclosing declaration (Types.capture).
+                if let Type::Member(outer, _) = &mut captured {
+                    let enclosing =
+                        classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
+                    **outer = generics::instance_type(classes, enclosing)?;
+                }
+                let bindings = generics::bindings(classes, class, &captured)?;
+                crate::signature::ty(&mut &**sig, &bindings)
+                    .ok_or_else(|| "unsupported captured parameter bound".into())
+            };
+            let valid = generics::argument_within_bound(
+                classes,
+                arg,
+                &limit,
+                matches!(ty, Type::Member(..)) && sig.starts_with('T'),
+                captured_bound,
+            )?;
+            if !valid {
+                return Ok(Some((index, limit)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
