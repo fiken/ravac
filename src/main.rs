@@ -81,6 +81,7 @@ fn run() -> Result<ExitCode> {
     let mut processing = processing::Processing::new(&vm);
     let mut encoding_name = "UTF-8";
     let mut explicit_dest = false;
+    let mut print_source = false;
     let mut dest = PathBuf::from(".");
     let mut inputs = vec![];
     let mut draw_diagnostics = false;
@@ -118,6 +119,12 @@ fn run() -> Result<ExitCode> {
         if arg == "-d" {
             explicit_dest = true;
             dest = args.next().ok_or(USAGE)?.into();
+        } else if arg == "-printsource"
+            || arg
+                .to_str()
+                .is_some_and(|s| s.split('=').next() == Some("-XD-printsource"))
+        {
+            print_source = true;
         } else if arg == "-Xmaxerrs" || arg == "-Xmaxwarns" {
             let limit = diagnostics::DiagnosticLimit::parse(
                 args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
@@ -805,6 +812,11 @@ fn run() -> Result<ExitCode> {
     for (path, source) in inputs.iter().zip(sources) {
         texts.extend(append(path, source, &mut malformed));
     }
+    libraries.source_output = print_source.then(|| output::source::Options {
+        directory: explicit_dest.then(|| dest.clone()),
+        encoding: encoding_name.to_owned(),
+        roots: inputs.len(),
+    });
     let emit_count = if emit_implicit {
         usize::MAX
     } else {
@@ -1067,6 +1079,7 @@ fn compile_sources(
     let mut syntax_failed = false;
     let mut grouped_names = vec![];
     // Pakker med `package-info.java`, og om den har annotasjoner.
+    let mut printable = Vec::new();
     let mut package_infos = std::collections::HashMap::new();
     let package_info_always = libraries.package_info_always;
     let mut enter_warnings = vec![];
@@ -1284,6 +1297,9 @@ fn compile_sources(
             Err(syntax::ParseFailure::Message(err)) => {
                 errors.push(format!("{}: {err}", path.display()))
             }
+        }
+        if binary.source_output.is_some() {
+            printable.push(source);
         }
     }
     let rejected = if duplicates.is_empty() && duplicate_names {
@@ -1551,7 +1567,8 @@ fn compile_sources(
         name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
         diagnostics.append(&mut name_errors);
     }
-    let emit_descriptor = module.is_some_and(|m| m.emit_descriptor);
+    let emit_descriptor =
+        binary.source_output.is_none() && module.is_some_and(|m| m.emit_descriptor);
     let module_constants = module.is_some_and(|m| m.unit.declaration.annotated);
     if module_constants {
         compile::resolve_constants(&units, &classes)?;
@@ -1962,17 +1979,20 @@ fn compile_sources(
         },
     )?;
     compile::resolve_enum_modifiers(&units, &classes)?;
-    let schedule = binary.policy.map(|p| {
-        phases::Schedule::new(
-            p,
-            binary.stop,
-            &units,
-            &origins,
-            emit_count,
-            lint,
-            draw_diagnostics,
-        )
-    });
+    let schedule = binary
+        .policy
+        .or_else(|| binary.source_output.as_ref().map(|_| Default::default()))
+        .map(|p| {
+            phases::Schedule::new(
+                p,
+                binary.stop,
+                &units,
+                &origins,
+                emit_count,
+                lint,
+                draw_diagnostics,
+            )
+        });
     let order = schedule.as_ref().map(phases::Schedule::attribute_order);
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
@@ -2342,6 +2362,9 @@ fn compile_sources(
             })
             .collect()
     };
+    let source_output = binary.source_output.as_ref().map(|options| {
+        output::source::Output::new(options, inputs, texts, &printable, draw_diagnostics)
+    });
     if let Some(mut schedule) = schedule {
         lint.preview.flush_warnings();
         schedule.entered(
@@ -2364,8 +2387,13 @@ fn compile_sources(
         if let Some(report) = module_report {
             report.print(lint);
         }
-        let (errors_seen, warnings_seen) =
-            schedule.publish(compiled, &classes, dest, module_errors)?;
+        let (errors_seen, warnings_seen) = schedule.publish(
+            compiled,
+            &classes,
+            dest,
+            module_errors,
+            source_output.as_ref(),
+        )?;
         lint.error_count = errors_seen;
         lint.warning_count += warnings_seen;
         for message in errors {
@@ -2381,7 +2409,7 @@ fn compile_sources(
             return Ok(ExitCode::FAILURE);
         }
         if let Some(module) = module.filter(|_| emit_descriptor) {
-            output::write_classes(&[module.class_file(binary, &classes, dest)?])?;
+            output::write_files(&[module.class_file(binary, &classes, dest)?])?;
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -2497,7 +2525,7 @@ fn compile_sources(
     if let Some(module) = module.filter(|_| emit_descriptor) {
         files.push(module.class_file(binary, &classes, dest)?);
     }
-    output::write_classes(&files)?;
+    output::write_files(&files)?;
     Ok(ExitCode::SUCCESS)
 }
 

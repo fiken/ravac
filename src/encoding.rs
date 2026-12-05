@@ -74,6 +74,38 @@ impl<'a> Encoding<'a> {
         Some(Self { name, charset })
     }
 
+    pub fn encode_source(&self, text: String) -> Vec<u8> {
+        match self.charset {
+            Charset::Utf8 => text.into_bytes(),
+            Charset::Utf16 | Charset::Utf16Be | Charset::Utf16Le => {
+                let mut bytes = Vec::with_capacity(text.len() * 2 + 2);
+                if matches!(self.charset, Charset::Utf16) {
+                    bytes.extend_from_slice(&[0xfe, 0xff]);
+                }
+                for unit in text.encode_utf16() {
+                    bytes.extend_from_slice(&if matches!(self.charset, Charset::Utf16Le) {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    });
+                }
+                bytes
+            }
+            charset => text
+                .chars()
+                .map(|c| {
+                    let code = u32::from(c);
+                    if (matches!(charset, Charset::Ascii) && code > 127)
+                        || (matches!(charset, Charset::Windows1252) && (128..160).contains(&code))
+                    {
+                        return b'?';
+                    }
+                    u8::try_from(code).unwrap_or(b'?')
+                })
+                .collect(),
+        }
+    }
+
     pub fn decode(&self, bytes: Vec<u8>, limit: DiagnosticLimit) -> Result<String, Malformed> {
         match self.charset {
             Charset::Utf8 => String::from_utf8(bytes).map_err(|e| malformed_utf8(e, limit)),

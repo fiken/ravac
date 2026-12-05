@@ -1,3 +1,5 @@
+pub(crate) mod source;
+
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -6,13 +8,13 @@ use std::thread;
 
 use crate::syntax::Result;
 
-struct PendingClass<'a> {
+struct PendingFile<'a> {
     dest: &'a Path,
     temp: PathBuf,
     published: bool,
 }
 
-impl<'a> PendingClass<'a> {
+impl<'a> PendingFile<'a> {
     fn stage(dest: &'a Path, bytes: &[u8], next_id: &mut u64) -> io::Result<Self> {
         fs::create_dir_all(dest.parent().unwrap())?;
         loop {
@@ -43,7 +45,7 @@ impl<'a> PendingClass<'a> {
     }
 }
 
-impl Drop for PendingClass<'_> {
+impl Drop for PendingFile<'_> {
     fn drop(&mut self) {
         if !self.published {
             let _ = fs::remove_file(&self.temp);
@@ -51,11 +53,11 @@ impl Drop for PendingClass<'_> {
     }
 }
 
-pub fn write_classes(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
+pub fn write_files(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
     let stage = || {
         let mut next_id = 0;
         files.iter().map(move |(path, bytes)| {
-            PendingClass::stage(path, bytes, &mut next_id)
+            PendingFile::stage(path, bytes, &mut next_id)
                 .map_err(|err| format!("{}: {err}", path.display()))
         })
     };
