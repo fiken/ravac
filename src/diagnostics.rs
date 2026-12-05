@@ -150,6 +150,7 @@ impl NumberError {
 pub enum DeclarationError {
     TypeVariableDereference,
     ArrayTypeArguments,
+    ArrayDiamond,
     /// En typeparameter der javac krever en klasse.
     ClassRequired(String),
     InvalidSupertype(String),
@@ -185,6 +186,7 @@ pub enum DeclarationError {
     RawEnclosingType,
     NonStaticMemberType(String),
     SizedArrayInitializer,
+    MissingArrayDimension,
     ConflictingModifiers(&'static str, &'static str),
     IllegalModifier(String),
     /// javacs `checkNoMods` i parseren.
@@ -295,6 +297,10 @@ impl DeclarationError {
                 | Self::PrematureEof
                 | Self::ExpectedTopLevel(_)
                 | Self::ExpectedTypeOrMember
+                | Self::ArrayDiamond
+                | Self::ArrayTypeArguments
+                | Self::SizedArrayInitializer
+                | Self::MissingArrayDimension
                 | Self::IllegalStartOfType
                 | Self::EmptyTypeArguments
                 | Self::CaseLabelEnd
@@ -317,7 +323,8 @@ impl DeclarationError {
     pub fn semantic(&self) -> bool {
         matches!(
             self,
-            Self::IllegalModifier(_)
+            Self::GenericArray
+                | Self::IllegalModifier(_)
                 | Self::ConflictingModifiers(..)
                 | Self::VoidParameter
                 | Self::StaticReceiver
@@ -526,11 +533,15 @@ impl DeclarationError {
                 "compiler.err.illegal.array.creation.both.dimension.and.initialization".into()
             }
             (Self::SizedArrayInitializer, false) => {
-                "array creation has both a length and an initializer".into()
+                "array creation with both dimension expression and initialization is illegal".into()
             }
             (Self::ConflictingModifiers(a, b), true) => {
                 format!("compiler.err.illegal.combination.of.modifiers: {a}, {b}")
             }
+            (Self::MissingArrayDimension, true) => "compiler.err.array.dimension.missing".into(),
+            (Self::MissingArrayDimension, false) => "array dimension missing".into(),
+            (Self::ArrayDiamond, true) => "compiler.err.cannot.create.array.with.diamond".into(),
+            (Self::ArrayDiamond, false) => "cannot create array with '<>'".into(),
             (Self::ArrayTypeArguments, true) => {
                 "compiler.err.cannot.create.array.with.type.arguments".into()
             }

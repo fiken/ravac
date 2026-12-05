@@ -647,6 +647,13 @@ impl Parser<'_> {
                 .get(self.pos + 1)
                 .is_some_and(|(_, n)| *n == "@" || type_identifier(n, self.release))
         {
+            let invalid_qualifier = creation.as_ref().is_some_and(|c| c.diamond);
+            if invalid_qualifier {
+                self.report_syntax_error(
+                    self.words[self.pos].0,
+                    DeclarationError::IllegalStartOfType,
+                );
+            }
             let owner = value.class_name().ok_or("expected enclosing class")?;
             if let Some(site) = site.as_deref_mut() {
                 site.offset = self.words[self.pos].0;
@@ -674,11 +681,12 @@ impl Parser<'_> {
                 } else {
                     self.variable_member(upper, &name, dot)?
                 }
-            } else {
-                let binary = (self.lookup.member)(&owner, &name)?
-                    .ok_or_else(|| format!("unknown member type {owner}.{name}"))?;
+            } else if let Some(binary) = (self.lookup.member)(&owner, &name)? {
                 self.member_access(dot, &binary)?;
                 binary
+            } else {
+                self.missing_member_type(dot, &name, &value);
+                "java/lang/Object".into()
             };
             self.warnings.use_type(&binary, dot);
             let application = (self.peek() == "<").then(|| self.words[self.pos].0);
@@ -714,14 +722,15 @@ impl Parser<'_> {
             // annotert og har typeargumenter.
             let annotated = before != annotations.len();
             let selection = (!annotated || application.is_none()).then_some(dot);
-            value = self.member_of(&value, member, selection, application)?;
+            value = if invalid_qualifier {
+                member
+            } else {
+                self.member_of(&value, member, selection, application)?
+            };
             self.record_application(&value, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
                 self.declaration_errors[issues..].rotate_right(count);
-            }
-            if creation.as_ref().is_some_and(|c| c.diamond) && self.peek() == "." {
-                return Err("diamond requires a constructor invocation".into());
             }
         }
         Ok(value)
@@ -754,7 +763,7 @@ impl Parser<'_> {
             }
         }
         Ok(found.unwrap_or_else(|| {
-            self.missing_variable_member(offset, name, upper);
+            self.missing_member_type(offset, name, upper);
             "java/lang/Object".into()
         }))
     }
@@ -1024,6 +1033,7 @@ impl Parser<'_> {
     ) -> Result<Expr> {
         let mut lengths = vec![];
         let mut dimensions = 0;
+        let mut invalid_dimension = false;
         let mut levels = vec![];
         while matches!(self.peek(), "[" | "@") {
             let mut level = self.type_annotations(TypeTarget::New)?;
@@ -1031,8 +1041,12 @@ impl Parser<'_> {
             levels.extend(level);
             self.need("[")?;
             if !self.take("]") {
-                if lengths.len() != dimensions {
-                    return Err("sized dimension after empty array dimension".into());
+                if !invalid_dimension && lengths.len() != dimensions {
+                    self.report_syntax_error(
+                        self.previous_end(),
+                        DeclarationError::Expected(vec!["]".into()]),
+                    );
+                    invalid_dimension = true;
                 }
                 lengths.push(self.located_expr()?);
                 self.need("]")?;
@@ -1045,14 +1059,23 @@ impl Parser<'_> {
         }
         levels.extend(annotations);
         let ty = self.array_type(element, dimensions, offset);
-        if lengths.is_empty() || self.peek() == "{" {
+        if self.peek() == "{" {
+            let brace = self.words[self.pos].0;
+            let init = self.array_initializer(ty, levels, offset, true)?;
             if !lengths.is_empty() {
-                self.declaration_errors.push((
-                    self.words[self.pos].0,
-                    DeclarationError::SizedArrayInitializer,
-                ));
+                if !invalid_dimension {
+                    self.report_syntax_error(brace, DeclarationError::SizedArrayInitializer);
+                }
+                return Ok(Expr::Erroneous(offset));
             }
-            return self.array_initializer(ty, levels, offset, true);
+            return Ok(init);
+        }
+        if lengths.is_empty() {
+            self.report_syntax_error(
+                self.words[self.pos].0,
+                DeclarationError::MissingArrayDimension,
+            );
+            return Ok(Expr::Erroneous(offset));
         }
         if !ty.reifiable() {
             self.declaration_errors

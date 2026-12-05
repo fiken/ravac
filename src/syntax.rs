@@ -2853,8 +2853,8 @@ impl<'a> Parser<'a> {
     /// Om typen som starter ved `start` følges av `[`, som i en arrayopprettelse.
     fn array_after_type(&self, mut start: usize) -> bool {
         loop {
+            start = self.after_annotations(start);
             match self.words.get(start).map(|t| t.1) {
-                Some("@") => return false,
                 Some(word) if identifier(word) => start += 1,
                 _ => return false,
             }
@@ -2863,7 +2863,7 @@ impl<'a> Parser<'a> {
             }
             match self.words.get(start).map(|t| t.1) {
                 Some(".") => start += 1,
-                Some("[") => return true,
+                Some("[" | "@") => return true,
                 _ => return false,
             }
         }
@@ -6446,13 +6446,12 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
+            let mut array_argument_site = None;
             let constructor_types = match self.type_arguments_end(self.pos) {
                 // javac rejects type arguments to array creation while parsing,
                 // without resolving them.
                 Some(end) if self.array_after_type(end) => {
-                    let site = self.first_type_argument_site(self.pos + 1);
-                    self.declaration_errors
-                        .push((site, DeclarationError::ArrayTypeArguments));
+                    array_argument_site = Some(self.first_type_argument_site(self.pos + 1));
                     self.pos = end;
                     None
                 }
@@ -6522,9 +6521,6 @@ impl<'a> Parser<'a> {
                 ty,
                 angle.then_some(angle_offset),
             )?;
-            if diamond && self.peek() == "." {
-                return Err("diamond requires a constructor invocation".into());
-            }
             let mut creation = CreationSite {
                 name: class_offset,
                 arguments: angle.then_some(angle_offset),
@@ -6537,10 +6533,16 @@ impl<'a> Parser<'a> {
                 self.raw_type_use(type_start, &ty);
             }
             if matches!(self.peek(), "[" | "@") {
-                if diamond {
-                    return Err("array creation cannot use diamond".into());
+                let array = self.new_array(ty, annotations, start)?;
+                if let Some(site) = creation.arguments.filter(|_| diamond) {
+                    self.report_syntax_error(site, DeclarationError::ArrayDiamond);
+                    Expr::Erroneous(start)
+                } else if let Some(site) = array_argument_site {
+                    self.report_syntax_error(site, DeclarationError::ArrayTypeArguments);
+                    Expr::Erroneous(start)
+                } else {
+                    array
                 }
-                self.new_array(ty, annotations, start)?
             } else {
                 if !matches!(
                     ty,

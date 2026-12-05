@@ -739,8 +739,8 @@ impl Parser<'_> {
         self.record_enter_issue(offset, problem);
     }
 
-    pub(super) fn missing_variable_member(&mut self, offset: usize, name: &str, upper: &Type) {
-        let location = Location::Enclosing(Some(upper.clone()));
+    pub(super) fn missing_member_type(&mut self, offset: usize, name: &str, qualifier: &Type) {
+        let location = Location::Enclosing(Some(qualifier.clone()));
         self.record_missing_type(offset, name, location, vec![]);
     }
 
