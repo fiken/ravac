@@ -1146,6 +1146,8 @@ pub enum BodyError {
     NoEnclosingInstance(String),
     /// `this`, `super` eller et medlem brukt før superkonstruktøren er kalt (`cant.ref.before.ctor.called`).
     BeforeConstructor(String),
+    InitializedBeforeConstructor(String),
+    FlexibleConstructorsDisabled,
     /// `C.this` eller `C.super` der `C` ikke er en omsluttende klasse (binært navn).
     NotEnclosingClass(String),
     /// `q.new C()` der `C` er statisk (binært navn).
@@ -1190,8 +1192,11 @@ pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> Str
 
 impl BodyError {
     pub(crate) fn source_feature(&self) -> Option<keys::SourceFeature> {
-        matches!(self, Self::PrimitivePatternsDisabled)
-            .then_some(keys::SourceFeature::PrimitivePatterns)
+        match self {
+            Self::PrimitivePatternsDisabled => Some(keys::SourceFeature::PrimitivePatterns),
+            Self::FlexibleConstructorsDisabled => Some(keys::SourceFeature::FlexibleConstructors),
+            _ => None,
+        }
     }
 
     pub(crate) fn position(&self, anchor: usize) -> Option<usize> {
@@ -1309,6 +1314,9 @@ impl BodyError {
                 TypePrinter::new(classes).print(ty)
             ),
             Self::VoidNotAllowed => "'void' type not allowed here".into(),
+            Self::InitializedBeforeConstructor(name) => format!("cannot assign initialized field '{name}' before supertype constructor has been called"),
+            Self::FlexibleConstructorsDisabled if classes.compiler_level < 25 => "flexible constructors is a preview feature and is disabled by default.\n  (use --enable-preview to enable flexible constructors)".into(),
+            Self::FlexibleConstructorsDisabled => format!("flexible constructors is not supported in -source {}\n  (use -source 25 or higher to enable flexible constructors)", classes.source_level),
             Self::BeforeConstructor(name) => {
                 format!("cannot reference {name} before supertype constructor has been called")
             }
@@ -1469,6 +1477,9 @@ impl BodyError {
                 );
             }
             BodyError::VoidNotAllowed => return "compiler.err.void.not.allowed.here".into(),
+            BodyError::InitializedBeforeConstructor(name) => return format!("compiler.err.cant.assign.initialized.before.ctor.called: {name}"),
+            BodyError::FlexibleConstructorsDisabled if classes.compiler_level < 25 => return "compiler.err.preview.feature.disabled: (compiler.misc.feature.flexible.constructors)".into(),
+            BodyError::FlexibleConstructorsDisabled => return format!("compiler.err.feature.not.supported.in.source: (compiler.misc.feature.flexible.constructors), {}, 25", classes.source_level),
             BodyError::BeforeConstructor(name) => {
                 return format!("compiler.err.cant.ref.before.ctor.called: {name}");
             }

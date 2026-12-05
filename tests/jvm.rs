@@ -8290,15 +8290,6 @@ fn flexible_constructor_bodies_keep_locals_and_uninitialized_this() {
         }"#;
     fs::write(&file, source).unwrap();
     let ours = w.0.join("ours");
-    success(
-        Command::new(env!("CARGO_BIN_EXE_ravac"))
-            .arg("-d")
-            .arg(&ours)
-            .arg(&file),
-    );
-    let output = execute(&ours).stdout;
-    assert_eq!(output, b"23\n33\n10\n8\ninvalid\n1\n");
-
     let version = success(jdk("javac").arg("-version"));
     let major: u32 = std::str::from_utf8(&version.stdout)
         .unwrap()
@@ -8308,7 +8299,12 @@ fn flexible_constructor_bodies_keep_locals_and_uninitialized_this() {
         .unwrap()
         .parse()
         .unwrap();
+    let mut compiler = Command::new(env!("CARGO_BIN_EXE_ravac"));
+    compiler.arg("-d").arg(&ours).arg(&file);
     if major >= 25 {
+        success(&mut compiler);
+        let output = execute(&ours).stdout;
+        assert_eq!(output, b"23\n33\n10\n8\ninvalid\n1\n");
         let reference = w.0.join("reference");
         fs::create_dir(&reference).unwrap();
         success(
@@ -8318,6 +8314,8 @@ fn flexible_constructor_bodies_keep_locals_and_uninitialized_this() {
                 .arg(&file),
         );
         assert_eq!(output, execute(&reference).stdout);
+    } else {
+        assert!(!compiler.output().unwrap().status.success());
     }
     for body in [
         "int n; Main() { int a = n; super(); }",

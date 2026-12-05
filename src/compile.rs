@@ -1501,6 +1501,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Err("unreachable constructor invocation".into());
                     }
                 }
+                if !prologue.is_empty()
+                    && self.classes.compiler_level >= 23
+                    && self.classes.source_level < 25
+                    && !self.classes.preview
+                    && let Stmt::This(args) | Stmt::Super(_, args) = &invocation[0].kind
+                {
+                    self.attribution_error(args.offset, BodyError::FlexibleConstructorsDisabled);
+                }
                 self.source_line(invocation[0].offset);
                 body = invocation;
             }
@@ -6695,6 +6703,34 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(ty)
     }
 
+    fn early_assignment_site(
+        &self,
+        receiver: Option<&Expr>,
+        name: &str,
+        offset: Option<usize>,
+    ) -> Option<usize> {
+        if !self.before_super || self.classes.compiler_level < 23 || self.lambda_site.is_some() {
+            return None;
+        }
+        match receiver {
+            Some(Expr::This(pos) | Expr::Super(None, pos)) => Some(*pos),
+            Some(Expr::EnclosingThis(owner, pos) | Expr::Super(Some(owner), pos))
+                if *owner == self.class.name =>
+            {
+                Some(*pos)
+            }
+            None if self
+                .class
+                .fields
+                .iter()
+                .any(|f| f.name == name && f.flags & STATIC == 0) =>
+            {
+                offset
+            }
+            _ => None,
+        }
+    }
+
     fn assignment(&mut self, lhs: &Expr, rhs: &LocatedExpr, site: Option<usize>) -> Result<Type> {
         if let Expr::ClassLiteral(_, Some(offset)) = lhs {
             let ty = self.class_literal_target(lhs, *offset)?;
@@ -6785,53 +6821,53 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
             _ => return Err("expected local or field on left side of assignment".into()),
         };
-        let early_field = if self.before_super && matches!(receiver, None | Some(Expr::This(_))) {
-            self.class
-                .fields
-                .iter()
-                .find(|f| f.name == *name && f.flags & STATIC == 0)
-        } else {
-            None
-        };
-        let mut captured = false;
-        let (index, field, owner, value_type) = if let Some(field) = early_field {
-            if field.initializer.is_some() {
-                return Err(format!(
-                    "cannot assign initialized field '{name}' before constructor invocation"
-                ));
-            }
-            let index = self
-                .pool
-                .field(&self.class.name, name, &field.ty.descriptor());
-            (FieldRef::Direct(index), field, self.class, field.ty.clone())
-        } else {
-            let target = self.field_access(receiver, name, lhs.member_offset(), FieldUse::Write)?;
-            if let Some(c) = target.capture() {
-                self.capture_access(c, lhs.member_offset(), true, false);
-                captured = true;
-            }
-            if matches!(target, Member::Missing) {
-                let ty = self.expr(&rhs.expr)?;
-                self.failed_value_site = site;
-                if !keep && ty.width() > 0 {
-                    self.code
-                        .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
-                }
-                return Ok(ty);
-            }
-            target.writable()?
-        };
         let offset = lhs.member_offset();
-        let blank_final = !captured && self.blank_final_target(field, receiver, offset);
-        if !captured && field.flags & FINAL != 0 && !blank_final {
+        let early = self.early_assignment_site(receiver, name, offset);
+        let feature_disabled = self.classes.source_level < 25 && !self.classes.preview;
+        if let Some(pos) = early
+            && feature_disabled
+        {
+            self.attribution_error(pos, BodyError::FlexibleConstructorsDisabled);
+        }
+        let before_super = self.before_super;
+        if early.is_some() {
+            self.before_super = false;
+        }
+        let target = self.field_access(receiver, name, offset, FieldUse::Write);
+        self.before_super = before_super;
+        let target = target?;
+        let captured = target.capture();
+        if let Some(c) = captured {
+            self.capture_access(c, offset, true, false);
+        }
+        if matches!(target, Member::Missing) {
+            let ty = self.expr(&rhs.expr)?;
+            self.failed_value_site = site;
+            if !keep && ty.width() > 0 {
+                self.code
+                    .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
+            }
+            return Ok(ty);
+        }
+        let (index, field, owner, value_type) = target.writable()?;
+        let early_instance = early.is_some() && field.flags & STATIC == 0;
+        let blank_final = captured.is_none() && self.blank_final_target(field, receiver, offset);
+        if captured.is_none() && field.flags & FINAL != 0 && !blank_final {
             let error = if field.flags & STATIC != 0 {
                 AssignmentError::FinalStatic
             } else {
                 AssignmentError::FinalLocal
             };
             self.assignment_error(error, name, offset)?;
+        } else if early_instance && let Some(site) = offset {
+            if !self.class.fields.iter().any(|f| std::ptr::eq(f, field)) {
+                self.attribution_error(site, BodyError::BeforeConstructor(name.clone()));
+            } else if field.initializer.is_some() && (!feature_disabled || early != offset) {
+                self.attribution_error(site, BodyError::InitializedBeforeConstructor(name.clone()));
+            }
         }
-        if early_field.is_some() {
+        if early_instance && rhs.expr.branches() {
+            self.code.op(0x57, -1);
             self.field_assignment_value(rhs, &value_type, &field.ty)?;
             self.code.op(0x2a, 1);
             self.code.move_receiver_below(&field.ty);
