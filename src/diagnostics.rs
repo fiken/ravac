@@ -965,6 +965,11 @@ pub enum BodyError {
     NotEnclosingClass(String),
     /// `q.new C()` der `C` er statisk (binært navn).
     QualifiedNewOfStatic(String),
+    IllegalQualifiedSuper(String),
+    StaticMemberOfParameterizedType,
+    AnonymousInterfaceQualifier,
+    AnonymousInterfaceArgs,
+    AnonymousInterfaceTypeArgs,
     NonDenotableEnclosing(Type),
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
@@ -1075,6 +1080,22 @@ impl BodyError {
                 "enclosing class type: {} is non-denotable, try casting to a denotable type",
                 TypePrinter::new(classes).plain().print(ty)
             ),
+            Self::IllegalQualifiedSuper(binary) => format!(
+                "illegal qualifier; {} is not an inner class",
+                classes.qualified_name(binary).rsplit('.').next().unwrap()
+            ),
+            Self::AnonymousInterfaceQualifier => {
+                "anonymous class implements interface; cannot have qualifier for new".into()
+            }
+            Self::AnonymousInterfaceArgs => {
+                "anonymous class implements interface; cannot have arguments".into()
+            }
+            Self::AnonymousInterfaceTypeArgs => {
+                "anonymous class implements interface; cannot have type arguments".into()
+            }
+            Self::StaticMemberOfParameterizedType => {
+                DeclarationError::StaticMemberOfParameterizedType.message(false)
+            }
             Self::QualifiedNewOfStatic(_) => "qualified new of static class".into(),
             Self::NoEnclosingInstance(class) => format!(
                 "no enclosing instance of type {} is in scope",
@@ -1191,6 +1212,11 @@ impl BodyError {
                     TypePrinter::new(classes).print(ty)
                 );
             }
+            Self::IllegalQualifiedSuper(binary) => return format!("compiler.err.illegal.qual.not.icls: {}", classes.qualified_name(binary)),
+            Self::AnonymousInterfaceQualifier => return "compiler.err.anon.class.impl.intf.no.qual.for.new".into(),
+            Self::AnonymousInterfaceArgs => return "compiler.err.anon.class.impl.intf.no.args".into(),
+            Self::AnonymousInterfaceTypeArgs => return "compiler.err.anon.class.impl.intf.no.typeargs".into(),
+            Self::StaticMemberOfParameterizedType => return DeclarationError::StaticMemberOfParameterizedType.message(true),
             BodyError::QualifiedNewOfStatic(class) => {
                 return format!(
                     "compiler.err.qualified.new.of.static.class: {}",

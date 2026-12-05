@@ -4441,6 +4441,21 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    fn resolved_anonymous_parent(&self, class: &Class, binary: &str, ty: &Type) -> Result<bool> {
+        if class.anonymous_parent() == binary {
+            return Ok(true);
+        }
+        if !self.probing_types {
+            let parents = self
+                .classes
+                .qualified_parents
+                .as_ref()
+                .ok_or_else(|| format!("cannot resolve anonymous superclass {binary}"))?;
+            parents.borrow_mut().insert(class.name.clone(), ty.clone());
+        }
+        Ok(false)
+    }
+
     fn member_new(
         &mut self,
         base: &Expr,
@@ -4531,12 +4546,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(Type::Object(binary));
         }
-        if inner.outer_instance().is_none() {
-            self.case_error(*base_site, BodyError::QualifiedNewOfStatic(binary.clone()))?;
-            self.code.op(0x57, -1);
-            self.code.op(0x01, 1);
-            return Ok(Type::Object(binary));
-        }
         if self.reject_explicit_diamond(inner, args)? {
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
@@ -4544,6 +4553,52 @@ impl<'a, 'p> Context<'a, 'p> {
                 .filter(|t| t.reference())
                 .cloned()
                 .unwrap_or(Type::Object(binary)));
+        }
+        if inner.outer_instance().is_none() {
+            self.code.op(0x57, -1);
+            if matches!(receiver, Type::Parameterized(..) | Type::Member(..)) {
+                self.attribution_error(*type_site, BodyError::StaticMemberOfParameterizedType);
+            }
+            let parent = if let Some(types) = types.filter(|types| !types.is_empty()) {
+                Type::Parameterized(binary.clone(), types.to_vec())
+            } else {
+                Type::Object(binary.clone())
+            };
+            let interface = inner.flags & INTERFACE != 0;
+            self.attribution_error(
+                *base_site,
+                if interface && anonymous.is_some() {
+                    BodyError::AnonymousInterfaceQualifier
+                } else {
+                    BodyError::QualifiedNewOfStatic(binary.clone())
+                },
+            );
+            if let Some(name) = anonymous {
+                let class = self.classes.get(name)?;
+                if !self.resolved_anonymous_parent(class, &binary, &parent)? {
+                    self.code.op(0x01, 1);
+                    return Ok(parent);
+                }
+                let result = self.new_anonymous(name, args, target, None)?;
+                if !interface
+                    && class
+                        .anonymous
+                        .as_ref()
+                        .unwrap()
+                        .super_constructor
+                        .get()
+                        .is_some()
+                    && let Some(sites) = &class.hierarchy_sites
+                {
+                    self.attribution_error(
+                        sites.declaration,
+                        BodyError::IllegalQualifiedSuper(binary),
+                    );
+                }
+                return Ok(result);
+            }
+            let target = args.diamond.and(target.or(Some(&Type::Wildcard)));
+            return self.new_object(&parent, args, target, annotations);
         }
         self.check_not_null(None);
         let scope = self.locals.len();
@@ -4683,14 +4738,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let result = if let Some(name) = anonymous {
             let class = self.classes.get(name)?;
-            if class.parent.as_deref() != Some(&binary) {
-                if !self.probing_types
-                    && let Some(parents) = &self.classes.qualified_parents
-                {
-                    parents.borrow_mut().insert(name.clone(), qualified.clone());
-                } else if !self.probing_types {
-                    return Err(format!("cannot resolve anonymous superclass {binary}"));
-                }
+            if !self.resolved_anonymous_parent(class, &binary, &qualified)? {
                 self.code.op(0x01, 1);
                 self.truncate_locals(scope);
                 return Ok(qualified);

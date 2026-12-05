@@ -414,9 +414,43 @@ impl Parser<'_> {
         target: TypeTarget,
         check_raw: bool,
     ) -> Result<Type> {
+        self.positioned_type_at(out, target, check_raw, None)
+    }
+
+    fn positioned_type_at(
+        &mut self,
+        out: &mut Vec<Annotation>,
+        target: TypeTarget,
+        check_raw: bool,
+        mut site: Option<&mut usize>,
+    ) -> Result<Type> {
         let mut annotations = self.type_annotations(target)?;
-        let ty =
-            self.declared_value_type(&mut annotations, check_raw, None, DimensionMode::Type)?;
+        let leading = annotations.first().and_then(|a| a.offset);
+        let name = self.words[self.pos].0;
+        let ty = self.declared_value_type(
+            &mut annotations,
+            check_raw,
+            site.as_deref_mut(),
+            DimensionMode::Type,
+        )?;
+        if let Some(site) = site
+            && !matches!(ty, Type::Array(_))
+        {
+            if *site == name
+                && let Some(pos) = leading
+            {
+                *site = pos;
+            } else if let Some(pos) = annotations
+                .iter()
+                .filter_map(|a| a.offset)
+                .find(|&pos| pos > *site)
+                && !matches!(ty, Type::Parameterized(..))
+                && !matches!(&ty, Type::Member(_, leaf) if matches!(**leaf,Type::Parameterized(..)))
+            {
+                *site = pos;
+            }
+        }
+
         for a in &mut annotations {
             a.type_use.as_mut().unwrap().target = target;
         }
@@ -1105,18 +1139,26 @@ impl Parser<'_> {
         &mut self,
         target: impl Fn(u8) -> TypeTarget,
     ) -> Result<InvocationTypes> {
+        let mut first_site = 0;
         let mut args = vec![];
         let mut annotations = vec![];
         loop {
             let index =
                 u8::try_from(args.len()).map_err(|_| "too many invocation type arguments")?;
-            let ty = self.declared_type(&mut annotations, target(index))?;
+            let kind = target(index);
+            let site = (index == 0 && matches!(kind, TypeTarget::ConstructorInvocation(_)))
+                .then_some(&mut first_site);
+            let ty = self.positioned_type_at(&mut annotations, kind, true, site)?;
             if !ty.reference() {
                 return Err("invocation type arguments must be reference types".into());
             }
             args.push(ty);
             if self.take(">") {
-                return Ok(InvocationTypes { args, annotations });
+                return Ok(InvocationTypes {
+                    args,
+                    annotations,
+                    first_site,
+                });
             }
             self.need(",")?;
         }
