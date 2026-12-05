@@ -796,10 +796,7 @@ impl<'a> Context<'a, '_> {
         // Et argument som er en referanse til et ukjent navn, er feilen javac melder.
         let mut unknown = false;
         for arg in args {
-            if let Some(error) = self.reference_argument_error(arg) {
-                self.case_error(error.offset, error.kind)?;
-                unknown = true;
-            }
+            unknown |= self.report_reference_argument_errors(arg);
         }
         if unknown {
             return Ok(true);

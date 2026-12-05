@@ -3,7 +3,7 @@ pub(crate) mod layout;
 pub(crate) mod names;
 pub(crate) mod where_clauses;
 use crate::classpath::Classes;
-use crate::syntax::{CapturedType, Type};
+use crate::syntax::{CapturedType, Class, Type};
 use std::fmt::Write;
 
 pub(crate) fn member_access_message(name: &str, owner: &str, flags: u16, raw: bool) -> String {
@@ -911,7 +911,95 @@ fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> Stri
     }
 }
 
+pub enum MissingQualifier {
+    Variable { name: String, owner: String },
+    Type { name: String, package: String },
+}
+
+impl MissingQualifier {
+    fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
+        match self {
+            Self::Type { name, package } => {
+                crate::syntax::missing::package_message(classes, package, name, raw)
+                    .unwrap_or_else(|error| error)
+            }
+            Self::Variable { name, owner } => match classes.get(owner) {
+                Ok(owner) => missing_lexical_variable(classes, owner, name, raw),
+                Err(error) => error,
+            },
+        }
+    }
+}
+
+pub(crate) fn missing_lexical_variable(
+    classes: &Classes<'_>,
+    owner: &Class,
+    name: &str,
+    raw: bool,
+) -> String {
+    if owner.anonymous.is_some() {
+        return if raw {
+            format!("compiler.err.cant.resolve: kindname.variable, {name}, , ")
+        } else {
+            missing_symbol("variable", name, None)
+        };
+    }
+    let kind = owner.location_kind();
+    if raw {
+        let location = crate::compile::location_name(classes, owner, false);
+        format!(
+            "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.{kind}, {location}, null)"
+        )
+    } else {
+        let location = TypePrinter::new(classes)
+            .qualified(false)
+            .print(&owner.declaration_type());
+        missing_symbol("variable", name, Some((kind, &location)))
+    }
+}
+
+pub struct InvalidReferenceReceiver {
+    pub ty: Type,
+    pub name: String,
+    pub explicit: Vec<Type>,
+    pub params: Vec<Type>,
+}
+
+impl InvalidReferenceReceiver {
+    fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
+        let mut printer = TypePrinter::new(classes).qualified(raw);
+        let ty = if !raw && self.ty == Type::Null {
+            "<null>".to_owned()
+        } else {
+            printer.print(&self.ty)
+        };
+        if self.name == "<init>" {
+            return DeclarationError::ReferenceTypeRequired(ty).message(raw);
+        }
+        let name = &self.name;
+        let explicit = printer.print_types(&self.explicit);
+        let params = printer.print_types(&self.params);
+        if raw {
+            let suffix = if explicit.is_empty() { "" } else { ".params" };
+            format!(
+                "compiler.err.invalid.mref: kindname.method, (compiler.misc.cant.resolve.location.args{suffix}: kindname.method, {name}, {explicit}, {params}, (compiler.misc.location: kindname.class, {ty}, null))"
+            )
+        } else {
+            let prefix = if explicit.is_empty() {
+                explicit
+            } else {
+                format!("<{explicit}>")
+            };
+            format!(
+                "invalid method reference\n  cannot find symbol\n    symbol:   method {prefix}{name}({params})\n    location: class {ty}"
+            )
+        }
+    }
+}
+
 pub enum BodyError {
+    InvalidReferenceReceiver(Box<InvalidReferenceReceiver>),
+    MissingQualifier(MissingQualifier),
     CompletionFailure(String),
     ConstructorQualifier(&'static str),
     MemberTypeQualifier(&'static str),
@@ -1004,6 +1092,8 @@ pub(crate) fn missing_lambda_return(classes: &Classes<'_>, result: &Type) -> Str
 impl BodyError {
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
         match self {
+            Self::InvalidReferenceReceiver(error) => error.message(classes, false),
+            Self::MissingQualifier(error) => error.message(classes, false),
             Self::VoidTarget(error, lambda) => error.plain(*lambda),
             Self::AmbiguousTypes(name, [first, other]) => {
                 crate::syntax::imports::ambiguous_type_message(classes, name, first, other, false)
@@ -1134,6 +1224,8 @@ impl BodyError {
             _ => {}
         });
         let (from, to) = match self {
+            Self::InvalidReferenceReceiver(error) => return error.message(classes, true),
+            Self::MissingQualifier(error) => return error.message(classes, true),
             Self::InvalidFunctionalGround(ty) => {
                 return format!(
                     "compiler.err.prob.found.req: (compiler.misc.no.suitable.functional.intf.inst: {})",

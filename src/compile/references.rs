@@ -1617,22 +1617,40 @@ impl<'a> Context<'a, '_> {
         Some((methods, owner_type, qualified))
     }
 
-    pub(super) fn reference_argument_error(&self, expr: &Expr) -> Option<BodyDiagnostic> {
-        let (offset, kind) = match expr {
+    pub(super) fn report_reference_argument_errors(&mut self, expr: &Expr) -> bool {
+        let mut errors = Vec::new();
+        let single = match expr {
             Expr::ArrayConstructor(array, site) if !array.reifiable() => {
-                (*site, BodyError::GenericArray)
+                Some((*site, BodyError::GenericArray))
             }
             Expr::MethodReference(base, name, site, types) => {
                 let offset = match base.as_ref() {
                     Expr::TypeQualifier(_, offset) if name == "<init>" => *offset,
                     _ => *site,
                 };
-                let error = self.erroneous_reference(base, name, types.as_deref())?;
-                (offset, error)
+                self.erroneous_reference(base, name, types.as_deref(), &mut errors)
+                    .map(|kind| (offset, kind))
             }
-            _ => return None,
+            _ => None,
         };
-        Some(BodyDiagnostic { offset, kind })
+        if let Some((offset, kind)) = single {
+            errors.push(BodyDiagnostic { offset, kind });
+        }
+        if errors.is_empty()
+            || self.diagnostics.is_none()
+                && errors.iter().any(|error| {
+                    !matches!(
+                        error.kind,
+                        BodyError::MissingQualifier(_) | BodyError::InvalidReferenceReceiver(_)
+                    )
+                })
+        {
+            return false;
+        }
+        for error in errors {
+            self.attribution_error(error.offset, error.kind);
+        }
+        true
     }
 
     fn instantiation_error(&self, owner: &Class, owner_type: &Type) -> Option<String> {
@@ -1680,26 +1698,23 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
-    fn primitive_reference_error(
-        &self,
+    fn invalid_reference_receiver(
         ty: &Type,
         name: &str,
         types: Option<&InvocationTypes>,
         params: &[Type],
-    ) -> String {
-        let ty = crate::diagnostics::TypePrinter::new(self.classes).print(ty);
-        if name == "<init>" {
-            return DeclarationError::ReferenceTypeRequired(ty).message(true);
-        }
-        let explicit = types
-            .and_then(InvocationTypes::explicit)
-            .unwrap_or_default();
-        let suffix = if explicit.is_empty() { "" } else { ".params" };
-        let explicit = crate::diagnostics::print_types(self.classes, explicit);
-        let params = crate::diagnostics::print_types(self.classes, params);
-        format!(
-            "compiler.err.invalid.mref: kindname.method, (compiler.misc.cant.resolve.location.args{suffix}: kindname.method, {name}, {explicit}, {params}, (compiler.misc.location: kindname.class, {ty}, null))"
-        )
+    ) -> BodyError {
+        BodyError::InvalidReferenceReceiver(Box::new(
+            crate::diagnostics::InvalidReferenceReceiver {
+                ty: ty.clone(),
+                name: name.into(),
+                explicit: types
+                    .and_then(InvocationTypes::explicit)
+                    .unwrap_or_default()
+                    .to_vec(),
+                params: params.to_vec(),
+            },
+        ))
     }
 
     /// javacs feil ved selve referansen, uavhengig av målet: en type som ikke kan konstrueres,
@@ -1710,24 +1725,33 @@ impl<'a> Context<'a, '_> {
         base: &Expr,
         name: &str,
         types: Option<&InvocationTypes>,
+        errors: &mut Vec<BodyDiagnostic>,
     ) -> Option<BodyError> {
         if let Expr::TypeQualifier(ty, _) = base
             && !ty.reference()
         {
-            return Some(BodyError::Invocation(self.primitive_reference_error(
-                ty,
-                name,
-                types,
-                &[],
-            )));
+            return Some(Self::invalid_reference_receiver(ty, name, types, &[]));
         }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
-        let (owner_type, qualified, super_target) = probe.reference_receiver(base, name).ok()?;
+        probe.diagnostics = Some(errors);
+        let receiver = probe.reference_receiver(base, name);
+        if !errors.is_empty() {
+            return None;
+        }
+        let (owner_type, qualified, super_target) = receiver.ok()?;
         if name == "<init>"
             && let Some(kind) = base.constructor_value_kind()
         {
             return Some(BodyError::ConstructorQualifier(kind));
+        }
+        if owner_type == Type::Null || !owner_type.reference() {
+            return Some(Self::invalid_reference_receiver(
+                &owner_type,
+                name,
+                types,
+                &[],
+            ));
         }
         if !single_class_receiver(&owner_type) {
             return None;
@@ -2745,18 +2769,32 @@ impl<'a> Context<'a, '_> {
             check_type(ty, self.classes)?;
             return Ok((ty.clone(), true, None));
         }
-        let mode = if name == "<init>" {
-            QualifierMode::Constructor
-        } else {
-            QualifierMode::Probe
-        };
-        if let Qualifier::Class(owner) = self.qualifier(base, mode)? {
-            let ty = Type::Object(owner.name.clone());
-            Ok((ty, true, None))
-        } else {
-            Ok((self.materialized_expr(base)?, false, None))
+        if name == "<init>" {
+            if let Qualifier::Class(owner) = self.qualifier(base, QualifierMode::Constructor)? {
+                return Ok((Type::Object(owner.name.clone()), true, None));
+            }
+            return Ok((self.materialized_expr(base)?, false, None));
+        }
+        match self.materialized_qualifier(base, CallContext::Standalone)? {
+            Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
+            Qualifier::Value(ty) => Ok((ty, false, None)),
+            Qualifier::Missing(offset, kind) => {
+                self.reference_receiver_error(offset, kind)?;
+                self.failed_value_site = base.member_offset();
+                self.code.op(0x01, 1);
+                Ok((Type::Null, false, None))
+            }
         }
     }
+    fn reference_receiver_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
+        if self.pool.emitting && !self.probing_types {
+            self.attribution_error(offset, kind);
+            Ok(())
+        } else {
+            self.case_error(offset, kind)
+        }
+    }
+
     fn infer_reference_result(
         &self,
         method: &mut calls::Candidate<'_>,
@@ -2855,8 +2893,12 @@ impl<'a> Context<'a, '_> {
             && let Expr::TypeQualifier(ty, site) = base
         {
             if !ty.reference() {
-                let message = self.primitive_reference_error(ty, name, types, &[]);
-                return self.reference_diagnostic(offset, true, message);
+                self.reference_receiver_error(
+                    offset,
+                    Self::invalid_reference_receiver(ty, name, types, &[]),
+                )?;
+                self.code.op(0x01, 1);
+                return Ok(());
             }
             if ty.direct_wildcard().is_some()
                 && let Some(message) = self.instantiation_error(self.reference_class(ty)?, ty)
@@ -2894,9 +2936,13 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         };
         let (owner_type, qualified, super_target) = self.reference_receiver(base, name)?;
+        if !qualified && self.discard_failed_value(base, &owner_type) {
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         if functional.invalid_implementation {
             if !qualified {
-                self.code.op(0x57, -1);
+                self.discard(&owner_type);
             }
             self.code.op(0x01, 1);
             return Ok(());
@@ -2912,9 +2958,16 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
-        if qualified && !owner_type.reference() {
-            let message = self.primitive_reference_error(&owner_type, name, types, &params);
-            return self.reference_diagnostic(offset, true, message);
+        if !owner_type.reference() || owner_type == Type::Null {
+            self.reference_receiver_error(
+                offset,
+                Self::invalid_reference_receiver(&owner_type, name, types, &params),
+            )?;
+            if !qualified {
+                self.discard(&owner_type);
+            }
+            self.code.op(0x01, 1);
+            return Ok(());
         }
         if name == "<init>"
             && qualified

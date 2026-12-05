@@ -2477,6 +2477,9 @@ impl<'a, 'p> Context<'a, 'p> {
         actual: Option<&Type>,
         raw: bool,
     ) -> String {
+        if receiver.is_none() && actual.is_none() {
+            return crate::diagnostics::missing_lexical_variable(self.classes, owner, name, raw);
+        }
         let key = format!("kindname.variable, {name}, , ");
         if matches!(
             receiver,
@@ -2658,13 +2661,21 @@ impl<'a, 'p> Context<'a, 'p> {
                     BodyError::BadSource(binary.into()),
                 ));
             }
-            let message = match path.rsplit_once('/') {
-                Some((package, name)) => {
-                    crate::syntax::missing::package_message(self.classes, package, name, true)?
-                }
-                None => self.missing_variable(first, self.class, None, None, true),
+            use crate::diagnostics::MissingQualifier;
+            let missing = match path.rsplit_once('/') {
+                Some((package, name)) => MissingQualifier::Type {
+                    package: package.into(),
+                    name: name.into(),
+                },
+                None => MissingQualifier::Variable {
+                    owner: self.class.name.clone(),
+                    name: first.clone(),
+                },
             };
-            return Ok(Qualifier::Missing(offset, BodyError::Invocation(message)));
+            return Ok(Qualifier::Missing(
+                offset,
+                BodyError::MissingQualifier(missing),
+            ));
         }
         Ok(Qualifier::Value(()))
     }
