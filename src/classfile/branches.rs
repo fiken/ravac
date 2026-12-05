@@ -257,6 +257,29 @@ impl BlankLocals {
 }
 
 impl Code {
+    pub fn empty_since(&self, start: usize) -> bool {
+        let end = self.position();
+        start == end
+            || self
+                .blanks
+                .removed
+                .last()
+                .is_some_and(|r| r.start <= start && r.end == end)
+    }
+
+    pub fn discard_empty_try(&mut self, start: usize) {
+        let end = self.position();
+        if let Some(last) = self.blanks.removed.last_mut()
+            && start <= last.end
+            && last.start <= end
+        {
+            last.start = start.min(last.start);
+            last.end = end;
+        } else {
+            self.blanks.removed.push(start..end);
+        }
+    }
+
     pub fn shared_cleanup(&mut self) {
         self.blanks.last_cleanup = Some(self.position());
     }
@@ -340,6 +363,8 @@ impl Code {
         }
         for range in &self.blanks.removed {
             for op in &mut ops[index[range.start]..index[range.end]] {
+                op.op = 0xa7;
+                op.target = Some(range.end);
                 op.removed = true;
             }
         }

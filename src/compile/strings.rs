@@ -168,7 +168,7 @@ impl Context<'_, '_> {
         offset: usize,
     ) -> Result<Type> {
         let first = &fragments[0];
-        self.code.ldc(self.pool.string(first));
+        self.emit_string(first);
         let string = Type::Object(STRING.into());
         if values.is_empty() {
             return Ok(string);
@@ -219,7 +219,7 @@ impl Context<'_, '_> {
             for (index, fragment) in fragments.iter().enumerate() {
                 self.code.op(0x59, 1);
                 self.code.integer(index as i32, self.pool);
-                self.code.ldc(self.pool.string(fragment));
+                self.emit_string(fragment);
                 self.code.array_store(&strings);
             }
             self.code.op(0x5f, 0);
@@ -381,11 +381,30 @@ impl Context<'_, '_> {
         }
     }
 
+    pub(super) fn emit_string(&mut self, text: &str) {
+        if self.discarded_catch {
+            self.code.op(0x01, 1);
+        } else {
+            self.code.ldc(self.pool.string(text));
+        }
+    }
+
+    pub(super) fn emit_literal(&mut self, value: &Literal) {
+        if let Literal::String(text) = value {
+            self.emit_string(text);
+        } else {
+            self.code.literal(value, self.pool);
+        }
+    }
+
     pub(super) fn check_string_constant(
         &mut self,
         text: &str,
         offset: Option<usize>,
     ) -> Result<()> {
+        if self.discarded_catch {
+            return Ok(());
+        }
         check_string_constant(
             self.classes,
             self.pool,
@@ -400,7 +419,7 @@ impl Context<'_, '_> {
         if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?) {
             if let Some(text) = l.concat(&r) {
                 self.check_string_constant(&text, Some(site.operator))?;
-                self.code.ldc(self.pool.string(&text));
+                self.emit_string(&text);
                 return Ok(string);
             }
             if literal_arithmetic(left)
@@ -492,6 +511,9 @@ impl Context<'_, '_> {
     }
 
     fn concat_literal(&mut self, call: &mut ConcatCall, text: &str) {
+        if self.discarded_catch {
+            return;
+        }
         if self.classes.concat_mode == ConcatMode::IndyWithConstants {
             call.literal(text, self.pool);
         } else if !text.is_empty() {

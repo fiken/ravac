@@ -252,6 +252,33 @@ public class Main {
 }
 
 #[test]
+fn empty_try_discards_handlers_and_their_constants() {
+    let source = r#"package demo;
+public class Main {
+    static int run(int x) {
+        try {
+            try { ; } catch (Exception e) { return 7; } finally { ; }
+        } catch (Exception e) {
+            System.out.println("DEAD");
+            Runnable r = () -> System.out.println("lambda");
+            r.run();
+        } finally {
+            x++;
+        }
+        return x;
+    }
+
+    static int abrupt() {
+        try { ; } catch (RuntimeException e) { throw e; } finally { return 4; }
+    }
+
+    public static void main(String[] args) { System.out.println(run(abrupt())); }
+}"#
+    .replace("DEAD", &"x".repeat(68_000));
+    compare_methods("empty-try-handlers", &source, &["run", "abrupt"]);
+}
+
+#[test]
 fn lambda_methods_are_named_after_their_enclosing_method() {
     let workspace = Workspace::new("bytecode-lambdas");
     let file = workspace.0.join("Main.java");

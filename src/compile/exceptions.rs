@@ -237,10 +237,11 @@ impl Context<'_, '_> {
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
         let mut handled = vec![false; thrown.len()];
         let writes = self.protected_writes.pop().unwrap();
-        if self.code.position() == start {
-            self.code.op(0x00, 0);
-        }
-        let end = self.code.position();
+        let empty = self.code.empty_since(start);
+        let checkpoint = empty.then(|| self.pool.checkpoint());
+        let outer_discard = self.discarded_catch;
+        self.discarded_catch |= empty;
+        let end = if empty { start } else { self.code.position() };
         self.catches.truncate(outer);
         let mut exits = vec![];
         if normal {
@@ -373,6 +374,11 @@ impl Context<'_, '_> {
         self.finals = joined.unwrap_or(initial);
         for exit in exits {
             self.land(exit)?;
+        }
+        self.discarded_catch = outer_discard;
+        if let Some(checkpoint) = checkpoint {
+            self.code.discard_empty_try(start);
+            self.pool.discard_unused(checkpoint);
         }
         Ok(continues)
     }

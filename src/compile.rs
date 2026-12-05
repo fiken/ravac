@@ -1349,6 +1349,7 @@ struct Context<'a, 'p> {
     conditional: bool,
     /// Om setningen som kompileres nå, er unåelig.
     dead_code: bool,
+    discarded_catch: bool,
     /// Antall lokale variabler foran vakten (`when`) som kompileres nå.
     guard_locals: Option<usize>,
     /// Konstruktørkallet (argumentposisjon) som en analysatorprobe vil vite typen til.
@@ -1435,6 +1436,7 @@ impl<'a, 'p> Context<'a, 'p> {
             erroneous_locals: HashSet::new(),
             clashed_bindings: HashSet::new(),
             dead_code: false,
+            discarded_catch: false,
             guard_locals: None,
             conditional: false,
             observe: None,
@@ -3588,7 +3590,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Null);
         }
         if let Member::CapturedConstant(value, field) = member {
-            self.code.literal(value, self.pool);
+            self.emit_literal(value);
             return Ok(field.ty.clone());
         }
         let Member::Field(index, field, _, ty, capture) = member else {
@@ -3641,7 +3643,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if let Literal::String(text) = value {
                 self.check_string_constant(text, offset)?;
             }
-            self.code.literal(value, self.pool);
+            self.emit_literal(value);
         } else {
             self.emit_field(index, field, false);
         }
@@ -6131,8 +6133,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(Type::Int)
             }
             Expr::String(value) => {
-                let constant = self.pool.string(value);
-                self.code.ldc(constant);
+                self.emit_string(value);
                 Ok(Type::Object("java/lang/String".into()))
             }
             Expr::Super(..) => Err("super requires member access".into()),
@@ -8110,31 +8111,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_yield(expr, *parenthesized)?;
                 return Ok(false);
             }
-            // Som javacs Lower: en tom finally-blokk eller tom try-blokk gir ingen handler.
-            Stmt::Finally(body, cleanup, _)
-                if cleanup.is_empty()
-                    && !matches!(
-                        body.as_slice(),
-                        [Statement {
-                            kind: Stmt::Try(..),
-                            ..
-                        }]
-                    ) =>
-            {
-                return self.block(body);
-            }
-            Stmt::Finally(body, cleanup, end)
-                if match body.as_slice() {
-                    [] => true,
-                    [
-                        Statement {
-                            kind: Stmt::Try(inner, _),
-                            ..
-                        },
-                    ] => inner.is_empty(),
-                    _ => false,
-                } =>
-            {
+            Stmt::Finally(body, cleanup, _) if cleanup.is_empty() => return self.block(body),
+            Stmt::Finally(body, cleanup, end) if body.is_empty() => {
                 return self.finally_block(cleanup, *end);
             }
             Stmt::Finally(body, cleanup, end) => {
