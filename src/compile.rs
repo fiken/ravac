@@ -1545,22 +1545,39 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                             return Ok(None);
                         }
-                        if qualifier.is_none()
-                            && owner_name != self.class.name
-                            && owner.outer_instance().is_some()
-                            && self.enclosing_instance(owner)?.is_none()
+                        let implicit_outer = if qualifier.is_none()
+                            && let Some(required) = owner.outer_instance()
                         {
                             let site = if explicit_super {
                                 constructor_site
                             } else {
                                 access_site
-                            };
-                            self.case_error(
-                                site.unwrap_or_default(),
-                                BodyError::EnclosingInstanceRequired(owner_name.to_owned()),
-                            )?;
-                            return Ok(None);
-                        }
+                            }
+                            .unwrap_or_default();
+                            match self.enclosing_instance_from(owner, true)? {
+                                None => {
+                                    self.attribution_error(
+                                        site,
+                                        BodyError::EnclosingInstanceRequired(owner_name.to_owned()),
+                                    );
+                                    return Ok(None);
+                                }
+                                Some((_, true)) => {
+                                    self.non_static_variable("this", Some(site))?;
+                                    return Ok(None);
+                                }
+                                Some(_) if self.class.flags & STATIC != 0 => {
+                                    self.classes.lower_errors.borrow_mut().push(BodyDiagnostic {
+                                        offset: access_site.unwrap_or_default(),
+                                        kind: BodyError::NoEnclosingInstance(required.to_owned()),
+                                    });
+                                    None
+                                }
+                                Some((scope, false)) => Some(scope),
+                            }
+                        } else {
+                            None
+                        };
                         let receiver = generics::instance_type(self.classes, self.class)?;
                         let qualified_outer = if let Some(base) = qualifier {
                             let outer = owner.outer_instance().ok_or_else(|| {
@@ -1621,8 +1638,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x2a, 1);
                         if let Some((slot, ty)) = qualified_outer {
                             self.code.load(slot, &ty)?;
+                        } else if let Some(scope) = implicit_outer {
+                            self.load_lexical_this(scope)?;
                         } else if owner.outer_instance().is_some() {
-                            self.load_enclosing_instance(owner)?;
+                            self.code.op(0x01, 1);
                         }
                         let argument_positions = positions.clone();
                         let Some(call) =
@@ -2721,7 +2740,15 @@ impl<'a, 'p> Context<'a, 'p> {
                         c.used.set(true);
                     }
                 } else {
-                    self.non_static_variable(name, offset)?;
+                    if self.uninitialized_receiver(scoped.receiver)? {
+                        let error = BodyError::BeforeConstructor(name.into());
+                        self.attribution_error(
+                            offset.ok_or_else(|| error.plain_message(self.classes))?,
+                            error,
+                        );
+                    } else {
+                        self.non_static_variable(name, offset)?;
+                    }
                     self.code.op(0x01, 1);
                     capture = None;
                 }
@@ -3903,8 +3930,16 @@ impl<'a, 'p> Context<'a, 'p> {
                         &saved.errors
                     };
                     if has_instance.is_some() || !errors.erroneous {
-                        let symbol = crate::diagnostics::method_symbol(self.classes, method, name);
-                        let error = BodyError::NonStaticMethod(symbol);
+                        let error =
+                            if has_instance.is_none() && self.uninitialized_receiver(owner)? {
+                                BodyError::BeforeConstructor("this".into())
+                            } else {
+                                BodyError::NonStaticMethod(crate::diagnostics::method_symbol(
+                                    self.classes,
+                                    method,
+                                    name,
+                                ))
+                            };
                         let site = site.ok_or_else(|| error.plain_message(self.classes))?;
                         errors.report_receiver(self, site.selector, error)?;
                     }
@@ -4780,7 +4815,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && owner.outer_instance().is_some()
             && self
                 .enclosing_instance_from(owner, false)?
-                .is_some_and(|scope| scope.name == self.class.name)
+                .is_some_and(|(scope, _)| scope.name == self.class.name)
         {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
             self.code.op(0x01, 1);
