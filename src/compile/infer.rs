@@ -2064,8 +2064,18 @@ fn argument_target_uncached(
     let own = lifted
         .map(|t| Solver::apply(&t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
+    let formal = Solver::apply(&f, &values);
+    // A void lambda contributes no result constraint. Attribute its body against
+    // the inferred inputs even when the body itself contains a type error.
+    if matches!(arg, Expr::Lambda(lambda) if lambda.explicit_types.is_empty())
+        && ctx
+            .functional_signature(&formal)
+            .is_ok_and(|(_, _, result)| result == Type::Void)
+    {
+        return Some(formal);
+    }
     own.into_iter()
-        .chain([Solver::apply(&f, &values)])
+        .chain([formal])
         .map(|t| uncapture(&t, arg))
         .find(|target| {
             let mut pool = Pool::default();

@@ -160,3 +160,26 @@ fn incompatible_varargs_targets_keep_the_applicable_invocation_phase() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn erroneous_void_lambda_uses_inferred_inputs() {
+    compare_diagnostics(
+        "void-lambda-inferred-inputs",
+        &[(
+            "Main.java",
+            r#"import java.util.function.Consumer;
+            class Main {
+                <T> T apply(Consumer<T> c) { return null; }
+                <T extends Number> T bounded(Consumer<T> c) { return null; }
+                <T> T with(T value, Consumer<T> c) { return null; }
+                void test() {
+                    var a = apply(x -> { x.missing(); });
+                    var b = bounded(x -> { x.missing(); });
+                    var c = with("", x -> { x.missing(); });
+                    String d = apply(x -> { x.missing(); });
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
