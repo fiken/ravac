@@ -821,21 +821,24 @@ impl<'a> Classes<'a> {
         }
     }
 
-    /// Erstatter headere der supertypene ble løst annerledes; sier om noe endret seg.
-    pub fn refine_headers(&mut self, classes: HashMap<String, Class>) -> bool {
-        let mut changed = false;
+    pub fn refine_headers(&mut self, classes: HashMap<String, Class>) -> (bool, Vec<String>) {
+        let mut hierarchy = false;
+        let mut signatures = Vec::new();
         for (name, class) in classes {
-            if let Some(header) = self.headers.get_mut(&name)
-                && let Some(old) = &header.class
-                && (old.parent != class.parent
-                    || old.interfaces != class.interfaces
-                    || old.signature != class.signature)
-            {
-                header.class = Some(class);
-                changed = true;
+            let Some(header) = self.headers.get_mut(&name) else {
+                continue;
+            };
+            let Some(old) = &header.class else { continue };
+            if old.parent != class.parent || old.interfaces != class.interfaces {
+                hierarchy = true;
+            } else if old.signature != class.signature {
+                signatures.push(name);
+            } else {
+                continue;
             }
+            header.class = Some(class);
         }
-        changed
+        (hierarchy, signatures)
     }
 
     pub fn local_member_flags(&self, name: &str) -> Option<u16> {

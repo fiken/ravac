@@ -31,6 +31,49 @@ fn method_reference_owners_precede_the_metafactory_lookup() {
     );
 }
 
+#[test]
+fn complete_inherited_member_supertypes_across_declarations() {
+    let derived = r#"class Derived<T> extends Base<T> {
+        class W extends A { class X extends B { class Y extends C { class Z extends D {} } } }
+    }"#;
+    for imports in [
+        "",
+        "import demo.Base.A; import demo.Base.A.B; import demo.Base.A.B.C; import demo.Base.A.B.C.D;",
+    ] {
+        let derived = format!("package demo; {imports} {derived}");
+        common::compare_class_files(
+            "deep-inherited-member-supertypes",
+            &[
+                (
+                    "Main.java",
+                    r#"package demo;
+                    public class Main {
+                        interface Sink<T> { void accept(T value); }
+                        static <T> Sink<T> sink(Sink<T> value) { return value; }
+                        static String value(Derived<String>.W.X.Y.Z z) { return z.value; }
+                        public static void main(String[] args) {
+                            var s = sink(Derived<String>.W.X.Y.Z.End::print);
+                            s.accept(7L);
+                        }
+                    }"#,
+                ),
+                ("Derived.java", &derived),
+                (
+                    "Base.java",
+                    r#"package demo;
+                    class Base<T> {
+                        class A { class B { class C { class D {
+                            T value;
+                            class End { static void print(long n) { System.out.println(n); } }
+                        }}}}
+                    }"#,
+                ),
+            ],
+            &["demo.Derived$W$X$Y$Z"],
+        );
+    }
+}
+
 /// Kompilerer `demo.Main` med begge, krever lik kjøring og lik klassefil for `classes`.
 fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {
     let workspace = Workspace::new(name);

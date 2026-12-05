@@ -1115,8 +1115,9 @@ fn compile_sources(
         source.hierarchy(decls, &direct, &mut headers);
     }
     libraries.index_sources(&declarations, headers);
-    // Som javacs TypeEnter: en supertype kan være en medlemstype som en omsluttende klasse arver.
-    for _ in 0..3 {
+    let mut signature_updates = std::collections::HashSet::new();
+    // Ett pass kan fullføre neste deklarasjon i en kjede av arvede medlemstyper.
+    for _ in 0..flags.len() {
         let inherited = syntax::Lookup {
             historical_signatures: libraries.historical_signatures(),
             verify_builtins: binary.fail_complete.is_some(),
@@ -1136,8 +1137,15 @@ fn compile_sources(
         for (source, decls) in sources.iter().zip(&declarations) {
             source.hierarchy(decls, &inherited, &mut refined);
         }
-        if !libraries.refine_headers(refined) {
-            break;
+        let (hierarchy_changed, mut signatures) = libraries.refine_headers(refined);
+        if hierarchy_changed {
+            signature_updates.clear();
+        } else {
+            signatures.sort_unstable();
+            // Samme endrede deklarasjoner i et fast hierarki innebærer rekursiv projeksjon.
+            if signatures.is_empty() || !signature_updates.insert(signatures) {
+                break;
+            }
         }
     }
     let lookup = syntax::Lookup {
