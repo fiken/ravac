@@ -3507,6 +3507,23 @@ impl Context<'_, '_> {
         })
     }
 
+    pub(super) fn diagnostic_standalone_type(&self, arg: &Expr) -> Option<Type> {
+        if matches!(arg, Expr::Call(..)) && !self.standalone_call(arg).ok()? {
+            return self.type_probe(&mut Pool::default()).expr(arg).ok();
+        }
+        let allocation = self.diamond_allocation(arg)?;
+        diamond(
+            self,
+            allocation.owner,
+            allocation.enclosing.as_ref(),
+            None,
+            &allocation.inputs.values,
+            allocation.anonymous,
+        )
+        .ok()?
+        .map(|inferred| qualify_diamond(allocation.enclosing.as_ref(), inferred.ty))
+    }
+
     pub(super) fn diamond_conversion_reason(
         &self,
         arg: &Expr,

@@ -8,16 +8,21 @@ struct Argument<'e> {
     inference: Option<Box<crate::diagnostics::where_clauses::InferredArgument>>,
     expr: Option<&'e Expr>,
     ty: Option<Type>,
-    display: Option<String>,
+    display: Option<ArgumentDisplay>,
+}
+
+enum ArgumentDisplay {
+    Text(String),
+    Standalone(Type),
 }
 
 fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) -> String {
     arguments
         .iter()
-        .map(|arg| {
-            arg.display
-                .clone()
-                .unwrap_or_else(|| printer.print(arg.ty.as_ref().unwrap()))
+        .map(|arg| match &arg.display {
+            Some(ArgumentDisplay::Text(text)) => text.clone(),
+            Some(ArgumentDisplay::Standalone(ty)) => printer.print(ty),
+            None => printer.print(arg.ty.as_ref().unwrap()),
         })
         .collect::<Vec<_>>()
         .join(",")
@@ -123,7 +128,7 @@ impl Context<'_, '_> {
                     Some(format!("@{}", text.position(pos).1))
                 };
                 let (ty, display) = if let Some(pos) = offset {
-                    (None, Some(column(pos)?))
+                    (None, Some(ArgumentDisplay::Text(column(pos)?)))
                 } else {
                     let ty = known
                         .and_then(|types| types.get(i))
@@ -131,12 +136,17 @@ impl Context<'_, '_> {
                         .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok());
                     // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
                     let display = match expr {
-                        Expr::Switch(_) => Some("compiler.misc.type.none".into()),
+                        Expr::Switch(_) => {
+                            Some(ArgumentDisplay::Text("compiler.misc.type.none".into()))
+                        }
                         Expr::Conditional(_, yes, no, site)
                             if !super::super::infer::standalone_conditional(self, yes, no) =>
                         {
-                            Some(column(site.question)?)
+                            Some(ArgumentDisplay::Text(column(site.question)?))
                         }
+                        _ if known.is_some() => self
+                            .diagnostic_standalone_type(expr)
+                            .map(ArgumentDisplay::Standalone),
                         _ => None,
                     };
                     if ty.is_none()
@@ -1291,7 +1301,7 @@ impl<'a> Context<'a, '_> {
                         .flatten();
                     arguments.push(Argument {
                         expr: Some(arg),
-                        display: ty.is_none().then(|| "<any>".into()),
+                        display: ty.is_none().then(|| ArgumentDisplay::Text("<any>".into())),
                         ty,
                         nested_error: nested,
                         inference: if i == index { inference.clone() } else { None },
