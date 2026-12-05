@@ -730,19 +730,23 @@ fn bind_result<'a>(
         && sig.starts_with(['+', '-'])
     {
         let mut rest = *sig;
-        if let Some(bound) = ty(&mut rest, vars) {
-            let compatible = match bound {
-                Type::Super(lower) => match target {
-                    Type::Super(actual) => assignable(classes, &lower, actual),
-                    _ => assignable(classes, &lower, target),
-                },
-                Type::Extends(upper) => assignable(classes, target, &upper),
-                _ => unreachable!(),
-            };
-            if compatible.ok()? {
-                *sig = rest;
-                return Some(());
+        let compatible = match ty(&mut rest, vars) {
+            Some(Type::Super(lower)) => match target {
+                Type::Super(actual) => assignable(classes, &lower, actual),
+                _ => assignable(classes, &lower, target),
+            },
+            Some(Type::Extends(upper)) => assignable(classes, target, &upper),
+            Some(Type::Wildcard) => {
+                // The wildcard supplied no equality bound. Infer the variable from this argument.
+                let (name, _) = sig[1..].strip_prefix('T')?.split_once(';')?;
+                vars.remove(name);
+                Ok(false)
             }
+            _ => Ok(false),
+        };
+        if compatible.ok()? {
+            *sig = rest;
+            return Some(());
         }
     }
     let lower = sig.starts_with('-');
@@ -1560,25 +1564,47 @@ fn bind_later_inputs<'a>(
     Some(())
 }
 
+fn nested_wildcard(ty: &Type) -> bool {
+    fn contains(ty: &Type) -> bool {
+        match ty {
+            Type::Wildcard | Type::Super(_) | Type::Extends(_) => true,
+            Type::Array(t) => contains(t),
+            Type::Member(outer, inner) => contains(outer) || contains(inner),
+            Type::Parameterized(_, args) => args.iter().any(contains),
+            _ => false,
+        }
+    }
+    ty.direct_arguments().iter().any(|arg| {
+        let inner = match arg {
+            Type::Super(t) | Type::Extends(t) => &**t,
+            t => t,
+        };
+        match inner {
+            Type::Array(t) => contains(t),
+            _ => inner.direct_arguments().iter().any(contains),
+        }
+    })
+}
+
 pub(super) fn input_context(
     classes: &Classes<'_>,
-    owner: &Class,
     receiver: Option<&Type>,
-    method: &Method,
+    method: &calls::Candidate<'_>,
     prefix: &[Type],
-    conditional: bool,
+    argument: &Expr,
     mut probe: impl FnMut(usize) -> Vec<Type>,
-) -> Option<Type> {
+) -> Option<(Type, bool)> {
     let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
-    let mut sig = sig.strip_prefix('(')?;
-    let mut vars = receiver_bindings(classes, owner, receiver)?;
+    let inputs = sig.strip_prefix('(')?.split_once(')')?.0;
+    let mut sig = inputs;
+    let mut vars = receiver_bindings(classes, method.owner, receiver)?;
     let mut unresolved = vars.clone();
     for (name, _) in &parameters {
         vars.remove(name);
         unresolved.insert(name, Type::Wildcard);
     }
     let mut lower = HashMap::new();
-    for input in prefix.get(hidden_parameters(owner, method)..)? {
+    for input in prefix.get(hidden_parameters(method.owner, method)..)? {
         if infer_argument(classes, &mut sig, input, &mut vars, Some(&mut lower)).is_none() {
             ty(&mut sig, &unresolved)?;
         }
@@ -1586,20 +1612,20 @@ pub(super) fn input_context(
     let mut tail = sig;
     ty(&mut tail, &unresolved)?;
     let parameter = &sig[..sig.len() - tail.len()];
-    let later = tail.split_once(')')?.0;
+    let conditional = matches!(argument, Expr::Conditional(..) | Expr::Switch(_));
     let shared: Vec<_> = parameters
         .iter()
         .filter_map(|(name, _)| {
             let variable = format!("T{name};");
             (parameter.contains(&variable)
-                && (conditional || lower.contains_key(name) || later.contains(&variable)))
+                && (conditional || lower.contains_key(name) || tail.contains(&variable)))
             .then_some(variable)
         })
         .collect();
     if !shared.is_empty() {
         let mut remaining = sig;
         let mut index = prefix.len();
-        while !remaining.starts_with(')') {
+        while !remaining.is_empty() {
             let formal = remaining;
             ty(&mut remaining, &unresolved)?;
             let head = &formal[..formal.len() - remaining.len()];
@@ -1612,7 +1638,7 @@ pub(super) fn input_context(
             index += 1;
         }
     }
-    for (name, _) in parameters {
+    for &(name, _) in &parameters {
         if !vars.contains_key(name) {
             let provisional = lower
                 .get(name)
@@ -1620,7 +1646,21 @@ pub(super) fn input_context(
             vars.insert(name, provisional.unwrap_or(Type::Wildcard));
         }
     }
-    ty(&mut sig, &vars)
+    let target = ty(&mut sig, &vars)?;
+    let nested_variance = matches!(argument, Expr::New(_, _, true, _))
+        && !method.fixed_parameters
+        && nested_wildcard(&target)
+        && parameters.iter().any(|(name, _)| {
+            if vars.get(name) != Some(&Type::Wildcard) {
+                return false;
+            }
+            let variable = format!("T{name};");
+            parameter.contains(&variable)
+                && inputs
+                    .match_indices(&variable)
+                    .any(|(i, _)| i > 0 && matches!(inputs.as_bytes()[i - 1], b'+' | b'-'))
+        });
+    Some((target, nested_variance))
 }
 #[derive(Default, Clone)]
 struct TargetBounds {

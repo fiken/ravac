@@ -3,6 +3,67 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_wildcard_bounds_allow_unconstrained_diamond_arguments() {
+    let output = compare_program(
+        "inference-nested-wildcard-bounds",
+        r#"package demo;
+class Main {
+    static class Box<E> {
+        Box() {}
+        Box(E value) {}
+    }
+    static <T> String choose(Box<? extends Box<T>> source, Box<? super T> sink) {
+        return "generic";
+    }
+    static String choose(Object... args) { return "fallback"; }
+    static <T extends Number> String bounded(Box<? super Box<T>> first, Box<? extends T> second) {
+        return "bounded";
+    }
+    static String bounded(Object... args) { return "fallback"; }
+    static <T,U extends T> String related(Box<Box<T>> a, Box<U> b, Box<? extends T> c) {
+        return "related";
+    }
+    static String related(Object... args) { return "fallback"; }
+    public static void main(String[] args) {
+        System.out.println(choose(new Box<>(), new Box<>()));
+        System.out.println(choose(new Box<Box<String>>(), new Box<Integer>()));
+        System.out.println(bounded(new Box<>(new Box<>()), new Box<>(new Box<>())));
+        Box<Integer> ints = new Box<>(1);
+        Box<?> any = ints;
+        System.out.println(related(new Box<>(), args.length == 0 ? any : ints, null));
+    }
+}"#,
+    );
+    assert_eq!(output, b"generic\nfallback\nfallback\nfallback\n");
+}
+
+#[test]
+fn wildcard_diamond_does_not_resolve_an_ambiguous_method_reference() {
+    let workspace = common::Workspace::new("wildcard-diamond-ambiguous-reference");
+    let source = workspace.0.join("Demo.java");
+    std::fs::write(
+        &source,
+        r#"import java.util.function.*;
+class Demo {
+    static class Box<E> {}
+    static <T> void choose(Box<Box<? extends T>> box, Function<? super T, ? extends T> f) {}
+    static void choose(Object box, UnaryOperator<Integer> f) {}
+    void test() { choose(new Box<>(), Integer::valueOf); }
+}"#,
+    )
+    .unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .args(["--release", "21", "-XDrawDiagnostics"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{compiler:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("compiler.err.ref.ambiguous"));
+    }
+}
+
+#[test]
 fn diamond_arguments_share_inference_with_wildcard_captures() {
     let output = compare_program(
         "inference-diamond-capture",
