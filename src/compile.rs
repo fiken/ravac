@@ -5082,10 +5082,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ..
             } => {
                 if enclosing {
-                    self.load_enclosing_instance_at(
-                        self.classes.get(binary)?,
-                        Some(allocation_args.offset),
-                    )?;
+                    self.load_anonymous_outer(self.classes.get(binary)?, allocation_args.offset)?;
                 }
                 if let Some(slot) = qualifier {
                     self.code.local(0x19, slot, 1)?;

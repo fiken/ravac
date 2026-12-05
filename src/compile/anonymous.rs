@@ -300,7 +300,7 @@ impl<'a> Context<'a, '_> {
             self.code.indexed(0xbb, self.pool.class(binary), 1);
             self.code.op(0x59, 1);
             if class.outer_instance().is_some() {
-                self.load_enclosing_instance_at(class, Some(args.offset))?;
+                self.load_anonymous_outer(class, args.offset)?;
             }
         } else {
             let member = anon
@@ -1064,6 +1064,14 @@ impl<'a> Context<'a, '_> {
             receivers.borrow_mut().push((site, owner.name.clone()));
         }
         Ok(true)
+    }
+
+    pub(super) fn load_anonymous_outer(&mut self, class: &Class, site: usize) -> Result<()> {
+        if class.outer_this.early_enclosing.get().is_some() {
+            self.load_enclosing_instance_at(class, Some(site))
+        } else {
+            self.load_this().map(|_| ())
+        }
     }
 
     /// Laster ytre instans for `class`. Som javacs `makeThis`/`makeOwnerThis`: lokale klasser
