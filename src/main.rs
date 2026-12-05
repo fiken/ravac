@@ -1961,25 +1961,31 @@ fn compile_sources(
             );
         }
     }
-    // javac melder manglende typer i metodekropper under Attr: de flettes inn i kildeorden
-    // blant feilene til klassen som eier metoden.
-    let in_method = |class: &Class, offset: usize| {
-        class
-            .methods
+    // Lokale og anonyme klasser attribueres sammen med vertsklassen.
+    let mut pending = Vec::new();
+    let mut kept = Vec::new();
+    for entry in diagnostics.drain(body_issues.clone()) {
+        let (file, offset, _) = entry;
+        let owner = units
             .iter()
-            .filter_map(|m| m.source_span)
-            .any(|span| span.start <= offset && offset < span.end)
-    };
-    let issues: Vec<_> = diagnostics.drain(body_issues.clone()).collect();
-    let (mut pending, kept): (Vec<_>, Vec<_>) =
-        issues.into_iter().partition(|(file, offset, _)| {
-            units
-                .iter()
-                .zip(&origins)
-                .any(|(class, origin)| origin == file && in_method(class, *offset))
-        });
-    // Før indeksene under tas, siden lista krymper.
-    attr_checks.extend(kept.iter().map(|(file, offset, _)| (*file, *offset)));
+            .enumerate()
+            .filter(|(i, class)| {
+                origins[*i] == file
+                    && class.anonymous.is_none()
+                    && !classes.local_hosts.contains_key(class.name.as_str())
+            })
+            .filter_map(|(i, class)| {
+                let sites = class.hierarchy_sites.as_ref()?;
+                (sites.start <= offset && offset <= sites.end).then(|| (sites.end - sites.start, i))
+            })
+            .min();
+        if let Some((_, i)) = owner {
+            pending.push((i, entry));
+        } else {
+            attr_checks.insert((file, offset));
+            kept.push(entry);
+        }
+    }
     diagnostics.splice(body_issues.start..body_issues.start, kept);
     let preview_errors = |file, positions: &mut std::collections::HashSet<_>| {
         let mut errors = classes.preview_errors.take();
@@ -2070,17 +2076,13 @@ fn compile_sources(
     // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
     let mut flush = |diagnostics: &mut Vec<_>,
                      reported_positions: &mut std::collections::HashSet<_>,
-                     file: usize,
-                     class: &Class,
+                     i: usize,
                      before: usize| {
-        let (due, rest): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut pending)
-                .into_iter()
-                .partition(|(f, offset, _)| {
-                    *f == file && *offset < before && in_method(class, *offset)
-                });
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pending)
+            .into_iter()
+            .partition(|(owner, (_, offset, _))| *owner == i && *offset < before);
         pending = rest;
-        for entry in due {
+        for (_, entry) in due {
             reported_positions.insert((entry.0, entry.1));
             diagnostics.push(entry);
         }
@@ -2102,12 +2104,14 @@ fn compile_sources(
         if class.anonymous.is_some() || classes.local_hosts.contains_key(class.name.as_str()) {
             continue;
         }
+        let before_class = diagnostics.len();
         let mut mismatches = Vec::new();
         let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
         let failure = classes.plain_failure.take();
         let mut attr = classes.plain_attr.take();
         attr.sort_by_key(|(order, _, _)| *order);
-        for (_, offset, message) in attr {
+        for (order, offset, message) in attr {
+            flush(&mut diagnostics, &mut reported_positions, i, order);
             if reported_positions.insert((file, offset)) {
                 let mut entry = located(file, offset, message.text);
                 entry.2.key = message.key;
@@ -2210,13 +2214,7 @@ fn compile_sources(
             let attribution = !matches!(error.kind, diagnostics::BodyError::InvalidCapture(..))
                 && !error.requires_flow_analysis();
             if attribution {
-                flush(
-                    &mut diagnostics,
-                    &mut reported_positions,
-                    file,
-                    class,
-                    error.offset,
-                );
+                flush(&mut diagnostics, &mut reported_positions, i, error.offset);
             }
             if reported_positions.insert((file, error.offset)) {
                 let sort_offset = match error.kind {
@@ -2233,13 +2231,8 @@ fn compile_sources(
                 }
             }
         }
-        flush(
-            &mut diagnostics,
-            &mut reported_positions,
-            file,
-            class,
-            usize::MAX,
-        );
+        flush(&mut diagnostics, &mut reported_positions, i, usize::MAX);
+        nested_class_errors |= class.enclosing.is_some() && diagnostics.len() > before_class;
         if class.enclosing.is_none() {
             if let Some(mut entries) = member_errors.remove(&class.name) {
                 diagnostics.append(&mut entries);
@@ -2296,7 +2289,7 @@ fn compile_sources(
             class_start = diagnostics.len();
         }
     }
-    diagnostics.append(&mut pending);
+    diagnostics.extend(pending.into_iter().map(|(_, entry)| entry));
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }

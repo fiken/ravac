@@ -600,3 +600,28 @@ class Use {
         diagnostics
     );
 }
+
+#[test]
+fn protected_members_follow_attribution_order() {
+    compare_diagnostics(
+        "protected_member_order",
+        &[
+            (
+                "p/Base.java",
+                "package p; public class Base { protected static class N {} protected int field; protected int method() { return 0; } }",
+            ),
+            (
+                "Use.java",
+                r#"import p.Base;
+class Use {
+    Object first = (Base.N) null;
+    class Nested { void m() { Base.N n = null; } }
+    int m(Base b) { return b.field + b.method(); }
+    { Object last = (Base.N) null; }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+}

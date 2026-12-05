@@ -1077,7 +1077,7 @@ pub enum BodyError {
     NonDenotableEnclosing(Type),
     /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
     AmbiguousField(String, [String; 2]),
-    InaccessibleField(String, String, u16),
+    InaccessibleMember(String, String, u16),
 }
 
 impl BodyDiagnostic {
@@ -1225,7 +1225,7 @@ impl BodyError {
                 "an enclosing instance that contains {} is required",
                 classes.qualified_name(class)
             ),
-            Self::InaccessibleField(name, owner, flags) => {
+            Self::InaccessibleMember(name, owner, flags) => {
                 member_access_message(name, owner, *flags, false)
             }
             Self::AmbiguousField(name, [first, second]) => format!(
@@ -1362,7 +1362,7 @@ impl BodyError {
                     classes.qualified_name(class)
                 );
             }
-            BodyError::InaccessibleField(name, owner, flags) => {
+            BodyError::InaccessibleMember(name, owner, flags) => {
                 return member_access_message(name, owner, *flags, true);
             }
             BodyError::AmbiguousField(name, [first, second]) => {
