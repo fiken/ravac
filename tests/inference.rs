@@ -3,6 +3,57 @@ mod common;
 use common::{compare_diagnostics, compare_program};
 
 #[test]
+fn nested_comparator_keys_wait_for_the_selected_constructor() {
+    let output = compare_program(
+        "inference-nested-comparator-key",
+        r#"package demo;
+import java.util.TreeSet;
+import static java.util.Comparator.comparing;
+class Main {
+    public static void main(String[] args) {
+        var classes = new TreeSet<Class<? extends Number>>(comparing(Class::getSimpleName));
+        classes.add(Integer.class);
+        classes.add(Double.class);
+        var other = new TreeSet<Class<? extends Number>>(comparing(c -> c.getSimpleName()));
+        other.addAll(classes);
+        System.out.println(classes.first().getSimpleName());
+        System.out.println(other.last().getSimpleName());
+    }
+}"#,
+    );
+    assert_eq!(output, b"Double\nInteger\n");
+}
+
+#[test]
+fn unchecked_nested_callbacks_are_typed_without_the_outer_target() {
+    let workspace = common::Workspace::new("inference-unchecked-nested-callback");
+    let file = workspace.0.join("T.java");
+    let source = r#"class T {
+    interface F<X,R> { R get(X x); }
+    interface Order<X> {}
+    static <X,K extends Comparable<K>> Order<X> make(F<X,K> first, F<X,K> other) {return null;}
+    static void use(Order<? super Class<?>> order) {}
+    static void use(String s) {}
+    void test(F raw) { use(make(raw, REFERENCE)); }
+}"#;
+    for (reference, status) in [("Class::getSimpleName", 1), ("Object::toString", 0)] {
+        std::fs::write(&file, source.replace("REFERENCE", reference)).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler
+                .args(["--release", "21", "-XDrawDiagnostics"])
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(status),
+                "{reference}, {compiler:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nested_wildcard_bounds_allow_unconstrained_diamond_arguments() {
     let output = compare_program(
         "inference-nested-wildcard-bounds",

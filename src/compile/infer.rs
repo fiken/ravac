@@ -1423,6 +1423,13 @@ pub(super) fn nested_callback_applicability(
         return Ok(None);
     };
     let deferred = std::mem::take(&mut solver.deferred);
+    if solver.unchecked {
+        // Unchecked applicability erases the invocation result before it meets the enclosing target.
+        return ctx
+            .type_probe(&mut Pool::default())
+            .invocation_expr(call, CallContext::Standalone)
+            .map(Some);
+    }
     if proper(&result)
         || !deferred.iter().any(|d| match d.expr {
             Expr::MethodReference(base, name, _, _) => ctx.inexact_reference(base, name),
@@ -1458,20 +1465,29 @@ pub(super) fn nested_callback_applicability(
     solver
         .return_compatible(&result, target)
         .map_err(|_| "incompatible nested invocation")?;
-    let values = solver
-        .solve()
-        .ok_or("incompatible nested invocation bounds")?;
-    for arg in deferred
+    // Callback result variables can remain open until the enclosing overload is selected.
+    let switches = deferred
         .iter()
-        .filter(|arg| matches!(arg.expr, Expr::Switch(_)))
-    {
-        let target = Solver::apply(&arg.formal, &values);
+        .filter(|arg| matches!(arg.expr, Expr::Switch(_)));
+    let mut required = Vec::new();
+    for ty in std::iter::once(&result).chain(switches.clone().map(|arg| &arg.formal)) {
+        visit(ty, &mut |i| {
+            if !required.contains(&i) {
+                required.push(i);
+            }
+        });
+    }
+    solver
+        .resolve_some(&required)
+        .ok_or("incompatible nested invocation bounds")?;
+    for arg in switches {
+        let target = solver.instantiate(&arg.formal);
         let mut pool = Pool::default();
         let mut probe = ctx.type_probe(&mut pool);
         let actual = probe.applicability_argument(arg.expr, &target)?;
         probe.convert(&actual, &target)?;
     }
-    Ok(Some(Solver::apply(&result, &values)))
+    Ok(Some(solver.instantiate(&result)))
 }
 
 fn variable_names(variables: &[Var]) -> String {
