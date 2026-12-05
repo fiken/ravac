@@ -1452,6 +1452,7 @@ tools/javac/defaultMethods/Neg08.java
 tools/javac/defaultMethods/Neg09.java
 tools/javac/defaultMethods/Neg10.java
 tools/javac/defaultMethods/Neg11.java
+tools/javac/defaultMethods/Neg12.java
 tools/javac/defaultMethods/Neg13.java
 tools/javac/defaultMethods/Neg14.java
 tools/javac/defaultMethods/Neg15.java
@@ -2268,6 +2269,7 @@ tools/javac/lambda/8016177/T8016177c.java
 tools/javac/lambda/8016177/T8016177d.java
 tools/javac/lambda/8016177/T8016177e.java
 tools/javac/lambda/8016177/T8016177f.java
+tools/javac/lambda/8016177/T8016177g.java
 tools/javac/lambda/8016320/IllegalBridgeModifier.java
 tools/javac/lambda/8019480/T8019480.java
 tools/javac/lambda/8020147/T8020147.java
@@ -3577,6 +3579,7 @@ tools/javac/tree/DocCommentToplevelTest.java
 tools/javac/tree/JavacTreeScannerTest.java
 tools/javac/tree/MakeLiteralTest.java
 tools/javac/tree/MakeQualIdent.java
+tools/javac/tree/MakeTypeTest.java
 tools/javac/tree/MissingSemicolonTest.java
 tools/javac/tree/NewArrayPretty.java
 tools/javac/tree/NewClassDefEnclosing.java
