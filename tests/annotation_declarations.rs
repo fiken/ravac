@@ -300,3 +300,54 @@ fn binary_annotation_targets_resolve_against_the_selected_release() {
         assert_eq!(run(ravac()), run(jdk("javac")));
     }
 }
+
+#[test]
+fn obsolete_binary_annotation_elements_warn_at_the_annotated_class() {
+    use common::{Workspace, jdk, ravac, success};
+    use std::fs;
+
+    let work = Workspace::new("binary-annotation-members");
+    fs::write(
+        work.0.join("Outer.java"),
+        r#"import java.lang.annotation.*;
+class Outer {
+    @Target(ElementType.RECORD_COMPONENT) @interface A { int old(); }
+    @Target(ElementType.PARAMETER) @Retention(RetentionPolicy.RUNTIME) @interface V { int id(); }
+    @Target(ElementType.PARAMETER) @interface I { int id(); }
+}
+record Data(@Outer.A(old=1) int number) {
+    void method(@Outer.V(id=1) @Outer.I(id=2) int first, @Outer.I(id=3) int second) {}
+}"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .current_dir(&work.0)
+            .args(["--release", "21", "Outer.java"]),
+    );
+    fs::remove_file(work.0.join("Outer.java")).unwrap();
+    fs::write(work.0.join("Use.java"), "class Use { Data data; }").unwrap();
+    for annotation in ["Outer$A", "Outer$V", "Outer$I"] {
+        fs::remove_file(work.0.join(format!("{annotation}.class"))).unwrap();
+    }
+
+    let check = |release, flags: &[&str]| {
+        let run = |mut compiler: std::process::Command| {
+            let out = compiler
+                .current_dir(&work.0)
+                .args(["--release", release])
+                .args(flags)
+                .arg("Use.java")
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
+        assert_eq!(run(ravac()), run(jdk("javac")), "{flags:?}");
+    };
+    check("21", &["-Werror", "-Xlint:-classfile"]);
+    check("21", &["-Werror", "-Xlint:classfile", "-XDrawDiagnostics"]);
+    check("21", &["-Xlint:classfile"]);
+    check("15", &["-Werror", "-Xlint:classfile", "-XDrawDiagnostics"]);
+    fs::copy(work.0.join("Data.class"), work.0.join("Outer$A.class")).unwrap();
+    check("21", &["-Werror", "-Xlint:classfile", "-XDrawDiagnostics"]);
+}

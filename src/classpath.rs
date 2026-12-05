@@ -1,3 +1,4 @@
+mod annotation_members;
 mod archive;
 mod bad_class;
 use bad_class::{BadClassFile, BadMember};
@@ -393,6 +394,8 @@ pub struct Libraries {
     legacy_packages: RefCell<HashSet<String>>,
     loaded: FrozenMap<String, Box<Class>>,
     unknown_target_classes: RefCell<Vec<String>>,
+    pub lint_classfile: bool,
+    annotation_members: RefCell<Vec<Rc<annotation_members::BinaryAnnotations>>>,
     bad_classes: FrozenMap<String, Box<BadClassFile>>,
     path: RefCell<SearchPath>,
 }
@@ -508,6 +511,8 @@ impl Libraries {
             missing: RefCell::new(HashSet::new()),
             loaded: FrozenMap::new(),
             unknown_target_classes: Default::default(),
+            lint_classfile: false,
+            annotation_members: Default::default(),
             bad_classes: FrozenMap::new(),
             path: RefCell::new(SearchPath {
                 preview_classes: Vec::new(),
@@ -1607,8 +1612,27 @@ impl<'a> Classes<'a> {
             self.path
                 .borrow_mut()
                 .read_class(name, self.system_count, |bytes, entry| {
-                    let (class, invalid) =
-                        decode(bytes, name, entry.is_none(), self.platform_level)?;
+                    let mut references = self
+                        .lint_classfile
+                        .then(annotation_members::References::default);
+                    let (class, invalid) = decode(
+                        bytes,
+                        name,
+                        entry.is_none(),
+                        self.libraries,
+                        references.as_mut(),
+                    )?;
+                    if let Some(references) = references.filter(|r| !r.members.is_empty()) {
+                        let file = format!("{name}.class");
+                        let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
+                        self.annotation_members.borrow_mut().push(Rc::new(
+                            annotation_members::BinaryAnnotations {
+                                owner: name.into(),
+                                path,
+                                references,
+                            },
+                        ));
+                    }
                     if let Some(member) = invalid {
                         let path = entry.map_or_else(
                             || "ct.sym".into(),
@@ -1817,36 +1841,12 @@ fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
     Some((params, ret))
 }
 
-fn skip_annotation(r: &mut Reader<'_>) -> Result<()> {
-    r.u2()?;
-    skip_annotation_values(r)
-}
-
 fn skip_annotation_values(r: &mut Reader<'_>) -> Result<()> {
-    for _ in 0..r.u2()? {
-        r.u2()?;
-        skip_element(r)?;
-    }
-    Ok(())
+    annotation_members::walk_values(r, 0, &mut |_, _| Ok(()))
 }
 
 fn skip_element(r: &mut Reader<'_>) -> Result<()> {
-    match r.u1()? {
-        b'e' => {
-            r.bytes(4)?;
-        }
-        b'@' => skip_annotation(r)?,
-        b'[' => {
-            for _ in 0..r.u2()? {
-                skip_element(r)?;
-            }
-        }
-        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
-            r.bytes(2)?;
-        }
-        tag => return Err(format!("unknown annotation element tag {tag}")),
-    }
-    Ok(())
+    annotation_members::walk_element(r, &mut |_, _| Ok(()))
 }
 
 fn value_based_annotation(data: &[u8], pool: &[Slot<'_>]) -> Result<bool> {
@@ -1959,11 +1959,19 @@ fn annotation_definition(
     Ok(())
 }
 
+fn pool_class<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
+    let Some(Slot::Class(name)) = pool.get(usize::from(index)) else {
+        return Err("invalid class index".into());
+    };
+    text(pool, *name)
+}
+
 fn decode(
     bytes: &[u8],
     expected: &str,
     historical_signature: bool,
-    platform_level: u8,
+    libraries: &Libraries,
+    mut annotation_members: Option<&mut annotation_members::References>,
 ) -> Result<(Class, Option<BadMember>)> {
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
@@ -1972,12 +1980,7 @@ fn decode(
     r.bytes(4)?;
     let pool = pool(&mut r)?;
     let flags = r.u2()?;
-    let class_name = |i: u16| -> Result<String> {
-        let Some(Slot::Class(index)) = pool.get(usize::from(i)) else {
-            return Err("invalid class index".into());
-        };
-        Ok(text(&pool, *index)?.into_owned())
-    };
+    let class_name = |i| pool_class(&pool, i).map(Cow::into_owned);
     let this_index = r.u2()?;
     let name = class_name(this_index)?;
     if name != expected {
@@ -2025,6 +2028,7 @@ fn decode(
         for _ in 0..r.u2()? {
             let start = bytes.len() - r.0.len();
             let mut binary_metadata = None;
+            let mut parameter_annotations = Vec::new();
             let flags = r.u2()?;
             let name = text(&pool, r.u2()?)?;
             let descriptor = text(&pool, r.u2()?)?;
@@ -2040,6 +2044,17 @@ fn decode(
                 let length = r.u4()? as usize;
                 let data = r.bytes(length)?;
                 let attr = text(&pool, attribute)?;
+                if let Some(members) = annotation_members.as_deref_mut() {
+                    if matches!(
+                        attr.as_ref(),
+                        "RuntimeVisibleParameterAnnotations"
+                            | "RuntimeInvisibleParameterAnnotations"
+                    ) {
+                        parameter_annotations.push(Reader(data));
+                    } else {
+                        annotation_members::read(&attr, data, &pool, &mut members.members)?;
+                    }
+                }
                 if is_method && (attr.starts_with("Runtime") || attr == "MethodParameters") {
                     binary_metadata = std::num::NonZeroUsize::new(start);
                 }
@@ -2107,6 +2122,15 @@ fn decode(
                         }
                     }
                 }
+            }
+            if !parameter_annotations.is_empty()
+                && let Some(members) = annotation_members.as_deref_mut()
+            {
+                annotation_members::read_parameters(
+                    &mut parameter_annotations,
+                    &pool,
+                    &mut members.members,
+                )?;
             }
             if deprecated
                 && let Some(data) = visible
@@ -2202,10 +2226,15 @@ fn decode(
     }
     let mut visible = None;
     let mut source_file = None;
+    let mut inner_classes = None;
+    let member_count = annotation_members.as_ref().map_or(0, |m| m.members.len());
     for _ in 0..r.u2()? {
         let name = text(&pool, r.u2()?)?;
         let len = r.u4()? as usize;
         let data = r.bytes(len)?;
+        if let Some(members) = annotation_members.as_deref_mut() {
+            annotation_members::read(&name, data, &pool, &mut members.members)?;
+        }
         if name == "Signature" {
             class.signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
         } else if name == "Deprecated" {
@@ -2226,9 +2255,19 @@ fn decode(
                     varargs: false,
                 });
                 for _ in 0..entries.u2()? {
-                    entries.u2()?;
+                    let name = entries.u2()?;
                     let len = entries.u4()? as usize;
-                    entries.bytes(len)?;
+                    let data = entries.bytes(len)?;
+                    if libraries.source_level >= 16
+                        && let Some(members) = annotation_members.as_deref_mut()
+                    {
+                        annotation_members::read(
+                            &text(&pool, name)?,
+                            data,
+                            &pool,
+                            &mut members.members,
+                        )?;
+                    }
                 }
             }
             class.components = Some(components);
@@ -2241,6 +2280,7 @@ fn decode(
         } else if name == "EnclosingMethod" {
             class.enclosing = Some(class_name(Reader(data).u2()?)?);
         } else if name == "InnerClasses" {
+            inner_classes = Some(data);
             let mut entries = Reader(data);
             for _ in 0..entries.u2()? {
                 let inner = entries.u2()?;
@@ -2279,7 +2319,28 @@ fn decode(
             if name == "RuntimeVisibleAnnotations" {
                 visible = Some(data);
                 if let Some(def) = &mut class.definition {
-                    annotation_definition(data, &pool, def, platform_level)?;
+                    annotation_definition(data, &pool, def, libraries.platform_level)?;
+                }
+            }
+        }
+    }
+    if let Some(members) = annotation_members {
+        // Javac fullfører klasseannotasjonene før felt- og metodeannotasjonene.
+        members.members.rotate_left(member_count);
+        if let Some(data) = inner_classes
+            && members.members.iter().any(|(ty, _)| ty.contains('$'))
+        {
+            let mut entries = Reader(data);
+            for _ in 0..entries.u2()? {
+                let inner = entries.u2()?;
+                let outer = entries.u2()?;
+                let simple = entries.u2()?;
+                entries.u2()?;
+                if outer != 0 && simple != 0 {
+                    members.nested.insert(
+                        class_name(inner)?,
+                        (class_name(outer)?, text(&pool, simple)?.into_owned()),
+                    );
                 }
             }
         }
