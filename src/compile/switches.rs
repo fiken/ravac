@@ -719,11 +719,12 @@ impl Context<'_, '_> {
                                 )?
                             };
                             // Som javacs feiltype dekker et feilaktig typemønster alt.
-                            let shape = if target.reference() && self.resolved_type(target)? {
-                                TypedPattern::binding(target)
-                            } else {
-                                TypedPattern::binding(&Type::Null)
-                            };
+                            let shape =
+                                if target.reference() && self.classes.resolved_type(target)? {
+                                    TypedPattern::binding(target)
+                                } else {
+                                    TypedPattern::binding(&Type::Null)
+                                };
                             (shape, vec![miss])
                         }
                         Pattern::Record(target, components, offset) => self.record_case(
@@ -1288,7 +1289,7 @@ impl Context<'_, '_> {
         let mut ty = self.materialized_expr(&switch.selector)?;
         let erroneous = ty == Type::Null && self.failed_value_site != failed;
         // En uløst selektortype er meldt; som javacs feiltype dekker switchen alt.
-        let unresolved = !self.resolved_type(&ty)?;
+        let unresolved = !self.classes.resolved_type(&ty)?;
         if unresolved {
             ty = Type::Object("java/lang/Object".into());
         }

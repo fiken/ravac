@@ -487,9 +487,11 @@ fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -
         if !seen.insert((c.name.as_str(), fields, methods, same_package)) {
             continue;
         }
-        let field = fields
-            .then(|| c.fields.iter().find(|f| f.name == name))
-            .flatten();
+        let field = if fields {
+            classes.entered_field(c, name, None)?
+        } else {
+            None
+        };
         let importable = |flags| {
             statically_importable(flags, &c.name, package)
                 && (same_package || flags & (PUBLIC | PROTECTED) != 0)

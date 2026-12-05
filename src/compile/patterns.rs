@@ -525,7 +525,7 @@ impl<'a> Context<'a, '_> {
                 }
                 Pattern::Bind(local, at) => {
                     let target = local.ty.as_ref().unwrap_or(ty);
-                    if !self.resolved_type(target)? {
+                    if !self.classes.resolved_type(target)? {
                         // javac har meldt typen; som feiltype matcher den alt.
                         self.discard(ty);
                         self.code.default_value(target);
@@ -620,7 +620,7 @@ impl<'a> Context<'a, '_> {
         unchecked: bool,
     ) -> Result<Option<String>> {
         // En uløst type har javac alt meldt; feiltypen kan testes mot alt.
-        if !self.resolved_type(from)? || !self.resolved_type(to)? {
+        if !self.classes.resolved_type(from)? || !self.classes.resolved_type(to)? {
             return Ok(None);
         }
         let castable = match (from.reference(), to.reference()) {
@@ -666,7 +666,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<bool> {
         let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
         let primitive = !ty.reference();
-        if !primitive && self.resolved_type(ty)? {
+        if !primitive && self.classes.resolved_type(ty)? {
             return Ok(false);
         }
         let source = self.expr(value)?;
@@ -683,25 +683,6 @@ impl<'a> Context<'a, '_> {
             )?;
         }
         Ok(true)
-    }
-
-    pub(super) fn resolved_type(&self, ty: &Type) -> Result<bool> {
-        Ok(match ty {
-            Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
-                self.resolved_type(inner)?
-            }
-            Type::Object(name) => self.classes.find(name)?.is_some(),
-            Type::Parameterized(name, args) => {
-                self.classes.find(name)?.is_some()
-                    && args
-                        .iter()
-                        .map(|arg| self.resolved_type(arg))
-                        .collect::<Result<Vec<_>>>()?
-                        .into_iter()
-                        .all(|ok| ok)
-            }
-            _ => true,
-        })
     }
 
     pub(super) fn pattern_error(&mut self, offset: usize, error: String) -> Result<()> {

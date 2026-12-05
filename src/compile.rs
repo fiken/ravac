@@ -521,6 +521,9 @@ fn declaration_error(
 /// javac attribuerer medlemmene i kildeorden, med feltinitialiserere der feltet står.
 /// Feilene fra metodene sorteres derfor stabilt etter medlemmet som inneholder posisjonen.
 fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
+    if errors.len() < 2 {
+        return;
+    }
     let mut starts: Vec<usize> = class
         .fields
         .iter()
@@ -532,6 +535,13 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
                 .filter_map(|m| Some(m.source_span?.start)),
         )
         .collect();
+    starts.extend(class.initializer_blocks.iter().map(|b| b.offset));
+    if let Some(method) = class.methods.iter().find(|m| m.name == "<clinit>") {
+        starts.extend(method.body.iter().filter_map(|s| match s.kind {
+            Stmt::StaticBlock(start, ..) => Some(start),
+            _ => None,
+        }));
+    }
     starts.sort_unstable();
     errors.sort_by_key(|error| starts.partition_point(|&start| start <= error.offset));
 }
@@ -1166,6 +1176,7 @@ struct Context<'a, 'p> {
     in_initializer_block: bool,
     before_super: bool,
     failed_value_site: Option<usize>,
+    assignment_value_site: Option<usize>,
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
     own_result: bool,
@@ -1252,6 +1263,7 @@ impl<'a, 'p> Context<'a, 'p> {
             in_initializer_block: false,
             before_super: false,
             failed_value_site: None,
+            assignment_value_site: None,
             own_result: false,
             erased_read: None,
             resources: vec![],
@@ -1323,7 +1335,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .source_span
                     .and_then(|s| Some(TypeUseSite::Parameter(s.name, index.checked_sub(hidden)?))),
             )?;
-            self.declare_validated(name, ty)?;
+            self.push_local(name, ty);
         }
         if method.name == "<init>" {
             for c in self.class.local_captures() {
@@ -1876,34 +1888,37 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn duplicate_local(&mut self, name: &str, offset: usize) -> Result<()> {
         let method = self.lexical_method;
-        let msg = if self.in_initializer_block || method.name == "<clinit>" {
-            let kind = if self.initializer_static == Some(true) {
-                "static"
-            } else {
-                "instance"
-            };
-            let owner = self.classes.qualified_name(&self.class.name);
-            let owner_kind = self.class.diagnostic_kind();
-            format!(
-                "compiler.err.already.defined.in.clinit: kindname.variable, {name}, kindname.{kind}.init, kindname.{owner_kind}, {owner}"
-            )
+        let init = self.in_initializer_block || method.name == "<clinit>";
+        let raw = self.diagnostics.is_some();
+        let (kind, symbol, initializer) = if init {
+            let (kind, owner) = crate::diagnostics::variable_owner(self.classes, self.class, raw);
+            (kind, owner, Some(self.initializer_static == Some(true)))
         } else {
+            let constructor;
             let (kind, method_name) = if method.name == "<init>" {
-                let simple = self
-                    .class
-                    .member_name
-                    .as_deref()
-                    .unwrap_or_else(|| self.class.name.rsplit('/').next().unwrap());
-                ("constructor", simple)
+                constructor = self.classes.display_name(&self.class.name, raw);
+                ("constructor", constructor.as_str())
             } else {
                 ("method", method.name.as_str())
             };
-            let symbol = crate::diagnostics::method_symbol(self.classes, method, method_name);
-            format!(
-                "compiler.err.already.defined: kindname.variable, {name}, kindname.{kind}, {symbol}"
+            (
+                kind,
+                crate::diagnostics::display_method_symbol(self.classes, method, method_name, raw),
+                None,
             )
         };
-        self.case_error(offset, BodyError::MethodDeclaration(msg))
+        let message = crate::diagnostics::duplicate_variable(name, kind, &symbol, initializer, raw);
+        if let Some(errors) = &mut self.diagnostics {
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration(message),
+            });
+        } else if self.pool.emitting && !self.probing_types {
+            self.classes.plain_attr_error(offset, message, || {
+                crate::diagnostics::duplicate_variable(name, kind, &symbol, initializer, true)
+            });
+        }
+        Ok(())
     }
     fn declare_validated_at(
         &mut self,
@@ -1927,7 +1942,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let erroneous = match existing {
             Some(index) => {
                 self.erroneous_locals.contains(&index)
-                    || !self.resolved_type(&self.locals[index].1)?
+                    || !self.classes.resolved_type(&self.locals[index].1)?
             }
             None => false,
         };
@@ -2061,7 +2076,10 @@ impl<'a, 'p> Context<'a, 'p> {
         ty: &Type,
         erased_target: &Type,
     ) -> Result<()> {
-        let actual = self.target_expr(&value.expr, ty)?;
+        let saved = std::mem::replace(&mut self.assignment_value_site, value.expr.member_offset());
+        let actual = self.target_expr(&value.expr, ty);
+        self.assignment_value_site = saved;
+        let actual = actual?;
         self.coerce_erased_read(&value.expr, erased_target)?;
         let actual = generics::capture_conversion(self.classes, actual, &value.expr);
         self.convert_assignment_at(&actual, ty, &value.expr, value.offset)
@@ -2804,11 +2822,15 @@ impl<'a, 'p> Context<'a, 'p> {
             let raw = self.diagnostics.is_some() || !self.pool.emitting || self.probing_types;
             let message = self.missing_variable(name, owner, receiver, receiver_type.as_ref(), raw);
             if !raw {
-                return Err(self.classes.plain_error(offset, message, || {
-                    self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true)
-                }));
+                let key =
+                    || self.missing_variable(name, owner, receiver, receiver_type.as_ref(), true);
+                if write || self.assignment_value_site != Some(offset) {
+                    return Err(self.classes.plain_error(offset, message, key));
+                }
+                self.classes.plain_attr_error(offset, message, key);
+            } else {
+                self.case_error(offset, BodyError::Invocation(message))?;
             }
-            self.case_error(offset, BodyError::Invocation(message))?;
             if loaded {
                 self.code.op(0x57, -1);
             }
@@ -6952,10 +6974,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some(ty) = &local.ty {
                     self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
                 }
+                self.check_unique_local(&local.name, Some(local.name_offset), false)?;
                 let ty = match (&local.ty, init) {
                     (Some(ty), Some(expr)) => {
                         if local.name_in_initializer {
-                            let slot = self.declare_checked_local(local, ty, true)?;
+                            let slot = self.push_declared_local(local, ty, true);
                             self.finals.unassigned.insert(local.name.clone());
                             self.finals.local_writes.insert(local.name.clone());
                             self.code.default_value(ty);
@@ -7001,7 +7024,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.finals.unassigned.remove(&local.name);
                     slot
                 } else {
-                    self.declare_checked_local(local, &ty, init.is_some())?
+                    self.push_declared_local(local, &ty, init.is_some())
                 };
                 self.store_declared_local(local, &ty, init.is_some(), slot, self.locals.len())?;
                 if erroneous {
@@ -7023,7 +7046,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     return Ok(true);
                 }
-                if field.flags & FINAL != 0 && self.finals.possible.contains(name) {
+                if field.flags & FINAL != 0
+                    && self.finals.possible.contains(name)
+                    && !self.class.fields[..*index]
+                        .iter()
+                        .any(|prior| prior.name == *name)
+                {
                     return Err(format!("cannot assign final field '{name}' twice"));
                 }
                 self.initialize_field_value(field, expr)?;

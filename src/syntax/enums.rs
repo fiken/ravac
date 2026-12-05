@@ -21,7 +21,7 @@ impl Parser<'_> {
     pub(super) fn enum_item(
         &mut self,
         body: &mut Body,
-        owner: &str,
+        class: &mut Class,
         simple: &str,
         names: &mut HashSet<String>,
     ) -> Result<bool> {
@@ -71,8 +71,9 @@ impl Parser<'_> {
         let offset = self.words[self.pos].0;
         let name = self.name()?;
         if !names.insert(name.clone()) && self.syntax_error_end.is_none() {
-            return Err(format!("duplicate enum constant {name}"));
+            self.duplicate_field(offset, &name, class);
         }
+        let owner = class.name.as_str();
         let args = if self.peek() == "(" {
             let site = if self.words[self.pos + 1].1 == ")" {
                 offset
