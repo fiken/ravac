@@ -91,6 +91,8 @@ fn create_dirs(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
 pub struct Draft {
     known: HashSet<PathBuf>,
     pub dirs: Vec<PathBuf>,
+    /// Kalles for hver katalog utkastet lager.
+    pub on_dir: Option<fn(&Path)>,
     created: Vec<(u64, PathBuf)>,
     pending: Vec<(u64, PendingFile)>,
     next_id: AtomicU64,
@@ -103,7 +105,12 @@ impl Draft {
         for (key, path, bytes) in files {
             let parent = path.parent().unwrap();
             if !self.known.contains(parent) {
-                if create_dirs(parent, &mut self.dirs).is_err() {
+                let before = self.dirs.len();
+                let made = create_dirs(parent, &mut self.dirs);
+                if let Some(on_dir) = self.on_dir {
+                    self.dirs[before..].iter().for_each(|d| on_dir(d));
+                }
+                if made.is_err() {
                     self.undo(created, pending);
                     return false;
                 }

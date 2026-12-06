@@ -277,3 +277,40 @@ fn warnings_from_deferred_bodies_match_eager_parsing() {
     assert!(build.stderr.contains("Note:"), "{}", build.stderr);
     assert!(deferred_count(&stats) > 10, "{stats}");
 }
+
+/// Barna skriver klassefiler før forelderen vet at bygget feiler. Da skal også katalogene
+/// de laget, bort, som ved seriell kjøring.
+#[test]
+fn failed_forked_build_leaves_no_package_directories() {
+    let workspace = Workspace::new("deferred_failed_build_directories");
+    let mut files = Vec::new();
+    for i in 0..40 {
+        let path = format!("p/q/F{i}.java");
+        let source =
+            format!("package p.q;\npublic class F{i} {{ int m(int x) {{ return x + {i}; }} }}\n");
+        fs::create_dir_all(workspace.0.join("p/q")).unwrap();
+        fs::write(workspace.0.join(&path), source).unwrap();
+        files.push(path);
+    }
+    fs::write(
+        workspace.0.join("p/q/Broken.java"),
+        "package p.q;\nclass Broken { int b() { Missing m = null; return 0; } }\n",
+    )
+    .unwrap();
+    files.push("p/q/Broken.java".into());
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    for (env, out) in [
+        (&[("RAVAC_JOBS", "3")][..], "deferred"),
+        (&[("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "0")][..], "eager"),
+        (&[("RAVAC_JOBS", "1")][..], "serial"),
+    ] {
+        fs::create_dir_all(workspace.0.join(out).join("kept")).unwrap();
+        let result = build(&workspace, ravac_with(env), out, &files);
+        assert_eq!(result.code, Some(1), "{out}");
+        let left: Vec<_> = fs::read_dir(workspace.0.join(out))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["kept"], "{out}");
+    }
+}

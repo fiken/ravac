@@ -245,7 +245,7 @@ mod unix {
     use std::os::fd::{AsRawFd, FromRawFd, RawFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
     use std::sync::{Mutex, mpsc};
     use std::time::Instant;
 
@@ -270,6 +270,7 @@ mod unix {
             .spawn(move || {
                 WRITING.set(true);
                 let mut draft = Draft::default();
+                draft.on_dir = Some(log_dir);
                 let mut failed = Vec::new();
                 for (file, files) in receiver {
                     if !draft.write(files) {
@@ -298,12 +299,48 @@ mod unix {
     /// Svar på commit: tomt, eller nøkkel og feilmelding.
     const WROTE: u32 = 0x5752_4f54;
 
+    /// Plass i tavlen til katalogene barna lager. Sidene røres først når noe skrives.
+    const DIR_LOG: usize = 1 << 20;
+
+    /// Loggen i barnets tavle, for skrivetråden.
+    static LOG: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+
+    fn log_cursor(log: *mut u8) -> &'static AtomicU32 {
+        // SAFETY: loggen er sidejustert og starter med telleren; den lever ut prosessen.
+        unsafe { &*log.cast() }
+    }
+
+    /// Melder en katalog barnet laget, så forelderen kan fjerne den om bygget feiler etter at
+    /// barnet er borte. Et barn som rydder selv, klarer det ikke mens søsken har filer der.
+    fn log_dir(dir: &Path) {
+        let log = LOG.load(Ordering::Relaxed);
+        let bytes = dir.as_os_str().as_bytes();
+        let size = bytes.len() + 5;
+        if log.is_null() || size > DIR_LOG {
+            return;
+        }
+        let start = log_cursor(log).fetch_add(size as u32, Ordering::Relaxed) as usize + 4;
+        if start + size > DIR_LOG {
+            return;
+        }
+        // SAFETY: området er reservert for denne oppføringen: lengde, ferdigbyte og sti.
+        unsafe {
+            let entry = log.add(start);
+            entry
+                .cast::<[u8; 4]>()
+                .write((bytes.len() as u32).to_le_bytes());
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), entry.add(5), bytes.len());
+            (*entry.add(4).cast::<AtomicU8>()).store(1, Ordering::Release);
+        }
+    }
+
     /// Én eierbyte per gruppe av kildefiler, delt mellom alle prosessene, og laveste nøkkel
-    /// som ikke kunne skrives.
+    /// som ikke kunne skrives. Etter eierbytene ligger loggen over kataloger barna har laget.
     struct Board {
         failed: *mut AtomicU64,
         bytes: *mut AtomicU8,
         len: usize,
+        log: *mut u8,
     }
 
     impl Board {
@@ -313,7 +350,7 @@ mod unix {
             let ptr = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
-                    len + 8,
+                    Self::log_offset(len) + DIR_LOG,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED | libc::MAP_ANON,
                     -1,
@@ -330,7 +367,34 @@ mod unix {
                 failed,
                 bytes: unsafe { ptr.cast::<AtomicU8>().add(8) },
                 len,
+                log: unsafe { ptr.cast::<u8>().add(Self::log_offset(len)) },
             })
+        }
+
+        fn log_offset(len: usize) -> usize {
+            (len + 8).next_multiple_of(8)
+        }
+
+        /// Katalogene barna har meldt med `log_dir`.
+        fn logged_dirs(&self) -> Vec<PathBuf> {
+            let end = (log_cursor(self.log).load(Ordering::Relaxed) as usize + 4).min(DIR_LOG);
+            let mut dirs = Vec::new();
+            let mut at = 4;
+            while at + 5 <= end {
+                // SAFETY: innenfor loggen; en oppføring leses bare når ferdigbyten er satt.
+                unsafe {
+                    let entry = self.log.add(at);
+                    let len = u32::from_le_bytes(entry.cast::<[u8; 4]>().read()) as usize;
+                    let done = (*entry.add(4).cast::<AtomicU8>()).load(Ordering::Acquire);
+                    if done != 1 || at + 5 + len > end {
+                        break;
+                    }
+                    let bytes = std::slice::from_raw_parts(entry.add(5), len);
+                    dirs.push(std::ffi::OsString::from_vec(bytes.to_vec()).into());
+                    at += 5 + len;
+                }
+            }
+            dirs
         }
 
         fn failed(&self) -> &AtomicU64 {
@@ -362,7 +426,7 @@ mod unix {
     impl Drop for Board {
         fn drop(&mut self) {
             // SAFETY: samme avbildning som i `new`.
-            unsafe { libc::munmap(self.failed.cast(), self.len + 8) };
+            unsafe { libc::munmap(self.failed.cast(), Self::log_offset(self.len) + DIR_LOG) };
         }
     }
 
@@ -491,11 +555,6 @@ mod unix {
                 .to_le_bytes()
                 .to_vec();
             payload.extend(self.private.map_or(0, |()| private_bytes()).to_le_bytes());
-            for dir in self.draft.iter().flat_map(|d| &d.dirs) {
-                let bytes = dir.as_os_str().as_bytes();
-                payload.extend((bytes.len() as u32).to_le_bytes());
-                payload.extend(bytes);
-            }
             record(&mut message, END, MAGIC, &payload);
             self.send(&message);
             // Én byte betyr at bygget lyktes; ellers lukker forelderen røret.
@@ -604,8 +663,6 @@ mod unix {
         commit: Option<File>,
         buffer: Vec<u8>,
         ended: bool,
-        /// Kataloger barnet laget; fjernes hvis bygget ikke lykkes.
-        dirs: Vec<PathBuf>,
     }
 
     pub struct Parent {
@@ -619,24 +676,12 @@ mod unix {
         stats: Option<Stats>,
     }
 
-    fn parse_end(mut input: &[u8]) -> Option<(u64, u64, Vec<PathBuf>)> {
-        fn take<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
-            let (head, rest) = input.split_at_checked(len)?;
-            *input = rest;
-            Some(head)
-        }
-        fn path(input: &mut &[u8]) -> Option<PathBuf> {
-            let len = u32::from_le_bytes(take(input, 4)?.try_into().ok()?) as usize;
-            let bytes = take(input, len)?;
-            Some(std::ffi::OsString::from_vec(bytes.to_vec()).into())
-        }
-        let elapsed = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
-        let private = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
-        let mut dirs = Vec::new();
-        while !input.is_empty() {
-            dirs.push(path(&mut input)?);
-        }
-        Some((elapsed, private, dirs))
+    fn parse_end(input: &[u8]) -> Option<(u64, u64)> {
+        let (elapsed, private) = input.split_at_checked(8)?;
+        Some((
+            u64::from_le_bytes(elapsed.try_into().ok()?),
+            u64::from_le_bytes(private.try_into().ok()?),
+        ))
     }
 
     struct Stats {
@@ -706,6 +751,7 @@ mod unix {
                 silence();
                 crate::alloc::use_fresh_heap();
                 super::IN_CHILD.store(true, Ordering::Relaxed);
+                LOG.store(board.log, Ordering::Relaxed);
                 return Split::Child(Child {
                     id: (k + 1) as u8,
                     board,
@@ -734,7 +780,6 @@ mod unix {
                 commit: Some(unsafe { File::from_raw_fd(commit_write) }),
                 buffer: Vec::new(),
                 ended: false,
-                dirs: Vec::new(),
             });
         }
         for (i, &((report_read, report_write), (commit_read, commit_write))) in
@@ -874,12 +919,11 @@ mod unix {
                     }
                     match (file, kind) {
                         (END, MAGIC) => {
-                            let Some((elapsed, private, dirs)) = parse_end(payload) else {
+                            let Some((elapsed, private)) = parse_end(payload) else {
                                 self.fail(k);
                                 break;
                             };
                             self.workers[k].ended = true;
-                            self.workers[k].dirs = dirs;
                             if let Some(stats) = &mut self.stats {
                                 stats.children.push(elapsed as f64 / 1e3);
                                 stats.private.push(private >> 20);
@@ -1029,8 +1073,7 @@ mod unix {
                         let _ = io::copy(report, &mut io::sink());
                     }
                 }
-                let dirs: Vec<_> = self.workers.iter().flat_map(|w| w.dirs.clone()).collect();
-                crate::output::remove_empty_dirs(&dirs);
+                crate::output::remove_empty_dirs(&self.board.logged_dirs());
             }
             if let Some(stats) = &mut self.stats {
                 stats.wrote = start.elapsed().as_secs_f64();
@@ -1099,14 +1142,9 @@ mod unix {
                 }
                 return;
             }
-            let dirs: Vec<_> = self
-                .workers
-                .iter_mut()
-                .flat_map(|w| w.dirs.drain(..))
-                .collect();
             self.wait();
             if !self.committed {
-                crate::output::remove_empty_dirs(&dirs);
+                crate::output::remove_empty_dirs(&self.board.logged_dirs());
             }
         }
     }
