@@ -235,7 +235,7 @@ impl Parser<'_> {
             class: self.class_order.last().copied().unwrap_or(0),
             validated: None,
             repeated,
-            name: name.clone(),
+            name: super::shared_name(&name),
             arguments,
         });
         Ok(Annotation {

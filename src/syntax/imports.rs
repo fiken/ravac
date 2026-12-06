@@ -276,7 +276,7 @@ pub struct ImportPrelude {
     pos: usize,
     checks: Vec<(usize, Check)>,
     enter_issues: Vec<missing::EnterIssue>,
-    used_types: HashMap<String, Vec<usize>>,
+    used_types: HashMap<Rc<str>, Vec<usize>>,
     preview_imports: Vec<(String, usize)>,
 }
 

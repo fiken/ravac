@@ -231,15 +231,15 @@ impl Classes<'_> {
         let mut body = Vec::new();
         for site in checks.iter().flat_map(|c| &c.annotations) {
             if site.in_body {
-                if names.contains(&site.name.as_str()) && !body.contains(&site.name.as_str()) {
-                    body.push(site.name.as_str());
+                if names.contains(&&*site.name) && !body.contains(&&*site.name) {
+                    body.push(&*site.name);
                 }
                 continue;
             }
             completion.read(&site.name, self)?;
             completion.read(ANNOTATION, self)?;
-            if names.contains(&site.name.as_str()) && used.insert(site.name.as_str()) {
-                metadata.push(site.name.as_str());
+            if names.contains(&&*site.name) && used.insert(&*site.name) {
+                metadata.push(&*site.name);
             }
         }
         completion.defaults(units, self)?;

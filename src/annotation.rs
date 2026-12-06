@@ -60,7 +60,7 @@ pub struct UseSite {
     pub class: usize,
     /// For typeannotasjoner i kropper: der javac er ferdig med å attribuere klassen deres.
     pub validated: Option<usize>,
-    pub name: String,
+    pub name: std::rc::Rc<str>,
     pub repeated: bool,
     pub arguments: Vec<ArgumentSite>,
 }
@@ -311,7 +311,7 @@ fn check_uses(
             ));
         }
         // javacs `validateAnnotation`; grensesnitt sjekkes etter klassekroppen.
-        if site.name == "java/lang/FunctionalInterface"
+        if &*site.name == "java/lang/FunctionalInterface"
             && let Some(target) = placement.and_then(|p| p.class())
             && target.flags & (crate::syntax::INTERFACE | crate::syntax::ANNOTATION)
                 != crate::syntax::INTERFACE

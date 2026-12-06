@@ -367,7 +367,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         if site.type_variable {
             self.report(
                 site.name_offset,
-                Problem::NotAnnotationType(site.name.clone()),
+                Problem::NotAnnotationType(site.name.to_string()),
             );
             return Ok(None);
         }

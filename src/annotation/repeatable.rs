@@ -243,8 +243,8 @@ pub(super) fn check_groups(
                     },
                 );
             }
-            if container_name != &first.name
-                && let Some(explicit) = group.iter().find(|s| &s.name == container_name)
+            if **container_name != *first.name
+                && let Some(explicit) = group.iter().find(|s| *s.name == **container_name)
             {
                 report(
                     explicit.offset,

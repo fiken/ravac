@@ -319,7 +319,7 @@ pub(crate) struct SourceWarnings {
     pub events: Vec<Warning>,
     pub preview_imports: Vec<(String, usize)>,
     expression_annotations: crate::hash::HashMap<usize, api::ExpressionAnnotation>,
-    pub used_types: crate::hash::HashMap<String, Vec<usize>>,
+    pub used_types: crate::hash::HashMap<std::rc::Rc<str>, Vec<usize>>,
     pub top_levels: Vec<(String, Range<usize>)>,
     pub deferred_type_uses: Vec<Deferral>,
     suppressed: Vec<(Range<usize>, Category)>,

@@ -233,7 +233,8 @@ impl SourceWarnings {
         if let Some(sites) = self.used_types.get_mut(name) {
             sites.push(offset);
         } else {
-            self.used_types.insert(name.to_owned(), vec![offset]);
+            self.used_types
+                .insert(crate::syntax::shared_name(name), vec![offset]);
         }
     }
 
@@ -357,7 +358,7 @@ impl SourceWarnings {
             }
         }
         for (name, offsets) in std::mem::take(&mut self.used_types) {
-            if plain.as_ref().is_some_and(|plain| plain.contains(&name)) {
+            if plain.as_ref().is_some_and(|plain| plain.contains(&*name)) {
                 continue;
             }
             let Ok(Some(class)) = classes.find(&name) else {
@@ -379,7 +380,7 @@ impl SourceWarnings {
                 && !class.deprecated
             {
                 if let Some(plain) = &mut plain {
-                    plain.insert(name);
+                    plain.insert(name.to_string());
                 }
                 continue;
             }

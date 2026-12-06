@@ -1660,6 +1660,26 @@ impl Names {
     }
 }
 
+thread_local! {
+    static NAMES: std::cell::RefCell<HashSet<Rc<str>>> = Default::default();
+}
+
+/// Én delt kopi av et klassenavn som gjentar seg fra fil til fil. Et fork-barn ville skrevet
+/// til tellerne i sidene det har arvet, og får sin egen kopi.
+pub fn shared_name(name: &str) -> Rc<str> {
+    if crate::parallel::in_child() {
+        return name.into();
+    }
+    NAMES.with_borrow_mut(|names| match names.get(name) {
+        Some(shared) => shared.clone(),
+        None => {
+            let shared: Rc<str> = name.into();
+            names.insert(shared.clone());
+            shared
+        }
+    })
+}
+
 /// En liste som nesten alltid er tom, og da ikke tar mer plass enn en peker.
 #[allow(clippy::box_collection)]
 pub struct Sparse<T>(Option<Box<Vec<T>>>);
