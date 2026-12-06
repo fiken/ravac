@@ -3669,8 +3669,13 @@ impl<'a> Source<'a> {
         fit(&mut checks.variables);
         fit(&mut checks.header_types);
         fit(&mut checks.imports);
+        fit(&mut checks.enter_issues);
+        fit(&mut checks.scoping_annotations);
+        fit(&mut checks.annotation_defaults);
         fit(&mut warnings.deferred_type_uses);
         fit(&mut warnings.events);
+        fit(&mut warnings.identity_types);
+        fit(&mut warnings.top_levels);
         for (offset, error) in parser
             .header_errors
             .into_iter()
