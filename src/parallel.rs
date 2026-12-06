@@ -1033,6 +1033,7 @@ mod unix {
             let mut peak = 0;
             let mut total = 0;
             let mut faults = 0;
+            let mut abnormal = 0;
             for worker in self.workers.drain(..) {
                 drop(worker.commit);
                 drop(worker.report);
@@ -1055,11 +1056,12 @@ mod unix {
                 peak = peak.max(rss);
                 total += rss;
                 faults += usage.ru_minflt as u64;
+                abnormal += usize::from(status != 0);
             }
             if let Some(stats) = &self.stats {
                 let clean = self.status.iter().filter(|&&s| s == CLEAN).count();
                 eprintln!(
-                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}, child private MiB {:?} sum {}",
+                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}, child private MiB {:?} sum {}, abnormal exits {abnormal}",
                     stats.forked * 1e3,
                     stats.children,
                     stats.waited * 1e3,

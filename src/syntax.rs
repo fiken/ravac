@@ -1661,6 +1661,17 @@ impl Body {
         matches!(self, Self::Deferred(late) if late.get().is_none())
     }
 
+    /// Gjør en utfylt kropp utsatt igjen og frigjør setningene.
+    ///
+    /// # Safety
+    /// Ingen lån av setningene lever.
+    pub unsafe fn release(&self) {
+        if let Self::Deferred(late) = self {
+            // SAFETY: se over.
+            unsafe { late.clear() };
+        }
+    }
+
     pub fn fill(&self, statements: Vec<Statement>) {
         if let Self::Deferred(late) = self {
             let _ = late.set(statements);

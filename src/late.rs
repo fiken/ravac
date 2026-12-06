@@ -59,6 +59,15 @@ impl<T> Late<T> {
         unsafe { self.0.as_mut() }.get_mut()
     }
 
+    /// Dropper innholdet.
+    ///
+    /// # Safety
+    /// Ingen lån av innholdet lever.
+    pub unsafe fn clear(&self) {
+        // SAFETY: eneste eier, og kalleren garanterer at innholdet ikke er lånt.
+        unsafe { *self.0.as_ptr() = OnceCell::new() };
+    }
+
     pub fn set(&self, value: T) -> Result<(), T> {
         self.cell().set(value)
     }

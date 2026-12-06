@@ -3186,6 +3186,12 @@ fn compile_sources(
         for file in split.advance(position) {
             if let Some(outputs) = &mut child_outputs {
                 outputs.emit(file, &mut split, &classes);
+                // Barnet er ferdig med filen og frigjør kroppene det fylte inn.
+                let group = &units[file_units[file].clone()];
+                for method in group.iter().flat_map(|class| &class.methods) {
+                    // SAFETY: bare kompileringen av en klasse låner setningene, og ingen pågår.
+                    unsafe { method.body.release() };
+                }
             }
         }
         let class = &units[i];
