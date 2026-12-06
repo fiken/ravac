@@ -1305,6 +1305,36 @@ struct ScopedLocal {
     blank_default: Option<usize>,
 }
 
+/// Liste som deles med prober og øyeblikksbilder til en av dem endrer den.
+#[derive(PartialEq, Eq)]
+struct SharedVec<T>(std::rc::Rc<Vec<T>>);
+
+impl<T> Default for SharedVec<T> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<T> Clone for SharedVec<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> std::ops::Deref for SharedVec<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
 struct Context<'a, 'p> {
     class: &'a Class,
     classes: &'a Classes<'a>,
@@ -1313,7 +1343,7 @@ struct Context<'a, 'p> {
     diagnostics: Option<&'p mut Vec<BodyDiagnostic>>,
     method: &'p Method,
     lexical_method: &'p Method,
-    locals: Vec<(String, Type)>,
+    locals: SharedVec<(String, Type)>,
     scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
     inferring: Option<inferred_locals::InferredLocal>,
@@ -1416,7 +1446,7 @@ impl<'a, 'p> Context<'a, 'p> {
             diagnostics: None,
             method,
             lexical_method: method,
-            locals: vec![],
+            locals: Default::default(),
             scoped_locals: vec![],
             initializing: None,
             inferring: None,
@@ -2599,7 +2629,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut hasher = crate::hash::FxHasher::default();
         self.method.name.hash(&mut hasher);
         ty.hash(&mut hasher);
-        for (name, local) in &self.locals {
+        for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);
         }

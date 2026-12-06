@@ -229,7 +229,7 @@ fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
 /// Tilstanden før en setning, slik at analysen kan sjekke setningen på nytt etter at den
 /// er kompilert. Da er anonyme klasser i setningen alt ferdige, og proben kan ikke endre dem.
 pub(super) struct Snapshot<'a> {
-    locals: Vec<(String, Type)>,
+    locals: super::SharedVec<(String, Type)>,
     local_constants: HashMap<String, Literal>,
     catches: Vec<String>,
     finals: FinalAssignments,

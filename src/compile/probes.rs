@@ -58,7 +58,7 @@ pub(super) enum Query {
 #[derive(PartialEq, Eq)]
 pub(super) struct ProbeInputs {
     query: Query,
-    locals: Vec<(String, Type)>,
+    locals: super::SharedVec<(String, Type)>,
     local_constants: HashMap<String, Literal>,
     before_super: bool,
     finals: FinalAssignments,

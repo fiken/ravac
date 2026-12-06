@@ -3526,7 +3526,7 @@ pub(super) enum BranchScopes {
 }
 
 pub(super) struct BranchScope {
-    locals: Vec<(String, Type)>,
+    locals: super::SharedVec<(String, Type)>,
     constants: HashMap<String, Literal>,
     bindings: HashSet<usize>,
     binding_scope: usize,
@@ -5029,7 +5029,7 @@ impl Context<'_, '_> {
         let mut hasher = crate::hash::FxHasher::default();
         salt.hash(&mut hasher);
         self.method.name.hash(&mut hasher);
-        for (name, ty) in &self.locals {
+        for (name, ty) in self.locals.iter() {
             name.hash(&mut hasher);
             ty.hash(&mut hasher);
         }
