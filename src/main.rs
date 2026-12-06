@@ -3251,6 +3251,7 @@ fn compile_sources(
                 emitted += 1;
                 if emitted % TRIM_FILES == 0 {
                     classes.trim_child_caches();
+                    *lookups.borrow_mut() = Default::default();
                 }
             }
         }

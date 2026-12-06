@@ -2495,8 +2495,12 @@ impl<'a> Classes<'a> {
                 let mut references = self
                     .lint_classfile
                     .then(annotation_members::References::default);
+                // Tabellen lånes bare muterbart ved treff: lånetelleren ligger i en side
+                // fork-barn har arvet.
+                // SAFETY: ingen muterer tabellen mens den leses her.
                 let ready = entry
                     .filter(|_| references.is_none())
+                    .filter(|entry| unsafe { (*entry.decoded.as_ptr()).contains_key(name) })
                     .and_then(|entry| entry.decoded.borrow_mut().remove(name));
                 let (class, invalid) = match ready {
                     Some(ready) => *ready.class,
