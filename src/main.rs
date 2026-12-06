@@ -1351,7 +1351,7 @@ fn compile_sources(
     let debug_lines = binary.debug.lines;
     let mut declarations = Vec::with_capacity(inputs.len());
     let mut line_starts = Vec::with_capacity(inputs.len());
-    let prefetch = parallel_reads(inputs.len());
+    let prefetch = inputs.len() >= 16;
     // Kropper utsettes bare når bygget ventelig forkes; ellers starter kompileringen på nytt.
     let defer = duplicates.is_empty()
         && module.is_none()

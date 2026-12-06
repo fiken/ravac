@@ -130,12 +130,18 @@ struct Entry {
     archive: Option<Archive>,
     directories: HashMap<String, HashSet<String>>,
     prefetched: HashMap<usize, Vec<u8>>,
+    /// Det samme for en katalog, etter filnavn under katalogen.
+    prefetched_files: HashMap<String, Vec<u8>>,
     /// Klasser `prefetch` alt har dekodet, etter binært navn.
     decoded: RefCell<HashMap<String, Decoded>>,
 }
 
-/// En klasse dekodet på en arbeidstråd.
-struct Decoded((Class, Option<BadMember>));
+/// En klasse dekodet på en arbeidstråd, og de første bytene i klassefilen. Resten av bytene
+/// er frigjort.
+struct Decoded {
+    class: Box<(Class, Option<BadMember>)>,
+    header: [u8; 8],
+}
 
 // SAFETY: `decode` bygger klassen fra bytene alene, så `Rc`-ene i den deles ikke med noe
 // utenfor, og hele klassen flyttes samlet til tråden som bruker den.
@@ -176,6 +182,7 @@ impl Entry {
             archive: None,
             directories: HashMap::default(),
             prefetched: HashMap::default(),
+            prefetched_files: HashMap::default(),
             decoded: Default::default(),
         }
     }
@@ -186,6 +193,9 @@ impl Entry {
             EntryKind::Jar(_) => class_file,
             EntryKind::Jmod => jmod_file,
             EntryKind::Directory => {
+                if let Some(bytes) = self.prefetched_files.remove(class_file) {
+                    return Ok(Some(bytes));
+                }
                 return match fs::read(self.path.join(class_file)) {
                     Ok(data) => Ok(Some(data)),
                     Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -266,10 +276,6 @@ impl Entry {
 const OPENERS: usize = 8;
 
 /// Fordeler jobbene på trådene, tyngste først.
-fn spread<T>(jobs: Vec<T>, weight: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
-    spread_over(jobs, weight, usize::MAX)
-}
-
 fn spread_over<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize, limit: usize) -> Vec<Vec<T>> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
@@ -443,10 +449,13 @@ impl SearchPath {
         Ok(None)
     }
 
+    /// Med `decoded` får `read` bare de første bytene når klassen ligger ferdig dekodet i
+    /// `Entry::decoded`.
     fn read_class<T>(
         &mut self,
         name: &str,
         system_count: usize,
+        decoded: bool,
         read: impl FnOnce(&[u8], Option<&Entry>) -> Result<T>,
     ) -> Result<Option<T>> {
         if let Some(signatures) = &mut self.signatures
@@ -466,9 +475,13 @@ impl SearchPath {
         }
         let Some(i) = binary else { return Ok(None) };
         let entry = &mut self.entries[i];
-        let bytes = entry
-            .read(class_file, &jmod_file)?
-            .ok_or_else(|| format!("missing {name} in {}", entry.path.display()))?;
+        let header = entry.decoded.get_mut().get(name).map(|d| d.header.to_vec());
+        let bytes = match header.filter(|_| decoded) {
+            Some(header) => header,
+            None => entry
+                .read(class_file, &jmod_file)?
+                .ok_or_else(|| format!("missing {name} in {}", entry.path.display()))?,
+        };
         if bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe, 0xff, 0xff])
             && bytes.len() >= 8
             && !self.preview_classes.iter().any(|c| c.name == class_file)
@@ -597,7 +610,7 @@ impl Libraries {
     ) -> Result<Option<T>> {
         self.path
             .borrow_mut()
-            .read_class(name, self.system_count, |bytes, _| read(bytes))
+            .read_class(name, self.system_count, false, |bytes, _| read(bytes))
     }
 
     pub fn new(
@@ -786,18 +799,64 @@ impl Libraries {
         } = &mut *path;
         let entries = &mut entries[..*binary_count];
         let Some(index) = index else { return };
-        // Arkivet per oppføring, eller `None` der søket stopper (kataloger og bilder).
-        let archives: Vec<_> = entries
+        enum Place<'a> {
+            Archive(&'a Archive, &'static str),
+            /// Katalogen og plassen dens blant katalogene.
+            Directory(&'a Path, usize),
+            /// Søket stopper her (bilder).
+            Other,
+        }
+        enum Loaded {
+            Class(Decoded),
+            Bytes(Vec<u8>),
+        }
+        enum Found {
+            Member(usize),
+            File(Loaded),
+        }
+        let mut directories = 0;
+        let places: Vec<_> = entries
             .iter()
             .map(|entry| match (&entry.archive, &entry.kind) {
-                (Some(archive), EntryKind::Jar(_)) => Some((archive, "")),
-                (Some(archive), EntryKind::Jmod) => Some((archive, "classes/")),
-                _ => None,
+                (Some(archive), EntryKind::Jar(_)) => Place::Archive(archive, ""),
+                (Some(archive), EntryKind::Jmod) => Place::Archive(archive, "classes/"),
+                (None, EntryKind::Directory) => {
+                    directories += 1;
+                    Place::Directory(&entry.path, directories - 1)
+                }
+                _ => Place::Other,
             })
             .collect();
+        let places = &places;
+        // Uten `-Xlint:classfile` og `-Xlint:restricted` avhenger dekodingen bare av bytene.
+        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(Decoding {
+            historical_signature: false,
+            restricted_visible: false,
+            lint_restricted: false,
+            source_level: self.source_level,
+            compiler_level: self.compiler_level,
+            platform_level: self.platform_level,
+        });
+        // Dekoder på arbeidstråden og slipper bytene med en gang; ellers beholdes bytene.
+        let load = |bytes: Vec<u8>, name: &str| {
+            let class = decoding.and_then(|decoding| decode(&bytes, name, decoding, None).ok());
+            match class.zip(bytes.first_chunk()) {
+                Some((class, &header)) => {
+                    let class = Box::new(class);
+                    Loaded::Class(Decoded { class, header })
+                }
+                None => Loaded::Bytes(bytes),
+            }
+        };
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+        // Flere tråder enn dette som åpner filer i samme katalogtre, står i kø i kjernen.
+        let finders = if directories > 0 {
+            workers.min(6)
+        } else {
+            workers
+        };
         let names = imports
-            .chunks(imports.len().div_ceil(workers).max(256))
+            .chunks(imports.len().div_ceil(finders).max(64))
             .map(|chunk| vec![chunk])
             .collect();
         let found = in_parallel(names, |names| {
@@ -805,10 +864,23 @@ impl Libraries {
             let mut seen = HashSet::default();
             let mut binary = String::new();
             let mut member = String::new();
+            // Katalogene som har pakken, per pakke.
+            let mut holders: HashMap<&str, Vec<bool>> = HashMap::default();
             for name in names {
                 let ends = name.char_indices().filter(|c| c.1 == '/').map(|c| c.0);
                 let last = name.rfind('/').unwrap_or(0);
-                for split in ends.filter(|&end| index.packages.contains_key(&name[..end])) {
+                for split in ends {
+                    let package = &name[..split];
+                    let holders = holders.entry(package).or_insert_with(|| {
+                        let held = places.iter().filter_map(|place| match place {
+                            Place::Directory(path, _) => Some(path.join(package).is_dir()),
+                            _ => None,
+                        });
+                        held.collect()
+                    });
+                    if !index.packages.contains_key(package) && !holders.contains(&true) {
+                        continue;
+                    }
                     for end in [name.len(), last] {
                         if end <= split {
                             continue;
@@ -825,16 +897,33 @@ impl Libraries {
                             continue;
                         }
                         for i in index.candidates(&binary) {
-                            let Some((archive, prefix)) = archives[i] else {
-                                break;
-                            };
                             member.clear();
-                            member.push_str(prefix);
-                            member.push_str(&binary);
-                            member.push_str(".class");
-                            if let Some(member) = archive.index(&member) {
-                                found.push((i, member, binary.clone()));
-                                break;
+                            match places[i] {
+                                Place::Archive(archive, prefix) => {
+                                    member.push_str(prefix);
+                                    member.push_str(&binary);
+                                    member.push_str(".class");
+                                    if let Some(member) = archive.index(&member) {
+                                        found.push((i, Found::Member(member), binary.clone()));
+                                        break;
+                                    }
+                                }
+                                // Om filen hører til søket, avgjør `Entry::contains_class`.
+                                Place::Directory(_, slot) if !holders[slot] => {}
+                                Place::Directory(path, _) => {
+                                    member.push_str(&binary);
+                                    member.push_str(".class");
+                                    match fs::read(path.join(&member)) {
+                                        Ok(bytes) => {
+                                            let file = Found::File(load(bytes, &binary));
+                                            found.push((i, file, binary.clone()));
+                                            break;
+                                        }
+                                        Err(e) if e.kind() == ErrorKind::NotFound => {}
+                                        Err(_) => break,
+                                    }
+                                }
+                                Place::Other => break,
                             }
                         }
                     }
@@ -843,10 +932,16 @@ impl Libraries {
             found
         });
         let mut jobs: HashMap<usize, Vec<(usize, String)>> = HashMap::default();
+        let mut files = vec![];
         let mut seen = HashSet::default();
-        for (i, member, binary) in found.into_iter().flatten() {
-            if seen.insert((i, member)) {
-                jobs.entry(i).or_default().push((member, binary));
+        for (i, found, binary) in found.into_iter().flatten() {
+            match found {
+                Found::Member(member) => {
+                    if seen.insert((i, member)) {
+                        jobs.entry(i).or_default().push((member, binary));
+                    }
+                }
+                Found::File(loaded) => files.push((i, loaded, binary)),
             }
         }
         let total: usize = jobs.values().map(Vec::len).sum();
@@ -858,32 +953,38 @@ impl Libraries {
                 work.push((i, archive, part.to_vec()));
             }
         }
-        // Uten `-Xlint:classfile` og `-Xlint:restricted` avhenger dekodingen bare av bytene.
-        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(Decoding {
-            historical_signature: false,
-            restricted_visible: false,
-            lint_restricted: false,
-            source_level: self.source_level,
-            compiler_level: self.compiler_level,
-            platform_level: self.platform_level,
-        });
-        let done = in_parallel(spread(work, |w| w.2.len()), |(i, archive, members)| {
-            let mut files = Vec::with_capacity(members.len());
-            for (member, name) in members {
-                if let Ok(bytes) = archive.read(member) {
-                    let decoded = decoding
-                        .and_then(|decoding| decode(&bytes, &name, decoding, None).ok())
-                        .map(|class| (name, Decoded(class)));
-                    files.push((member, bytes, decoded));
+        // Hver tråd får sitt eget heap, så få klasser fordeles på få tråder.
+        let readers = (total / 64).max(1);
+        let done = in_parallel(
+            spread_over(work, |w| w.2.len(), readers),
+            |(i, archive, members)| {
+                let mut loaded = Vec::with_capacity(members.len());
+                for (member, name) in members {
+                    if let Ok(bytes) = archive.read(member) {
+                        loaded.push((member, load(bytes, &name), name));
+                    }
+                }
+                (i, loaded)
+            },
+        );
+        for (i, loaded, name) in files {
+            let entry = &mut entries[i];
+            match loaded {
+                Loaded::Class(class) => drop(entry.decoded.get_mut().insert(name, class)),
+                Loaded::Bytes(bytes) => {
+                    entry
+                        .prefetched_files
+                        .insert(format!("{name}.class"), bytes);
                 }
             }
-            (i, files)
-        });
-        for (i, files) in done {
+        }
+        for (i, loaded) in done {
             let entry = &mut entries[i];
-            for (member, bytes, decoded) in files {
-                entry.prefetched.insert(member, bytes);
-                entry.decoded.get_mut().extend(decoded);
+            for (member, loaded, name) in loaded {
+                match loaded {
+                    Loaded::Class(class) => drop(entry.decoded.get_mut().insert(name, class)),
+                    Loaded::Bytes(bytes) => drop(entry.prefetched.insert(member, bytes)),
+                }
             }
         }
     }
@@ -2369,48 +2470,50 @@ impl<'a> Classes<'a> {
         {
             return Err(format!("invalid binary class name '{name}'"));
         }
-        let class =
-            self.path
-                .borrow_mut()
-                .read_class(name, self.system_count, |bytes, entry| {
-                    let mut references = self
-                        .lint_classfile
-                        .then(annotation_members::References::default);
-                    let ready = entry
-                        .filter(|_| references.is_none())
-                        .and_then(|entry| entry.decoded.borrow_mut().remove(name));
-                    let (class, invalid) = match ready {
-                        Some(ready) => ready.0,
-                        None => decode(
-                            bytes,
-                            name,
-                            Decoding::new(entry, self.libraries),
-                            references.as_mut(),
-                        )?,
-                    };
-                    if let Some(references) = references.filter(|r| !r.members.is_empty()) {
-                        let file = format!("{name}.class");
-                        let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
-                        self.annotation_members.borrow_mut().push(Rc::new(
-                            annotation_members::BinaryAnnotations {
-                                owner: name.into(),
-                                path,
-                                references,
-                            },
-                        ));
-                    }
-                    if let Some(member) = invalid {
-                        let path = entry.map_or_else(
-                            || "ct.sym".into(),
-                            |entry| entry.classfile_path(&format!("{name}.class")),
-                        );
-                        self.bad_classes.insert(
-                            name.to_owned(),
-                            Box::new(BadClassFile::Malformed { member, path }),
-                        );
-                    }
-                    Ok(class)
-                })?;
+        let class = self.path.borrow_mut().read_class(
+            name,
+            self.system_count,
+            !self.lint_classfile,
+            |bytes, entry| {
+                let mut references = self
+                    .lint_classfile
+                    .then(annotation_members::References::default);
+                let ready = entry
+                    .filter(|_| references.is_none())
+                    .and_then(|entry| entry.decoded.borrow_mut().remove(name));
+                let (class, invalid) = match ready {
+                    Some(ready) => *ready.class,
+                    None => decode(
+                        bytes,
+                        name,
+                        Decoding::new(entry, self.libraries),
+                        references.as_mut(),
+                    )?,
+                };
+                if let Some(references) = references.filter(|r| !r.members.is_empty()) {
+                    let file = format!("{name}.class");
+                    let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
+                    self.annotation_members.borrow_mut().push(Rc::new(
+                        annotation_members::BinaryAnnotations {
+                            owner: name.into(),
+                            path,
+                            references,
+                        },
+                    ));
+                }
+                if let Some(member) = invalid {
+                    let path = entry.map_or_else(
+                        || "ct.sym".into(),
+                        |entry| entry.classfile_path(&format!("{name}.class")),
+                    );
+                    self.bad_classes.insert(
+                        name.to_owned(),
+                        Box::new(BadClassFile::Malformed { member, path }),
+                    );
+                }
+                Ok(class)
+            },
+        )?;
         if let Some(mut class) = class {
             if let Some(selected) = &self.fail_complete {
                 let fullname = match (&class.enclosing, &class.member_name) {
@@ -3406,6 +3509,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
                 archive: None,
                 directories: HashMap::default(),
                 prefetched: HashMap::default(),
+                prefetched_files: HashMap::default(),
                 decoded: Default::default(),
             })
             .collect());
