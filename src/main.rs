@@ -1637,6 +1637,8 @@ fn compile_sources(
                 HeaderFact::Failed => false,
             });
             if !holds {
+                // Importene må slås opp på nytt, også om ingen navnerunde tar filen.
+                preludes[i] = None;
                 differing.push(i);
             }
         }
@@ -1765,6 +1767,9 @@ fn compile_sources(
             if tracked {
                 readers.sort_unstable();
                 readers.dedup();
+                for &i in &readers {
+                    preludes[i] = None;
+                }
                 stale = Some(readers);
             }
             if !changed {
