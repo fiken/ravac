@@ -43,6 +43,7 @@ impl Parser<'_> {
                     .push((site, DeclarationError::VarargsNotLast));
             }
         }
+        components.shrink_to_fit();
         Ok(components)
     }
 

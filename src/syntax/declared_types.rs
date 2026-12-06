@@ -1678,6 +1678,7 @@ impl Parser<'_> {
             }
             args.push(ty);
             if self.take(">") {
+                args.shrink_to_fit();
                 return Ok(args);
             }
             if !self.take(",") {
@@ -1685,6 +1686,7 @@ impl Parser<'_> {
                 if !self.recover_syntax_error() {
                     return Err(err);
                 }
+                args.shrink_to_fit();
                 return Ok(args);
             }
         }

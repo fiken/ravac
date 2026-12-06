@@ -106,7 +106,9 @@ fn line_starts(text: &str) -> Vec<u32> {
     starts.extend(bytes.iter().enumerate().filter_map(|(i, &b)| {
         (b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))).then_some(i as u32 + 1)
     }));
-    starts
+    let mut exact = Vec::with_capacity(starts.len());
+    exact.append(&mut starts);
+    exact
 }
 
 impl Translated {
