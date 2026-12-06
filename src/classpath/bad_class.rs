@@ -58,7 +58,7 @@ pub(super) fn synthesize(name: &str) -> Option<Class> {
                 source_span: None,
                 binary_metadata: None,
                 parameter_annotations: Default::default(),
-                annotations: vec![],
+                annotations: Default::default(),
                 override_site: None,
                 binary_signature: None,
                 exceptions: Default::default(),

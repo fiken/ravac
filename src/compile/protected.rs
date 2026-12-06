@@ -173,7 +173,7 @@ impl<'a> Context<'a, '_> {
                     final_params: Default::default(),
                     body: vec![].into(),
                     exceptions: Default::default(),
-                    annotations: vec![],
+                    annotations: Default::default(),
                     parameter_annotations: Default::default(),
                     override_site: None,
                 };
@@ -259,7 +259,7 @@ pub(super) fn constructor_bridge(
         final_params: Default::default(),
         body: vec![].into(),
         exceptions: target.exceptions.clone(),
-        annotations: vec![],
+        annotations: Default::default(),
         parameter_annotations: Default::default(),
         override_site: None,
     };

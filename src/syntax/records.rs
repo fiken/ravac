@@ -116,7 +116,7 @@ fn add_method<'a>(
         params,
         ret,
         body: Body::record(body),
-        annotations: vec![],
+        annotations: Default::default(),
         parameter_annotations: Default::default(),
         binary_signature: None,
         override_site: None,
@@ -157,7 +157,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             offset: None,
             binary_signature: None,
             initializer: None,
-            annotations: annotations.clone(),
+            annotations: annotations.clone().into(),
             deprecated,
             constant: Default::default(),
             name: name.clone(),
@@ -173,7 +173,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             RecordMember::Accessor(name.clone()),
         ) {
             accessor.deprecated = deprecated;
-            accessor.annotations = annotations.clone();
+            accessor.annotations = annotations.clone().into();
         }
     }
     let params = parameters(components);

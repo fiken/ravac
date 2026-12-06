@@ -80,7 +80,7 @@ impl Anonymous {
                 },
             body: vec![].into(),
             parameter_annotations: Default::default(),
-            annotations: vec![],
+            annotations: Default::default(),
             override_site: None,
             binary_signature: None,
             exceptions: self
@@ -126,7 +126,7 @@ impl<'a> Context<'a, '_> {
                 name: field_name,
                 ty: ty.clone(),
                 flags: FINAL | 0x1000,
-                annotations: vec![],
+                annotations: Default::default(),
                 initializer: None,
                 deprecated: false,
                 constant: self

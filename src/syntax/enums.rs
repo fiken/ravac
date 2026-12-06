@@ -164,7 +164,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
         params,
         ret,
         body: vec![body.into()].into(),
-        annotations: vec![],
+        annotations: Default::default(),
         binary_signature: None,
         override_site: None,
         exceptions: Default::default(),
@@ -265,7 +265,7 @@ pub(super) fn lower(
             initializer: None,
             deprecated: c.deprecated,
             constant: Default::default(),
-            annotations: c.annotations,
+            annotations: c.annotations.into(),
         });
         let value = match c.subclass {
             Some(subclass) => Expr::Anonymous(subclass, args.into()),
@@ -295,7 +295,7 @@ pub(super) fn lower(
         initializer: None,
         deprecated: false,
         constant: Default::default(),
-        annotations: vec![],
+        annotations: Default::default(),
     });
     class.fields = fields;
     let mut helper = "$values".to_string();

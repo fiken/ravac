@@ -63,7 +63,7 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
         body: vec![].into(),
         override_site: None,
         binary_signature: None,
-        annotations: vec![],
+        annotations: Default::default(),
     }
 }
 
@@ -3174,7 +3174,7 @@ impl<'a> Context<'a, '_> {
             flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),
             params: vec![("length".into(), Type::Int)],
             ret: array.clone(),
-            annotations: vec![],
+            annotations: Default::default(),
             parameter_annotations: Default::default(),
             final_params: Default::default(),
             body: vec![].into(),

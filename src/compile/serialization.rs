@@ -416,7 +416,7 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
         flags: PRIVATE | STATIC | 0x1000,
         params: vec![("lambda".into(), lambda)],
         ret: Type::Object("java/lang/Object".into()),
-        annotations: vec![],
+        annotations: Default::default(),
         parameter_annotations: Default::default(),
         final_params: Default::default(),
         body: vec![].into(),
