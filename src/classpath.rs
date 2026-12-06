@@ -272,8 +272,12 @@ impl Entry {
     }
 }
 
-/// Flere tråder enn dette åpner ikke arkivene raskere, men bruker mer CPU og minne.
-const OPENERS: usize = 8;
+/// Flere tråder enn dette åpner ikke arkivene raskere, men bruker mer CPU og minne. Uten
+/// katalogene gjør hver tråd lite annet enn `open`, og to tråder færre koster under et
+/// millisekund og sparer en tidel av CPU-tiden.
+fn openers() -> usize {
+    if archive::keeps_directories() { 8 } else { 6 }
+}
 
 /// Fordeler jobbene på trådene, tyngste først.
 fn spread_over<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize, limit: usize) -> Vec<Vec<T>> {
@@ -321,7 +325,10 @@ pub struct Preopened {
     thread: std::thread::JoinHandle<Vec<(PathBuf, Archive)>>,
 }
 
-pub fn preopen(paths: &[PathBuf], target: u8) -> Option<Preopened> {
+/// `keep_directories`: bygget er stort nok til å slå opp i de fleste arkivene, så katalogene
+/// leses inn ved åpning.
+pub fn preopen(paths: &[PathBuf], target: u8, keep_directories: bool) -> Option<Preopened> {
+    archive::keep_directories(keep_directories);
     let jars: Vec<_> = paths
         .iter()
         .filter(|path| {
@@ -334,7 +341,7 @@ pub fn preopen(paths: &[PathBuf], target: u8) -> Option<Preopened> {
         return None;
     }
     let work = move || {
-        in_parallel(spread_over(jars, |_| 1, OPENERS), |path| {
+        in_parallel(spread_over(jars, |_| 1, openers()), |path| {
             (Archive::open(&path, target).ok(), path)
         })
         .into_iter()
@@ -370,25 +377,17 @@ impl ArchiveIndex {
                 None => index.directories.push(i),
             }
         }
-        let buckets = if archives.len() < 16 {
-            vec![archives]
-        } else {
-            spread_over(archives, |_| 1, OPENERS)
-        };
-        let mut packages = in_parallel(buckets, |(i, archive, jmod)| {
-            let packages: HashSet<_> = archive
-                .names()
-                .filter_map(|member| {
-                    let name = if jmod {
-                        member.strip_prefix("classes/")?
-                    } else {
-                        member
-                    };
-                    name.strip_suffix(".class").map(Self::package)
-                })
-                .collect();
-            (i, packages)
-        });
+        let mut packages: Vec<(usize, Vec<&str>)> = archives
+            .into_iter()
+            .map(|(i, archive, jmod)| {
+                let packages = archive.packages().filter_map(|package| match jmod {
+                    false => Some(package),
+                    true if package == "classes" => Some(""),
+                    true => package.strip_prefix("classes/"),
+                });
+                (i, packages.collect())
+            })
+            .collect();
         packages.extend(images);
         packages.sort_unstable_by_key(|p| p.0);
         for (i, packages) in packages {
@@ -777,9 +776,10 @@ impl Libraries {
             })
             .collect();
         let mut failed = false;
-        for (i, archive) in in_parallel(spread_over(closed, |_| 1, OPENERS), |(i, path, target)| {
-            (i, Archive::open(&path, target))
-        }) {
+        for (i, archive) in in_parallel(
+            spread_over(closed, |_| 1, openers()),
+            |(i, path, target)| (i, Archive::open(&path, target)),
+        ) {
             match archive {
                 Ok(archive) => entries[i].archive = Some(archive),
                 Err(_) => failed = true,

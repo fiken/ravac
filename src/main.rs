@@ -904,7 +904,7 @@ fn run() -> Result<ExitCode> {
         }
         source_roots.get_or_insert_with(Vec::new);
     }
-    let preopened = classpath::preopen(&paths, versions.target);
+    let preopened = classpath::preopen(&paths, versions.target, parallel::defers(inputs.len()));
     let mut path_warnings = Vec::new();
     let mut check = |paths: &mut Vec<PathBuf>| {
         classpath::check_search_path(

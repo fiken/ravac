@@ -85,7 +85,11 @@ impl SourcePath {
         if !self.archives_indexed {
             for (order, &i) in self.roots.iter().enumerate() {
                 if matches!(entries[i].kind, EntryKind::Jar(_)) {
-                    for member in entries[i].archive()?.names() {
+                    let archive = entries[i].archive()?;
+                    if !archive.has_sources() {
+                        continue;
+                    }
+                    for member in archive.names() {
                         if let Some(binary) = member.strip_suffix(".java") {
                             self.files.entry(binary.to_owned()).or_insert(order);
                         }

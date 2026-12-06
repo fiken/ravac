@@ -1,9 +1,26 @@
 use super::Result;
+use crate::hash::HashSet;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, io::Read, path::Path};
 
 // Leseren følger zip-craten (4.6) i hva den godtar, hvordan navn dekodes og hvilke feiltekster
 // den gir, men holder bare en kompakt katalog: navnene i én streng og en åpen hashtabell.
 // All lesing er posisjonert, så arkivet kan deles mellom tråder og fork-barn.
+//
+// Åpningen leser hele katalogen, men beholder bare pakkene med klasser. Navn og oppføringer
+// bygges første gang noe slås opp i arkivet, eller med en gang når `keep_directories` er satt.
+
+static KEEP: AtomicBool = AtomicBool::new(false);
+
+/// Større bygg slår opp i de fleste arkivene, og fork-barn skal arve katalogene ferdige.
+pub(super) fn keep_directories(keep: bool) {
+    KEEP.store(keep, Ordering::Relaxed);
+}
+
+pub(super) fn keeps_directories() -> bool {
+    KEEP.load(Ordering::Relaxed)
+}
 
 const ENCRYPTED: u8 = 1;
 const AES: u8 = 2;
@@ -28,11 +45,15 @@ struct Member {
 pub(super) struct Archive {
     file: File,
     length: u64,
-    names: String,
-    members: Vec<Member>,
-    /// Indeks + 1 i `members`, 0 for ledig plass.
-    table: Box<[u32]>,
-    versions: HashMap<Box<str>, (i32, usize)>,
+    target: u8,
+    /// Katalogen åpningen godtok.
+    end: End,
+    /// Katalogene med klassefiler, og pakkene fra versjonerte oppføringer som gjelder.
+    packages: HashSet<Box<str>>,
+    /// Arkivet har kildefiler.
+    sources: bool,
+    multi_release: bool,
+    directory: OnceLock<Directory>,
 }
 
 fn invalid(detail: &str) -> String {
@@ -478,105 +499,265 @@ impl<'a> Entry<'a> {
     }
 }
 
+#[derive(Default)]
 struct Directory {
     names: String,
     members: Vec<Member>,
+    /// Indeks + 1 i `members`, 0 for ledig plass.
     table: Box<[u32]>,
+    versions: HashMap<Box<str>, (i32, usize)>,
+}
+
+/// Det åpningen trenger fra katalogen.
+#[derive(Default)]
+struct Summary {
+    packages: HashSet<Box<str>>,
+    /// Pakkene med klasser under `META-INF/versions/`, som bare gjelder i et
+    /// flerversjonsarkiv.
+    versioned: HashSet<Box<str>>,
+    sources: bool,
     /// Arkivet har oppføringer under `META-INF/versions/`.
-    versioned: bool,
+    any_versioned: bool,
+    manifest: Option<(Member, usize)>,
+}
+
+fn versioned(path: &str, target: u8) -> Option<(i32, &str)> {
+    let (version, name) = path.strip_prefix("META-INF/versions/")?.split_once('/')?;
+    let version = version.parse::<i32>().ok()?;
+    (version <= i32::from(target) && (name.ends_with(".class") || name.ends_with(".java")))
+        .then_some((version, name))
+}
+
+fn parent(name: &str) -> &str {
+    name.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+impl Summary {
+    fn add(&mut self, name: &str, member: &Member, target: u8) {
+        if name.ends_with(".class") {
+            let package = parent(name);
+            if !self.packages.contains(package) {
+                self.packages.insert(package.into());
+            }
+        } else if name.ends_with(".java") {
+            self.sources = true;
+        } else if name == "META-INF/MANIFEST.MF" {
+            // Som i tabellen: et gjentatt navn får de siste dataene.
+            self.manifest = Some((Member { ..*member }, name.len()));
+        }
+        if name.starts_with("META-INF/versions/") {
+            self.any_versioned = true;
+            if let Some((_, name)) = versioned(name, target)
+                && name.ends_with(".class")
+                && !self.versioned.contains(parent(name))
+            {
+                self.versioned.insert(parent(name).into());
+            }
+        }
+    }
+}
+
+/// Den sentrale katalogen, lest samlet eller i biter.
+struct Central<'a> {
+    file: &'a File,
+    buffer: Vec<u8>,
+    /// Hvor i filen `buffer` starter, og hvor neste lesing starter.
+    base: u64,
+    next: u64,
+    length: u64,
+}
+
+impl<'a> Central<'a> {
+    fn new(file: &'a File, start: u64, length: u64, whole: bool) -> Option<Self> {
+        let mut central = Self {
+            file,
+            buffer: vec![],
+            base: start,
+            next: start,
+            length,
+        };
+        if whole {
+            central.buffer = vec![0; usize::try_from(length.saturating_sub(start)).ok()?];
+            read_exact_at(file, &mut central.buffer, start).ok()?;
+            central.next = length.max(start);
+        }
+        Some(central)
+    }
+
+    /// Sørger for at posten på `at` ligger samlet i `buffer` når filen rekker; gir postens nye
+    /// plass.
+    fn fill(&mut self, mut at: usize) -> Option<usize> {
+        loop {
+            let have = self.buffer.len() - at;
+            let need = match self.buffer.get(at..at + CENTRAL) {
+                Some(fixed) => {
+                    CENTRAL
+                        + [28, 30, 32]
+                            .iter()
+                            .map(|&i| usize::from(u16_at(fixed, i)))
+                            .sum::<usize>()
+                }
+                None => CENTRAL,
+            };
+            let left = self.length.saturating_sub(self.next);
+            if have >= need || left == 0 {
+                return Some(at);
+            }
+            self.buffer.drain(..at);
+            self.base += at as u64;
+            at = 0;
+            let more = usize::try_from(left.min(need.max(CHUNK) as u64)).ok()?;
+            self.buffer.resize(have + more, 0);
+            read_exact_at(self.file, &mut self.buffer[have..], self.next).ok()?;
+            self.next += more as u64;
+        }
+    }
 }
 
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
+        Self::open_with(path, target, keeps_directories())
+    }
+
+    fn open_with(path: &Path, target: u8, keep: bool) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|_| IO)?.len();
         // Som `ZipArchive::get_metadata`: en sluttpost med ugyldig katalog gjør at søket
         // fortsetter foran den.
         let mut end = length;
-        let Directory {
-            names,
-            members,
-            table,
-            versioned,
-        } = loop {
+        let (found, summary, directory) = loop {
             let found = find_end(&file, length, end)?;
-            if let Some(directory) = Self::directory(&file, length, &found) {
-                break directory;
+            if let Some((summary, directory)) = Self::scan(&file, length, &found, target, keep) {
+                break (found, summary, directory);
             }
             end = found.position;
         };
+        let Summary {
+            mut packages,
+            versioned,
+            sources,
+            any_versioned,
+            manifest,
+        } = summary;
         let mut archive = Self {
             file,
             length,
-            names,
-            members,
-            table,
-            versions: HashMap::default(),
+            target,
+            end: found,
+            packages: HashSet::default(),
+            sources,
+            multi_release: false,
+            directory: OnceLock::new(),
         };
         // Manifestet avgjør bare noe når arkivet har versjonerte oppføringer.
         if target != 0
-            && versioned
-            && let Some(index) = archive.index_for_name("META-INF/MANIFEST.MF")
-            && multi_release(&archive.read(index)?)
+            && any_versioned
+            && let Some((member, name)) = manifest
+            && multi_release(&archive.read_member(&member, name)?)
         {
-            let mut versions = HashMap::default();
-            for (index, path) in archive.names().enumerate() {
-                let Some((version, name)) = path
-                    .strip_prefix("META-INF/versions/")
-                    .and_then(|p| p.split_once('/'))
-                else {
-                    continue;
-                };
-                let Ok(version) = version.parse::<i32>() else {
-                    continue;
-                };
-                if version <= i32::from(target)
-                    && (name.ends_with(".class") || name.ends_with(".java"))
-                {
-                    let slot = versions
-                        .entry(Box::<str>::from(name))
-                        .or_insert((version, index));
-                    if version > slot.0 {
-                        *slot = (version, index);
-                    }
-                }
-            }
-            archive.versions = versions;
+            archive.multi_release = true;
+            packages.extend(versioned);
+        }
+        archive.packages = packages;
+        if let Some(mut directory) = directory {
+            archive.add_versions(&mut directory);
+            let _ = archive.directory.set(directory);
         }
         Ok(archive)
     }
 
-    fn directory(file: &File, length: u64, end: &End) -> Option<Directory> {
+    fn add_versions(&self, directory: &mut Directory) {
+        if !self.multi_release {
+            return;
+        }
+        let mut versions = HashMap::default();
+        for index in 0..directory.members.len() {
+            let path = Self::name_in(&directory.names, &directory.members, index);
+            if let Some((version, name)) = versioned(path, self.target) {
+                let slot = versions
+                    .entry(Box::<str>::from(name))
+                    .or_insert((version, index));
+                if version > slot.0 {
+                    *slot = (version, index);
+                }
+            }
+        }
+        directory.versions = versions;
+    }
+
+    /// Navn og oppføringer, lest på nytt fra katalogen åpningen godtok. Et arkiv som er endret
+    /// siden da, blir tomt.
+    fn directory(&self) -> &Directory {
+        self.directory.get_or_init(|| {
+            let scanned = Self::scan(&self.file, self.length, &self.end, 0, true);
+            let mut directory = scanned.and_then(|s| s.1).unwrap_or_default();
+            if directory.table.is_empty() {
+                directory.table = vec![0; 8].into_boxed_slice();
+            }
+            self.add_versions(&mut directory);
+            directory
+        })
+    }
+
+    /// Går gjennom den sentrale katalogen. `None` når zip-craten avviser den.
+    fn scan(
+        file: &File,
+        length: u64,
+        end: &End,
+        target: u8,
+        keep: bool,
+    ) -> Option<(Summary, Option<Directory>)> {
         let start = end.directory?;
         if end.disks.0 != end.disks.1 {
             return None;
         }
-        let mut central = vec![0; usize::try_from(length.saturating_sub(start)).ok()?];
-        read_exact_at(file, &mut central, start).ok()?;
-        let count = usize::try_from(end.count)
-            .unwrap_or(usize::MAX)
-            .min(central.len() / CENTRAL);
-        let mut names = String::with_capacity(Self::name_bytes(&central, count));
-        let mut members: Vec<Member> = Vec::with_capacity(count);
-        let mut table = vec![0u32; (count * 2).next_power_of_two().max(8)].into_boxed_slice();
-        let mask = table.len() - 1;
+        usize::try_from(length.saturating_sub(start)).ok()?;
+        let mut central = Central::new(file, start, length, keep)?;
+        let mut summary = Summary::default();
+        let mut directory = keep.then(|| {
+            let count = usize::try_from(end.count)
+                .unwrap_or(usize::MAX)
+                .min(central.buffer.len() / CENTRAL);
+            Directory {
+                names: String::with_capacity(Self::name_bytes(&central.buffer, count)),
+                members: Vec::with_capacity(count),
+                table: vec![0u32; (count * 2).next_power_of_two().max(8)].into_boxed_slice(),
+                versions: HashMap::default(),
+            }
+        });
         let mut at = 0;
-        let mut versioned = false;
+        let mut name_bytes = 0usize;
         for _ in 0..end.count {
-            let entry = Entry::parse(&central, at)?;
-            versioned |= entry.name.starts_with("META-INF/versions/");
+            at = central.fill(at)?;
+            let entry = Entry::parse(&central.buffer, at)?;
             let member = Member {
-                name: u32::try_from(names.len()).ok()?,
+                name: 0,
                 crc: entry.crc,
                 header: entry.header.checked_add(end.shift)?,
                 compressed: entry.compressed,
-                central: start + at as u64,
+                central: central.base + at as u64,
                 size: u32::try_from(entry.size).unwrap_or(u32::MAX),
                 method: entry.method,
                 flags: u8::from(entry.encrypted) * ENCRYPTED + u8::from(entry.aes) * AES,
             };
             at = entry.end;
             let name = &*entry.name;
+            summary.add(name, &member, target);
+            name_bytes += name.len();
+            let Some(Directory {
+                names,
+                members,
+                table,
+                ..
+            }) = &mut directory
+            else {
+                continue;
+            };
+            let member = Member {
+                name: u32::try_from(names.len()).ok()?,
+                ..member
+            };
+            let mask = table.len() - 1;
             let mut i = slot(name, mask);
             // Som `IndexMap::insert`: et gjentatt navn beholder plassen og får de siste dataene.
             loop {
@@ -587,7 +768,7 @@ impl Archive {
                         table[i] = members.len() as u32;
                         break;
                     }
-                    n if Self::name_in(&names, &members, n as usize - 1) == name => {
+                    n if Self::name_in(names, members, n as usize - 1) == name => {
                         let old = &mut members[n as usize - 1];
                         *old = Member {
                             name: old.name,
@@ -599,13 +780,15 @@ impl Archive {
                 }
             }
         }
-        u32::try_from(names.len()).ok()?;
-        Some(Directory {
-            names,
-            members,
-            table,
-            versioned,
-        })
+        match &directory {
+            Some(directory) => drop(u32::try_from(directory.names.len()).ok()?),
+            // Navnene må få plass i `u32`; gjentatte navn teller ikke, så la tabellen avgjøre.
+            None if u32::try_from(name_bytes).is_err() => {
+                return Self::scan(file, length, end, target, true);
+            }
+            None => {}
+        }
+        Some((summary, directory))
     }
 
     /// Navnelengdene i katalogen, så navnene får plassen sin med en gang.
@@ -630,20 +813,27 @@ impl Archive {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.members.len()
+        self.directory().members.len()
     }
 
     pub(super) fn name_for_index(&self, index: usize) -> Option<&str> {
-        (index < self.members.len()).then(|| Self::name_in(&self.names, &self.members, index))
+        let Directory { names, members, .. } = self.directory();
+        (index < members.len()).then(|| Self::name_in(names, members, index))
     }
 
     pub(super) fn index_for_name(&self, name: &str) -> Option<usize> {
-        let mask = self.table.len() - 1;
+        let Directory {
+            names,
+            members,
+            table,
+            ..
+        } = self.directory();
+        let mask = table.len() - 1;
         let mut i = slot(name, mask);
         loop {
-            match self.table[i] {
+            match table[i] {
                 0 => return None,
-                n if Self::name_in(&self.names, &self.members, n as usize - 1) == name => {
+                n if Self::name_in(names, members, n as usize - 1) == name => {
                     return Some(n as usize - 1);
                 }
                 _ => i = (i + 1) & mask,
@@ -652,25 +842,48 @@ impl Archive {
     }
 
     pub(super) fn index(&self, name: &str) -> Option<usize> {
-        self.versions
+        let versions = &self.directory().versions;
+        versions
             .get(name)
             .map(|v| v.1)
             .or_else(|| self.index_for_name(name))
     }
 
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
-        (0..self.members.len())
-            .map(|i| Self::name_in(&self.names, &self.members, i))
-            .chain(self.versions.keys().map(AsRef::as_ref))
+        let Directory {
+            names,
+            members,
+            versions,
+            ..
+        } = self.directory();
+        (0..members.len())
+            .map(|i| Self::name_in(names, members, i))
+            .chain(versions.keys().map(AsRef::as_ref))
+    }
+
+    /// Katalogene med klassefiler, og for et flerversjonsarkiv også pakkene til de versjonerte
+    /// klassene som gjelder.
+    pub(super) fn packages(&self) -> impl Iterator<Item = &str> {
+        self.packages.iter().map(AsRef::as_ref)
+    }
+
+    pub(super) fn has_sources(&self) -> bool {
+        self.sources
     }
 
     /// Kontrollene `by_index` gjør før innholdet leses. `bytes` fylles fra den lokale headeren
     /// og så langt filen rekker; gir medlemmet og hvor i `bytes` dataene starter.
     fn locate(&self, index: usize, bytes: &mut Vec<u8>) -> Result<(&Member, usize)> {
         let member = self
+            .directory()
             .members
             .get(index)
             .ok_or("specified file not found in archive")?;
+        let start = self.locate_member(member, bytes)?;
+        Ok((member, start))
+    }
+
+    fn locate_member(&self, member: &Member, bytes: &mut Vec<u8>) -> Result<usize> {
         if member.flags & ENCRYPTED != 0 {
             return Err(unsupported("Password required to decrypt file"));
         }
@@ -688,8 +901,7 @@ impl Archive {
         if member.flags & AES != 0 {
             return Err("provided password is incorrect".into());
         }
-        let start = LOCAL + usize::from(u16_at(bytes, 26)) + usize::from(u16_at(bytes, 28));
-        Ok((member, start))
+        Ok(LOCAL + usize::from(u16_at(bytes, 26)) + usize::from(u16_at(bytes, 28)))
     }
 
     pub(super) fn readable(&self, index: usize) -> bool {
@@ -699,11 +911,16 @@ impl Archive {
     /// Innholdet i en oppføring, kontrollert mot CRC-32 fra katalogen.
     pub(super) fn read(&self, index: usize) -> Result<Vec<u8>> {
         let member = self
+            .directory()
             .members
             .get(index)
             .ok_or("specified file not found in archive")?;
+        self.read_member(member, self.name_for_index(index).unwrap_or_default().len())
+    }
+
+    fn read_member(&self, member: &Member, name: usize) -> Result<Vec<u8>> {
         // Lokal header og data i én lesing når det lokale ekstrafeltet er lite.
-        let local = LOCAL + self.name_for_index(index).unwrap_or_default().len() + 64;
+        let local = LOCAL + name + 64;
         let available = self.length.saturating_sub(member.header);
         let guess = usize::try_from(
             member
@@ -713,7 +930,7 @@ impl Archive {
         )
         .map_err(|_| IO)?;
         let mut raw = vec![0; guess.max(LOCAL)];
-        let (member, start) = self.locate(index, &mut raw)?;
+        let start = self.locate_member(member, &mut raw)?;
         let compressed = member
             .compressed
             .min(available.saturating_sub(start as u64));
@@ -797,17 +1014,25 @@ fn multi_release(mut input: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Archive;
+    use std::collections::BTreeSet;
     use std::io::{Cursor, Read, Write};
     use std::path::{Path, PathBuf};
     use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 
-    /// Sammenligner med zip-craten: åpning, navneliste, oppslag, innhold og endringstid.
+    /// Sammenligner med zip-craten, både med katalogen lest ved åpning og ved første oppslag.
     fn compare(path: &Path) -> usize {
+        let count = compare_with(path, true);
+        assert_eq!(count, compare_with(path, false));
+        count
+    }
+
+    /// Åpning, navneliste, pakker, oppslag, innhold og endringstid.
+    fn compare_with(path: &Path, keep: bool) -> usize {
         let at = path.display();
         let theirs = std::fs::File::open(path)
             .map_err(|e| e.to_string())
             .and_then(|file| zip::ZipArchive::new(file).map_err(|e| e.to_string()));
-        let ours = Archive::open(path, 0);
+        let ours = Archive::open_with(path, 0, keep);
         let (mut theirs, ours) = match (theirs, ours) {
             (Ok(theirs), Ok(ours)) => (theirs, ours),
             (theirs, ours) => {
@@ -816,6 +1041,16 @@ mod tests {
             }
         };
         let names: Vec<String> = theirs.file_names().map(Into::into).collect();
+        // Pakkene kommer fra åpningen og skal ikke ha lest inn katalogen.
+        assert_eq!(ours.directory.get().is_some(), keep, "{at}");
+        let packages: BTreeSet<&str> = names
+            .iter()
+            .filter(|name| name.ends_with(".class"))
+            .map(|name| name.rsplit_once('/').map_or("", |n| n.0))
+            .collect();
+        assert_eq!(packages, ours.packages().collect(), "{at}");
+        let sources = names.iter().any(|name| name.ends_with(".java"));
+        assert_eq!(sources, ours.has_sources(), "{at}");
         assert_eq!(names, ours.names().collect::<Vec<_>>(), "{at}");
         for (i, name) in names.iter().enumerate() {
             assert_eq!(
@@ -947,6 +1182,90 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             compare(&path);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn archive(dir: &Path, name: &str, members: &[(&str, &str)]) -> PathBuf {
+        let mut zip = ZipWriter::new(Cursor::new(vec![]));
+        for (member, body) in members {
+            zip.start_file(*member, SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+        path
+    }
+
+    /// Pakkene og oppslagene er like enten katalogen leses ved åpning eller senere, også for
+    /// flerversjonsarkiver, gjentatte navn og kataloger større enn én lesebit.
+    #[test]
+    fn summary_matches_directory() {
+        let dir = std::env::temp_dir().join(format!("ravac-summary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = ("META-INF/MANIFEST.MF", "Multi-Release: true\n\n");
+        let versioned = [
+            ("p/A.class", "base"),
+            ("META-INF/versions/9/p/A.class", "nine"),
+            ("META-INF/versions/17/p/A.class", "seventeen"),
+            ("META-INF/versions/9/q/New.class", "new"),
+            ("META-INF/versions/21/r/Late.class", "late"),
+            ("META-INF/versions/11/s/Source.java", "source"),
+            ("META-INF/versions/x/t/Bad.class", "bad"),
+            ("Root.class", "root"),
+        ];
+        let mut multi = vec![manifest];
+        multi.extend(versioned);
+        let multi = archive(&dir, "multi.jar", &multi);
+        let plain = archive(&dir, "plain.jar", &versioned);
+        for keep in [true, false] {
+            for (target, a, packages) in [
+                (17, "seventeen", vec!["", "p", "q"]),
+                (9, "nine", vec!["", "p", "q"]),
+                (8, "base", vec!["", "p"]),
+                (0, "base", vec!["", "p"]),
+            ] {
+                let ours = Archive::open_with(&multi, target, keep).unwrap();
+                let found: BTreeSet<&str> = ours
+                    .packages()
+                    .filter(|p| !p.starts_with("META-INF"))
+                    .collect();
+                assert_eq!(found, packages.into_iter().collect(), "{target} {keep}");
+                // Slik pakkeindeksen før ble bygget fra navnelisten.
+                let derived: BTreeSet<&str> = ours
+                    .names()
+                    .filter_map(|name| name.strip_suffix(".class"))
+                    .map(|name| name.rsplit_once('/').map_or("", |n| n.0))
+                    .collect();
+                assert_eq!(derived, ours.packages().collect(), "{target} {keep}");
+                let index = ours.index("p/A.class").unwrap();
+                assert_eq!(ours.read(index).unwrap(), a.as_bytes(), "{target} {keep}");
+                assert_eq!(ours.index("q/New.class").is_some(), target >= 9);
+                assert_eq!(ours.index("s/Source.java").is_some(), target >= 11);
+                assert!(ours.index("r/Late.class").is_none());
+                assert!(ours.has_sources());
+            }
+            let ours = Archive::open_with(&plain, 17, keep).unwrap();
+            assert!(ours.index("q/New.class").is_none());
+            assert!(!ours.packages().any(|p| p == "q"));
+        }
+        // Mange nok oppføringer til at katalogen leses i flere biter, med gjentatte navn.
+        let mut zip = ZipWriter::new(Cursor::new(vec![]));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for i in 0..4000 {
+            let name = format!("pakke{}/en/ganske/lang/sti/Klasse{i}.class", i % 37);
+            zip.start_file(name, options).unwrap();
+            zip.write_all(i.to_string().as_bytes()).unwrap();
+        }
+        let big = dir.join("big.jar");
+        std::fs::write(&big, zip.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(compare(&big), 4000);
+        let lazy = Archive::open_with(&big, 0, false).unwrap();
+        assert_eq!(lazy.packages().count(), 37);
+        let index = lazy
+            .index("pakke3/en/ganske/lang/sti/Klasse3999.class")
+            .unwrap();
+        assert_eq!(lazy.read(index).unwrap(), b"3999");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
