@@ -605,7 +605,12 @@ impl Pool {
             match item {
                 Constant::Utf8(s) => {
                     out.push(1);
-                    let encoded = cesu8::to_java_cesu8(s);
+                    // ASCII uten NUL er alt gyldig; sparer den bytevise sjekken.
+                    let encoded = if s.is_ascii() && !s.as_bytes().contains(&0) {
+                        std::borrow::Cow::Borrowed(s.as_bytes())
+                    } else {
+                        cesu8::to_java_cesu8(s)
+                    };
                     count(out, encoded.len())?;
                     out.extend_from_slice(&encoded);
                 }
