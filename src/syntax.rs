@@ -1672,11 +1672,17 @@ impl From<Vec<Statement>> for Body {
     }
 }
 
+/// Panikken når en utsatt kropp leses før den er fylt inn; kompileringen startes da på nytt
+/// uten utsettelse.
+pub struct UnfilledBody;
+
 impl std::ops::Deref for Body {
     type Target = Vec<Statement>;
 
     fn deref(&self) -> &Vec<Statement> {
-        self.0.get().expect("method body read before it was parsed")
+        self.0
+            .get()
+            .unwrap_or_else(|| std::panic::panic_any(UnfilledBody))
     }
 }
 
@@ -1684,7 +1690,7 @@ impl std::ops::DerefMut for Body {
     fn deref_mut(&mut self) -> &mut Vec<Statement> {
         self.0
             .get_mut()
-            .expect("method body changed before it was parsed")
+            .unwrap_or_else(|| std::panic::panic_any(UnfilledBody))
     }
 }
 

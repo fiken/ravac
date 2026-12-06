@@ -1026,18 +1026,28 @@ fn run() -> Result<ExitCode> {
         }
         lint.expected = expected.fresh();
         let resolved = qualified_parents.len();
-        let result = compile_sources(
-            &inputs,
-            &texts,
-            &libraries,
-            &dest,
-            emit_count,
-            draw_diagnostics,
-            &mut lint,
-            &mut qualified_parents,
-            &[],
-            module.as_ref(),
-        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            compile_sources(
+                &inputs,
+                &texts,
+                &libraries,
+                &dest,
+                emit_count,
+                draw_diagnostics,
+                &mut lint,
+                &mut qualified_parents,
+                &[],
+                module.as_ref(),
+            )
+        }))
+        .unwrap_or_else(|payload| {
+            if !payload.is::<syntax::UnfilledBody>()
+                || !DEFER_PENDING.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                std::panic::resume_unwind(payload);
+            }
+            Ok(ExitCode::SUCCESS)
+        });
         if DEFER_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
             // Noe ble meldt eller avvek mens kropper var utsatt: start på nytt uten utsettelse.
             console::release(false);
@@ -4110,6 +4120,14 @@ fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
 static GLOBAL: alloc::Allocator = alloc::Allocator;
 
 fn main() -> ExitCode {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !info.payload().is::<syntax::UnfilledBody>()
+            || !DEFER_PENDING.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            report(info);
+        }
+    }));
     let code = match run() {
         Ok(code) => code,
         Err(error) => {
