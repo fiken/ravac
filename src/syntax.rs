@@ -3097,6 +3097,9 @@ impl<'a> Source<'a> {
     /// Kalles når tokenlisten ikke skal endres mer.
     pub fn seal(&mut self) {
         self.words.seal();
+        if self.defer_bodies {
+            self.words.index_blocks();
+        }
     }
 
     fn untokenized(translated: &'a unicode::Translated, release: u8, compiler_release: u8) -> Self {
@@ -6376,6 +6379,9 @@ impl<'a> Parser<'a> {
         {
             return None;
         }
+        if let Some(end) = self.source.words.deferrable_block(self.pos) {
+            return end;
+        }
         let words = self.words;
         let mut depth = 0usize;
         let mut i = self.pos;
@@ -6391,31 +6397,7 @@ impl<'a> Parser<'a> {
                 // `&` kan være en snittype i en cast, som sjekkes sammen med deklarasjonene.
                 "" | "@" | "_" | "&" | "assert" | "interface" | "enum" | "record" => return None,
                 "class" if words[i - 1].1 != "." => return None,
-                "new" => {
-                    // `new T(…) {` er en anonym klasse; `new T[] {` er det ikke.
-                    let mut j = i + 1;
-                    while !matches!(words[j].1, "(" | "{" | ";" | "") {
-                        j += 1;
-                    }
-                    if words[j].1 == "(" {
-                        let mut parens = 0usize;
-                        loop {
-                            match words[j].1 {
-                                "(" => parens += 1,
-                                ")" => parens -= 1,
-                                "" => return None,
-                                _ => {}
-                            }
-                            j += 1;
-                            if parens == 0 {
-                                break;
-                            }
-                        }
-                        if words[j].1 == "{" {
-                            return None;
-                        }
-                    }
-                }
+                "new" if words::anonymous_class(words, i) => return None,
                 _ => {}
             }
             i += 1;

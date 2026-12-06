@@ -10,6 +10,9 @@ pub type Word<'a> = (usize, &'a str);
 pub struct Words<'a> {
     list: Vec<Word<'a>>,
     sealed: Option<Mapped<'a>>,
+    /// (`{`, slutt) for blokkene utenfor de som kan utsettes, sortert; slutt 0 når blokken
+    /// ikke kan utsettes.
+    blocks: Option<Vec<(u32, u32)>>,
 }
 
 struct Mapped<'a> {
@@ -30,10 +33,15 @@ impl<'a> Words<'a> {
         let spare = SPARE.take();
         // SAFETY: listen er tom, så ingen referanse med den gamle levetiden finnes igjen.
         let list = unsafe { std::mem::transmute::<Vec<Word<'static>>, Vec<Word<'a>>>(spare) };
-        Self { list, sealed: None }
+        Self {
+            list,
+            sealed: None,
+            blocks: None,
+        }
     }
 
     pub fn list(&mut self) -> &mut Vec<Word<'a>> {
+        self.blocks = None;
         if let Some(mapped) = self.sealed.take() {
             self.list = mapped.words.to_vec();
         }
@@ -46,6 +54,69 @@ impl<'a> Words<'a> {
 
     pub fn as_slice(&self) -> &[Word<'a>] {
         self
+    }
+
+    /// Finner blokkene som kan parses senere (se `Parser::deferrable_body`), så parseren
+    /// slipper å lete gjennom hver metodekropp. Kalles fra tråden som tokeniserer.
+    pub fn index_blocks(&mut self) {
+        let words: &[Word<'a>] = self;
+        if words.len() > u32::MAX as usize {
+            return;
+        }
+        let mut blocks: Vec<(u32, u32)> = Vec::new();
+        let mut open: Vec<u32> = Vec::new();
+        // Så mange av de åpne blokkene, utenfra, inneholder noe som hindrer utsettelse.
+        let mut blocked = 0;
+        for (i, &(_, word)) in words.iter().enumerate() {
+            let bytes = word.as_bytes();
+            let hinders = match bytes.len() {
+                0 => true,
+                1 => match bytes[0] {
+                    b'{' => {
+                        open.push(blocks.len() as u32);
+                        blocks.push((i as u32, 0));
+                        false
+                    }
+                    b'}' => {
+                        if let Some(block) = open.pop() {
+                            if open.len() >= blocked {
+                                // Parseren spør aldri om blokkene inni en utsatt blokk.
+                                blocks[block as usize].1 = i as u32 + 1;
+                                blocks.truncate(block as usize + 1);
+                            }
+                            blocked = blocked.min(open.len());
+                        }
+                        false
+                    }
+                    b'@' | b'_' | b'&' => true,
+                    _ => false,
+                },
+                3 => word == "new" && anonymous_class(words, i),
+                4 => word == "enum",
+                5 => word == "class" && (i == 0 || words[i - 1].1 != "."),
+                6 => word == "assert" || word == "record",
+                9 => word == "interface",
+                _ => false,
+            };
+            if hinders {
+                blocked = open.len();
+            }
+        }
+        blocks.shrink_to_fit();
+        self.blocks = Some(blocks);
+    }
+
+    /// Slutten på blokken som åpner i `open`, om den kan utsettes. Ytterste `None` når
+    /// blokkene ikke er funnet.
+    pub fn deferrable_block(&self, open: usize) -> Option<Option<usize>> {
+        let blocks = self.blocks.as_ref()?;
+        let block = blocks
+            .binary_search_by_key(&open, |&(start, _)| start as usize)
+            .ok()?;
+        Some(match blocks[block].1 {
+            0 => None,
+            end => Some(end as usize),
+        })
     }
 
     /// Flytter listen til nøyaktig plass og gir arbeidslisten til trådens neste fil.
@@ -67,6 +138,32 @@ impl<'a> Words<'a> {
         // SAFETY: som i `new`.
         SPARE.set(unsafe { std::mem::transmute::<Vec<Word<'a>>, Vec<Word<'static>>>(list) });
     }
+}
+
+/// `new T(…) {` er en anonym klasse; `new T[] {` er det ikke. En liste som tar slutt i
+/// argumentene, regnes også som hinder.
+pub fn anonymous_class(words: &[Word<'_>], new: usize) -> bool {
+    let mut j = new + 1;
+    while !matches!(words[j].1, "(" | "{" | ";" | "") {
+        j += 1;
+    }
+    if words[j].1 != "(" {
+        return false;
+    }
+    let mut parens = 0usize;
+    loop {
+        match words[j].1 {
+            "(" => parens += 1,
+            ")" => parens -= 1,
+            "" => return true,
+            _ => {}
+        }
+        j += 1;
+        if parens == 0 {
+            break;
+        }
+    }
+    words[j].1 == "{"
 }
 
 impl<'a> Deref for Words<'a> {
