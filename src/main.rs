@@ -1600,8 +1600,11 @@ fn compile_sources(
     let mut headers =
         crate::hash::HashMap::with_capacity_and_hasher(class_count, Default::default());
     let mut file_facts = Vec::with_capacity(sources.len());
+    let mut preludes = Vec::with_capacity(sources.len());
     for (source, decls) in sources.iter().zip(&declarations) {
-        source.hierarchy(decls, &direct, &mut headers);
+        let mut prelude = None;
+        source.hierarchy(decls, &direct, &mut headers, &mut prelude);
+        preludes.push(prelude);
         file_facts.push(facts.take());
     }
     libraries.index_sources(&declarations, headers);
@@ -1714,7 +1717,7 @@ fn compile_sources(
             refined.reserve(run.iter().map(|&i| declarations[i].len()).sum());
             for &i in run {
                 libraries.track_header_reads(tracked.then_some(i));
-                sources[i].hierarchy(&declarations[i], &inherited, &mut refined);
+                sources[i].hierarchy(&declarations[i], &inherited, &mut refined, &mut preludes[i]);
             }
             if tracked {
                 for &i in run {
@@ -1739,7 +1742,7 @@ fn compile_sources(
                     let mut headers = crate::hash::HashMap::default();
                     for &&i in &rest {
                         libraries.track_header_reads(Some(i));
-                        sources[i].hierarchy(&declarations[i], &full, &mut headers);
+                        sources[i].hierarchy(&declarations[i], &full, &mut headers, &mut None);
                     }
                     let reads = reads.into_inner();
                     let differing = libraries.differing_headers(&headers);
@@ -1877,6 +1880,7 @@ fn compile_sources(
                 &mut source_checks[i],
                 draw_diagnostics,
                 &mut warnings[i],
+                preludes[i].take(),
                 |offset, anchor, issue, member_enter| {
                     // Som javacs `Log.shouldReport`: én feil per posisjon.
                     if lexical.contains(&offset) || !reported.insert(offset) {

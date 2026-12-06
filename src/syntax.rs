@@ -15,6 +15,7 @@ mod records;
 mod sealed;
 mod unnamed;
 mod words;
+pub use imports::ImportPrelude;
 pub use sealed::Sealing;
 mod pretty;
 mod strings;
@@ -1274,7 +1275,7 @@ impl TypeVariable {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct FileImports {
     base_imports: Option<std::sync::Arc<[String]>>,
     /// Sortert på hashen av navnet og navnet.
@@ -3370,10 +3371,14 @@ impl<'a> Source<'a> {
         decls: &[Declaration],
         lookup: &Lookup<'_>,
         headers: &mut HashMap<String, Box<Class>>,
+        prelude: &mut Option<ImportPrelude>,
     ) {
         let mut parser = self.parser(lookup, &|_, _| Ok(()));
-        if parser.import_declarations().is_err() {
-            return;
+        *prelude = None;
+        match parser.import_declarations() {
+            Ok(None) => *prelude = parser.take_import_prelude(),
+            Ok(Some(_)) => {}
+            Err(_) => return,
         }
         let mut scopes = Vec::new();
         let mut decls = decls.iter().peekable();
@@ -3433,6 +3438,7 @@ impl<'a> Source<'a> {
         checks: &mut SourceChecks,
         locate_bounds: bool,
         warnings: &mut crate::lint::SourceWarnings,
+        prelude: Option<ImportPrelude>,
         mut report: impl FnMut(usize, usize, DeclarationError, bool),
     ) -> std::result::Result<Vec<Class>, ParseFailure> {
         let source = self.text;
@@ -3452,7 +3458,7 @@ impl<'a> Source<'a> {
         }
         parser.pending_docs = &self.doc_comments;
         parser.warnings = std::mem::take(warnings);
-        let mut result = parser.compilation_unit();
+        let mut result = parser.compilation_unit(prelude);
         for class in result.iter_mut().flatten() {
             if class.methods.capacity() > class.methods.len() {
                 class.methods = exact(&mut class.methods);
@@ -4241,10 +4247,10 @@ impl<'a> Parser<'a> {
         self.imports
             .resolve(self.package.trim_end_matches('/'), name, self.lookup)
     }
-    fn compilation_unit(&mut self) -> Result<Vec<Class>> {
+    fn compilation_unit(&mut self, mut prelude: Option<ImportPrelude>) -> Result<Vec<Class>> {
         let mut result = vec![];
         let annotated_package = loop {
-            match self.import_declarations() {
+            match self.imports_or_prelude(prelude.take()) {
                 Ok(package) => break package,
                 Err(_) if self.recover_syntax_error() => {
                     self.skip_top_level(true);

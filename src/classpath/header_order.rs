@@ -46,6 +46,7 @@ pub(crate) fn header_uses(
         &mut checks,
         false,
         &mut Default::default(),
+        None,
         |_, _, _, _| {},
     ) else {
         return;

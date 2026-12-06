@@ -1,6 +1,7 @@
 use super::*;
 use crate::classpath::Classes;
 
+#[derive(PartialEq)]
 pub(super) struct Single {
     name: Rc<str>,
     binary: Rc<str>,
@@ -34,6 +35,7 @@ fn groups(singles: &[Single]) -> impl DoubleEndedIterator<Item = &[Single]> {
     singles.chunk_by(|a, b| a.offset == b.offset)
 }
 
+#[derive(PartialEq)]
 pub enum Check {
     Package(String),
     Static {
@@ -267,7 +269,84 @@ impl Imports {
     }
 }
 
+/// Det `import_declarations` etterlot i hierarkipasset, så `parse` ikke slår opp importene igjen.
+pub struct ImportPrelude {
+    package: String,
+    file: Rc<FileImports>,
+    pos: usize,
+    checks: Vec<(usize, Check)>,
+    enter_issues: Vec<missing::EnterIssue>,
+    used_types: HashMap<String, Vec<usize>>,
+    preview_imports: Vec<(String, usize)>,
+}
+
+/// Feilsøking: `RAVAC_CHECK_IMPORTS=1` slår opp importene på nytt og stopper ved avvik.
+fn check_preludes() -> bool {
+    static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CHECK.get_or_init(|| std::env::var_os("RAVAC_CHECK_IMPORTS").is_some())
+}
+
 impl Parser<'_> {
+    /// Rett etter `import_declarations` i en ny parser. `None` når importene etterlot mer enn
+    /// det `ImportPrelude` bærer.
+    pub(super) fn take_import_prelude(&mut self) -> Option<ImportPrelude> {
+        let plain = self.source.lexical_errors.is_empty()
+            && self.declaration_errors.is_empty()
+            && self.header_errors.is_empty()
+            && self.syntax_error.is_none()
+            && self.syntax_error_end.is_none()
+            && self.checks.parse_warnings.is_empty()
+            && self.warnings.events.is_empty()
+            && self.checks.enter_issues.len() == usize::from(!self.package.is_empty());
+        plain.then(|| ImportPrelude {
+            package: self.package.clone(),
+            file: self.imports.file.clone(),
+            pos: self.pos,
+            checks: std::mem::take(&mut self.checks.imports),
+            enter_issues: std::mem::take(&mut self.checks.enter_issues),
+            used_types: std::mem::take(&mut self.warnings.used_types),
+            preview_imports: std::mem::take(&mut self.warnings.preview_imports),
+        })
+    }
+
+    /// `import_declarations`, eller resultatet av den fra hierarkipasset.
+    pub(super) fn imports_or_prelude(
+        &mut self,
+        prelude: Option<ImportPrelude>,
+    ) -> Result<Option<usize>> {
+        let Some(prelude) = prelude else {
+            return self.import_declarations();
+        };
+        if check_preludes() {
+            let package = self.import_declarations()?;
+            assert!(
+                package.is_none()
+                    && self.package == prelude.package
+                    && *self.imports.file == *prelude.file
+                    && self.pos == prelude.pos
+                    && self.checks.imports == prelude.checks
+                    && self.checks.enter_issues.len() == prelude.enter_issues.len()
+                    && self.warnings.used_types == prelude.used_types
+                    && self.warnings.preview_imports == prelude.preview_imports
+                    && self.declaration_errors.is_empty()
+                    && self.header_errors.is_empty()
+                    && self.checks.parse_warnings.is_empty()
+                    && self.warnings.events.is_empty(),
+                "import prelude diverged in package '{}'",
+                self.package
+            );
+            return Ok(None);
+        }
+        self.package = prelude.package;
+        self.imports.file = prelude.file;
+        self.pos = prelude.pos;
+        self.checks.imports = prelude.checks;
+        self.checks.enter_issues = prelude.enter_issues;
+        self.warnings.used_types = prelude.used_types;
+        self.warnings.preview_imports = prelude.preview_imports;
+        Ok(None)
+    }
+
     pub(super) fn import_declarations(&mut self) -> Result<Option<usize>> {
         let annotated_package = if self.peek() == "@" {
             self.words.iter().position(|(_, word)| *word == "package")
