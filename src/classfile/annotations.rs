@@ -534,7 +534,7 @@ pub(super) fn write_code_type_attributes(
             copy_annotation(&mut r, &mut body, &mut |i| {
                 let c = constants.items[usize::from(i) - 1].clone();
                 let index = pool.add(c);
-                if constants.descriptors.contains(&i) {
+                if constants.descriptors.contains(i) {
                     pool.descriptors.insert(index);
                 }
                 Ok(index)

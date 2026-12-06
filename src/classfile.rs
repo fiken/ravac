@@ -105,6 +105,32 @@ pub struct PoolCheckpoint {
     dependents: usize,
 }
 
+/// Mengde av konstantindekser som bitkart.
+#[derive(Default)]
+struct IndexBits(Vec<u64>);
+
+impl IndexBits {
+    fn insert(&mut self, index: u16) {
+        let word = usize::from(index >> 6);
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1 << (index & 63);
+    }
+
+    fn remove(&mut self, index: u16) {
+        if let Some(word) = self.0.get_mut(usize::from(index >> 6)) {
+            *word &= !(1 << (index & 63));
+        }
+    }
+
+    fn contains(&self, index: u16) -> bool {
+        self.0
+            .get(usize::from(index >> 6))
+            .is_some_and(|word| word & (1 << (index & 63)) != 0)
+    }
+}
+
 #[derive(Default)]
 pub struct Pool {
     pub emitting: bool,
@@ -126,7 +152,7 @@ pub struct Pool {
     indices: HashMap<Constant, u16>,
     utf_indices: HashMap<std::rc::Rc<str>, u16>,
     /// Utf8-oppføringer brukt som deskriptor eller signatur.
-    descriptors: HashSet<u16>,
+    descriptors: IndexBits,
     /// Oppføringer bare brukt av bootstrap-metoder, som javac skriver sist.
     bootstrap_entries: HashSet<u16>,
     bootstrap_phase: bool,
@@ -160,7 +186,7 @@ impl Pool {
                 other => self.indices.remove(other),
             };
             let index = (from.items + i + 1) as u16;
-            self.descriptors.remove(&index);
+            self.descriptors.remove(index);
             self.bootstrap_entries.remove(&index);
         }
     }
@@ -352,7 +378,7 @@ impl Pool {
                         }
                     }
                 }
-                Constant::Utf8(text) if self.descriptors.contains(&index) => {
+                Constant::Utf8(text) if self.descriptors.contains(index) => {
                     signature_classes(text, out);
                 }
                 _ => {}
