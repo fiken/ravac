@@ -3,8 +3,16 @@ mod diagnostics;
 use super::*;
 use abstracts::{AbstractArity, MethodGroups};
 
-pub(super) type MethodOwners<'a> =
-    std::rc::Rc<std::cell::RefCell<HashMap<usize, std::rc::Rc<[&'a Class]>>>>;
+pub(super) type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
+
+/// Oppslag som gjentas i samme klasse, etter klassens adresse.
+#[derive(Default)]
+pub(super) struct ClassLookups<'a> {
+    /// Klassene der metodene i et hierarki slås opp.
+    pub(super) owners: HashMap<usize, std::rc::Rc<[&'a Class]>>,
+    /// Typenavn i kvalifikatorer, etter klassen som bruker dem.
+    pub(super) qualifiers: HashMap<usize, HashMap<String, Option<&'a Class>>>,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ConstructorUse {
@@ -1195,11 +1203,14 @@ impl<'a> Context<'a, '_> {
         compute: impl FnOnce() -> crate::classpath::HierarchyResult<Vec<&'a Class>>,
     ) -> crate::classpath::HierarchyResult<std::rc::Rc<[&'a Class]>> {
         let key = std::ptr::from_ref(class) as usize;
-        if let Some(owners) = self.method_owners.borrow().get(&key) {
+        if let Some(owners) = self.method_owners.borrow().owners.get(&key) {
             return Ok(owners.clone());
         }
         let owners: std::rc::Rc<[&'a Class]> = compute()?.into();
-        self.method_owners.borrow_mut().insert(key, owners.clone());
+        self.method_owners
+            .borrow_mut()
+            .owners
+            .insert(key, owners.clone());
         Ok(owners)
     }
 

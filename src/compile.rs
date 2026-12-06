@@ -3063,8 +3063,26 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let package = self.class.name.rsplit_once('/').map_or("", |p| p.0);
         let resolve = |path: &str| {
-            self.classes
-                .resolve_class(&self.class.imports, package, path)
+            let key = std::ptr::from_ref(self.class) as usize;
+            if let Some(known) = self
+                .method_owners
+                .borrow()
+                .qualifiers
+                .get(&key)
+                .and_then(|known| known.get(path))
+            {
+                return Ok(*known);
+            }
+            let class = self
+                .classes
+                .resolve_class(&self.class.imports, package, path)?;
+            self.method_owners
+                .borrow_mut()
+                .qualifiers
+                .entry(key)
+                .or_default()
+                .insert(path.to_owned(), class);
+            Ok(class)
         };
         let path = if components.is_empty() {
             std::borrow::Cow::Borrowed(first.as_str())
