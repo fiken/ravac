@@ -99,7 +99,10 @@ const CP437: &str = concat!(
 /// Navn og kommentarer er UTF-8 med flagg 11, ellers kodetabell 437.
 fn decode(raw: &[u8], utf8: bool) -> Cow<'_, str> {
     if utf8 {
-        String::from_utf8_lossy(raw)
+        match std::str::from_utf8(raw) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(_) => String::from_utf8_lossy(raw),
+        }
     } else if let Ok(ascii) = std::str::from_utf8(raw)
         && ascii.is_ascii()
     {
@@ -482,7 +485,7 @@ impl Archive {
         // Som `ZipArchive::get_metadata`: en sluttpost med ugyldig katalog gjør at søket
         // fortsetter foran den.
         let mut end = length;
-        let (names, members, table) = loop {
+        let (names, members, table, versioned) = loop {
             let found = find_end(&file, length, end)?;
             if let Some(directory) = Self::directory(&file, length, &found) {
                 break directory;
@@ -497,7 +500,9 @@ impl Archive {
             table,
             versions: HashMap::default(),
         };
+        // Manifestet avgjør bare noe når arkivet har versjonerte oppføringer.
         if target != 0
+            && versioned
             && let Some(index) = archive.index_for_name("META-INF/MANIFEST.MF")
             && multi_release(&archive.read(index)?)
         {
@@ -528,7 +533,11 @@ impl Archive {
         Ok(archive)
     }
 
-    fn directory(file: &File, length: u64, end: &End) -> Option<(String, Vec<Member>, Box<[u32]>)> {
+    fn directory(
+        file: &File,
+        length: u64,
+        end: &End,
+    ) -> Option<(String, Vec<Member>, Box<[u32]>, bool)> {
         let start = end.directory?;
         if end.disks.0 != end.disks.1 {
             return None;
@@ -543,8 +552,10 @@ impl Archive {
         let mut table = vec![0u32; (count * 2).next_power_of_two().max(8)].into_boxed_slice();
         let mask = table.len() - 1;
         let mut at = 0;
+        let mut versioned = false;
         for _ in 0..end.count {
             let entry = Entry::parse(&central, at)?;
+            versioned |= entry.name.starts_with("META-INF/versions/");
             let member = Member {
                 name: u32::try_from(names.len()).ok()?,
                 crc: entry.crc,
@@ -580,7 +591,7 @@ impl Archive {
             }
         }
         u32::try_from(names.len()).ok()?;
-        Some((names, members, table))
+        Some((names, members, table, versioned))
     }
 
     /// Navnelengdene i katalogen, så navnene får plassen sin med en gang.
