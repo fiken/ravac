@@ -519,15 +519,25 @@ pub(crate) fn check_duplicate_methods(
             .map_err(Clone::clone)
     };
     // Bare metoder som deler navn kan kollidere; de fleste gjør ikke det.
-    let mut names: HashMap<&str, usize> = HashMap::default();
-    for method in owner.methods.iter().filter(|m| m.source_span.is_some()) {
-        *names.entry(method.name.as_str()).or_default() += 1;
+    let mut names: Vec<_> = owner
+        .methods
+        .iter()
+        .filter(|m| m.source_span.is_some())
+        .map(|m| m.name.as_str())
+        .collect();
+    names.sort_unstable();
+    if names.windows(2).all(|pair| pair[0] != pair[1]) {
+        return Ok(());
     }
+    let shared = |name: &str| {
+        let first = names.partition_point(|n| *n < name);
+        names.get(first + 1) == Some(&name)
+    };
     for (index, method) in owner.methods.iter().enumerate() {
         let Some(span) = method.source_span.as_deref() else {
             continue;
         };
-        if names[method.name.as_str()] == 1 {
+        if !shared(&method.name) {
             continue;
         }
         let member = Member::new(owner, method);

@@ -2881,12 +2881,14 @@ fn compile_sources(
             .collect::<Vec<_>>()
     };
     let mut body_preview = Vec::new();
+    let mut plain_types = crate::hash::HashSet::default();
     for (file, source) in warnings.iter_mut().enumerate() {
         source.annotation_members(&source_checks[file].annotations, &classes);
         source.check_used_types(
             &classes,
             &source_checks[file].annotations,
             !lint.ignore_symbol_file,
+            &mut plain_types,
         );
         for error in preview_errors(file, &mut reported_positions) {
             let offset = error.1;

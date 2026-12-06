@@ -1,7 +1,7 @@
 use super::{Category, SourceWarnings, Warning, WarningKind};
 use crate::annotation::{Annotation, TypeTarget, Value};
 use crate::classpath::Classes;
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::syntax::{Class, Field, Method};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -320,7 +320,7 @@ impl SourceWarnings {
     ) -> Vec<Warning> {
         std::mem::swap(&mut self.top_levels, &mut file.top_levels);
         std::mem::swap(&mut self.deferred_type_uses, &mut file.deferred_type_uses);
-        self.check_used_types(classes, &[], warn_internal);
+        self.check_used_types(classes, &[], warn_internal, &mut Default::default());
         super::identity::resolve(&mut self, classes);
         std::mem::swap(&mut self.top_levels, &mut file.top_levels);
         std::mem::swap(&mut self.deferred_type_uses, &mut file.deferred_type_uses);
@@ -332,6 +332,7 @@ impl SourceWarnings {
         classes: &Classes<'_>,
         annotations: &[crate::annotation::UseSite],
         warn_internal: bool,
+        plain: &mut HashSet<String>,
     ) {
         let mut expression_sites = HashMap::default();
         if !self.expression_annotations.is_empty() {
@@ -356,18 +357,31 @@ impl SourceWarnings {
             }
         }
         for (name, offsets) in std::mem::take(&mut self.used_types) {
+            if plain.contains(&name) {
+                continue;
+            }
             let Ok(Some(class)) = classes.find(&name) else {
                 continue;
             };
-            if warn_internal
+            let internal = warn_internal
                 && classes.source_class(&name).is_none()
-                && let Some((package, _)) = name.rsplit_once('/')
-                && classes
-                    .system_modules()
-                    .ok()
-                    .and_then(|m| m.package_owner(package))
-                    == Some("jdk.unsupported")
+                && name.rsplit_once('/').is_some_and(|(package, _)| {
+                    classes
+                        .system_modules()
+                        .ok()
+                        .and_then(|m| m.package_owner(package))
+                        == Some("jdk.unsupported")
+                });
+            // De fleste typene gir ingenting i noen fil; `plain` husker dem.
+            if !internal
+                && class.annotations.is_empty()
+                && class.auxiliary.is_none()
+                && !class.deprecated
             {
+                plain.insert(name);
+                continue;
+            }
+            if internal {
                 for &offset in &offsets {
                     self.events.push(Warning {
                         offset,
