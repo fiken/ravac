@@ -241,20 +241,28 @@ impl Image {
     pub(super) fn contents(&self) -> Result<Contents> {
         let mut contents = Contents::new();
         let mut modules = HashSet::default();
+        let mut seen = HashSet::default();
+        let mut class = None;
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         for index in 0..self.offsets.len() {
             let location = self.location(index)?;
-            if self.string(location.extension)? != b"class" {
-                continue;
+            if class != Some(location.extension) {
+                if self.string(location.extension)? != b"class" {
+                    continue;
+                }
+                class = Some(location.extension);
             }
-            let module = String::from_utf8_lossy(self.string(location.module)?).into_owned();
             let parent = self.string(location.parent)?;
             if parent.is_empty() && self.string(location.base)? == b"module-info" {
-                modules.insert(module.clone());
+                modules.insert(text(self.string(location.module)?));
             }
-            contents
-                .entry(module)
-                .or_default()
-                .insert(String::from_utf8_lossy(parent).into_owned());
+            // De fleste klassene deler modul og pakke med en tidligere.
+            if seen.insert((location.module, location.parent)) {
+                contents
+                    .entry(text(self.string(location.module)?))
+                    .or_default()
+                    .insert(text(parent));
+            }
         }
         contents.retain(|module, _| modules.contains(module));
         Ok(contents)
