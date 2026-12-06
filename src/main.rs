@@ -3208,6 +3208,10 @@ fn compile_sources(
                     // SAFETY: bare kompileringen av en klasse låner setningene, og ingen pågår.
                     unsafe { method.body.release() };
                 }
+                if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
+                    // SAFETY: som over; posisjonene gjelder kroppene som nettopp ble frigjort.
+                    unsafe { info.bodies.clear() };
+                }
             }
         };
     }
@@ -3236,6 +3240,10 @@ fn compile_sources(
                 for method in group.iter().flat_map(|class| &class.methods) {
                     // SAFETY: bare kompileringen av en klasse låner setningene, og ingen pågår.
                     unsafe { method.body.release() };
+                }
+                if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
+                    // SAFETY: som over; posisjonene gjelder kroppene som nettopp ble frigjort.
+                    unsafe { info.bodies.clear() };
                 }
             }
         }
