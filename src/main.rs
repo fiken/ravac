@@ -1372,7 +1372,7 @@ fn compile_sources(
         && binary.stop.allows(Phase::Generate, false)
         && !binary.debug.coverage
         && libraries.this_escape.is_none()
-        && parallel::jobs(inputs.len().min(emit_count)) > 1
+        && parallel::defers(inputs.len().min(emit_count))
         && !DEFER_OFF.load(std::sync::atomic::Ordering::Relaxed)
         && env::var_os("RAVAC_INFER_DEBUG").is_none()
         && env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0");
@@ -3058,9 +3058,6 @@ fn compile_sources(
         jobs if prepared.is_some() => parallel::start(jobs, files, ends.clone()),
         _ => parallel::Split::Serial,
     };
-    if defer && matches!(split, parallel::Split::Serial) {
-        return Ok(ExitCode::SUCCESS);
-    }
     // Seriell kjøring koder klassene i en fil når filen er ferdig og ren, slik barna gjør.
     let mut early = (parallel && matches!(split, parallel::Split::Serial)).then(|| {
         let mut ending = vec![vec![]; sequence.len()];
@@ -3076,7 +3073,10 @@ fn compile_sources(
             last: None,
         }
     });
-    if late_annotations && split.is_parent() {
+    if defer && matches!(split, parallel::Split::Serial) && early.is_none() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if late_annotations && (split.is_parent() || early.is_some()) {
         // Alt valideringen melder eller etterlater, hører hjemme før kroppene: start på nytt.
         let reported = std::cell::Cell::new(false);
         let mut before = vec![];
@@ -3197,6 +3197,18 @@ fn compile_sources(
         };
     }
     let lookups = compile::SharedLookups::default();
+    // Filen er kodet, og ingenting leser kroppene dens senere.
+    macro_rules! release_bodies {
+        ($file:expr) => {
+            if defer {
+                let group = &units[file_units[$file].clone()];
+                for method in group.iter().flat_map(|class| &class.methods) {
+                    // SAFETY: bare kompileringen av en klasse låner setningene, og ingen pågår.
+                    unsafe { method.body.release() };
+                }
+            }
+        };
+    }
     for (position, &i) in sequence.iter().enumerate() {
         if let Some(early) = &mut early {
             if let Some((file, before)) = early.last.take()
@@ -3205,7 +3217,9 @@ fn compile_sources(
                 early.noisy[file] = true;
             }
             if position > 0 {
-                early.encode(position - 1, &mut compiled, &classes);
+                for file in early.encode(position - 1, &mut compiled, &classes) {
+                    release_bodies!(file);
+                }
             }
             if let Some(&file) = origins.get(i).filter(|&&file| file < files) {
                 early.last = Some((file, noise!(file)));
@@ -3241,7 +3255,9 @@ fn compile_sources(
             let filled =
                 reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])?;
             // Barnet arvet kroppene; å frigjøre dem skriver til delte sider.
-            std::mem::forget(bodies);
+            if early.is_none() {
+                std::mem::forget(bodies);
+            }
             match filled {
                 Some(events) => body_events = events,
                 None if split.is_child() => {
@@ -3566,7 +3582,9 @@ fn compile_sources(
         {
             early.noisy[file] = true;
         }
-        early.encode(position, &mut compiled, &classes);
+        for file in early.encode(position, &mut compiled, &classes) {
+            release_bodies!(file);
+        }
     }
     // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
     // klasser fra filene før feilen: da kompileres også de rene.
@@ -4070,21 +4088,22 @@ struct EarlyOutputs {
 }
 
 impl EarlyOutputs {
+    /// Koder de rene filene som er ferdige etter `position`, og gir dem tilbake.
     fn encode(
         &mut self,
         position: usize,
         compiled: &mut [(&Class, compile::ClassOutput)],
         classes: &classpath::Classes<'_>,
-    ) {
-        for &file in &self.ending[position] {
-            if self.noisy[file] {
-                continue;
-            }
+    ) -> Vec<usize> {
+        let mut clean = std::mem::take(&mut self.ending[position]);
+        clean.retain(|&file| !self.noisy[file]);
+        for &file in &clean {
             for index in std::mem::take(&mut self.outputs[file]) {
                 let (class, output) = &mut compiled[index];
                 output.encode_early(class, classes);
             }
         }
+        clean
     }
 }
 

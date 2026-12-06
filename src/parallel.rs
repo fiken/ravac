@@ -47,6 +47,12 @@ pub fn jobs(files: usize) -> usize {
     }
 }
 
+/// Om metodekroppene utsettes: bygget forkes ventelig, eller er stort nok til at seriell
+/// kjøring sparer minne på å parse én fil om gangen.
+pub fn defers(files: usize) -> bool {
+    files >= MIN_FILES || jobs(files) > 1
+}
+
 pub enum Split {
     Serial,
     #[cfg(unix)]
