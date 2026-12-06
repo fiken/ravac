@@ -3,15 +3,31 @@ mod diagnostics;
 use super::*;
 use abstracts::{AbstractArity, MethodGroups};
 
-pub(super) type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
+pub type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
 
-/// Oppslag som gjentas i samme klasse, etter klassens adresse.
+/// Oppslag som gjentas, delt mellom klassene som kompileres.
 #[derive(Default)]
-pub(super) struct ClassLookups<'a> {
-    /// Klassene der metodene i et hierarki slås opp.
+pub struct ClassLookups<'a> {
+    /// Klassene der metodene i et hierarki slås opp, etter klassens adresse.
     pub(super) owners: HashMap<usize, std::rc::Rc<[&'a Class]>>,
-    /// Typenavn i kvalifikatorer, etter klassen som bruker dem.
-    pub(super) qualifiers: HashMap<usize, HashMap<String, Option<&'a Class>>>,
+    /// Klassen med adressen i `scope` har slått opp disse typenavnene.
+    pub(super) scope: usize,
+    /// Typenavn i kvalifikatorer.
+    pub(super) qualifiers: HashMap<String, Option<&'a Class>>,
+    /// Klasser i `new`-uttrykk.
+    pub(super) constructed: HashMap<String, &'a Class>,
+}
+
+impl ClassLookups<'_> {
+    /// Gjør tabellene for typenavn gyldige for klassen med adressen `scope`.
+    pub(super) fn enter(&mut self, scope: usize) -> &mut Self {
+        if self.scope != scope {
+            self.scope = scope;
+            self.qualifiers.clear();
+            self.constructed.clear();
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy)]

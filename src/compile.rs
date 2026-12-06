@@ -646,10 +646,22 @@ fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) 
     }
 }
 
+pub use calls::MethodOwners as SharedLookups;
+
 pub fn compile(
     class: &Class,
     classes: &Classes<'_>,
+    diagnostics: Option<&mut Vec<BodyDiagnostic>>,
+) -> Result<Option<ClassOutput>> {
+    compile_shared(class, classes, diagnostics, &SharedLookups::default())
+}
+
+/// `compile` med oppslag delt med andre klasser fra samme `classes`.
+pub fn compile_shared<'a>(
+    class: &'a Class,
+    classes: &'a Classes<'_>,
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
+    lookups: &SharedLookups<'a>,
 ) -> Result<Option<ClassOutput>> {
     if classes.recover_missing {
         if class
@@ -778,7 +790,7 @@ pub fn compile(
     let mut pool = Pool::emitting();
     let mut methods = vec![];
     let mut delegates = HashMap::default();
-    let method_owners = calls::MethodOwners::default();
+    let method_owners = lookups.clone();
     for field in &class.fields {
         check_declared_type(
             &field.ty,
@@ -2931,7 +2943,23 @@ impl<'a, 'p> Context<'a, 'p> {
             .resolve_type(&self.class.imports, package, name)
     }
     fn named_class(&self, name: &str) -> Result<&'a Class> {
-        self.classes.get(&self.type_name(name)?)
+        let key = std::ptr::from_ref(self.class) as usize;
+        if let Some(known) = self
+            .method_owners
+            .borrow_mut()
+            .enter(key)
+            .constructed
+            .get(name)
+        {
+            return Ok(known);
+        }
+        let class = self.classes.get(&self.type_name(name)?)?;
+        self.method_owners
+            .borrow_mut()
+            .enter(key)
+            .constructed
+            .insert(name.to_owned(), class);
+        Ok(class)
     }
     fn class_qualifier(&self, base: &Expr) -> Result<Option<&'a Class>> {
         Ok(match self.qualifier(base, QualifierMode::Probe)? {
@@ -3066,10 +3094,10 @@ impl<'a, 'p> Context<'a, 'p> {
             let key = std::ptr::from_ref(self.class) as usize;
             if let Some(known) = self
                 .method_owners
-                .borrow()
+                .borrow_mut()
+                .enter(key)
                 .qualifiers
-                .get(&key)
-                .and_then(|known| known.get(path))
+                .get(path)
             {
                 return Ok(*known);
             }
@@ -3078,9 +3106,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 .resolve_class(&self.class.imports, package, path)?;
             self.method_owners
                 .borrow_mut()
+                .enter(key)
                 .qualifiers
-                .entry(key)
-                .or_default()
                 .insert(path.to_owned(), class);
             Ok(class)
         };

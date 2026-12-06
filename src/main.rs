@@ -2845,6 +2845,7 @@ fn compile_sources(
             }
         };
     }
+    let lookups = compile::SharedLookups::default();
     for (position, &i) in sequence.iter().enumerate() {
         for file in split.advance(position) {
             if let Some(outputs) = &mut child_outputs {
@@ -2879,7 +2880,12 @@ fn compile_sources(
         }
         let before_class = diagnostics.len();
         let mut mismatches = Vec::new();
-        let output = compile::compile(class, &classes, draw_diagnostics.then_some(&mut mismatches));
+        let output = compile::compile_shared(
+            class,
+            &classes,
+            draw_diagnostics.then_some(&mut mismatches),
+            &lookups,
+        );
         if let Some(notes) = &classes.resolution_notes {
             for (root, order, offset, message) in notes.take() {
                 if lint.quiet {
