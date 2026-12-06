@@ -799,7 +799,7 @@ impl Libraries {
             }
         }
         // Uten `-Xlint:classfile` og `-Xlint:restricted` avhenger dekodingen bare av bytene.
-        let decoding = (!self.lint_classfile && !self.lint_restricted).then(|| Decoding {
+        let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(Decoding {
             historical_signature: false,
             restricted_visible: false,
             lint_restricted: false,
