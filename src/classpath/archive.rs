@@ -478,6 +478,14 @@ impl<'a> Entry<'a> {
     }
 }
 
+struct Directory {
+    names: String,
+    members: Vec<Member>,
+    table: Box<[u32]>,
+    /// Arkivet har oppføringer under `META-INF/versions/`.
+    versioned: bool,
+}
+
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
@@ -485,7 +493,12 @@ impl Archive {
         // Som `ZipArchive::get_metadata`: en sluttpost med ugyldig katalog gjør at søket
         // fortsetter foran den.
         let mut end = length;
-        let (names, members, table, versioned) = loop {
+        let Directory {
+            names,
+            members,
+            table,
+            versioned,
+        } = loop {
             let found = find_end(&file, length, end)?;
             if let Some(directory) = Self::directory(&file, length, &found) {
                 break directory;
@@ -533,11 +546,7 @@ impl Archive {
         Ok(archive)
     }
 
-    fn directory(
-        file: &File,
-        length: u64,
-        end: &End,
-    ) -> Option<(String, Vec<Member>, Box<[u32]>, bool)> {
+    fn directory(file: &File, length: u64, end: &End) -> Option<Directory> {
         let start = end.directory?;
         if end.disks.0 != end.disks.1 {
             return None;
@@ -591,7 +600,12 @@ impl Archive {
             }
         }
         u32::try_from(names.len()).ok()?;
-        Some((names, members, table, versioned))
+        Some(Directory {
+            names,
+            members,
+            table,
+            versioned,
+        })
     }
 
     /// Navnelengdene i katalogen, så navnene får plassen sin med en gang.
