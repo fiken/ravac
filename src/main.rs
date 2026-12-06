@@ -3113,6 +3113,10 @@ fn compile_sources(
             return Ok(ExitCode::SUCCESS);
         }
     }
+    if matches!(split, parallel::Split::Serial) {
+        // Uten barn å dele sidene med er minnet bedre brukt på kroppene.
+        source_checks = vec![];
+    }
     console::phase("fork");
     let reparse = Reparse {
         texts,
