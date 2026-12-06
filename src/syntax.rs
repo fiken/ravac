@@ -562,23 +562,63 @@ impl Type {
         }
     }
     pub fn signature(&self) -> String {
+        let mut out = String::new();
+        self.push_signature(&mut out);
+        out
+    }
+
+    pub fn push_signature(&self, out: &mut String) {
         match self {
             Self::Member(outer, inner) => {
-                let owner = outer.signature();
-                let member = inner.signature();
+                outer.push_signature(out);
+                out.pop();
+                out.push('.');
+                let start = out.len();
+                inner.push_signature(out);
                 let prefix = outer.class_name().unwrap().len() + 2;
-                format!("{}.{}", &owner[..owner.len() - 1], &member[prefix..])
+                out.replace_range(start..start + prefix, "");
             }
-            Self::Array(element) => format!("[{}", element.signature()),
-            Self::Variable(name, _) => format!("T{name};"),
-            Self::Wildcard => "*".into(),
-            Self::Extends(t) => format!("+{}", t.signature()),
-            Self::Super(t) => format!("-{}", t.signature()),
-            Self::Parameterized(name, args) => format!(
-                "L{name}<{}>;",
-                args.iter().map(Type::signature).collect::<String>()
-            ),
-            _ => self.descriptor(),
+            Self::Array(element) => {
+                out.push('[');
+                element.push_signature(out);
+            }
+            Self::Variable(name, _) => {
+                out.push('T');
+                out.push_str(name);
+                out.push(';');
+            }
+            Self::Wildcard => out.push('*'),
+            Self::Extends(t) => {
+                out.push('+');
+                t.push_signature(out);
+            }
+            Self::Super(t) => {
+                out.push('-');
+                t.push_signature(out);
+            }
+            Self::Parameterized(name, args) => {
+                out.push('L');
+                out.push_str(name);
+                out.push('<');
+                for arg in args {
+                    arg.push_signature(out);
+                }
+                out.push_str(">;");
+            }
+            _ => self.push_descriptor(out),
+        }
+    }
+    /// Om `signature` er lik `descriptor`.
+    pub fn signature_is_descriptor(&self) -> bool {
+        match self {
+            Self::Array(element) => element.signature_is_descriptor(),
+            Self::Member(..)
+            | Self::Variable(..)
+            | Self::Parameterized(..)
+            | Self::Wildcard
+            | Self::Extends(_)
+            | Self::Super(_) => false,
+            _ => true,
         }
     }
     pub fn reference(&self) -> bool {
@@ -1364,7 +1404,7 @@ impl Imports {
         let local = if package.is_empty() {
             name.to_owned()
         } else {
-            format!("{package}/{name}")
+            [package, "/", name].concat()
         };
         let builtin = matches!(
             name,
@@ -1399,7 +1439,7 @@ impl Imports {
         for import in self.file.on_demand.iter().rev() {
             match import {
                 OnDemand::Package(prefix) => {
-                    let binary = format!("{prefix}/{name}");
+                    let binary = [prefix, "/", name].concat();
                     if (lookup.package_type)(&binary, PackageLookup::Simple)?
                         .is_some_and(|flags| flags & PUBLIC != 0)
                     {
@@ -1427,7 +1467,7 @@ impl Imports {
                 }
             }
         }
-        let platform = format!("java/lang/{name}");
+        let platform = ["java/lang/", name].concat();
         if builtin && !lookup.verify_builtins
             || (lookup.package_type)(&platform, PackageLookup::Simple)?
                 .is_some_and(|flags| flags & PUBLIC != 0)
@@ -1439,7 +1479,7 @@ impl Imports {
         }
         let mut found = None;
         for prefix in self.file.base_imports.as_deref().unwrap_or_default() {
-            let binary = format!("{prefix}/{name}");
+            let binary = [prefix, "/", name].concat();
             if (lookup.package_type)(&binary, PackageLookup::Simple)?
                 .is_some_and(|flags| flags & PUBLIC != 0)
             {
@@ -1669,8 +1709,14 @@ impl Method {
     }
 
     pub fn signature_from_types(&self) -> String {
-        let params: String = self.params.iter().map(|(_, ty)| ty.signature()).collect();
-        format!("({params}){}", self.ret.signature())
+        let mut out = String::with_capacity(64);
+        out.push('(');
+        for (_, ty) in &self.params {
+            ty.push_signature(&mut out);
+        }
+        out.push(')');
+        self.ret.push_signature(&mut out);
+        out
     }
 
     pub fn same_erased_parameters(&self, other: &Self) -> bool {
@@ -3760,7 +3806,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(primitive.into());
         }
-        Ok(format!("L{};", self.type_name()?))
+        Ok(["L", &self.type_name()?, ";"].concat())
     }
     fn type_prefix(&mut self) -> Result<Type> {
         let mut annotations = vec![];
@@ -6030,16 +6076,23 @@ impl<'a> Parser<'a> {
             if compact {
                 body.extend(records::assignments(&params));
             }
-            let parameters: String = params.iter().map(|(_, t)| t.signature()).collect();
-            let mut sig = format!("{formals}({parameters}){}", ty.signature());
-            if generic_throws {
-                sig.push_str(&thrown_signature);
-            }
             let generic = generic_throws
                 || !formals.is_empty()
-                || ty.signature() != ty.descriptor()
-                || params.iter().any(|(_, t)| t.signature() != t.descriptor());
-            let binary_signature = generic.then_some(sig);
+                || !ty.signature_is_descriptor()
+                || params.iter().any(|(_, t)| !t.signature_is_descriptor());
+            let binary_signature = generic.then(|| {
+                let mut sig = formals;
+                sig.push('(');
+                for (_, t) in &params {
+                    t.push_signature(&mut sig);
+                }
+                sig.push(')');
+                ty.push_signature(&mut sig);
+                if generic_throws {
+                    sig.push_str(&thrown_signature);
+                }
+                sig
+            });
             self.warnings
                 .scope(&annotations, declaration_start..self.words[self.pos].0);
             if let Some(offset) = vararg_site

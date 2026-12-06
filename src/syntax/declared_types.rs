@@ -1467,7 +1467,7 @@ impl Parser<'_> {
                             modifiers: false,
                         }
                     }));
-                return Ok(format!("L{};", self.qualified(&name)?));
+                return Ok(["L", &self.qualified(&name)?, ";"].concat());
             }
             let mut qualifiers = Vec::new();
             let binary = self.named_type(
@@ -1491,7 +1491,7 @@ impl Parser<'_> {
                     site.qualifiers.push((owner, pos));
                 }
             }
-            Ok(format!("L{binary};"))
+            Ok(["L", &binary, ";"].concat())
         } else {
             self.type_base()
         }
