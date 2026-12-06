@@ -675,9 +675,9 @@ impl Libraries {
         })
     }
 
-    /// Åpner arkivene og leser klassefilene for de importerte navnene parallelt. Bare en cache
-    /// under `Entry::read`; søkerekkefølgen avgjøres fortsatt av `SearchPath::read_class`.
-    pub fn prefetch(&self, imports: &[String]) {
+    /// Åpner arkivene parallelt og bygger pakkeindeksen. Usant om et arkiv ikke lot seg åpne;
+    /// feilen meldes ved første oppslag som før.
+    pub fn open_archives(&self) -> bool {
         let mut path = self.path.borrow_mut();
         let SearchPath {
             entries,
@@ -705,54 +705,91 @@ impl Libraries {
                 Err(_) => failed = true,
             }
         }
-        // Feilen meldes ved første oppslag som før.
-        if failed {
+        if !failed {
+            index.get_or_insert_with(|| ArchiveIndex::new(entries));
+        }
+        !failed
+    }
+
+    /// Åpner arkivene og leser klassefilene for de importerte navnene parallelt. Bare en cache
+    /// under `Entry::read`; søkerekkefølgen avgjøres fortsatt av `SearchPath::read_class`.
+    pub fn prefetch(&self, imports: &[String]) {
+        if !self.open_archives() {
             return;
         }
-        let index = index.get_or_insert_with(|| ArchiveIndex::new(entries));
-        let mut jobs: HashMap<usize, Vec<(usize, String)>> = HashMap::default();
-        let mut seen = HashSet::default();
-        let mut binary = String::new();
-        for name in imports {
-            let ends = name.char_indices().filter(|c| c.1 == '/').map(|c| c.0);
-            let last = name.rfind('/').unwrap_or(0);
-            for split in ends.filter(|&end| index.packages.contains_key(&name[..end])) {
-                for end in [name.len(), last] {
-                    if end <= split {
-                        continue;
-                    }
-                    binary.clear();
-                    binary.push_str(&name[..=split]);
-                    for (k, part) in name[split + 1..end].split('/').enumerate() {
-                        if k > 0 {
-                            binary.push('$');
+        let mut path = self.path.borrow_mut();
+        let SearchPath {
+            entries,
+            binary_count,
+            index,
+            ..
+        } = &mut *path;
+        let entries = &mut entries[..*binary_count];
+        let Some(index) = index else { return };
+        // Arkivet per oppføring, eller `None` der søket stopper (kataloger og bilder).
+        let archives: Vec<_> = entries
+            .iter()
+            .map(|entry| match (&entry.archive, &entry.kind) {
+                (Some(archive), EntryKind::Jar(_)) => Some((archive, "")),
+                (Some(archive), EntryKind::Jmod) => Some((archive, "classes/")),
+                _ => None,
+            })
+            .collect();
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let names = imports
+            .chunks(imports.len().div_ceil(workers).max(256))
+            .map(|chunk| vec![chunk])
+            .collect();
+        let found = in_parallel(names, |names| {
+            let mut found = vec![];
+            let mut seen = HashSet::default();
+            let mut binary = String::new();
+            let mut member = String::new();
+            for name in names {
+                let ends = name.char_indices().filter(|c| c.1 == '/').map(|c| c.0);
+                let last = name.rfind('/').unwrap_or(0);
+                for split in ends.filter(|&end| index.packages.contains_key(&name[..end])) {
+                    for end in [name.len(), last] {
+                        if end <= split {
+                            continue;
                         }
-                        binary.push_str(part);
-                    }
-                    if !seen.insert(binary.clone()) {
-                        continue;
-                    }
-                    for i in index.candidates(&binary) {
-                        let entry = &entries[i];
-                        let (Some(archive), EntryKind::Jar(_) | EntryKind::Jmod) =
-                            (&entry.archive, &entry.kind)
-                        else {
-                            break;
-                        };
-                        let member = match entry.kind {
-                            EntryKind::Jmod => format!("classes/{binary}.class"),
-                            _ => format!("{binary}.class"),
-                        };
-                        if let Some(member) = archive.index(&member) {
-                            jobs.entry(i).or_default().push((member, binary.clone()));
-                            break;
+                        binary.clear();
+                        binary.push_str(&name[..=split]);
+                        for (k, part) in name[split + 1..end].split('/').enumerate() {
+                            if k > 0 {
+                                binary.push('$');
+                            }
+                            binary.push_str(part);
+                        }
+                        if !seen.insert(binary.clone()) {
+                            continue;
+                        }
+                        for i in index.candidates(&binary) {
+                            let Some((archive, prefix)) = archives[i] else {
+                                break;
+                            };
+                            member.clear();
+                            member.push_str(prefix);
+                            member.push_str(&binary);
+                            member.push_str(".class");
+                            if let Some(member) = archive.index(&member) {
+                                found.push((i, member, binary.clone()));
+                                break;
+                            }
                         }
                     }
                 }
             }
+            found
+        });
+        let mut jobs: HashMap<usize, Vec<(usize, String)>> = HashMap::default();
+        let mut seen = HashSet::default();
+        for (i, member, binary) in found.into_iter().flatten() {
+            if seen.insert((i, member)) {
+                jobs.entry(i).or_default().push((member, binary));
+            }
         }
         let total: usize = jobs.values().map(Vec::len).sum();
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
         let chunk = total.div_ceil(workers * 2).max(16);
         let mut work = vec![];
         for (i, members) in jobs {

@@ -903,15 +903,27 @@ fn run() -> Result<ExitCode> {
     check(&mut module_options.module_path);
     console::phase("args");
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
-    let mut libraries = classpath::Libraries::new(
-        paths,
-        (platform.as_deref(), versions),
-        module_options,
-        &source_roots,
-        prefer_source,
-        draw_diagnostics,
-        (emit_parameters, debug, concat_mode),
-    )?;
+    // Kildene leses mens klassestien settes opp; lesefeil meldes der kildene ble lest før.
+    let (libraries, early_sources) = thread::scope(|scope| {
+        let reader = selection
+            .is_none()
+            .then(|| scope.spawn(|| map_source_files(inputs.len(), |i| read_input(&inputs[i]))));
+        let libraries = classpath::Libraries::new(
+            paths,
+            (platform.as_deref(), versions),
+            module_options,
+            &source_roots,
+            prefer_source,
+            draw_diagnostics,
+            (emit_parameters, debug, concat_mode),
+        )?;
+        if parallel_reads(inputs.len()) {
+            libraries.open_archives();
+        }
+        let sources = reader.map(|reader| reader.join().expect("source reader panicked"));
+        Ok::<_, String>((libraries, sources))
+    })?;
+    let mut libraries = libraries;
     console::phase("libraries");
     libraries.lint_restricted =
         versions.latest >= 22 && lint.enabled(lint::Category::Restricted, false);
@@ -979,15 +991,13 @@ fn run() -> Result<ExitCode> {
         }
         option_warnings += graph.warnings.len();
     }
-    let sources = if selection.is_some() {
-        inputs
+    let sources = match early_sources {
+        Some(sources) => sources?,
+        None => inputs
             .iter()
             .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
-            .collect()
-    } else {
-        map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
+            .collect(),
     };
-    console::phase("read");
     let mut texts = Vec::with_capacity(inputs.len());
     let expected = lint.expected.fresh();
     let mut malformed = 0;
@@ -1338,7 +1348,7 @@ fn compile_sources(
         && !DEFER_OFF.load(std::sync::atomic::Ordering::Relaxed)
         && env::var_os("RAVAC_INFER_DEBUG").is_none()
         && env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0");
-    let mut imported = vec![];
+    let imported = std::sync::Mutex::new(crate::hash::HashSet::default());
     let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::with_doc_comments(
             &texts[i],
@@ -1368,24 +1378,23 @@ fn compile_sources(
         } else {
             vec![]
         };
-        let mut imports = vec![];
         if prefetch {
+            let mut imports = vec![];
             source.import_names(&mut imports);
+            imported.lock().unwrap().extend(imports);
         }
-        Ok((source, declarations, starts, imports))
+        Ok((source, declarations, starts))
     })?
     .into_iter()
-    .map(|(source, decls, starts, imports)| {
+    .map(|(source, decls, starts)| {
         declarations.push(decls);
         line_starts.push(starts);
-        imported.extend(imports);
         source
     })
     .collect();
     console::phase("tokenize");
     if prefetch {
-        imported.sort_unstable();
-        imported.dedup();
+        let imported: Vec<_> = imported.into_inner().unwrap().into_iter().collect();
         libraries.prefetch(&imported);
     }
     console::phase("prefetch");
