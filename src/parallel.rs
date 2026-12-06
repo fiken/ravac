@@ -23,7 +23,9 @@ pub fn in_child() -> bool {
 }
 
 /// Under dette antallet kildefiler lønner det seg ikke å forke.
-const MIN_FILES: usize = 100;
+const MIN_FILES: usize = 32;
+/// Små bygg får ett barn per så mange filer.
+const FILES_PER_JOB: usize = 8;
 /// Flere barn enn dette gir lite.
 const MAX_AUTO_JOBS: usize = 12;
 
@@ -40,7 +42,8 @@ pub fn jobs(files: usize) -> usize {
         _ if files < MIN_FILES => 1,
         _ => std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(MAX_AUTO_JOBS),
+            .min(MAX_AUTO_JOBS)
+            .min(files / FILES_PER_JOB),
     }
 }
 
