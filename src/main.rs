@@ -3215,6 +3215,9 @@ fn compile_sources(
             }
         };
     }
+    // Et fork-barn tømmer oppslagsbufrene sine for hver så mange filer det har skrevet.
+    const TRIM_FILES: usize = 8;
+    let mut emitted = 0;
     let mut bodies_filled = vec![false; if defer { files } else { 0 }];
     for (position, &i) in sequence.iter().enumerate() {
         if let Some(early) = &mut early {
@@ -3244,6 +3247,10 @@ fn compile_sources(
                 if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
                     // SAFETY: som over; posisjonene gjelder kroppene som nettopp ble frigjort.
                     unsafe { info.bodies.clear() };
+                }
+                emitted += 1;
+                if emitted % TRIM_FILES == 0 {
+                    classes.trim_child_caches();
                 }
             }
         }

@@ -1466,6 +1466,14 @@ impl<'a> Classes<'a> {
         Ok(ClassParameters::None)
     }
 
+    /// Tømmer det et fork-barn selv har bufret, så bufrene ikke vokser gjennom hele barnets
+    /// levetid. Oppslagene treffer mest innenfor filene som hører sammen.
+    pub fn trim_child_caches(&self) {
+        self.member_type_cache.clear_child();
+        self.subtype_cache.clear_child();
+        self.super_cache.clear_child();
+    }
+
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
         for cache in self.member_type_cache.layers() {
             if let Some((hit, read)) = cache.borrow().get(owner).and_then(|names| names.get(name)) {
@@ -2599,6 +2607,10 @@ impl<T: Default> Layered<T> {
     fn clear(&mut self) {
         *self.base.get_mut() = T::default();
         *self.child.get_mut() = T::default();
+    }
+
+    fn clear_child(&self) {
+        *self.child.borrow_mut() = T::default();
     }
 }
 
