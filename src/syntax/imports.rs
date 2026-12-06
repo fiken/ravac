@@ -272,7 +272,7 @@ impl Imports {
 /// Det `import_declarations` etterlot i hierarkipasset, så `parse` ikke slår opp importene igjen.
 pub struct ImportPrelude {
     package: String,
-    file: Rc<FileImports>,
+    file: crate::parallel::Inherited<FileImports>,
     pos: usize,
     checks: Vec<(usize, Check)>,
     enter_issues: Vec<missing::EnterIssue>,
@@ -574,7 +574,7 @@ impl Parser<'_> {
         file.singles
             .sort_by(|a, b| (a.key, &a.name).cmp(&(b.key, &b.name)));
         file.singles = exact(&mut file.singles);
-        self.imports.file = Rc::new(file);
+        self.imports.file = crate::parallel::Inherited::new(file);
         Ok(annotated_package)
     }
 }

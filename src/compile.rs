@@ -2501,6 +2501,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(source) = self.class.source.as_deref() else {
             return Ok(());
         };
+        // En tom tabell lånes ikke: lånetelleren ligger i en side fork-barn har arvet.
+        // SAFETY: ingen muterer tabellen mens lengden leses.
+        if unsafe { (*source.local_annotation_values.as_ptr()).is_empty() } {
+            return Ok(());
+        }
         let deferred = source.local_annotation_values.borrow();
         let Some(values) = deferred.get(&local.name_offset) else {
             return Ok(());

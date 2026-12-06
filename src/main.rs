@@ -1182,7 +1182,7 @@ impl Reparse<'_> {
         classes: &classpath::Classes<'_>,
         group: &[Class],
         bodies: &[syntax::DeferredBody],
-        file_warnings: &mut lint::SourceWarnings,
+        file_warnings: &lint::SourceWarnings,
     ) -> Result<Option<Vec<lint::Warning>>> {
         let flags = self.flags;
         let type_flags = |name: &str| {
@@ -3211,6 +3211,7 @@ fn compile_sources(
             }
         };
     }
+    let mut bodies_filled = vec![false; if defer { files } else { 0 }];
     for (position, &i) in sequence.iter().enumerate() {
         if let Some(early) = &mut early {
             if let Some((file, before)) = early.last.take()
@@ -3251,15 +3252,16 @@ fn compile_sources(
             continue;
         }
         let mut body_events = vec![];
-        if defer && !deferred_bodies[file].is_empty() {
-            let bodies = std::mem::take(&mut deferred_bodies[file]);
+        if defer && !bodies_filled[file] && !deferred_bodies[file].is_empty() {
+            bodies_filled[file] = true;
+            // Et fork-barn arvet kroppene; å ta dem ut eller frigjøre dem skriver til delte
+            // sider. Seriell kjøring frigjør dem.
+            let taken = early
+                .is_some()
+                .then(|| std::mem::take(&mut deferred_bodies[file]));
+            let bodies = taken.as_ref().unwrap_or(&deferred_bodies[file]);
             let group = &units[file_units[file].clone()];
-            let filled =
-                reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])?;
-            // Barnet arvet kroppene; å frigjøre dem skriver til delte sider.
-            if early.is_none() {
-                std::mem::forget(bodies);
-            }
+            let filled = reparse.fill_bodies(file, &classes, group, bodies, &warnings[file])?;
             match filled {
                 Some(events) => body_events = events,
                 None if split.is_child() => {
@@ -3611,11 +3613,12 @@ fn compile_sources(
                 continue;
             }
             let file = origins[i];
-            if defer && !deferred_bodies[file].is_empty() {
+            if defer && !bodies_filled[file] && !deferred_bodies[file].is_empty() {
+                bodies_filled[file] = true;
                 let bodies = std::mem::take(&mut deferred_bodies[file]);
                 let group = &units[file_units[file].clone()];
                 let filled =
-                    reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])?;
+                    reparse.fill_bodies(file, &classes, group, &bodies, &warnings[file])?;
                 if filled.is_none() {
                     split.abort();
                     return Ok(ExitCode::SUCCESS);
@@ -4213,6 +4216,8 @@ impl<'u, 'd> ChildOutputs<'u, 'd> {
         for file in split.clean_files() {
             self.emit(file, split, classes);
         }
+        // Tabellene er arvet; å frigjøre dem skriver til delte sider.
+        std::mem::forget(self);
     }
 }
 

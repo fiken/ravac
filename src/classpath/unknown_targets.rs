@@ -14,7 +14,7 @@ struct Completion {
 impl Completion {
     fn read(&mut self, name: &str, classes: &Classes<'_>) -> Result<()> {
         let mut name = name;
-        while classes.loaded.get(name).is_none() {
+        while classes.loaded(name).is_none() {
             if classes.source_class(name).is_none() && !classes.missing.contains(name) {
                 let mut path = classes.path.borrow_mut();
                 if let Some(sigs) = &mut path.signatures
@@ -203,8 +203,7 @@ impl Classes<'_> {
             .any(|m| m.deprecated);
         let names = self.unknown_target_classes.borrow();
         let unknown = |class: &str| {
-            self.loaded
-                .get(class)
+            self.loaded(class)
                 .unwrap()
                 .definition
                 .as_ref()

@@ -22,6 +22,50 @@ pub fn in_child() -> bool {
     IN_CHILD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// En `Rc` som et fork-barn kopierer og slipper uten å røre telleren, som ligger i en arvet
+/// side. Barnet frigjør derfor aldri innholdet.
+pub struct Inherited<T>(std::mem::ManuallyDrop<std::rc::Rc<T>>);
+
+impl<T> Inherited<T> {
+    pub fn new(value: T) -> Self {
+        Self(std::mem::ManuallyDrop::new(std::rc::Rc::new(value)))
+    }
+}
+
+impl<T: Default> Default for Inherited<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T> Clone for Inherited<T> {
+    fn clone(&self) -> Self {
+        if in_child() {
+            // SAFETY: barnet teller verken opp eller ned, så innholdet lever ut prosessen.
+            Self(unsafe { std::ptr::read(&self.0) })
+        } else {
+            Self(self.0.clone())
+        }
+    }
+}
+
+impl<T> Drop for Inherited<T> {
+    fn drop(&mut self) {
+        if !in_child() {
+            // SAFETY: droppes én gang, her.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.0) };
+        }
+    }
+}
+
+impl<T> std::ops::Deref for Inherited<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// Under dette antallet kildefiler lønner det seg ikke å forke.
 const MIN_FILES: usize = 32;
 /// Små bygg får ett barn per så mange filer.
@@ -752,6 +796,8 @@ mod unix {
                 crate::alloc::use_fresh_heap();
                 super::IN_CHILD.store(true, Ordering::Relaxed);
                 LOG.store(board.log, Ordering::Relaxed);
+                // Arvede lister frigjøres ikke: det skriver til delte sider.
+                std::mem::forget(workers);
                 return Split::Child(Child {
                     id: (k + 1) as u8,
                     board,

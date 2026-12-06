@@ -1248,7 +1248,7 @@ impl Lookup<'_> {
 
 #[derive(Clone, Default)]
 pub struct Imports {
-    file: Rc<FileImports>,
+    file: crate::parallel::Inherited<FileImports>,
     lexical_owners: Vec<String>,
     local_types: Vec<LocalType>,
     local_scope: usize,
@@ -1751,7 +1751,7 @@ pub enum Body {
 }
 
 pub struct RecordBody {
-    statements: std::cell::OnceCell<Vec<Statement>>,
+    statements: crate::late::Lazy<Vec<Statement>>,
     kind: RecordMember,
 }
 
@@ -1817,9 +1817,7 @@ impl Body {
             // SAFETY: se over.
             Self::Deferred(late) => unsafe { late.clear() },
             // SAFETY: se over.
-            Self::Record(late) => unsafe {
-                late.update(|body| body.statements = Default::default())
-            },
+            Self::Record(late) => unsafe { late.update(|body| body.statements.clear()) },
         }
     }
 

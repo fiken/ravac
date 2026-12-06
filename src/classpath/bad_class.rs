@@ -109,7 +109,7 @@ impl Classes<'_> {
     }
 
     pub fn bad_class_message(&self, name: &str, raw: bool) -> String {
-        let class = self.loaded.get(name).unwrap();
+        let class = self.loaded(name).unwrap();
         let BadClassFile::Malformed { member, path } = self.bad_classes.get(name).unwrap() else {
             return crate::diagnostics::completion_failure(&self.display_name(name, raw), raw);
         };

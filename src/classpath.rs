@@ -588,6 +588,8 @@ pub struct Libraries {
     missing: Layered<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
     loaded: FxFrozenMap<String, Box<Class>>,
+    /// Det et fork-barn laster selv, så den arvede tabellen ikke skrives.
+    loaded_late: FxFrozenMap<String, Box<Class>>,
     unknown_target_classes: RefCell<Vec<String>>,
     pub lint_classfile: bool,
     pub lint_restricted: bool,
@@ -597,6 +599,10 @@ pub struct Libraries {
 }
 
 impl Libraries {
+    fn loaded(&self, name: &str) -> Option<&Class> {
+        self.loaded.get(name).or_else(|| self.loaded_late.get(name))
+    }
+
     pub fn set_fail_complete(&mut self, selected: Option<String>) {
         self.path.get_mut().sources.fail_complete =
             selected.as_ref().map(|name| name.replace('.', "/"));
@@ -711,6 +717,7 @@ impl Libraries {
             legacy_packages: Default::default(),
             missing: Layered::default(),
             loaded: FrozenMap::default(),
+            loaded_late: FrozenMap::default(),
             unknown_target_classes: Default::default(),
             lint_classfile: false,
             lint_restricted: false,
@@ -1160,7 +1167,7 @@ pub struct Classes<'a> {
     headers: HashMap<String, SourceHeader>,
     header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
-    missing_member_types: RefCell<HashMap<String, HashSet<String>>>,
+    missing_member_types: Layered<HashMap<String, HashSet<String>>>,
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
     /// `is_subtype` etter mål og kilde. Bare brukt når kildeklassene er bundet (`bind`), for da
     /// er arvehierarkiet fast.
@@ -1307,7 +1314,7 @@ impl<'a> Classes<'a> {
             headers: HashMap::default(),
             header_order: HashMap::default(),
             local_members: FrozenMap::default(),
-            missing_member_types: RefCell::default(),
+            missing_member_types: Layered::default(),
             member_type_cache: Layered::default(),
             subtype_cache: Layered::default(),
             super_cache: Layered::default(),
@@ -1490,7 +1497,7 @@ impl<'a> Classes<'a> {
         }
         let result = matches.pop().map(|(binary, _)| binary.to_owned());
         // Lokale klasser kommer til underveis; bare faste eiere bufres.
-        if !local && (self.headers.contains_key(owner) || self.loaded.get(owner).is_some()) {
+        if !local && (self.headers.contains_key(owner) || self.loaded(owner).is_some()) {
             self.member_type_cache
                 .write()
                 .entry(owner.to_owned())
@@ -1567,21 +1574,17 @@ impl<'a> Classes<'a> {
         if bound
             && self
                 .missing_member_types
-                .borrow()
-                .get(owner)
-                .is_some_and(|names| names.contains(name))
+                .find(owner, |names| names.contains(name).then_some(()))
+                .is_some()
         {
             return Ok(Vec::new());
         }
         let mut matches = Vec::new();
         self.collect_members(owner, name, &mut HashSet::default(), &mut matches, local)?;
         if bound && matches.is_empty() {
-            let mut missing = self.missing_member_types.borrow_mut();
-            if let Some(names) = missing.get_mut(owner) {
+            self.missing_member_types.update(owner, |names| {
                 names.insert(name.to_owned());
-            } else {
-                missing.insert(owner.to_owned(), HashSet::from_iter([name.to_owned()]));
-            }
+            });
         }
         Ok(matches)
     }
@@ -2377,7 +2380,7 @@ impl<'a> Classes<'a> {
         match self.find(name)? {
             Some(class) => Ok(class),
             None if let Some(class) = self.recovered_supers.get(name) => Ok(class),
-            None if self.loaded.get(&owner.name).is_some() => {
+            None if self.loaded(&owner.name).is_some() => {
                 Err(HierarchyError::Missing(name.into(), interface))
             }
             None => Err(HierarchyError::Other(format!("unknown class '{name}'"))),
@@ -2464,7 +2467,7 @@ impl<'a> Classes<'a> {
             self.header_reads.record(header.id);
             return Ok(Some(class));
         }
-        if let Some(class) = self.loaded.get(name) {
+        if let Some(class) = self.loaded(name) {
             return Ok(Some(class));
         }
         if self.missing.contains(name) {
@@ -2557,7 +2560,12 @@ impl<'a> Classes<'a> {
             {
                 self.unknown_target_classes.borrow_mut().push(name.into());
             }
-            return Ok(Some(self.loaded.insert(name.into(), Box::new(class))));
+            let loaded = if crate::parallel::in_child() {
+                &self.loaded_late
+            } else {
+                &self.loaded
+            };
+            return Ok(Some(loaded.insert(name.into(), Box::new(class))));
         }
         self.missing.write().insert(name.into());
         Ok(None)

@@ -314,18 +314,29 @@ impl SourceWarnings {
     /// Varslene for typebruk i utsatte kropper. `self` er fra parsingen av kroppene, `file`
     /// fra resten av filen.
     pub fn body_type_events(
-        mut self,
-        file: &mut SourceWarnings,
+        self,
+        file: &SourceWarnings,
         classes: &Classes<'_>,
         warn_internal: bool,
     ) -> Vec<Warning> {
-        std::mem::swap(&mut self.top_levels, &mut file.top_levels);
-        std::mem::swap(&mut self.deferred_type_uses, &mut file.deferred_type_uses);
-        self.check_used_types(classes, &[], warn_internal, None);
-        super::identity::resolve(&mut self, classes);
-        std::mem::swap(&mut self.top_levels, &mut file.top_levels);
-        std::mem::swap(&mut self.deferred_type_uses, &mut file.deferred_type_uses);
-        self.events
+        // `file` er arvet i et fork-barn og skal ikke skrives, så listene lånes som kopier av
+        // vektorhodene i stedet for å byttes inn. Ved panikk lekker `this`.
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: kopiene leses bare, og legges bort uten å droppes før `file` kan endres.
+        let own = unsafe {
+            (
+                std::mem::replace(&mut this.top_levels, std::ptr::read(&file.top_levels)),
+                std::mem::replace(
+                    &mut this.deferred_type_uses,
+                    std::ptr::read(&file.deferred_type_uses),
+                ),
+            )
+        };
+        this.check_used_types(classes, &[], warn_internal, None);
+        super::identity::resolve(&mut this, classes);
+        std::mem::forget(std::mem::replace(&mut this.top_levels, own.0));
+        std::mem::forget(std::mem::replace(&mut this.deferred_type_uses, own.1));
+        std::mem::ManuallyDrop::into_inner(this).events
     }
 
     pub fn check_used_types(
