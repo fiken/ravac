@@ -849,7 +849,7 @@ pub struct Class {
     pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<InitializerBlock>,
     pub protected_calls: ProtectedCalls,
-    pub local: Option<LocalClass>,
+    pub local: Option<Box<LocalClass>>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
@@ -858,7 +858,7 @@ pub struct Class {
     pub nested: Vec<String>,
     pub signature: Option<String>,
     pub annotations: Vec<Annotation>,
-    pub definition: Option<Definition>,
+    pub definition: Option<Box<Definition>>,
     pub parent: Option<String>,
     pub interfaces: Vec<String>,
     pub name: String,
@@ -4918,7 +4918,7 @@ impl<'a> Parser<'a> {
             nested: vec![],
             annotations,
             signature: generic.then_some(signature),
-            definition,
+            definition: definition.map(Box::new),
             parent: Some(parent),
             interfaces,
             name,
@@ -6896,7 +6896,7 @@ impl<'a> Parser<'a> {
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
         class.hierarchy_sites.as_mut().unwrap().start = start;
         class.member_name = None;
-        class.local = Some(LocalClass {
+        class.local = Some(Box::new(LocalClass {
             name_conflict,
             initializer: initializer_lambda.map(|init| {
                 if init.field.is_some() && self.lambda_names.len() > init.outer_lambdas {
@@ -6915,7 +6915,7 @@ impl<'a> Parser<'a> {
             has_outer: Default::default(),
             name: simple.clone(),
             enclosing_method: enclosing_member,
-        });
+        }));
         let docs = self.save_doc_comments(Some(start), self.words[self.pos].0);
         let mut class = self.members(class, &simple)?;
         self.attach_doc_comments(docs, class.hierarchy_sites.as_ref().unwrap().declaration);

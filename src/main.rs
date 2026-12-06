@@ -1967,7 +1967,7 @@ fn compile_sources(
                     group.push(syntax::Class::package_info(&package, vec![], Default::default()));
                 }
                 for class in &group {
-                    duplicate_names |= class.local.as_ref().is_some_and(syntax::LocalClass::is_duplicate);
+                    duplicate_names |= class.local.as_ref().is_some_and(|local| local.is_duplicate());
                     if let Some((offset, message)) = class_names::public_filename_error(path, class, draw_diagnostics) {
                         enter_errors.push(located(i, offset, message));
                     }

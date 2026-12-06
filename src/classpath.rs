@@ -3003,7 +3003,7 @@ fn decode(
         nested: vec![],
         signature: None,
         annotations: vec![],
-        definition: (flags & 0x2000 != 0).then(Definition::default),
+        definition: (flags & 0x2000 != 0).then(Box::default),
         name,
         parent,
         interfaces,
@@ -3342,10 +3342,10 @@ fn decode(
                             class.enclosing = Some(class_name(outer)?);
                             class.member_name = Some(name);
                         } else {
-                            class.local = Some(crate::syntax::LocalClass {
+                            class.local = Some(Box::new(crate::syntax::LocalClass {
                                 name,
                                 ..Default::default()
-                            });
+                            }));
                         }
                     }
                     let mask = PUBLIC | PRIVATE | PROTECTED | STATIC;
