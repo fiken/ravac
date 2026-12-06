@@ -1051,6 +1051,11 @@ impl Lint {
             .report_truncation(self.warning_count, "warning", "-Xmaxwarns");
     }
 
+    /// Om ingen kategori er slått på utover standard.
+    pub fn default_categories(&self) -> bool {
+        self.enabled == 0 && !self.all
+    }
+
     pub fn enabled(&self, category: Category, default: bool) -> bool {
         let bit = 1 << category as u32;
         if category == Category::Options && self.disabled & bit != 0 {

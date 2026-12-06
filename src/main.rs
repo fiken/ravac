@@ -1304,6 +1304,7 @@ fn compile_sources(
         && !draw_diagnostics
         && !lint.expected.active()
         && lint.formatter.is_none()
+        && lint.default_categories()
         && doc_comments.is_none()
         && binary.source_output.is_none()
         && binary.dump_modifiers.is_none()
