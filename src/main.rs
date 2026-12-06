@@ -3048,21 +3048,34 @@ fn compile_sources(
     // Bygges før fork, så barna deler tabellene i stedet for å lage hver sin.
     let mut prepared = (parallel && jobs > 1)
         .then(|| ChildOutputs::new(&units, &origins, &sequence, &classes, dest));
-    let mut split = match jobs {
-        jobs if prepared.is_some() => {
-            let mut ends = vec![usize::MAX; files];
-            for (position, &i) in sequence.iter().enumerate() {
-                if let Some(end) = ends.get_mut(origins[i]) {
-                    *end = position;
-                }
-            }
-            parallel::start(jobs, files, ends)
+    let mut ends = vec![usize::MAX; if parallel { files } else { 0 }];
+    for (position, &i) in sequence.iter().enumerate() {
+        if let Some(end) = ends.get_mut(origins[i]) {
+            *end = position;
         }
+    }
+    let mut split = match jobs {
+        jobs if prepared.is_some() => parallel::start(jobs, files, ends.clone()),
         _ => parallel::Split::Serial,
     };
     if defer && matches!(split, parallel::Split::Serial) {
         return Ok(ExitCode::SUCCESS);
     }
+    // Seriell kjøring koder klassene i en fil når filen er ferdig og ren, slik barna gjør.
+    let mut early = (parallel && matches!(split, parallel::Split::Serial)).then(|| {
+        let mut ending = vec![vec![]; sequence.len()];
+        for (file, &end) in ends.iter().enumerate() {
+            if let Some(ending) = ending.get_mut(end) {
+                ending.push(file);
+            }
+        }
+        EarlyOutputs {
+            ending,
+            outputs: vec![vec![]; files],
+            noisy: vec![false; files],
+            last: None,
+        }
+    });
     if late_annotations && split.is_parent() {
         // Alt valideringen melder eller etterlater, hører hjemme før kroppene: start på nytt.
         let reported = std::cell::Cell::new(false);
@@ -3185,6 +3198,19 @@ fn compile_sources(
     }
     let lookups = compile::SharedLookups::default();
     for (position, &i) in sequence.iter().enumerate() {
+        if let Some(early) = &mut early {
+            if let Some((file, before)) = early.last.take()
+                && before != noise!(file)
+            {
+                early.noisy[file] = true;
+            }
+            if position > 0 {
+                early.encode(position - 1, &mut compiled, &classes);
+            }
+            if let Some(&file) = origins.get(i).filter(|&&file| file < files) {
+                early.last = Some((file, noise!(file)));
+            }
+        }
         for file in split.advance(position) {
             if let Some(outputs) = &mut child_outputs {
                 outputs.emit(file, &mut split, &classes);
@@ -3312,7 +3338,12 @@ fn compile_sources(
             Ok(None) => (),
             Ok(Some(output)) => match &mut child_outputs {
                 Some(outputs) => outputs.compiled(file, class, output),
-                None => compiled.push((class, output)),
+                None => {
+                    if let Some(early) = &mut early {
+                        early.outputs[file].push(compiled.len());
+                    }
+                    compiled.push((class, output));
+                }
             },
             Err(ref err)
                 if failure
@@ -3526,6 +3557,16 @@ fn compile_sources(
     if let Some(outputs) = child_outputs {
         outputs.finish(&mut split, &classes);
         split.finish_child();
+    }
+    if let Some(mut early) = early
+        && let Some(position) = sequence.len().checked_sub(1)
+    {
+        if let Some((file, before)) = early.last.take()
+            && before != noise!(file)
+        {
+            early.noisy[file] = true;
+        }
+        early.encode(position, &mut compiled, &classes);
     }
     // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
     // klasser fra filene før feilen: da kompileres også de rene.
@@ -4017,8 +4058,36 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
     })
 }
 
-/// Skriver barnets klassefiler for filene som fortsatt er rene. Filer som ikke kan skrives,
-/// blir skitne.
+/// Seriell kjøring: hvilke utdata som hører til hver fil, og om filen har meldt noe.
+struct EarlyOutputs {
+    /// Filene som er ferdige etter hver posisjon i rekkefølgen.
+    ending: Vec<Vec<usize>>,
+    /// Indekser i `compiled` per fil.
+    outputs: Vec<Vec<usize>>,
+    noisy: Vec<bool>,
+    /// Filen til forrige enhet og støyen før den.
+    last: Option<(usize, Vec<usize>)>,
+}
+
+impl EarlyOutputs {
+    fn encode(
+        &mut self,
+        position: usize,
+        compiled: &mut [(&Class, compile::ClassOutput)],
+        classes: &classpath::Classes<'_>,
+    ) {
+        for &file in &self.ending[position] {
+            if self.noisy[file] {
+                continue;
+            }
+            for index in std::mem::take(&mut self.outputs[file]) {
+                let (class, output) = &mut compiled[index];
+                output.encode_early(class, classes);
+            }
+        }
+    }
+}
+
 /// Et fork-barns klassefiler. En fil skrives når alle enhetene i den er kompilert og den er
 /// meldt ren; utdataene til en fil avhenger bare av klasser i samme fil.
 struct ChildOutputs<'u, 'd> {

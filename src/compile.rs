@@ -552,12 +552,15 @@ fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
 pub enum ClassOutput {
     Encoded(Vec<u8>),
     Deferred(Box<Pool>, Vec<Option<Code>>),
+    /// Kodingen feilet; feilen meldes der klassen ellers ville blitt kodet.
+    Failed(String),
 }
 
 impl ClassOutput {
     pub fn finish(self, class: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
         let mut bytes = match self {
             Self::Encoded(bytes) => bytes,
+            Self::Failed(error) => return Err(error),
             Self::Deferred(mut pool, mut methods) => {
                 if !classes.emits_outer_this(class)? {
                     for code in methods.iter_mut().flatten() {
@@ -570,6 +573,17 @@ impl ClassOutput {
         };
         classfile::mark_preview(class, classes, &mut bytes);
         Ok(bytes)
+    }
+
+    /// Koder klassen nå, så pool og kode ikke holdes til byggets slutt.
+    pub fn encode_early(&mut self, class: &Class, classes: &Classes<'_>) {
+        if matches!(self, Self::Deferred(..)) {
+            let output = std::mem::replace(self, Self::Encoded(Vec::new()));
+            *self = match output.finish(class, classes) {
+                Ok(bytes) => Self::Encoded(bytes),
+                Err(error) => Self::Failed(error),
+            };
+        }
     }
 }
 
