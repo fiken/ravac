@@ -450,7 +450,7 @@ impl SearchPath {
 #[derive(Default)]
 struct SourceHeader {
     members: HashMap<String, (String, u16)>,
-    class: Option<Class>,
+    class: Option<Box<Class>>,
     id: u32,
 }
 
@@ -1160,7 +1160,7 @@ impl<'a> Classes<'a> {
     pub fn index_sources(
         &mut self,
         declarations: &[Vec<Declaration>],
-        mut classes: HashMap<String, Class>,
+        mut classes: HashMap<String, Box<Class>>,
     ) {
         self.member_type_cache.clear();
         self.member_names.get_mut().clear();
@@ -1192,7 +1192,7 @@ impl<'a> Classes<'a> {
     /// får filene som leste en header som ble byttet ut.
     pub fn refine_headers(
         &mut self,
-        classes: HashMap<String, Class>,
+        classes: HashMap<String, Box<Class>>,
         signatures: bool,
         stale: &mut Vec<usize>,
     ) -> bool {
@@ -1219,7 +1219,7 @@ impl<'a> Classes<'a> {
     }
 
     /// Feilsøking: headerne `refine_headers` ville byttet ut.
-    pub fn differing_headers<'c>(&self, classes: &'c HashMap<String, Class>) -> Vec<&'c str> {
+    pub fn differing_headers<'c>(&self, classes: &'c HashMap<String, Box<Class>>) -> Vec<&'c str> {
         let mut names: Vec<_> = classes
             .iter()
             .filter(|(name, class)| {
@@ -1355,7 +1355,7 @@ impl<'a> Classes<'a> {
                 let class = if let Some(header) = self.headers.get(current) {
                     read.push(header.id);
                     names.extend(header.members.keys().cloned());
-                    header.class.as_ref()
+                    header.class.as_deref()
                 } else if self.local_parents.get(current).is_some() {
                     return None;
                 } else {
@@ -1496,7 +1496,7 @@ impl<'a> Classes<'a> {
                 .source
                 .get(owner)
                 .copied()
-                .or(header.class.as_ref())
+                .or(header.class.as_deref())
                 .into_iter()
                 .flat_map(|c| c.parent.iter().chain(&c.interfaces))
                 .map(String::as_str)

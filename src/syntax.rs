@@ -3368,7 +3368,7 @@ impl<'a> Source<'a> {
         &self,
         decls: &[Declaration],
         lookup: &Lookup<'_>,
-        headers: &mut HashMap<String, Class>,
+        headers: &mut HashMap<String, Box<Class>>,
     ) {
         let mut parser = self.parser(lookup, &|_, _| Ok(()));
         if parser.import_declarations().is_err() {
@@ -3419,7 +3419,7 @@ impl<'a> Source<'a> {
                 ));
             }
             if let Some(header) = header {
-                headers.insert(decl.name.clone(), header);
+                headers.insert(decl.name.clone(), Box::new(header));
             }
         }
     }
