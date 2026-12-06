@@ -6228,7 +6228,8 @@ impl<'a> Parser<'a> {
     }
 
     /// Slutten på metodekroppen parseren står ved, om den kan parses senere uten at noe utenfor
-    /// kroppen endres: ingen klasser (navn og nummerering), annotasjoner eller `assert`.
+    /// kroppen endres: ingen klasser (navn og nummerering), annotasjoner eller `assert`. Det
+    /// er en gjetning fra tokenene; `Source::parse_bodies` avviser kropper som likevel ga mer.
     fn deferrable_body(&self, constructor: bool) -> Option<usize> {
         if !self.source.defer_bodies
             || constructor
@@ -6252,7 +6253,8 @@ impl<'a> Parser<'a> {
                         return Some(i + 1);
                     }
                 }
-                "" | "@" | "_" | "assert" | "interface" | "enum" | "record" => return None,
+                // `&` kan være en snittype i en cast, som sjekkes sammen med deklarasjonene.
+                "" | "@" | "_" | "&" | "assert" | "interface" | "enum" | "record" => return None,
                 "class" if words[i - 1].1 != "." => return None,
                 "new" => {
                     // `new T(…) {` er en anonym klasse; `new T[] {` er det ikke.
