@@ -518,10 +518,18 @@ pub(crate) fn check_duplicate_methods(
             .as_ref()
             .map_err(Clone::clone)
     };
+    // Bare metoder som deler navn kan kollidere; de fleste gjør ikke det.
+    let mut names: HashMap<&str, usize> = HashMap::default();
+    for method in owner.methods.iter().filter(|m| m.source_span.is_some()) {
+        *names.entry(method.name.as_str()).or_default() += 1;
+    }
     for (index, method) in owner.methods.iter().enumerate() {
         let Some(span) = method.source_span.as_deref() else {
             continue;
         };
+        if names[method.name.as_str()] == 1 {
+            continue;
+        }
         let member = Member::new(owner, method);
         let parameters = method
             .params
