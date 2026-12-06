@@ -1560,7 +1560,10 @@ fn compile_sources(
             Ok(member)
         },
     };
-    let mut headers = crate::hash::HashMap::default();
+    // Store tabeller får plassen sin med en gang. Blokkene de vokser ut av, brukes ikke om igjen.
+    let class_count = declarations.iter().map(Vec::len).sum();
+    let mut headers =
+        crate::hash::HashMap::with_capacity_and_hasher(class_count, Default::default());
     let mut file_facts = Vec::with_capacity(sources.len());
     for (source, decls) in sources.iter().zip(&declarations) {
         source.hierarchy(decls, &direct, &mut headers);
@@ -1673,6 +1676,7 @@ fn compile_sources(
                 stale = None;
             }
             let run = stale.as_ref().unwrap_or(&files);
+            refined.reserve(run.iter().map(|&i| declarations[i].len()).sum());
             for &i in run {
                 libraries.track_header_reads(tracked.then_some(i));
                 sources[i].hierarchy(&declarations[i], &inherited, &mut refined);
@@ -1764,8 +1768,8 @@ fn compile_sources(
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
     let mut warnings = Vec::with_capacity(inputs.len());
-    let mut units = vec![];
-    let mut origins = vec![];
+    let mut units = Vec::with_capacity(class_count);
+    let mut origins = Vec::with_capacity(class_count);
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
     // Tidlige feil sperrer nye meldinger på samme posisjon.

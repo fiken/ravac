@@ -1164,6 +1164,8 @@ impl<'a> Classes<'a> {
     ) {
         self.member_type_cache.clear();
         self.member_names.get_mut().clear();
+        self.headers
+            .reserve(declarations.iter().map(Vec::len).sum());
         for decl in declarations.iter().flatten() {
             self.headers.entry(decl.name.clone()).or_default().class = classes.remove(&decl.name);
             if let Some(owner) = &decl.owner {
