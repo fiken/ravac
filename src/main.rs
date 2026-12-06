@@ -111,24 +111,38 @@ fn map_source_files<T: Send>(
     if !parallel_reads(count) {
         return collect(0, count);
     }
+    // Trådene henter små bolker fra en felles teller, så raske kjerner tar mer enn trege.
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
-    let chunk = count.div_ceil(workers).max(32);
+    let chunk = (count / (workers * 8)).clamp(8, 64);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = vec![];
+        loop {
+            let start = next.fetch_add(chunk, std::sync::atomic::Ordering::Relaxed);
+            if start >= count {
+                return done;
+            }
+            let part = collect(start, (start + chunk).min(count));
+            let failed = part.is_err();
+            done.push((start, part));
+            if failed {
+                return done;
+            }
+        }
+    };
     thread::scope(|scope| {
-        let mut handles = Vec::new();
-        let mut start = 0;
-        while count - start > chunk {
-            let worker =
-                thread::Builder::new().spawn_scoped(scope, move || collect(start, start + chunk));
-            let Ok(handle) = worker else { break };
-            handles.push(handle);
-            start += chunk;
-        }
-        let tail = collect(start, count);
-        let mut output = Vec::with_capacity(count);
+        let handles: Vec<_> = (1..workers.min(count.div_ceil(chunk)))
+            .map_while(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut parts = work();
         for handle in handles {
-            output.extend(handle.join().expect("source worker panicked")?);
+            parts.extend(handle.join().expect("source worker panicked"));
         }
-        output.extend(tail?);
+        parts.sort_unstable_by_key(|part| part.0);
+        let mut output = Vec::with_capacity(count);
+        for (_, part) in parts {
+            output.extend(part?);
+        }
         Ok(output)
     })
 }
