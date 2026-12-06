@@ -106,6 +106,27 @@ fn emit(args: fmt::Arguments<'_>) {
     }
 }
 
+static CLOCK: OnceLock<Option<std::sync::Mutex<(std::time::Instant, std::time::Instant)>>> =
+    OnceLock::new();
+
+/// Med `RAVAC_JOBS_STATS`: skriver tiden siden forrige merke og siden det første.
+pub fn phase(label: &str) {
+    let clock = CLOCK.get_or_init(|| {
+        let now = std::time::Instant::now();
+        std::env::var_os("RAVAC_JOBS_STATS").map(|_| (now, now).into())
+    });
+    if let Some(clock) = clock {
+        let (start, last) = &mut *clock.lock().unwrap();
+        let now = std::time::Instant::now();
+        eprintln!(
+            "ravac-jobs: {label} {:.1} ms, at {:.1} ms",
+            (now - *last).as_secs_f64() * 1e3,
+            (now - *start).as_secs_f64() * 1e3
+        );
+        *last = now;
+    }
+}
+
 macro_rules! diagnosticln {
     ($($arg:tt)*) => { $crate::console::diagnostic(format_args!($($arg)*)) };
 }

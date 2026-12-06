@@ -901,6 +901,7 @@ fn run() -> Result<ExitCode> {
         }
     }
     check(&mut module_options.module_path);
+    console::phase("args");
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
     let mut libraries = classpath::Libraries::new(
         paths,
@@ -911,6 +912,7 @@ fn run() -> Result<ExitCode> {
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
     )?;
+    console::phase("libraries");
     libraries.lint_restricted =
         versions.latest >= 22 && lint.enabled(lint::Category::Restricted, false);
     if libraries.lint_restricted && versions.source >= 9 {
@@ -985,6 +987,7 @@ fn run() -> Result<ExitCode> {
     } else {
         map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };
+    console::phase("read");
     let mut texts = Vec::with_capacity(inputs.len());
     let expected = lint.expected.fresh();
     let mut malformed = 0;
@@ -1048,6 +1051,7 @@ fn run() -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         });
+        console::phase("returned");
         if DEFER_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
             // Noe ble meldt eller avvek mens kropper var utsatt: start på nytt uten utsettelse.
             console::release(false);
@@ -1378,11 +1382,13 @@ fn compile_sources(
         source
     })
     .collect();
+    console::phase("tokenize");
     if prefetch {
         imported.sort_unstable();
         imported.dedup();
         libraries.prefetch(&imported);
     }
+    console::phase("prefetch");
     for source in &mut sources {
         if release >= 25 && !source.unnamed_sites.is_empty() {
             source.base_imports = binary.system_modules()?.base_exports.clone();
@@ -1795,6 +1801,7 @@ fn compile_sources(
         DEFER_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
         console::hold();
     }
+    console::phase("hierarchy");
     let parse_start = std::time::Instant::now();
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks {
@@ -2094,6 +2101,7 @@ fn compile_sources(
             parse_start.elapsed().as_secs_f64() * 1e3
         );
     }
+    console::phase("parse");
     let rejected = if duplicates.is_empty() && duplicate_names {
         class_names::duplicates(&units, &origins, inputs, draw_diagnostics)
     } else {
@@ -2978,6 +2986,7 @@ fn compile_sources(
             diagnostics.push(entry);
         }
     };
+    console::phase("checks");
     let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
     let jobs = parallel::jobs(files);
     // Bygges før fork, så barna deler tabellene i stedet for å lage hver sin.
@@ -2998,6 +3007,7 @@ fn compile_sources(
     if defer && matches!(split, parallel::Split::Serial) {
         return Ok(ExitCode::SUCCESS);
     }
+    console::phase("fork");
     let reparse = Reparse {
         texts,
         names: &names,
@@ -3466,6 +3476,7 @@ fn compile_sources(
             compiled.sort_by_key(|(class, _)| position[class.name.as_str()]);
         }
     }
+    console::phase("bodies");
     if defer {
         DEFER_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
         console::release(true);
@@ -3804,6 +3815,7 @@ fn compile_sources(
     if !binary.stop.allows(Phase::Generate, false) {
         return Ok(ExitCode::SUCCESS);
     }
+    console::phase("report");
     for (class, file) in units.iter().zip(origins) {
         if file >= emit_count || split.done(file) {
             continue;
@@ -3869,9 +3881,12 @@ fn compile_sources(
     } else {
         output::write_files(&files)?;
     }
+    console::phase("write");
     drop(split);
+    console::phase("wait");
     // Prosessen avsluttes like etter. Å frigjøre syntakstrær og klassetabell tar målbar tid.
     std::mem::forget(files);
+    std::mem::forget(deferred_bodies);
     std::mem::forget(classes);
     std::mem::forget(units);
     std::mem::forget(warnings);
@@ -4120,6 +4135,7 @@ fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
 static GLOBAL: alloc::Allocator = alloc::Allocator;
 
 fn main() -> ExitCode {
+    console::phase("start");
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !info.payload().is::<syntax::UnfilledBody>()
@@ -4135,6 +4151,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
+    console::phase("end");
     // Opprydding i allokatoren ved normal avslutning tar målbar tid for store bygg.
     #[cfg(unix)]
     if let Some(status) = [ExitCode::SUCCESS, ExitCode::FAILURE]
