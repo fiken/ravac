@@ -899,7 +899,8 @@ impl Context<'_, '_> {
             }
             return Ok(Some(failure));
         }
-        let Some(params) = method.parameters_for(args.len(), method.flags & VARARGS != 0)? else {
+        let params = method.parameters_for(args.len(), method.flags & VARARGS != 0)?;
+        let Some(params) = params.map(std::borrow::Cow::into_owned) else {
             return Ok(Some(Inapplicable {
                 reason: if vars.is_empty() {
                     "(compiler.misc.arg.length.mismatch)".into()

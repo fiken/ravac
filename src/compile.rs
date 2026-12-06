@@ -4137,7 +4137,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let params = call
             .method
             .parameters_for(args.len(), call.expand)?
-            .ok_or("inconsistent invocation arity")?;
+            .ok_or("inconsistent invocation arity")?
+            .into_owned();
         Ok(Some(BranchParameters {
             params,
             captured: call.captured,

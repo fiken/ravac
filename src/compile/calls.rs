@@ -840,7 +840,11 @@ impl<'a> Candidate<'a> {
             && self.functional_parameter(index) == Some(target)
     }
 
-    pub(super) fn parameters_for(&self, arity: usize, expand: bool) -> Result<Option<Vec<Type>>> {
+    pub(super) fn parameters_for(
+        &self,
+        arity: usize,
+        expand: bool,
+    ) -> Result<Option<std::borrow::Cow<'_, [Type]>>> {
         if matches!(
             (self.abstract_arity, expand),
             (AbstractArity::Fixed, true) | (AbstractArity::Variable, false)
@@ -848,7 +852,9 @@ impl<'a> Candidate<'a> {
             return Ok(None);
         }
         if !expand {
-            return Ok((self.params.len() == arity).then(|| self.params.clone()));
+            return Ok(
+                (self.params.len() == arity).then(|| std::borrow::Cow::Borrowed(&self.params[..]))
+            );
         }
         if self.flags & VARARGS == 0 {
             return Ok(None);
@@ -858,7 +864,7 @@ impl<'a> Candidate<'a> {
             return Ok(None);
         }
         expand_varargs(&mut params, arity).ok_or("invalid varargs descriptor")?;
-        Ok(Some(params))
+        Ok(Some(std::borrow::Cow::Owned(params)))
     }
 
     fn collect_diagnostic_names(
@@ -1931,7 +1937,10 @@ impl<'a> Context<'a, '_> {
                 context,
                 None,
                 ArgumentCheck::Applicability,
-            ) && let Some(params) = call.method.parameters_for(args.len(), call.expand)?
+            ) && let Some(params) = call
+                .method
+                .parameters_for(args.len(), call.expand)?
+                .map(std::borrow::Cow::into_owned)
             {
                 let phase = if call.expand {
                     2
@@ -3199,7 +3208,7 @@ impl<'a> Context<'a, '_> {
                 };
                 let checked: Vec<Type> = actual
                     .iter()
-                    .zip(&params)
+                    .zip(params.iter())
                     .zip(&erroneous)
                     .map(|((ty, param), &erroneous)| if erroneous { param } else { ty }.clone())
                     .collect();
@@ -3343,7 +3352,7 @@ impl<'a> Context<'a, '_> {
                 }
             ) || functional_unchecked;
             if !selected.raw_receiver {
-                for (from, to) in actual.iter().zip(params) {
+                for (from, to) in actual.iter().zip(params.iter()) {
                     if conversions::unchecked_warning(self.classes, from, to)? {
                         unchecked = true;
                         break;
@@ -3517,7 +3526,7 @@ impl<'a> Context<'a, '_> {
     /// den abstrakte eller default-metoden med mest spesifikk returtype.
     pub(super) fn override_equivalent_choice(
         &self,
-        applicable: &[(&Candidate<'_>, Vec<Type>)],
+        applicable: &[(&Candidate<'_>, std::borrow::Cow<'_, [Type]>)],
         mut maximal: Vec<usize>,
         receiver: Option<&Type>,
     ) -> Result<Vec<usize>> {

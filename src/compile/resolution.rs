@@ -184,7 +184,7 @@ impl Notes {
         &self,
         ctx: &Context<'_, '_>,
         call: Invocation<'_>,
-        applicable: &[(&Candidate<'_>, Vec<Type>)],
+        applicable: &[(&Candidate<'_>, std::borrow::Cow<'_, [Type]>)],
         selected: usize,
     ) {
         let Invocation {
