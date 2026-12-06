@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 
 use crate::syntax::Result;
@@ -37,7 +38,7 @@ impl PendingFile {
         }
     }
 
-    fn publish(mut self) -> Result<()> {
+    fn publish(&mut self) -> Result<()> {
         fs::rename(&self.temp, &self.dest)
             .map_err(|err| format!("{}: {err}", self.dest.display()))?;
         self.published = true;
@@ -100,9 +101,10 @@ pub struct Draft {
 
 impl Draft {
     /// Skriver én kildefils klassefiler (nøkkel, mål, byter). Ved feil fjernes de igjen.
-    pub fn write(&mut self, files: Vec<(u64, PathBuf, Vec<u8>)>) -> bool {
+    pub fn write(&mut self, files: &[(u64, PathBuf, Vec<u8>)]) -> bool {
         let (created, pending) = (self.created.len(), self.pending.len());
         for (key, path, bytes) in files {
+            let key = *key;
             let parent = path.parent().unwrap();
             if !self.known.contains(parent) {
                 let before = self.dirs.len();
@@ -116,9 +118,9 @@ impl Draft {
                 }
                 self.known.insert(parent.to_owned());
             }
-            match create(&path, &bytes) {
-                Ok(true) => self.created.push((key, path)),
-                Ok(false) => match PendingFile::stage(&path, &bytes, &self.next_id) {
+            match create(path, bytes) {
+                Ok(true) => self.created.push((key, path.clone())),
+                Ok(false) => match PendingFile::stage(path, bytes, &self.next_id) {
                     Ok(file) => self.pending.push((key, file)),
                     Err(_) => {
                         self.undo(created, pending);
@@ -142,21 +144,45 @@ impl Draft {
     }
 
     /// Flytter de midlertidige filene på plass i nøkkelrekkefølge, men ingen etter den laveste
-    /// feilen hos noen skriver (`failed`). Gir første egne feil.
-    pub fn commit(&mut self, failed: &AtomicU64) -> Option<(u64, String)> {
+    /// feilen hos noen skriver (`failed`). Gir egen feil med lavest nøkkel. Mange filer fordeles
+    /// på inntil `writers` tråder.
+    pub fn commit(&mut self, failed: &AtomicU64, writers: usize) -> Option<(u64, String)> {
         let mut pending = std::mem::take(&mut self.pending);
         pending.sort_by_key(|(key, _)| *key);
-        let mut error = None;
-        for (key, file) in pending {
-            if key > failed.load(Ordering::Relaxed) {
-                break;
+        let writers = writers.min(pending.len() / PARALLEL_FILES);
+        let work = |files: &mut [(u64, PendingFile)]| {
+            let mut error = None;
+            for (key, file) in files {
+                if *key > failed.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Err(message) = file.publish() {
+                    failed.fetch_min(*key, Ordering::Relaxed);
+                    error.get_or_insert((*key, message));
+                }
             }
-            if let Err(message) = file.publish() {
-                failed.fetch_min(key, Ordering::Relaxed);
-                error.get_or_insert((key, message));
-            }
+            error
+        };
+        if writers < 2 {
+            return work(&mut pending);
         }
-        error
+        // Hver tråd tar hver `writers`-te fil, så alle går i nøkkelrekkefølge.
+        let mut lanes: Vec<Vec<(u64, PendingFile)>> = (0..writers).map(|_| vec![]).collect();
+        for (i, file) in pending.into_iter().enumerate() {
+            lanes[i % writers].push(file);
+        }
+        let errors: Vec<_> = thread::scope(|scope| {
+            let mut lanes = lanes.iter_mut();
+            let own = lanes.next().unwrap();
+            let spawned: Vec<_> = lanes.map(|lane| scope.spawn(|| work(lane))).collect();
+            let own = work(own);
+            spawned
+                .into_iter()
+                .filter_map(|handle| handle.join().unwrap())
+                .chain(own)
+                .collect()
+        });
+        errors.into_iter().min_by_key(|(key, _)| *key)
     }
 
     /// Beholder filene til og med nøkkelen `limit` og fjerner resten.
@@ -176,6 +202,79 @@ impl Drop for Draft {
             let _ = fs::remove_file(path);
         }
         remove_empty_dirs(&self.dirs);
+    }
+}
+
+pub type Batch = Vec<(u64, PathBuf, Vec<u8>)>;
+
+/// Seriell kjøring: en egen tråd skriver klassefilene til rene kildefiler mens kompileringen
+/// fortsetter, som i fork-barna. Uten `finish` fjernes alt igjen.
+pub struct Stream {
+    sender: Option<mpsc::Sender<Batch>>,
+    thread: Option<thread::JoinHandle<(Draft, Vec<Batch>)>>,
+}
+
+impl Stream {
+    pub fn start() -> Option<Self> {
+        let (sender, receiver) = mpsc::channel::<Batch>();
+        let thread = thread::Builder::new()
+            .spawn(move || {
+                let mut draft = Draft::default();
+                let mut failed = Vec::new();
+                for files in receiver {
+                    if !draft.write(&files) {
+                        failed.push(files);
+                    }
+                }
+                (draft, failed)
+            })
+            .ok()?;
+        Some(Self {
+            sender: Some(sender),
+            thread: Some(thread),
+        })
+    }
+
+    /// Gir filene tilbake om tråden er borte.
+    pub fn send(&mut self, files: Batch) -> std::result::Result<(), Batch> {
+        match &self.sender {
+            Some(sender) => sender.send(files).map_err(|error| error.0),
+            None => Err(files),
+        }
+    }
+
+    /// Venter på tråden: utkastet, og filene den ikke fikk skrevet.
+    pub fn finish(mut self) -> Option<(Draft, Vec<Batch>)> {
+        self.sender = None;
+        self.thread.take()?.join().ok()
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.sender = None;
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
+        }
+    }
+}
+
+/// Skriver resten av et bygg der `draft` alt har skrevet noe: `files` (nøkkel, mål, byter,
+/// sortert) skrives, og utkastets midlertidige filer flyttes på plass. Ved feil meldes den med
+/// lavest nøkkel, og nye filer etter den fjernes, som seriell skriving aldri ville skrevet.
+pub fn write_rest(mut draft: Draft, files: &[(u64, &Path, &[u8])]) -> Result<()> {
+    let failed = AtomicU64::new(u64::MAX);
+    let mut errors: Vec<_> = write_keyed(files, &failed).err().into_iter().collect();
+    errors.extend(draft.commit(&failed, MAX_WRITERS));
+    match errors.into_iter().min_by_key(|(key, _)| *key) {
+        Some((limit, message)) => {
+            draft.keep(limit);
+            Err(message)
+        }
+        None => {
+            draft.keep(u64::MAX);
+            Ok(())
+        }
     }
 }
 

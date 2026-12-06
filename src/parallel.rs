@@ -317,7 +317,7 @@ mod unix {
                 draft.on_dir = Some(log_dir);
                 let mut failed = Vec::new();
                 for (file, files) in receiver {
-                    if !draft.write(files) {
+                    if !draft.write(&files) {
                         failed.push(file);
                     }
                 }
@@ -616,7 +616,7 @@ mod unix {
             }
             let mut draft = self.draft.take().unwrap();
             let mut payload = Vec::new();
-            if let Some((key, error)) = draft.commit(self.board.failed()) {
+            if let Some((key, error)) = draft.commit(self.board.failed(), 1) {
                 payload.extend(key.to_le_bytes());
                 payload.extend(error.as_bytes());
             }

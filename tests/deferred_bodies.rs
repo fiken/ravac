@@ -314,3 +314,77 @@ fn failed_forked_build_leaves_no_package_directories() {
         assert_eq!(left, ["kept"], "{out}");
     }
 }
+
+/// Seriell kjøring med utsatte kropper skriver klassefilene til rene filer underveis. Et bygg
+/// som feiler, skal likevel la utmappen stå urørt, og en faseplan (feil fra Lower) skal skrive
+/// de samme klassene som uten utsettelse.
+#[test]
+fn serial_build_writes_early_and_leaves_failed_output_untouched() {
+    let workspace = Workspace::new("deferred_serial_stream");
+    let source = |i: usize, extra: &str| {
+        format!(
+            "package p;\npublic class F{i} {{\n    int m(int x) {{ return x + F{}.n(); }}\n    static int n() {{ return {i}; }}\n    Runnable r() {{ return new Runnable() {{ public void run() {{ class L {{ int v = {i}; }} System.out.println(new L().v); }} }}; }}\n    int sw(E e) {{ switch (e) {{ case A: return 1; default: return 2; }} }}\n    enum E {{ A, B }}\n{extra}}}\n",
+            (i + 1) % 40
+        )
+    };
+    let write = |broken: Option<(usize, &str)>| {
+        fs::create_dir_all(workspace.0.join("p")).unwrap();
+        for i in 0..40 {
+            let extra = broken.filter(|b| b.0 == i).map_or("", |b| b.1);
+            fs::write(workspace.0.join(format!("p/F{i}.java")), source(i, extra)).unwrap();
+        }
+    };
+    let files: Vec<_> = (0..40).map(|i| format!("p/F{i}.java")).collect();
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    let serial = &[("RAVAC_JOBS", "1")][..];
+    let eager = &[("RAVAC_JOBS", "1"), ("RAVAC_DEFER", "0")][..];
+    let old = |out: &str| {
+        fs::create_dir_all(workspace.0.join(out).join("p")).unwrap();
+        for name in ["F3.class", "F38.class", "F3$E.class"] {
+            fs::write(workspace.0.join(out).join("p").join(name), b"gammel").unwrap();
+        }
+    };
+
+    write(Some((35, "    int bad() { return \"x\"; }\n")));
+    for (env, out) in [(serial, "failed"), (eager, "failed-eager")] {
+        old(out);
+        let result = build(&workspace, ravac_with(env), out, &files);
+        assert_eq!(result.code, Some(1), "{out}");
+        let names: Vec<_> = result.classes.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["p/F3$E.class", "p/F3.class", "p/F38.class"],
+            "{out}"
+        );
+        assert!(result.classes.values().all(|bytes| bytes == b"gammel"));
+    }
+
+    // Feilen kommer fra Lower, så javac og ravac skriver klassene fra filene før den.
+    write(Some((
+        20,
+        "    class I { I(int a) {} }\n    static class S extends I { S() { super(1); } }\n",
+    )));
+    old("lower");
+    old("lower-eager");
+    let lower = build(&workspace, ravac_with(serial), "lower", &files);
+    let lower_eager = build(&workspace, ravac_with(eager), "lower-eager", &files);
+    assert_eq!(lower.code, Some(1));
+    assert!(lower.stderr.contains("restarted"), "{}", lower.stderr);
+    assert!(lower.classes.len() > 3, "{:?}", lower.classes.keys());
+    assert_eq!(
+        lower.classes.keys().collect::<Vec<_>>(),
+        lower_eager.classes.keys().collect::<Vec<_>>()
+    );
+    assert!(lower.classes == lower_eager.classes);
+
+    write(None);
+    old("clean");
+    old("clean-eager");
+    let clean = build(&workspace, ravac_with(serial), "clean", &files);
+    let clean_eager = build(&workspace, ravac_with(eager), "clean-eager", &files);
+    assert_eq!(clean.code, Some(0), "{}", clean.stderr);
+    assert!(!clean.stderr.contains("restarted"), "{}", clean.stderr);
+    assert!(clean.classes.len() > 150, "{}", clean.classes.len());
+    assert!(clean.classes.values().all(|bytes| bytes != b"gammel"));
+    assert!(clean.classes == clean_eager.classes);
+}

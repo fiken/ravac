@@ -3064,11 +3064,16 @@ fn compile_sources(
                 ending.push(file);
             }
         }
+        // Med utsatte kropper kan bygget startes på nytt om noe krever alle klassene samlet.
+        let stream = defer
+            .then(|| Streaming::start(&units, &origins, &sequence, &classes))
+            .flatten();
         EarlyOutputs {
             ending,
             outputs: vec![vec![]; files],
             noisy: vec![false; files],
             last: None,
+            stream,
         }
     });
     if defer && matches!(split, parallel::Split::Serial) && early.is_none() {
@@ -3236,7 +3241,7 @@ fn compile_sources(
                 early.noisy[file] = true;
             }
             if position > 0 {
-                for file in early.encode(position - 1, &mut compiled, &classes) {
+                for file in early.encode(position - 1, &mut compiled, &classes, dest) {
                     release_bodies!(file);
                     trim_caches!();
                 }
@@ -3600,6 +3605,7 @@ fn compile_sources(
         outputs.finish(&mut split, &classes);
         split.finish_child();
     }
+    let mut stream = None;
     if let Some(mut early) = early
         && let Some(position) = sequence.len().checked_sub(1)
     {
@@ -3608,9 +3614,14 @@ fn compile_sources(
         {
             early.noisy[file] = true;
         }
-        for file in early.encode(position, &mut compiled, &classes) {
+        for file in early.encode(position, &mut compiled, &classes, dest) {
             release_bodies!(file);
         }
+        stream = early.stream;
+    }
+    // En faseplan skriver klasser selv om bygget feiler, og trenger dem samlet.
+    if schedule.is_some() && stream.as_ref().is_some_and(|stream| stream.sent) {
+        return Ok(ExitCode::SUCCESS);
     }
     // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
     // klasser fra filene før feilen: da kompileres også de rene.
@@ -4011,6 +4022,9 @@ fn compile_sources(
         if file >= emit_count || split.done(file) {
             continue;
         }
+        if stream.as_ref().is_some_and(|stream| stream.written[file]) {
+            continue;
+        }
         if let Some(anonymous) = &class.anonymous {
             let output = anonymous
                 .bytecode
@@ -4020,13 +4034,21 @@ fn compile_sources(
             compiled.push((class, output));
         }
     }
+    let (stream, stream_order) = match stream {
+        Some(stream) => (Some(stream.writer), Some(stream.order)),
+        None => (None, None),
+    };
     let order = prepared
         .filter(|_| split.is_parent())
-        .map(|outputs| outputs.order);
+        .map(|outputs| outputs.order)
+        .or(stream_order);
     let mut files = Vec::with_capacity(compiled.len());
     let mut orders = Vec::new();
     let mut written = Vec::with_capacity(compiled.len());
     for (class, output) in compiled {
+        if matches!(output, compile::ClassOutput::Written) {
+            continue;
+        }
         files.push((
             dest.join(format!("{}.class", class.name)),
             output.finish(class, &classes)?,
@@ -4061,7 +4083,24 @@ fn compile_sources(
         files.push(module.class_file(binary, &classes, dest)?);
         orders.push((3, 0, 0));
     }
-    if split.is_parent() {
+    if let Some(stream) = stream {
+        let (draft, unwritten) = stream
+            .finish()
+            .ok_or("class file writer exited unexpectedly")?;
+        let mut own: Vec<_> = orders
+            .into_iter()
+            .zip(&files)
+            .map(|(order, (path, bytes))| (parallel::key(order), path.as_path(), bytes.as_slice()))
+            .chain(
+                unwritten
+                    .iter()
+                    .flatten()
+                    .map(|(key, path, bytes)| (*key, path.as_path(), bytes.as_slice())),
+            )
+            .collect();
+        own.sort_by_key(|(key, _, _)| *key);
+        output::write_rest(draft, &own)?;
+    } else if split.is_parent() {
         let mut own: Vec<_> = orders
             .into_iter()
             .zip(&files)
@@ -4104,7 +4143,7 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
 }
 
 /// Seriell kjøring: hvilke utdata som hører til hver fil, og om filen har meldt noe.
-struct EarlyOutputs {
+struct EarlyOutputs<'u> {
     /// Filene som er ferdige etter hver posisjon i rekkefølgen.
     ending: Vec<Vec<usize>>,
     /// Indekser i `compiled` per fil.
@@ -4112,25 +4151,163 @@ struct EarlyOutputs {
     noisy: Vec<bool>,
     /// Filen til forrige enhet og støyen før den.
     last: Option<(usize, Vec<usize>)>,
+    stream: Option<Streaming<'u>>,
 }
 
-impl EarlyOutputs {
-    /// Koder de rene filene som er ferdige etter `position`, og gir dem tilbake.
+impl<'u> EarlyOutputs<'u> {
+    /// Koder de rene filene som er ferdige etter `position`, og gir dem tilbake. Med `stream`
+    /// skrives de også.
     fn encode(
         &mut self,
         position: usize,
-        compiled: &mut [(&Class, compile::ClassOutput)],
-        classes: &classpath::Classes<'_>,
+        compiled: &mut [(&'u Class, compile::ClassOutput)],
+        classes: &'u classpath::Classes<'_>,
+        dest: &Path,
     ) -> Vec<usize> {
         let mut clean = std::mem::take(&mut self.ending[position]);
         clean.retain(|&file| !self.noisy[file]);
         for &file in &clean {
-            for index in std::mem::take(&mut self.outputs[file]) {
+            let outputs = std::mem::take(&mut self.outputs[file]);
+            for &index in &outputs {
                 let (class, output) = &mut compiled[index];
                 output.encode_early(class, classes);
             }
+            if let Some(stream) = &mut self.stream {
+                stream.write(file, &outputs, compiled, classes, dest);
+            }
         }
         clean
+    }
+}
+
+/// Seriell kjøring med utsatte kropper: klassefilene til en ren kildefil skrives når filen er
+/// ferdig, så bytene ikke holdes til byggets slutt. Feiler bygget, fjerner utkastet dem igjen.
+struct Streaming<'u> {
+    writer: output::Stream,
+    order: WriteOrder<'u>,
+    file_of: crate::hash::HashMap<&'u str, usize>,
+    anonymous: crate::hash::HashMap<usize, Vec<&'u Class>>,
+    /// Filene som er sendt til skriving.
+    written: Vec<bool>,
+    sent: bool,
+}
+
+impl<'u> Streaming<'u> {
+    fn start(
+        units: &'u [Class],
+        origins: &[usize],
+        sequence: &[usize],
+        classes: &classpath::Classes<'_>,
+    ) -> Option<Self> {
+        let mut anonymous: crate::hash::HashMap<_, Vec<_>> = Default::default();
+        for (class, &file) in units.iter().zip(origins) {
+            if class.anonymous.is_some() {
+                anonymous.entry(file).or_default().push(class);
+            }
+        }
+        Some(Self {
+            writer: output::Stream::start()?,
+            order: WriteOrder::new(units, sequence, classes),
+            file_of: units
+                .iter()
+                .zip(origins)
+                .map(|(class, &file)| (class.name.as_str(), file))
+                .collect(),
+            anonymous,
+            written: vec![false; origins.iter().max().map_or(0, |&file| file + 1)],
+            sent: false,
+        })
+    }
+
+    /// Sender alle klassefilene til `file`, eller ingen: mangler noe eller feiler kodingen,
+    /// blir alt liggende til den vanlige skrivingen, som melder feilen.
+    fn write(
+        &mut self,
+        file: usize,
+        outputs: &[usize],
+        compiled: &mut [(&'u Class, compile::ClassOutput)],
+        classes: &'u classpath::Classes<'_>,
+        dest: &Path,
+    ) {
+        use compile::ClassOutput::{Encoded, Written};
+        let anonymous = self.anonymous.get(&file).map_or(&[][..], Vec::as_slice);
+        let slot = |class: &'u Class| class.anonymous.as_ref().and_then(|a| a.bytecode.get());
+        let mut local = Vec::new();
+        {
+            let mut outputs = classes.local_outputs.borrow_mut();
+            for (name, output) in outputs.iter_mut() {
+                if self.file_of.get(name.as_str()) != Some(&file) {
+                    continue;
+                }
+                let Ok(class) = classes.get(name) else { return };
+                output.encode_early(class, classes);
+                local.push(class);
+            }
+            if local
+                .iter()
+                .any(|class| !matches!(outputs[&class.name], Encoded(_)))
+            {
+                return;
+            }
+        }
+        for &class in anonymous {
+            match slot(class).map(|slot| slot.borrow_mut()) {
+                Some(mut slot) if slot.is_some() => {
+                    let output = slot.as_mut().unwrap();
+                    output.encode_early(class, classes);
+                    if !matches!(output, Encoded(_)) {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+        if outputs
+            .iter()
+            .any(|&index| !matches!(compiled[index].1, Encoded(_)))
+        {
+            return;
+        }
+        let named = outputs.iter().map(|&index| compiled[index].0);
+        let all: Vec<&'u Class> = named
+            .chain(local.iter().copied())
+            .chain(anonymous.iter().copied())
+            .collect();
+        let mut synthetic = Vec::with_capacity(all.len());
+        for &class in &all {
+            match classfile::synthetic::output(class, classes, dest) {
+                Ok(output) => synthetic.push(output),
+                Err(_) => return,
+            }
+        }
+        let mut bytes = Vec::with_capacity(all.len());
+        for &index in outputs {
+            bytes.push(std::mem::replace(&mut compiled[index].1, Written));
+        }
+        for class in &local {
+            bytes.extend(classes.local_outputs.borrow_mut().remove(&class.name));
+        }
+        for &class in anonymous {
+            bytes.extend(slot(class).and_then(|slot| slot.borrow_mut().take()));
+        }
+        let mut list = Vec::with_capacity(all.len());
+        for ((class, output), synthetic) in all.into_iter().zip(bytes).zip(synthetic) {
+            let Encoded(bytes) = output else {
+                unreachable!()
+            };
+            list.push((
+                parallel::key(self.order.of(class, 0)),
+                dest.join(format!("{}.class", class.name)),
+                bytes,
+            ));
+            if let Some((path, bytes)) = synthetic {
+                list.push((parallel::key(self.order.of(class, 1)), path, bytes));
+            }
+        }
+        self.written[file] = true;
+        self.sent = true;
+        // Uten skrivetråd feiler bygget når utkastet hentes.
+        let _ = self.writer.send(list);
     }
 }
 

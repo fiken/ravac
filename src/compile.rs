@@ -554,6 +554,8 @@ pub enum ClassOutput {
     Deferred(Box<Pool>, Vec<Option<Code>>),
     /// Kodingen feilet; feilen meldes der klassen ellers ville blitt kodet.
     Failed(String),
+    /// Klassefilen er alt sendt til skriving.
+    Written,
 }
 
 impl ClassOutput {
@@ -561,6 +563,7 @@ impl ClassOutput {
         let mut bytes = match self {
             Self::Encoded(bytes) => bytes,
             Self::Failed(error) => return Err(error),
+            Self::Written => return Err("class file already written".into()),
             Self::Deferred(mut pool, mut methods) => {
                 if !classes.emits_outer_this(class)? {
                     for code in methods.iter_mut().flatten() {
