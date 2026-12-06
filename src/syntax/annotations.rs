@@ -220,6 +220,7 @@ impl Parser<'_> {
                     body_anchor: None,
                 });
         }
+        let scope = self.shared_lexical_class();
         self.checks.annotations.push(UseSite {
             offset,
             name_offset,
@@ -227,7 +228,7 @@ impl Parser<'_> {
             type_position: target.is_some(),
             erroneous_qualifier: false,
             nested,
-            scope: self.lexical_class(),
+            scope,
             in_body: self.block_depth > 0,
             type_variable,
             depth: self.attribution_depth(),
@@ -250,6 +251,14 @@ impl Parser<'_> {
     }
     pub(super) fn lexical_class(&self) -> Option<String> {
         self.imports.lexical_owners.last().cloned()
+    }
+    /// Som `lexical_class`, men annotasjonene i samme klasse deler navnet.
+    fn shared_lexical_class(&mut self) -> Option<Rc<str>> {
+        let current = self.imports.lexical_owners.last()?;
+        if self.scope_name.as_deref() != Some(current.as_str()) {
+            self.scope_name = Some(current.as_str().into());
+        }
+        self.scope_name.clone()
     }
     pub(super) fn annotation_value_at(
         &mut self,

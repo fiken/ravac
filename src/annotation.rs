@@ -49,7 +49,7 @@ pub struct UseSite {
     pub erroneous_qualifier: bool,
     pub nested: bool,
     /// Klassen hvis kropp omslutter annotasjonen; `None` for toppnivåklassens egne annotasjoner.
-    pub scope: Option<String>,
+    pub scope: Option<std::rc::Rc<str>>,
     /// Annotasjonen står i en metodekropp, der lokale variabler også er synlige.
     pub in_body: bool,
     /// Navnet viser til en typevariabel, ikke en annotasjonstype.
