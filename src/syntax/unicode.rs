@@ -41,7 +41,10 @@ impl SourceInfo {
         &self,
         site: &super::TypeUseSite,
     ) -> Option<&std::rc::Rc<[super::TypeApplication]>> {
-        let body = self.bodies.get().and_then(|b| b.type_applications.get(site));
+        let body = self
+            .bodies
+            .get()
+            .and_then(|b| b.type_applications.get(site));
         body.or_else(|| self.type_applications.get(site))
     }
 
@@ -51,7 +54,10 @@ impl SourceInfo {
     }
 
     pub fn grouped_argument(&self, offset: usize) -> Option<&usize> {
-        let body = self.bodies.get().and_then(|b| b.grouped_arguments.get(&offset));
+        let body = self
+            .bodies
+            .get()
+            .and_then(|b| b.grouped_arguments.get(&offset));
         body.or_else(|| self.grouped_arguments.get(&offset))
     }
 }

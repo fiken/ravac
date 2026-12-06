@@ -2841,27 +2841,27 @@ impl SourceChecks {
             && self.coverage_sites.is_none()
             && self.deferred_bodies.is_empty()
             && [
-            self.scoped_bounds.len(),
-            self.erroneous_formals.len(),
-            self.header_types.len(),
-            self.invalid_bounds.len(),
-            self.unnamed_variables.len(),
-            self.string_templates.len(),
-            self.imports.len(),
-            self.inner_statics.len(),
-            self.member_type_errors.len(),
-            self.enter_issues.len(),
-            self.parse_warnings.len(),
-            self.name_parens.len(),
-            self.intersections.len(),
-            self.annotations.len(),
-            self.repeated_groups.len(),
-            self.scoping_annotations.len(),
-            self.annotation_defaults.len(),
-            self.variables.len(),
-        ]
-        .iter()
-        .all(|&len| len == 0)
+                self.scoped_bounds.len(),
+                self.erroneous_formals.len(),
+                self.header_types.len(),
+                self.invalid_bounds.len(),
+                self.unnamed_variables.len(),
+                self.string_templates.len(),
+                self.imports.len(),
+                self.inner_statics.len(),
+                self.member_type_errors.len(),
+                self.enter_issues.len(),
+                self.parse_warnings.len(),
+                self.name_parens.len(),
+                self.intersections.len(),
+                self.annotations.len(),
+                self.repeated_groups.len(),
+                self.scoping_annotations.len(),
+                self.annotation_defaults.len(),
+                self.variables.len(),
+            ]
+            .iter()
+            .all(|&len| len == 0)
     }
 }
 
