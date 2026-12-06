@@ -924,7 +924,7 @@ fn run() -> Result<ExitCode> {
         Ok::<_, String>((libraries, sources))
     })?;
     let mut libraries = libraries;
-    console::phase("libraries");
+    console::phase("read");
     libraries.lint_restricted =
         versions.latest >= 22 && lint.enabled(lint::Category::Restricted, false);
     if libraries.lint_restricted && versions.source >= 9 {
@@ -2710,7 +2710,6 @@ fn compile_sources(
     classes.entered_with_errors = entered_issues > body_issues.len();
     let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
     let mut bound_errors = invalid_bounds(&classes);
-    let sites = annotation::declaration_sites(&units, &origins, &source_checks);
     for (file, checks) in source_checks.iter().enumerate() {
         for (span, bounds, package) in &checks.intersections {
             if let Some(msg) =
@@ -2727,7 +2726,6 @@ fn compile_sources(
             })?;
         }
     }
-    drop(sites);
     if !binary.discovering() {
         annotation::check_containers(&units, &classes, draw_diagnostics, |unit, offset, msg| {
             report(origins[unit], offset, msg)
