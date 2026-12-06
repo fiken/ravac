@@ -1277,7 +1277,7 @@ impl TypeVariable {
 #[derive(Default)]
 struct FileImports {
     base_imports: Option<std::sync::Arc<[String]>>,
-    singles: HashMap<String, Vec<imports::Single>>,
+    singles: HashMap<Rc<str>, Vec<imports::Single>>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
     on_demand: Vec<OnDemand>,

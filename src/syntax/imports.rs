@@ -2,9 +2,25 @@ use super::*;
 use crate::classpath::Classes;
 
 pub(super) struct Single {
-    binary: String,
+    binary: Rc<str>,
     offset: usize,
     is_static: bool,
+}
+
+thread_local! {
+    static NAMES: std::cell::RefCell<crate::hash::HashSet<Rc<str>>> = Default::default();
+}
+
+/// Import av samme navn går igjen i mange filer, så hver fil deler navnet i stedet for å eie det.
+fn intern(name: &str) -> Rc<str> {
+    NAMES.with_borrow_mut(|names| {
+        if let Some(name) = names.get(name) {
+            return name.clone();
+        }
+        let name: Rc<str> = name.into();
+        names.insert(name.clone());
+        name
+    })
 }
 
 fn groups(singles: &[Single]) -> impl DoubleEndedIterator<Item = &[Single]> {
@@ -99,12 +115,15 @@ impl FileImports {
         is_static: bool,
     ) {
         let types = types.into_iter();
-        let singles = self.singles.entry(simple.into()).or_default();
+        let singles = match self.singles.get_mut(simple) {
+            Some(singles) => singles,
+            None => self.singles.entry(intern(simple)).or_default(),
+        };
         if singles.capacity() == 0 {
             singles.reserve_exact(types.size_hint().0);
         }
         singles.extend(types.map(|binary| Single {
-            binary,
+            binary: intern(&binary),
             offset,
             is_static,
         }));
@@ -121,7 +140,7 @@ impl FileImports {
             .collect();
         let mut conflicts = Vec::new();
         for (name, singles) in &self.singles {
-            let local = declared.get(name.as_str());
+            let local = declared.get(&**name);
             if singles.len() == 1 && local.is_none() {
                 continue;
             }
@@ -135,9 +154,9 @@ impl FileImports {
                         .flatten()
                         .find(|s| s.binary != candidate.binary);
                     let check = if let Some(s) = clash {
-                        Check::Conflict(s.binary.clone(), s.is_static)
+                        Check::Conflict(s.binary.to_string(), s.is_static)
                     } else if let Some(local) = local
-                        && **local != candidate.binary
+                        && ***local != *candidate.binary
                     {
                         Check::DeclaredHere(local.replace('/', "."))
                     } else {
@@ -175,17 +194,17 @@ impl FileImports {
             if let Some(other) = types.find(|s| s.binary != *first) {
                 return Err(TypeLookupError::Ambiguous(
                     name.into(),
-                    [first.clone(), other.binary.clone()],
+                    [first.to_string(), other.binary.to_string()],
                 ));
             }
-            Ok(Some(first.clone()))
+            Ok(Some(first.to_string()))
         }
 
         let Some(singles) = self.singles.get(name) else {
             return Ok(None);
         };
         if singles.len() == 1 {
-            return Ok(Some(singles[0].binary.clone()));
+            return Ok(Some(singles[0].binary.to_string()));
         }
         match phase {
             ImportPhase::Enter => resolve(name, groups(singles).flat_map(|g| g.iter().rev())),
@@ -201,7 +220,7 @@ impl Imports {
             .singles
             .values()
             .flatten()
-            .map(|s| (s.offset, s.binary.as_str()))
+            .map(|s| (s.offset, &*s.binary))
             .collect();
         if let Some(checks) = checks {
             singles.extend(
@@ -229,7 +248,7 @@ impl Imports {
         self.file
             .singles
             .get(simple)
-            .is_some_and(|singles| singles.iter().any(|s| !s.is_static && s.binary == binary))
+            .is_some_and(|singles| singles.iter().any(|s| !s.is_static && &*s.binary == binary))
     }
 }
 
