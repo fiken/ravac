@@ -3060,7 +3060,6 @@ pub struct DeferredBody {
     static_boundary: usize,
     strict_context: bool,
     parameterized_context: bool,
-    enclosing_method: Option<(String, String)>,
     classes_entered: usize,
 }
 
@@ -3726,7 +3725,6 @@ impl Source<'_> {
             parser.static_boundary = body.static_boundary;
             parser.strict_context = body.strict_context;
             parser.parameterized_context = body.parameterized_context;
-            parser.enclosing_method.clone_from(&body.enclosing_method);
             parser.classes_entered = body.classes_entered;
             parser.pos = start + 1;
             let end = parser.pos + body.tokens;
@@ -6309,7 +6307,6 @@ impl<'a> Parser<'a> {
                         static_boundary: self.static_boundary,
                         strict_context: self.strict_context,
                         parameterized_context: self.parameterized_context,
-                        enclosing_method: self.enclosing_method.clone(),
                         classes_entered: self.classes_entered,
                     });
                     self.pos = end;
