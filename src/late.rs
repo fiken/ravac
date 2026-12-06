@@ -71,6 +71,17 @@ impl<T> Late<T> {
     pub fn set(&self, value: T) -> Result<(), T> {
         self.cell().set(value)
     }
+
+    /// Endrer innholdet, om cellen er fylt.
+    ///
+    /// # Safety
+    /// Ingen lån av innholdet lever.
+    pub unsafe fn update(&self, change: impl FnOnce(&mut T)) {
+        // SAFETY: eneste eier, og kalleren garanterer at innholdet ikke er lånt.
+        if let Some(value) = unsafe { (*self.0.as_ptr()).get_mut() } {
+            change(value);
+        }
+    }
 }
 
 impl<T> Default for Late<T> {

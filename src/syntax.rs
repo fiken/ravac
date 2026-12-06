@@ -1650,11 +1650,61 @@ pub struct Method {
 pub enum Body {
     Parsed(Vec<Statement>),
     Deferred(crate::late::Late<Vec<Statement>>),
+    /// Kroppen til et syntetisk medlem i en record. Setningene lages når de først leses.
+    Record(crate::late::Late<RecordBody>),
+}
+
+pub struct RecordBody {
+    statements: std::cell::OnceCell<Vec<Statement>>,
+    kind: RecordMember,
+}
+
+#[derive(Clone)]
+pub enum RecordMember {
+    /// Aksessoren til komponenten med dette navnet.
+    Accessor(String),
+    /// Den kanoniske konstruktøren, med komponentnavnene.
+    Constructor(Vec<String>),
+    /// `equals`, `hashCode` eller `toString`.
+    ObjectMethod,
+}
+
+impl RecordBody {
+    fn statements(&self) -> &Vec<Statement> {
+        self.statements.get_or_init(|| match &self.kind {
+            RecordMember::Accessor(name) => vec![
+                Stmt::Return {
+                    value: Some(LocatedExpr::synthetic(Expr::Field(
+                        Box::new(Expr::This(0)),
+                        name.clone(),
+                        None,
+                    ))),
+                    parenthesized: None,
+                }
+                .into(),
+            ],
+            RecordMember::Constructor(names) => records::assignments(names),
+            RecordMember::ObjectMethod => vec![Stmt::RecordObjectMethod.into()],
+        })
+    }
 }
 
 impl Body {
     pub fn deferred() -> Self {
         Self::Deferred(Default::default())
+    }
+
+    pub fn record(kind: RecordMember) -> Self {
+        let late = crate::late::Late::new();
+        let _ = late.set(RecordBody {
+            statements: Default::default(),
+            kind,
+        });
+        Self::Record(late)
+    }
+
+    fn record_body(late: &crate::late::Late<RecordBody>) -> &RecordBody {
+        late.get().expect("record body is set when created")
     }
 
     pub fn is_deferred(&self) -> bool {
@@ -1666,9 +1716,14 @@ impl Body {
     /// # Safety
     /// Ingen lån av setningene lever.
     pub unsafe fn release(&self) {
-        if let Self::Deferred(late) = self {
+        match self {
+            Self::Parsed(_) => {}
             // SAFETY: se over.
-            unsafe { late.clear() };
+            Self::Deferred(late) => unsafe { late.clear() },
+            // SAFETY: se over.
+            Self::Record(late) => unsafe {
+                late.update(|body| body.statements = Default::default())
+            },
         }
     }
 
@@ -1686,6 +1741,7 @@ impl Clone for Body {
             Self::Deferred(late) => late
                 .get()
                 .map_or_else(Self::deferred, |statements| statements.clone().into()),
+            Self::Record(late) => Self::record(Self::record_body(late).kind.clone()),
         }
     }
 }
@@ -1715,6 +1771,7 @@ impl std::ops::Deref for Body {
             Self::Deferred(late) => late
                 .get()
                 .unwrap_or_else(|| std::panic::panic_any(UnfilledBody)),
+            Self::Record(late) => Self::record_body(late).statements(),
         }
     }
 }
@@ -1726,6 +1783,11 @@ impl std::ops::DerefMut for Body {
             Self::Deferred(late) => late
                 .get_mut()
                 .unwrap_or_else(|| std::panic::panic_any(UnfilledBody)),
+            Self::Record(late) => {
+                let body = late.get_mut().expect("record body is set when created");
+                body.statements();
+                body.statements.get_mut().unwrap()
+            }
         }
     }
 }
@@ -6189,7 +6251,7 @@ impl<'a> Parser<'a> {
                 flags |= STRICTFP;
             }
             if compact {
-                body.extend(records::assignments(&params));
+                body.extend(records::assignments(params.iter().map(|(name, _)| name)));
             }
             let generic = generic_throws
                 || !formals.is_empty()

@@ -86,10 +86,10 @@ pub(super) fn parameter_annotations(components: &[RecordComponent]) -> Vec<Vec<A
     components.iter().map(|c| c.annotations.clone()).collect()
 }
 
-pub(super) fn assignments(params: &[(String, Type)]) -> Vec<Statement> {
-    params
-        .iter()
-        .map(|(name, _)| {
+pub(super) fn assignments<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<Statement> {
+    names
+        .into_iter()
+        .map(|name| {
             Stmt::Assign(
                 Expr::Field(Box::new(Expr::This(0)), name.clone(), None),
                 LocatedExpr::synthetic(Expr::Name(name.clone(), None)),
@@ -105,7 +105,7 @@ fn add_method<'a>(
     flags: u16,
     params: Vec<(String, Type)>,
     ret: Type,
-    body: Vec<Statement>,
+    body: RecordMember,
 ) -> Option<&'a mut Method> {
     let mut method = Method {
         deprecated: false,
@@ -115,7 +115,7 @@ fn add_method<'a>(
         flags,
         params,
         ret,
-        body: body.into(),
+        body: Body::record(body),
         annotations: vec![],
         parameter_annotations: vec![],
         binary_signature: None,
@@ -170,17 +170,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             PUBLIC,
             vec![],
             ty.clone(),
-            vec![
-                Stmt::Return {
-                    value: Some(LocatedExpr::synthetic(Expr::Field(
-                        Box::new(Expr::This(0)),
-                        name.clone(),
-                        None,
-                    ))),
-                    parenthesized: None,
-                }
-                .into(),
-            ],
+            RecordMember::Accessor(name.clone()),
         ) {
             accessor.deprecated = deprecated;
             accessor.annotations = annotations.clone();
@@ -198,7 +188,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     }) {
         return Err("canonical constructor must match record component varargs".into());
     }
-    let body = assignments(&params);
+    let body = RecordMember::Constructor(components.iter().map(|c| c.name.clone()).collect());
     if let Some(constructor) = add_method(
         &mut class.methods,
         "<init>",
@@ -224,7 +214,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             PUBLIC | FINAL,
             params,
             ret,
-            vec![Stmt::RecordObjectMethod.into()],
+            RecordMember::ObjectMethod,
         );
     }
     Ok(())
