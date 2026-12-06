@@ -52,18 +52,20 @@ impl SourcePath {
         target: u8,
     ) -> Self {
         let mut roots = Vec::new();
+        let mut known: HashMap<PathBuf, usize> = HashMap::default();
+        for (i, entry) in entries.iter().enumerate() {
+            known.entry(entry.path.clone()).or_insert(i);
+        }
+        let mut rooted = HashSet::default();
         for path in paths {
             if !path.exists() {
                 continue;
             }
-            let index = entries
-                .iter()
-                .position(|e| e.path == *path)
-                .unwrap_or_else(|| {
-                    entries.push(Entry::new(path.to_owned(), target));
-                    entries.len() - 1
-                });
-            if !roots.contains(&index) {
+            let index = *known.entry(path.clone()).or_insert_with(|| {
+                entries.push(Entry::new(path.to_owned(), target));
+                entries.len() - 1
+            });
+            if rooted.insert(index) {
                 roots.push(index);
             }
         }
