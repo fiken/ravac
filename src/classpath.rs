@@ -130,7 +130,16 @@ struct Entry {
     archive: Option<Archive>,
     directories: HashMap<String, HashSet<String>>,
     prefetched: HashMap<usize, Vec<u8>>,
+    /// Klasser `prefetch` alt har dekodet, etter binært navn.
+    decoded: RefCell<HashMap<String, Decoded>>,
 }
+
+/// En klasse dekodet på en arbeidstråd.
+struct Decoded((Class, Option<BadMember>));
+
+// SAFETY: `decode` bygger klassen fra bytene alene, så `Rc`-ene i den deles ikke med noe
+// utenfor, og hele klassen flyttes samlet til tråden som bruker den.
+unsafe impl Send for Decoded {}
 
 enum EntryKind {
     Directory,
@@ -167,6 +176,7 @@ impl Entry {
             archive: None,
             directories: HashMap::default(),
             prefetched: HashMap::default(),
+            decoded: Default::default(),
         }
     }
 
@@ -700,7 +710,7 @@ impl Libraries {
             return;
         }
         let index = index.get_or_insert_with(|| ArchiveIndex::new(entries));
-        let mut jobs: HashMap<usize, Vec<usize>> = HashMap::default();
+        let mut jobs: HashMap<usize, Vec<(usize, String)>> = HashMap::default();
         let mut seen = HashSet::default();
         let mut binary = String::new();
         for name in imports {
@@ -734,7 +744,7 @@ impl Libraries {
                             _ => format!("{binary}.class"),
                         };
                         if let Some(member) = archive.index(&member) {
-                            jobs.entry(i).or_default().push(member);
+                            jobs.entry(i).or_default().push((member, binary.clone()));
                             break;
                         }
                     }
@@ -751,17 +761,33 @@ impl Libraries {
                 work.push((i, archive, part.to_vec()));
             }
         }
+        // Uten `-Xlint:classfile` og `-Xlint:restricted` avhenger dekodingen bare av bytene.
+        let decoding = (!self.lint_classfile && !self.lint_restricted).then(|| Decoding {
+            historical_signature: false,
+            restricted_visible: false,
+            lint_restricted: false,
+            source_level: self.source_level,
+            compiler_level: self.compiler_level,
+            platform_level: self.platform_level,
+        });
         let done = in_parallel(spread(work, |w| w.2.len()), |(i, archive, members)| {
             let mut files = Vec::with_capacity(members.len());
-            for member in members {
+            for (member, name) in members {
                 if let Ok(bytes) = archive.read(member) {
-                    files.push((member, bytes));
+                    let decoded = decoding
+                        .and_then(|decoding| decode(&bytes, &name, decoding, None).ok())
+                        .map(|class| (name, Decoded(class)));
+                    files.push((member, bytes, decoded));
                 }
             }
             (i, files)
         });
         for (i, files) in done {
-            entries[i].prefetched.extend(files);
+            let entry = &mut entries[i];
+            for (member, bytes, decoded) in files {
+                entry.prefetched.insert(member, bytes);
+                entry.decoded.get_mut().extend(decoded);
+            }
         }
     }
 
@@ -2250,8 +2276,18 @@ impl<'a> Classes<'a> {
                     let mut references = self
                         .lint_classfile
                         .then(annotation_members::References::default);
-                    let (class, invalid) =
-                        decode(bytes, name, entry, self.libraries, references.as_mut())?;
+                    let ready = entry
+                        .filter(|_| references.is_none())
+                        .and_then(|entry| entry.decoded.borrow_mut().remove(name));
+                    let (class, invalid) = match ready {
+                        Some(ready) => ready.0,
+                        None => decode(
+                            bytes,
+                            name,
+                            Decoding::new(entry, self.libraries),
+                            references.as_mut(),
+                        )?,
+                    };
                     if let Some(references) = references.filter(|r| !r.members.is_empty()) {
                         let file = format!("{name}.class");
                         let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
@@ -2668,31 +2704,58 @@ fn pool_class<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     text(pool, *name)
 }
 
+/// Det `decode` trenger utenom bytene.
+#[derive(Clone, Copy)]
+struct Decoding {
+    historical_signature: bool,
+    restricted_visible: bool,
+    lint_restricted: bool,
+    source_level: u8,
+    compiler_level: u8,
+    platform_level: u8,
+}
+
+impl Decoding {
+    fn new(entry: Option<&Entry>, libraries: &Libraries) -> Self {
+        // ClassReader resolves the real annotation from the module that declares the method.
+        let restricted_visible = libraries.lint_restricted
+            && (libraries.source_level < 9
+                || entry.is_some_and(|entry| {
+                    let module = match &entry.kind {
+                        EntryKind::Image { module, .. } => Some(module.as_str()),
+                        EntryKind::Jmod if entry.module_path_name.is_none() => {
+                            entry.path.file_stem().and_then(|s| s.to_str())
+                        }
+                        _ => entry.module_path_name.as_deref(),
+                    };
+                    module == Some("java.base")
+                        || libraries
+                            .modules
+                            .get()
+                            .is_some_and(|m| m.exports_internal_annotations_to(module))
+                }));
+        Self {
+            historical_signature: entry.is_none(),
+            restricted_visible,
+            lint_restricted: libraries.lint_restricted,
+            source_level: libraries.source_level,
+            compiler_level: libraries.compiler_level,
+            platform_level: libraries.platform_level,
+        }
+    }
+}
+
 fn decode(
     bytes: &[u8],
     expected: &str,
-    entry: Option<&Entry>,
-    libraries: &Libraries,
+    libraries: Decoding,
     mut annotation_members: Option<&mut annotation_members::References>,
 ) -> Result<(Class, Option<BadMember>)> {
-    let historical_signature = entry.is_none();
-    // ClassReader resolves the real annotation from the module that declares the method.
-    let restricted_visible = libraries.lint_restricted
-        && (libraries.source_level < 9
-            || entry.is_some_and(|entry| {
-                let module = match &entry.kind {
-                    EntryKind::Image { module, .. } => Some(module.as_str()),
-                    EntryKind::Jmod if entry.module_path_name.is_none() => {
-                        entry.path.file_stem().and_then(|s| s.to_str())
-                    }
-                    _ => entry.module_path_name.as_deref(),
-                };
-                module == Some("java.base")
-                    || libraries
-                        .modules
-                        .get()
-                        .is_some_and(|m| m.exports_internal_annotations_to(module))
-            }));
+    let Decoding {
+        historical_signature,
+        restricted_visible,
+        ..
+    } = libraries;
     let mut r = Reader(bytes);
     if r.u4()? != 0xcafebabe {
         return Err("invalid class header".into());
@@ -3243,6 +3306,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
                 archive: None,
                 directories: HashMap::default(),
                 prefetched: HashMap::default(),
+                decoded: Default::default(),
             })
             .collect());
     }
