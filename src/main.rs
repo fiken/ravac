@@ -2888,7 +2888,7 @@ fn compile_sources(
             &classes,
             &source_checks[file].annotations,
             !lint.ignore_symbol_file,
-            &mut plain_types,
+            Some(&mut plain_types),
         );
         for error in preview_errors(file, &mut reported_positions) {
             let offset = error.1;

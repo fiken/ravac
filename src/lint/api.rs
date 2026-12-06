@@ -320,7 +320,7 @@ impl SourceWarnings {
     ) -> Vec<Warning> {
         std::mem::swap(&mut self.top_levels, &mut file.top_levels);
         std::mem::swap(&mut self.deferred_type_uses, &mut file.deferred_type_uses);
-        self.check_used_types(classes, &[], warn_internal, &mut Default::default());
+        self.check_used_types(classes, &[], warn_internal, None);
         super::identity::resolve(&mut self, classes);
         std::mem::swap(&mut self.top_levels, &mut file.top_levels);
         std::mem::swap(&mut self.deferred_type_uses, &mut file.deferred_type_uses);
@@ -332,7 +332,7 @@ impl SourceWarnings {
         classes: &Classes<'_>,
         annotations: &[crate::annotation::UseSite],
         warn_internal: bool,
-        plain: &mut HashSet<String>,
+        mut plain: Option<&mut HashSet<String>>,
     ) {
         let mut expression_sites = HashMap::default();
         if !self.expression_annotations.is_empty() {
@@ -357,7 +357,7 @@ impl SourceWarnings {
             }
         }
         for (name, offsets) in std::mem::take(&mut self.used_types) {
-            if plain.contains(&name) {
+            if plain.as_ref().is_some_and(|plain| plain.contains(&name)) {
                 continue;
             }
             let Ok(Some(class)) = classes.find(&name) else {
@@ -378,7 +378,9 @@ impl SourceWarnings {
                 && class.auxiliary.is_none()
                 && !class.deprecated
             {
-                plain.insert(name);
+                if let Some(plain) = &mut plain {
+                    plain.insert(name);
+                }
                 continue;
             }
             if internal {
