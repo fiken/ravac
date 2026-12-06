@@ -1598,7 +1598,63 @@ pub struct Method {
     pub params: Vec<(String, Type)>,
     pub final_params: HashSet<String>,
     pub ret: Type,
-    pub body: Vec<Statement>,
+    pub body: Body,
+}
+
+/// Setningene i en metode. En utsatt kropp er hoppet over av parseren og fylles inn fra en
+/// ny parsing av filen rett før klassen kompileres; å lese den før det er en feil.
+#[derive(Clone)]
+pub struct Body(std::cell::OnceCell<Vec<Statement>>);
+
+impl Body {
+    pub fn deferred() -> Self {
+        Self(Default::default())
+    }
+
+    pub fn is_deferred(&self) -> bool {
+        self.0.get().is_none()
+    }
+
+    pub fn fill(&self, statements: Vec<Statement>) {
+        let _ = self.0.set(statements);
+    }
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl From<Vec<Statement>> for Body {
+    fn from(statements: Vec<Statement>) -> Self {
+        Self(statements.into())
+    }
+}
+
+impl std::ops::Deref for Body {
+    type Target = Vec<Statement>;
+
+    fn deref(&self) -> &Vec<Statement> {
+        self.0.get().expect("method body read before it was parsed")
+    }
+}
+
+impl std::ops::DerefMut for Body {
+    fn deref_mut(&mut self) -> &mut Vec<Statement> {
+        self.0
+            .get_mut()
+            .expect("method body changed before it was parsed")
+    }
+}
+
+impl<'a> IntoIterator for &'a Body {
+    type Item = &'a Statement;
+    type IntoIter = std::slice::Iter<'a, Statement>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 impl Method {
@@ -2749,6 +2805,64 @@ pub struct SourceChecks {
     pub scoping_annotations: Vec<crate::annotation::ScopingAnnotations>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
+    /// Metodekropper parseren hoppet over (`Source::defer_bodies`).
+    pub deferred_bodies: usize,
+}
+
+impl SourceChecks {
+    /// Lengdene av alt en utsatt kropp ikke får endre. Posisjonene til kallargumenter og
+    /// typeargumenter hentes fra den nye parsingen og er ikke med.
+    pub fn shape(&self, out: &mut Vec<usize>) {
+        out.extend([
+            self.scoped_bounds.len(),
+            self.erroneous_formals.len(),
+            self.header_types.len(),
+            self.invalid_bounds.len(),
+            self.unnamed_variables.len(),
+            self.string_templates.len(),
+            self.imports.len(),
+            self.inner_statics.len(),
+            self.member_type_errors.len(),
+            self.enter_issues.len(),
+            self.parse_warnings.len(),
+            self.name_parens.len(),
+            self.intersections.len(),
+            self.annotations.len(),
+            self.repeated_groups.len(),
+            self.scoping_annotations.len(),
+            self.annotation_defaults.len(),
+            self.variables.len(),
+        ]);
+    }
+}
+
+/// Formen på klassene i en fil: navn, flagg og medlemmenes signaturer, uten kroppene.
+pub fn class_shape(classes: &[Class], out: &mut Vec<usize>) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = crate::hash::FxHasher::default();
+    for class in classes {
+        class.name.hash(&mut hasher);
+        class.flags.hash(&mut hasher);
+        class.parent.hash(&mut hasher);
+        class.interfaces.hash(&mut hasher);
+        class.nested.hash(&mut hasher);
+        class.fields.len().hash(&mut hasher);
+        for field in &class.fields {
+            field.name.hash(&mut hasher);
+            field.flags.hash(&mut hasher);
+            field.offset.hash(&mut hasher);
+        }
+        class.methods.len().hash(&mut hasher);
+        for method in &class.methods {
+            method.name.hash(&mut hasher);
+            method.flags.hash(&mut hasher);
+            method.params.len().hash(&mut hasher);
+            if let Some(span) = &method.source_span {
+                (span.start, span.name, span.body, span.end).hash(&mut hasher);
+            }
+        }
+    }
+    out.extend([classes.len(), hasher.finish() as usize]);
 }
 
 pub type InnerStaticSite = (String, usize, InnerStatic);
@@ -2869,6 +2983,8 @@ pub struct Source<'a> {
     pub implicit_str: bool,
     pub compiler_release: u8,
     pub preview: bool,
+    /// Hopp over metodekropper uten klasser og annotasjoner; de fylles inn fra en ny parsing.
+    pub defer_bodies: bool,
     doc_comments: Vec<doc_comments::Comment>,
     deprecated_docs: Vec<usize>,
     pub lexical_errors: Vec<(usize, usize, LexicalError)>,
@@ -2903,6 +3019,7 @@ impl<'a> Source<'a> {
             implicit_str: false,
             compiler_release,
             preview: false,
+            defer_bodies: false,
             text: &translated.text,
             unnamed_sites: Vec::new(),
             invalid_unnamed_items: Vec::new(),
@@ -5776,6 +5893,7 @@ impl<'a> Parser<'a> {
                 flags &= !ABSTRACT;
             }
             let mut record_delegates = false;
+            let mut deferred = false;
             let mut body = if parameter_semicolon.is_some() {
                 vec![]
             } else if flags & NATIVE != 0 {
@@ -5818,6 +5936,11 @@ impl<'a> Parser<'a> {
                     let (body, delegates) = self.record_constructor_body()?;
                     record_delegates = delegates;
                     body
+                } else if let Some(end) = self.deferrable_body(constructor) {
+                    self.pos = end;
+                    self.checks.deferred_bodies += 1;
+                    deferred = true;
+                    vec![]
                 } else {
                     self.member_block()?
                 };
@@ -5885,7 +6008,11 @@ impl<'a> Parser<'a> {
                 params,
                 final_params,
                 ret: ty,
-                body,
+                body: if deferred {
+                    Body::deferred()
+                } else {
+                    body.into()
+                },
             });
         }
         if class.components.is_some() {
@@ -5911,7 +6038,7 @@ impl<'a> Parser<'a> {
                     final_params: HashSet::default(),
                     params: vec![],
                     ret: Type::Void,
-                    body: vec![],
+                    body: vec![].into(),
                 },
             );
         }
@@ -5995,7 +6122,7 @@ impl<'a> Parser<'a> {
                 final_params: HashSet::default(),
                 params: vec![],
                 ret: Type::Void,
-                body: static_init,
+                body: static_init.into(),
             });
         }
         if class_strict {
@@ -6023,6 +6150,64 @@ impl<'a> Parser<'a> {
     fn anchor_repeated_groups(&mut self, first: usize, pos: usize) {
         for group in &mut self.checks.repeated_groups[first..] {
             group.body_anchor.get_or_insert(pos);
+        }
+    }
+
+    /// Slutten på metodekroppen parseren står ved, om den kan parses senere uten at noe utenfor
+    /// kroppen endres: ingen klasser (navn og nummerering), annotasjoner eller `assert`.
+    fn deferrable_body(&self, constructor: bool) -> Option<usize> {
+        if !self.source.defer_bodies
+            || constructor
+            || self.in_local_class
+            || self.block_depth != 0
+            || self.initializer_depth != 0
+            || !self.lambda_names.is_empty()
+            || self.peek() != "{"
+        {
+            return None;
+        }
+        let words = self.words;
+        let mut depth = 0usize;
+        let mut i = self.pos;
+        loop {
+            match words[i].1 {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                "" | "@" | "_" | "assert" | "interface" | "enum" | "record" => return None,
+                "class" if words[i - 1].1 != "." => return None,
+                "new" => {
+                    // `new T(…) {` er en anonym klasse; `new T[] {` er det ikke.
+                    let mut j = i + 1;
+                    while !matches!(words[j].1, "(" | "{" | ";" | "") {
+                        j += 1;
+                    }
+                    if words[j].1 == "(" {
+                        let mut parens = 0usize;
+                        loop {
+                            match words[j].1 {
+                                "(" => parens += 1,
+                                ")" => parens -= 1,
+                                "" => return None,
+                                _ => {}
+                            }
+                            j += 1;
+                            if parens == 0 {
+                                break;
+                            }
+                        }
+                        if words[j].1 == "{" {
+                            return None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
         }
     }
 

@@ -2965,7 +2965,7 @@ fn decode(
                         final_params: Default::default(),
                         params,
                         ret,
-                        body: vec![],
+                        body: vec![].into(),
                     });
                 }
             } else {

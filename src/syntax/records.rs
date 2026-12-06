@@ -114,7 +114,7 @@ fn add_method<'a>(
         flags,
         params,
         ret,
-        body,
+        body: body.into(),
         annotations: vec![],
         parameter_annotations: vec![],
         binary_signature: None,

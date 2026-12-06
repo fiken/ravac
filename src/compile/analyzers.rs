@@ -564,7 +564,7 @@ impl<'a> Context<'a, '_> {
                 explicit_types: method.params.iter().map(|(_, t)| t.clone()).collect(),
                 params: method.params.iter().map(|(n, _)| n.clone()).collect(),
                 names: names.into_iter().collect(),
-                body: LambdaBody::Block(method.body.clone()),
+                body: LambdaBody::Block(method.body.to_vec()),
             },
         ))
     }

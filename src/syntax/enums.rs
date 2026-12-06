@@ -163,7 +163,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
         final_params: Default::default(),
         params,
         ret,
-        body: vec![body.into()],
+        body: vec![body.into()].into(),
         annotations: vec![],
         binary_signature: None,
         override_site: None,

@@ -1278,7 +1278,7 @@ fn bridge(
         exceptions: erased.exceptions.clone(),
         annotations: vec![],
         parameter_annotations: vec![],
-        body: vec![],
+        body: vec![].into(),
         binary_signature: None,
         final_params: target.final_params.clone(),
         override_site: None,

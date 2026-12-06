@@ -78,7 +78,7 @@ impl Anonymous {
                 } else {
                     0
                 },
-            body: vec![],
+            body: vec![].into(),
             parameter_annotations: vec![],
             annotations: vec![],
             override_site: None,

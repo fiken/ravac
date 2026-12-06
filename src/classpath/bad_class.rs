@@ -53,7 +53,7 @@ pub(super) fn synthesize(name: &str) -> Option<Class> {
                 flags,
                 params,
                 ret,
-                body: vec![],
+                body: vec![].into(),
                 deprecated: false,
                 source_span: None,
                 binary_metadata: None,

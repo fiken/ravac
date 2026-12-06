@@ -416,7 +416,7 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
         annotations: vec![],
         parameter_annotations: vec![],
         final_params: HashSet::default(),
-        body: vec![],
+        body: vec![].into(),
         override_site: None,
         exceptions: vec![],
         binary_signature: None,
