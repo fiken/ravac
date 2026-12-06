@@ -903,28 +903,16 @@ fn run() -> Result<ExitCode> {
     check(&mut module_options.module_path);
     console::phase("args");
     let source_roots = source_roots.unwrap_or_else(|| paths.clone());
-    // Kildene leses mens klassestien settes opp; lesefeil meldes der kildene ble lest før.
-    let (libraries, early_sources) = thread::scope(|scope| {
-        let reader = selection
-            .is_none()
-            .then(|| scope.spawn(|| map_source_files(inputs.len(), |i| read_input(&inputs[i]))));
-        let libraries = classpath::Libraries::new(
-            paths,
-            (platform.as_deref(), versions),
-            module_options,
-            &source_roots,
-            prefer_source,
-            draw_diagnostics,
-            (emit_parameters, debug, concat_mode),
-        )?;
-        if parallel_reads(inputs.len()) {
-            libraries.open_archives();
-        }
-        let sources = reader.map(|reader| reader.join().expect("source reader panicked"));
-        Ok::<_, String>((libraries, sources))
-    })?;
-    let mut libraries = libraries;
-    console::phase("read");
+    let mut libraries = classpath::Libraries::new(
+        paths,
+        (platform.as_deref(), versions),
+        module_options,
+        &source_roots,
+        prefer_source,
+        draw_diagnostics,
+        (emit_parameters, debug, concat_mode),
+    )?;
+    console::phase("libraries");
     libraries.lint_restricted =
         versions.latest >= 22 && lint.enabled(lint::Category::Restricted, false);
     if libraries.lint_restricted && versions.source >= 9 {
@@ -991,13 +979,15 @@ fn run() -> Result<ExitCode> {
         }
         option_warnings += graph.warnings.len();
     }
-    let sources = match early_sources {
-        Some(sources) => sources?,
-        None => inputs
+    let sources = if selection.is_some() {
+        inputs
             .iter()
             .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
-            .collect(),
+            .collect()
+    } else {
+        map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };
+    console::phase("read");
     let mut texts = Vec::with_capacity(inputs.len());
     let expected = lint.expected.fresh();
     let mut malformed = 0;
