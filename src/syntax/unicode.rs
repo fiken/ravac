@@ -26,7 +26,7 @@ pub(crate) struct SourceInfo {
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
     pub starts: Vec<u32>,
-    /// Posisjonene fra den fulle parsingen når kropper var utsatt.
+    /// Posisjonene i kroppene som ble parset etter resten av filen.
     pub bodies: std::cell::OnceCell<BodySites>,
 }
 
@@ -37,25 +37,22 @@ pub(crate) struct BodySites {
 }
 
 impl SourceInfo {
-    pub fn type_applications(&self) -> &super::TypeApplications {
-        match self.bodies.get() {
-            Some(bodies) => &bodies.type_applications,
-            None => &self.type_applications,
-        }
+    pub fn type_application(
+        &self,
+        site: &super::TypeUseSite,
+    ) -> Option<&std::rc::Rc<[super::TypeApplication]>> {
+        let body = self.bodies.get().and_then(|b| b.type_applications.get(site));
+        body.or_else(|| self.type_applications.get(site))
     }
 
-    pub fn call_arguments(&self) -> &crate::hash::HashMap<usize, std::rc::Rc<[usize]>> {
-        match self.bodies.get() {
-            Some(bodies) => &bodies.call_arguments,
-            None => &self.call_arguments,
-        }
+    pub fn call_argument_sites(&self, open: usize) -> Option<&std::rc::Rc<[usize]>> {
+        let body = self.bodies.get().and_then(|b| b.call_arguments.get(&open));
+        body.or_else(|| self.call_arguments.get(&open))
     }
 
-    pub fn grouped_arguments(&self) -> &std::collections::BTreeMap<usize, usize> {
-        match self.bodies.get() {
-            Some(bodies) => &bodies.grouped_arguments,
-            None => &self.grouped_arguments,
-        }
+    pub fn grouped_argument(&self, offset: usize) -> Option<&usize> {
+        let body = self.bodies.get().and_then(|b| b.grouped_arguments.get(&offset));
+        body.or_else(|| self.grouped_arguments.get(&offset))
     }
 }
 

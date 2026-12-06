@@ -970,7 +970,7 @@ impl<'a> Context<'a, '_> {
             .source
             .as_ref()
             .zip(self.argument_position(index))
-            .is_some_and(|(source, position)| source.grouped_arguments().contains_key(&position))
+            .is_some_and(|(source, position)| source.grouped_argument(position).is_some())
     }
 
     pub(super) fn imported_methods(

@@ -26,12 +26,6 @@ pub(crate) struct TypeSite {
     ty: Type,
 }
 
-impl TypeSite {
-    pub(super) fn offset(&self) -> usize {
-        self.offset
-    }
-}
-
 pub(crate) fn may_require_identity(ty: &Type) -> bool {
     match ty {
         Type::Parameterized(..) | Type::Member(..) | Type::Variable(..) | Type::Capture(..) => true,

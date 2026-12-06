@@ -1108,7 +1108,6 @@ static DEFER_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 /// Det som trengs for å parse en fil på nytt etter at klassetabellen er bundet.
 struct Reparse<'a> {
-    inputs: &'a [PathBuf],
     texts: &'a [syntax::unicode::Translated],
     names: &'a elsa::sync::FrozenVec<Box<str>>,
     flags: &'a crate::hash::HashMap<&'a str, &'a syntax::Declaration>,
@@ -1122,29 +1121,16 @@ struct Reparse<'a> {
     warn_internal: bool,
 }
 
-/// Formen på en parset fil: alt utenom kroppene, som en ny parsing må gi likt.
-fn file_shape(
-    group: &[Class],
-    checks: &syntax::SourceChecks,
-    warnings: &lint::SourceWarnings,
-    reports: usize,
-) -> Vec<usize> {
-    let mut shape = vec![reports];
-    syntax::class_shape(group, &mut shape);
-    checks.shape(&mut shape);
-    warnings.shape(&mut shape);
-    shape
-}
-
 impl Reparse<'_> {
-    /// Parser filen fullt og fyller inn de utsatte kroppene i `group`. Gir varslene for
-    /// typebruk i kroppene, eller `None` om den nye parsingen avviker fra den første.
+    /// Parser de utsatte kroppene i filen og fyller dem inn i `group`. Gir varslene for
+    /// typebruk i kroppene, eller `None` om kroppene ga noe forelderen skulle ha visst om.
     fn fill_bodies(
         &self,
         file: usize,
         classes: &classpath::Classes<'_>,
         group: &[Class],
-        shape: &[usize],
+        bodies: &[syntax::DeferredBody],
+        file_warnings: &mut lint::SourceWarnings,
     ) -> Result<Option<Vec<lint::Warning>>> {
         let flags = self.flags;
         let type_flags = |name: &str| {
@@ -1198,14 +1184,13 @@ impl Reparse<'_> {
             member: &|o, n| classes.member_type(o, n),
             static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
         };
-        let mut source = syntax::Source::with_doc_comments(
+        let source = syntax::Source::with_doc_comments(
             &self.texts[file],
             self.release,
             self.compiler_release,
             self.names,
             None,
         )?;
-        source.declarations(&self.inputs[file])?;
         let mut checks = syntax::SourceChecks::default();
         let mut warnings = lint::SourceWarnings::new(
             self.rawtypes,
@@ -1213,67 +1198,45 @@ impl Reparse<'_> {
             self.compiler_release,
             classes.lint_identity,
         );
-        let mut reports = 0;
-        let parsed = source.parse(
+        let Some(parsed) = source.parse_bodies(
             &lookup,
-            &|_, _| Ok(()),
             self.qualified_parents,
+            bodies,
             &mut checks,
             self.draw_diagnostics,
             &mut warnings,
-            |_, _, _, _| reports += 1,
-        );
-        let Ok(mut parsed) = parsed else {
+        ) else {
             return Ok(None);
         };
-        let mut spans: Vec<_> = group
+        // Tilgangssjekker for typenavn; alt annet er en feil forelderen må melde.
+        syntax::missing::resolve_access(&mut checks.enter_issues, classes)?;
+        let Some(info) = group.first().and_then(|c| c.source.as_ref()) else {
+            return Ok(None);
+        };
+        if !checks.only_body_sites() || !warnings.only_type_uses() {
+            return Ok(None);
+        }
+        let mut methods: crate::hash::HashMap<_, _> = group
             .iter()
             .flat_map(|class| &class.methods)
             .filter(|method| method.body.is_deferred())
-            .filter_map(|method| method.source_span.as_deref())
-            .map(|span| span.body..span.end + 1)
+            .filter_map(|method| Some((method.source_span.as_deref()?.body, method)))
             .collect();
-        spans.sort_by_key(|span| span.start);
-        let identity = warnings.take_body_identity(&spans);
-        // Tilgangssjekker for typenavn i kroppene; alt annet der er en feil forelderen må melde.
-        let mut body_issues: Vec<_> = checks
-            .enter_issues
-            .extract_if(.., |issue| {
-                let after = spans.partition_point(|span| span.end <= issue.offset);
-                spans.get(after).is_some_and(|span| span.start <= issue.offset)
-            })
-            .collect();
-        syntax::missing::resolve_access(&mut body_issues, classes)?;
-        if !body_issues.is_empty() {
+        if methods.len() != bodies.len() {
             return Ok(None);
         }
-        let full = file_shape(&parsed, &checks, &warnings, reports);
-        if full != shape {
-            if let Some(log) = env::var_os("RAVAC_DEFER_LOG") {
-                use std::io::Write;
-                if let Ok(mut log) = std::fs::File::options().append(true).create(true).open(log) {
-                    let _ = writeln!(log, "{} {shape:?} {full:?}", self.inputs[file].display());
-                }
-            }
-            return Ok(None);
+        for (body, statements) in bodies.iter().zip(parsed) {
+            let Some(method) = methods.remove(&body.offset) else {
+                return Ok(None);
+            };
+            method.body.fill(statements);
         }
-        for (class, full) in group.iter().zip(&mut parsed) {
-            for (method, full) in class.methods.iter().zip(&mut full.methods) {
-                if method.body.is_deferred() {
-                    method.body.fill(std::mem::take(&mut *full.body));
-                }
-            }
-        }
-        if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
-            let _ = info.bodies.set(syntax::unicode::BodySites {
-                type_applications: checks.type_applications,
-                call_arguments: checks.call_arguments,
-                grouped_arguments: checks.grouped_arguments,
-            });
-        } else {
-            return Ok(None);
-        }
-        let mut events = warnings.body_type_events(&spans, identity, classes, self.warn_internal);
+        let _ = info.bodies.set(syntax::unicode::BodySites {
+            type_applications: checks.type_applications,
+            call_arguments: checks.call_arguments,
+            grouped_arguments: checks.grouped_arguments,
+        });
+        let mut events = warnings.body_type_events(file_warnings, classes, self.warn_internal);
         events.append(&mut classes.warnings.borrow_mut());
         if !classes.preview_errors.borrow().is_empty() {
             return Ok(None);
@@ -1811,10 +1774,10 @@ fn compile_sources(
     let mut package_infos = crate::hash::HashMap::default();
     let package_info_always = libraries.package_info_always;
     let mut enter_warnings = vec![];
-    let mut body_shapes: Vec<Option<Vec<usize>>> = Vec::new();
+    let mut deferred_bodies: Vec<Vec<syntax::DeferredBody>> = Vec::new();
     let mut file_units = Vec::new();
     if defer {
-        body_shapes.resize(sources.len(), None);
+        deferred_bodies.resize_with(sources.len(), Vec::new);
         file_units.resize(sources.len(), 0..0);
         DEFER_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
         console::hold();
@@ -1847,8 +1810,6 @@ fn compile_sources(
         let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
         let package_info = path.file_name() == Some(std::ffi::OsStr::new("package-info.java"));
         let package = package_info.then(|| source.package_name()).flatten();
-        let mut parse_reports = 0;
-        let mut class_shape = vec![];
         let parsed = source
             .parse(
                 &lookup,
@@ -1858,7 +1819,6 @@ fn compile_sources(
                 draw_diagnostics,
                 &mut warnings[i],
                 |offset, anchor, issue, member_enter| {
-                    parse_reports += 1;
                     // Som javacs `Log.shouldReport`: én feil per posisjon.
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
@@ -1889,9 +1849,6 @@ fn compile_sources(
                 },
             )
             .map(|mut group| {
-                if defer {
-                    syntax::class_shape(&group, &mut class_shape);
-                }
                 let info = group.iter().position(|c| c.name.ends_with("package-info"));
                 if let Some((name, offset)) = package.clone() {
                     if let Some(annotated) = package_infos.get_mut(&name) {
@@ -1946,12 +1903,9 @@ fn compile_sources(
                 }
                 group
             });
-        if source_checks[i].deferred_bodies > 0 {
-            let mut shape = vec![parse_reports];
-            shape.append(&mut class_shape);
-            source_checks[i].shape(&mut shape);
-            warnings[i].shape(&mut shape);
-            body_shapes[i] = Some(shape);
+        let deferred_here = !source_checks[i].deferred_bodies.is_empty();
+        if deferred_here {
+            deferred_bodies[i] = std::mem::take(&mut source_checks[i].deferred_bodies);
         }
         let checks = &mut source_checks[i];
         let vars = &mut checks.unnamed_variables;
@@ -2068,7 +2022,7 @@ fn compile_sources(
                     || !source_checks[i].call_arguments.is_empty()
                     || !source_checks[i].grouped_arguments.is_empty()
                     || !source_checks[i].repeated_groups.is_empty()
-                    || source_checks[i].deferred_bodies > 0
+                    || deferred_here
                     || source_checks[i]
                         .annotations
                         .iter()
@@ -2121,7 +2075,7 @@ fn compile_sources(
     }
     if env::var_os("RAVAC_JOBS_STATS").is_some() {
         let methods = units.iter().map(|c| c.methods.len()).sum::<usize>();
-        let deferred: usize = source_checks.iter().map(|c| c.deferred_bodies).sum();
+        let deferred: usize = deferred_bodies.iter().map(Vec::len).sum();
         eprintln!(
             "ravac-jobs: parse {:.0} ms, {deferred} of {methods} method bodies deferred",
             parse_start.elapsed().as_secs_f64() * 1e3
@@ -3032,7 +2986,6 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     let reparse = Reparse {
-        inputs,
         texts,
         names: &names,
         flags: &flags,
@@ -3134,16 +3087,13 @@ fn compile_sources(
             continue;
         }
         let mut body_events = vec![];
-        if defer && let Some(shape) = body_shapes[file].take() {
+        if defer && !deferred_bodies[file].is_empty() {
+            let bodies = std::mem::take(&mut deferred_bodies[file]);
             let group = &units[file_units[file].clone()];
-            match reparse.fill_bodies(file, &classes, group, &shape)? {
+            match reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])? {
                 Some(events) => body_events = events,
                 None if split.is_child() => {
                     split.dirty(file);
-                    continue;
-                }
-                None if env::var_os("RAVAC_DEFER_LOG").is_some() => {
-                    body_shapes[file] = Some(shape);
                     continue;
                 }
                 None => {
@@ -3472,9 +3422,12 @@ fn compile_sources(
                 continue;
             }
             let file = origins[i];
-            if defer && let Some(shape) = body_shapes[file].take() {
+            if defer && !deferred_bodies[file].is_empty() {
+                let bodies = std::mem::take(&mut deferred_bodies[file]);
                 let group = &units[file_units[file].clone()];
-                if reparse.fill_bodies(file, &classes, group, &shape)?.is_none() {
+                let filled =
+                    reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])?;
+                if filled.is_none() {
                     split.abort();
                     return Ok(ExitCode::SUCCESS);
                 }

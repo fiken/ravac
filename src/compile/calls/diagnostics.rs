@@ -183,7 +183,7 @@ impl Context<'_, '_> {
                 .class
                 .source
                 .as_ref()
-                .and_then(|source| source.grouped_arguments().get(&offset))
+                .and_then(|source| source.grouped_argument(offset))
                 .copied()
                 .unwrap_or(offset);
             let source = self

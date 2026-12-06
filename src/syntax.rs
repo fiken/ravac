@@ -2806,14 +2806,41 @@ pub struct SourceChecks {
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
     /// Metodekropper parseren hoppet over (`Source::defer_bodies`).
-    pub deferred_bodies: usize,
+    pub deferred_bodies: Vec<DeferredBody>,
+}
+
+/// Parserens tilstand ved en metodekropp den hoppet over, så kroppen kan parses senere.
+pub struct DeferredBody {
+    scope: Rc<BodyScope>,
+    pos: usize,
+    end: usize,
+    /// Posisjonen til `{`, som `MethodSpan::body`.
+    pub offset: usize,
+    type_variables: HashMap<String, TypeVariable>,
+    static_boundary: usize,
+    strict_context: bool,
+    parameterized_context: bool,
+    enclosing_method: Option<(String, String)>,
+    classes_entered: usize,
+}
+
+/// Det metodene i en klasse har felles.
+struct BodyScope {
+    package: String,
+    imports: Imports,
+    generic_owners: Vec<Type>,
+    inner_depths: Vec<usize>,
+    class_order: Vec<usize>,
 }
 
 impl SourceChecks {
-    /// Lengdene av alt en utsatt kropp ikke får endre. Posisjonene til kallargumenter og
-    /// typeargumenter hentes fra den nye parsingen og er ikke med.
-    pub fn shape(&self, out: &mut Vec<usize>) {
-        out.extend([
+    /// Om parsingen av utsatte kropper bare ga posisjoner for kall- og typeargumenter. Alt
+    /// annet er noe kompileringen skulle ha visst før kroppene ble kompilert.
+    pub fn only_body_sites(&self) -> bool {
+        self.header_reads.is_none()
+            && self.coverage_sites.is_none()
+            && self.deferred_bodies.is_empty()
+            && [
             self.scoped_bounds.len(),
             self.erroneous_formals.len(),
             self.header_types.len(),
@@ -2832,37 +2859,10 @@ impl SourceChecks {
             self.scoping_annotations.len(),
             self.annotation_defaults.len(),
             self.variables.len(),
-        ]);
+        ]
+        .iter()
+        .all(|&len| len == 0)
     }
-}
-
-/// Formen på klassene i en fil: navn, flagg og medlemmenes signaturer, uten kroppene.
-pub fn class_shape(classes: &[Class], out: &mut Vec<usize>) {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = crate::hash::FxHasher::default();
-    for class in classes {
-        class.name.hash(&mut hasher);
-        class.flags.hash(&mut hasher);
-        class.parent.hash(&mut hasher);
-        class.interfaces.hash(&mut hasher);
-        class.nested.hash(&mut hasher);
-        class.fields.len().hash(&mut hasher);
-        for field in &class.fields {
-            field.name.hash(&mut hasher);
-            field.flags.hash(&mut hasher);
-            field.offset.hash(&mut hasher);
-        }
-        class.methods.len().hash(&mut hasher);
-        for method in &class.methods {
-            method.name.hash(&mut hasher);
-            method.flags.hash(&mut hasher);
-            method.params.len().hash(&mut hasher);
-            if let Some(span) = &method.source_span {
-                (span.start, span.name, span.body, span.end).hash(&mut hasher);
-            }
-        }
-    }
-    out.extend([classes.len(), hasher.finish() as usize]);
 }
 
 pub type InnerStaticSite = (String, usize, InnerStatic);
@@ -3401,6 +3401,59 @@ impl<'a> Source<'a> {
             let line = source[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
             ParseFailure::Message(format!("line {line}: {msg}"))
         })
+    }
+}
+
+impl Source<'_> {
+    /// Parser kroppene `parse` hoppet over, i samme rekkefølge. `None` om en kropp gir noe
+    /// annet enn setninger: en feil, en klasse eller en `assert`.
+    pub fn parse_bodies(
+        &self,
+        lookup: &Lookup<'_>,
+        qualified_parents: &HashMap<String, Option<Type>>,
+        bodies: &[DeferredBody],
+        checks: &mut SourceChecks,
+        locate_bounds: bool,
+        warnings: &mut crate::lint::SourceWarnings,
+    ) -> Option<Vec<Vec<Statement>>> {
+        let mut parser = self.parser(lookup, &|_, _| Err("class in deferred body".into()));
+        parser.qualified_parents = Some(qualified_parents);
+        parser.locate_bounds = locate_bounds;
+        parser.warnings = std::mem::take(warnings);
+        let mut parsed = Vec::with_capacity(bodies.len());
+        let mut scope = None;
+        for body in bodies {
+            if !scope.is_some_and(|scope| Rc::ptr_eq(scope, &body.scope)) {
+                parser.package.clone_from(&body.scope.package);
+                parser.generic_owners.clone_from(&body.scope.generic_owners);
+                parser.inner_depths.clone_from(&body.scope.inner_depths);
+                parser.class_order.clone_from(&body.scope.class_order);
+                scope = Some(&body.scope);
+            }
+            parser.imports = body.scope.imports.clone();
+            parser.type_variables.clone_from(&body.type_variables);
+            parser.static_boundary = body.static_boundary;
+            parser.strict_context = body.strict_context;
+            parser.parameterized_context = body.parameterized_context;
+            parser.enclosing_method.clone_from(&body.enclosing_method);
+            parser.classes_entered = body.classes_entered;
+            parser.pos = body.pos;
+            let statements = parser.member_block().ok()?;
+            if parser.pos != body.end {
+                return None;
+            }
+            parsed.push(statements);
+        }
+        *checks = std::mem::take(&mut parser.checks);
+        *warnings = std::mem::take(&mut parser.warnings);
+        let clean = parser.header_errors.is_empty()
+            && parser.declaration_errors.is_empty()
+            && parser.syntax_error.is_none()
+            && parser.syntax_error_end.is_none()
+            && parser.generated.is_empty()
+            && parser.raw_validations.is_empty()
+            && !parser.has_assertion;
+        clean.then_some(parsed)
     }
 }
 
@@ -4904,6 +4957,7 @@ impl<'a> Parser<'a> {
             enum_body.bad_separator = true;
         }
         let mut compact_member_docs = None;
+        let mut body_scope: Option<Rc<BodyScope>> = None;
         'members: loop {
             if let Some(docs) = compact_member_docs.take() {
                 self.pending_docs = docs;
@@ -5937,8 +5991,28 @@ impl<'a> Parser<'a> {
                     record_delegates = delegates;
                     body
                 } else if let Some(end) = self.deferrable_body(constructor) {
+                    let scope = body_scope.get_or_insert_with(|| {
+                        Rc::new(BodyScope {
+                            package: self.package.clone(),
+                            imports: self.imports.clone(),
+                            generic_owners: self.generic_owners.clone(),
+                            inner_depths: self.inner_depths.clone(),
+                            class_order: self.class_order.clone(),
+                        })
+                    });
+                    self.checks.deferred_bodies.push(DeferredBody {
+                        scope: scope.clone(),
+                        pos: self.pos,
+                        end,
+                        offset: self.words[self.pos].0,
+                        type_variables: self.type_variables.clone(),
+                        static_boundary: self.static_boundary,
+                        strict_context: self.strict_context,
+                        parameterized_context: self.parameterized_context,
+                        enclosing_method: self.enclosing_method.clone(),
+                        classes_entered: self.classes_entered,
+                    });
                     self.pos = end;
-                    self.checks.deferred_bodies += 1;
                     deferred = true;
                     vec![]
                 } else {
