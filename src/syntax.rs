@@ -1634,7 +1634,8 @@ pub(crate) fn method_descriptor<'a>(
     params: impl Iterator<Item = &'a Type>,
     result: &Type,
 ) -> String {
-    let mut out = String::from("(");
+    let mut out = String::with_capacity(64);
+    out.push('(');
     for ty in params {
         ty.push_descriptor(&mut out);
     }

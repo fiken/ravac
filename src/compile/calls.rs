@@ -1265,7 +1265,7 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
                 // Deskriptorene er prefiksfrie, så sammenstillingen skiller signaturene.
-                let mut signature = String::new();
+                let mut signature = String::with_capacity(48);
                 for (_, ty) in &method.params {
                     ty.push_descriptor(&mut signature);
                 }
