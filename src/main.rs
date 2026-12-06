@@ -11,6 +11,7 @@ mod constant;
 mod diagnostics;
 mod encoding;
 mod hash;
+mod late;
 mod lint;
 mod module;
 mod output;
@@ -3222,7 +3223,9 @@ fn compile_sources(
         let before = split
             .is_child()
             .then(|| (warnings[file].events.len(), noise!(file)));
-        warnings[file].events.append(&mut body_events);
+        if !body_events.is_empty() {
+            warnings[file].events.append(&mut body_events);
+        }
         if lint.enabled(lint::Category::Overloads, false) {
             compile::overloads::check(class, &classes, &mut warnings[file], draw_diagnostics);
         }

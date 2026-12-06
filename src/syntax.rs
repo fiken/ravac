@@ -1647,32 +1647,47 @@ pub struct Method {
 
 /// Setningene i en metode. En utsatt kropp er hoppet over av parseren og fylles inn fra en
 /// ny parsing av filen rett før klassen kompileres; å lese den før det er en feil.
-#[derive(Clone)]
-pub struct Body(std::cell::OnceCell<Vec<Statement>>);
+pub enum Body {
+    Parsed(Vec<Statement>),
+    Deferred(crate::late::Late<Vec<Statement>>),
+}
 
 impl Body {
     pub fn deferred() -> Self {
-        Self(Default::default())
+        Self::Deferred(Default::default())
     }
 
     pub fn is_deferred(&self) -> bool {
-        self.0.get().is_none()
+        matches!(self, Self::Deferred(late) if late.get().is_none())
     }
 
     pub fn fill(&self, statements: Vec<Statement>) {
-        let _ = self.0.set(statements);
+        if let Self::Deferred(late) = self {
+            let _ = late.set(statements);
+        }
+    }
+}
+
+impl Clone for Body {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Parsed(statements) => Self::Parsed(statements.clone()),
+            Self::Deferred(late) => late
+                .get()
+                .map_or_else(Self::deferred, |statements| statements.clone().into()),
+        }
     }
 }
 
 impl Default for Body {
     fn default() -> Self {
-        Vec::new().into()
+        Self::Parsed(Vec::new())
     }
 }
 
 impl From<Vec<Statement>> for Body {
     fn from(statements: Vec<Statement>) -> Self {
-        Self(statements.into())
+        Self::Parsed(statements)
     }
 }
 
@@ -1684,17 +1699,23 @@ impl std::ops::Deref for Body {
     type Target = Vec<Statement>;
 
     fn deref(&self) -> &Vec<Statement> {
-        self.0
-            .get()
-            .unwrap_or_else(|| std::panic::panic_any(UnfilledBody))
+        match self {
+            Self::Parsed(statements) => statements,
+            Self::Deferred(late) => late
+                .get()
+                .unwrap_or_else(|| std::panic::panic_any(UnfilledBody)),
+        }
     }
 }
 
 impl std::ops::DerefMut for Body {
     fn deref_mut(&mut self) -> &mut Vec<Statement> {
-        self.0
-            .get_mut()
-            .unwrap_or_else(|| std::panic::panic_any(UnfilledBody))
+        match self {
+            Self::Parsed(statements) => statements,
+            Self::Deferred(late) => late
+                .get_mut()
+                .unwrap_or_else(|| std::panic::panic_any(UnfilledBody)),
+        }
     }
 }
 

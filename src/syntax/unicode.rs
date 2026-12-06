@@ -27,7 +27,7 @@ pub(crate) struct SourceInfo {
     pub file: Option<String>,
     pub starts: Vec<u32>,
     /// Posisjonene i kroppene som ble parset etter resten av filen.
-    pub bodies: std::cell::OnceCell<BodySites>,
+    pub bodies: crate::late::Late<BodySites>,
 }
 
 pub(crate) struct BodySites {
