@@ -3979,6 +3979,9 @@ fn compile_sources(
     std::mem::forget(classes);
     std::mem::forget(units);
     std::mem::forget(warnings);
+    std::mem::forget(plain_types);
+    std::mem::forget(flags);
+    std::mem::forget(declarations);
     Ok(ExitCode::SUCCESS)
 }
 
