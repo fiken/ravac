@@ -17,6 +17,7 @@ mod unnamed;
 mod words;
 pub use imports::ImportPrelude;
 pub use sealed::Sealing;
+pub use words::release_pending as release_token_pages;
 mod pretty;
 mod strings;
 mod switches;

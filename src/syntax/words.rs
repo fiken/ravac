@@ -115,9 +115,68 @@ impl<'a> Mapped<'a> {
 impl Drop for Mapped<'_> {
     fn drop(&mut self) {
         #[cfg(unix)]
-        // SAFETY: avbildningen ble laget i `copy` med samme lengde.
-        unsafe {
-            libc::munmap(self.words.as_ptr() as *mut _, self.bytes);
+        unmap(self.words.as_ptr() as usize, self.bytes);
+    }
+}
+
+#[cfg(unix)]
+thread_local! {
+    /// Avbildninger tråden har lagt til side for frigjøring.
+    static PENDING: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Gir sidene tilbake fra en egen tråd, så `munmap` ikke tar tid fra tråden som parser.
+/// Avbildningene sendes samlet; en sending vekker tråden og koster like mye som ett kall. Et
+/// fork-barn har ikke tråden og frigjør selv.
+#[cfg(unix)]
+fn unmap(start: usize, bytes: usize) {
+    const BATCH: usize = 64;
+    if crate::parallel::in_child() {
+        return release(vec![(start, bytes)]);
+    }
+    let batch = PENDING.with_borrow_mut(|pending| {
+        pending.push((start, bytes));
+        (pending.len() >= BATCH).then(|| std::mem::take(pending))
+    });
+    if let Some(batch) = batch {
+        hand_over(batch);
+    }
+}
+
+/// Sender det tråden har lagt til side. Kalles når en omgang med parsing er ferdig.
+pub fn release_pending() {
+    #[cfg(unix)]
+    {
+        let batch = PENDING.take();
+        if !batch.is_empty() {
+            hand_over(batch);
         }
+    }
+}
+
+#[cfg(unix)]
+fn hand_over(batch: Vec<(usize, usize)>) {
+    use std::sync::{OnceLock, mpsc};
+    static QUEUE: OnceLock<Option<mpsc::Sender<Vec<(usize, usize)>>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || receiver.into_iter().for_each(release))
+            .ok()
+            .map(|_| sender)
+    });
+    let Some(queue) = queue else {
+        return release(batch);
+    };
+    if let Err(mpsc::SendError(batch)) = queue.send(batch) {
+        release(batch);
+    }
+}
+
+#[cfg(unix)]
+fn release(batch: Vec<(usize, usize)>) {
+    for (start, bytes) in batch {
+        // SAFETY: avbildningen ble laget i `Mapped::copy` med samme lengde, og ingen bruker den.
+        unsafe { libc::munmap(start as *mut _, bytes) };
     }
 }

@@ -2141,6 +2141,7 @@ fn compile_sources(
             printable.push(source);
         }
     }
+    syntax::release_token_pages();
     if env::var_os("RAVAC_JOBS_STATS").is_some() {
         let methods = units.iter().map(|c| c.methods.len()).sum::<usize>();
         let deferred: usize = deferred_bodies.iter().map(Vec::len).sum();
