@@ -1373,6 +1373,7 @@ fn compile_sources(
             source.import_names(&mut imports);
             imported.lock().unwrap().extend(imports);
         }
+        source.seal();
         Ok((source, declarations, starts))
     })?
     .into_iter()

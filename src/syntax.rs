@@ -14,6 +14,7 @@ mod patterns;
 mod records;
 mod sealed;
 mod unnamed;
+mod words;
 pub use sealed::Sealing;
 mod pretty;
 mod strings;
@@ -3060,7 +3061,7 @@ pub struct Source<'a> {
     text: &'a str,
     pub unnamed_sites: Vec<usize>,
     pub invalid_unnamed_items: Vec<usize>,
-    words: Vec<(usize, &'a str)>,
+    words: words::Words<'a>,
 }
 
 impl<'a> Source<'a> {
@@ -3084,6 +3085,11 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
+    /// Kalles når tokenlisten ikke skal endres mer.
+    pub fn seal(&mut self) {
+        self.words.seal();
+    }
+
     fn untokenized(translated: &'a unicode::Translated, release: u8, compiler_release: u8) -> Self {
         Self {
             release,
@@ -3097,7 +3103,7 @@ impl<'a> Source<'a> {
             invalid_unnamed_items: Vec::new(),
             doc_comments: Vec::new(),
             deprecated_docs: Vec::new(),
-            words: Vec::new(),
+            words: words::Words::new(),
             lexical_errors: Vec::new(),
             token_ends: Default::default(),
             surrogates: &translated.surrogates,
@@ -3185,6 +3191,7 @@ impl<'a> Source<'a> {
 
     pub fn omit_types(&mut self, spans: &[&std::ops::RangeInclusive<usize>]) {
         self.words
+            .list()
             .retain(|(offset, _)| !spans.iter().any(|r| r.contains(offset)));
     }
 

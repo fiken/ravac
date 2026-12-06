@@ -56,7 +56,7 @@ impl<'a> Source<'a> {
         }
         let first = first.unwrap();
         let offset = self.words[first].0;
-        self.words.splice(
+        self.words.list().splice(
             first..first,
             [
                 (offset, "final"),
@@ -66,7 +66,8 @@ impl<'a> Source<'a> {
             ],
         );
         let eof = self.words.len() - 1;
-        self.words.insert(eof, (self.words[eof].0, "}"));
+        let end = self.words[eof].0;
+        self.words.list().insert(eof, (end, "}"));
         self.unnamed_sites = uses;
         self.invalid_unnamed_items = invalid;
         let mut declarations = self.scan_declarations(|_| {});
