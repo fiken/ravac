@@ -3215,9 +3215,18 @@ fn compile_sources(
             }
         };
     }
-    // Et fork-barn tømmer oppslagsbufrene sine for hver så mange filer det har skrevet.
+    // Oppslagsbufrene tømmes for hver så mange filer som er ferdige, i fork-barn og serielt.
     const TRIM_FILES: usize = 8;
     let mut emitted = 0;
+    macro_rules! trim_caches {
+        () => {
+            emitted += 1;
+            if emitted % TRIM_FILES == 0 {
+                classes.trim_caches();
+                *lookups.borrow_mut() = Default::default();
+            }
+        };
+    }
     let mut bodies_filled = vec![false; if defer { files } else { 0 }];
     for (position, &i) in sequence.iter().enumerate() {
         if let Some(early) = &mut early {
@@ -3229,6 +3238,7 @@ fn compile_sources(
             if position > 0 {
                 for file in early.encode(position - 1, &mut compiled, &classes) {
                     release_bodies!(file);
+                    trim_caches!();
                 }
             }
             if let Some(&file) = origins.get(i).filter(|&&file| file < files) {
@@ -3248,11 +3258,7 @@ fn compile_sources(
                     // SAFETY: som over; posisjonene gjelder kroppene som nettopp ble frigjort.
                     unsafe { info.bodies.clear() };
                 }
-                emitted += 1;
-                if emitted % TRIM_FILES == 0 {
-                    classes.trim_child_caches();
-                    *lookups.borrow_mut() = Default::default();
-                }
+                trim_caches!();
             }
         }
         let class = &units[i];

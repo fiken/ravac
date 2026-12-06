@@ -1466,12 +1466,12 @@ impl<'a> Classes<'a> {
         Ok(ClassParameters::None)
     }
 
-    /// Tømmer det et fork-barn selv har bufret, så bufrene ikke vokser gjennom hele barnets
-    /// levetid. Oppslagene treffer mest innenfor filene som hører sammen.
-    pub fn trim_child_caches(&self) {
-        self.member_type_cache.clear_child();
-        self.subtype_cache.clear_child();
-        self.super_cache.clear_child();
+    /// Tømmer oppslagsbufrene, så de ikke vokser gjennom hele kroppsfasen. Et fork-barn tømmer
+    /// bare sitt eget lag. Oppslagene treffer mest innenfor filene som hører sammen.
+    pub fn trim_caches(&self) {
+        self.member_type_cache.trim();
+        self.subtype_cache.trim();
+        self.super_cache.trim();
     }
 
     pub fn member_type(&self, owner: &str, name: &str) -> Result<Option<String>> {
@@ -2613,8 +2613,9 @@ impl<T: Default> Layered<T> {
         *self.child.get_mut() = T::default();
     }
 
-    fn clear_child(&self) {
-        *self.child.borrow_mut() = T::default();
+    /// Tømmer laget det skrives til nå.
+    fn trim(&self) {
+        *self.write() = T::default();
     }
 }
 
