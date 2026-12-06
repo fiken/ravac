@@ -396,6 +396,8 @@ mod unix {
         reported: Vec<usize>,
         draft: Option<Draft>,
         started: Instant,
+        /// Mål eget minne til statistikken.
+        private: Option<()>,
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
         report: File,
         commit: File,
@@ -479,6 +481,7 @@ mod unix {
             let mut payload = (self.started.elapsed().as_micros() as u64)
                 .to_le_bytes()
                 .to_vec();
+            payload.extend(self.private.map_or(0, |()| private_bytes()).to_le_bytes());
             for dir in self.draft.iter().flat_map(|d| &d.dirs) {
                 let bytes = dir.as_os_str().as_bytes();
                 payload.extend((bytes.len() as u32).to_le_bytes());
@@ -523,6 +526,68 @@ mod unix {
         }
     }
 
+    /// Minnet prosessen ikke deler med forelderen: sider den har kopiert ved skriving, og
+    /// sider i avbildninger den har laget selv. `phys_footprint` teller også arvede sider
+    /// som bare er lest.
+    #[cfg(target_os = "macos")]
+    fn private_bytes() -> u64 {
+        unsafe extern "C" {
+            fn mach_vm_region_recurse(
+                task: u32,
+                address: *mut u64,
+                size: *mut u64,
+                depth: *mut u32,
+                info: *mut i32,
+                count: *mut u32,
+            ) -> i32;
+        }
+        const COW: u8 = 1;
+        const PRIVATE: u8 = 2;
+        let mut pages = 0;
+        let mut address = 0;
+        loop {
+            let mut size = 0;
+            let mut depth = 64;
+            // vm_region_submap_info_64
+            let mut info = [0i32; 19];
+            let mut count = info.len() as u32;
+            // SAFETY: utparametrene har størrelsen kallet forventer.
+            #[allow(deprecated)]
+            let status = unsafe {
+                mach_vm_region_recurse(
+                    libc::mach_task_self(),
+                    &mut address,
+                    &mut size,
+                    &mut depth,
+                    info.as_mut_ptr(),
+                    &mut count,
+                )
+            };
+            if status != 0 {
+                break;
+            }
+            let [protection, .., resident, copied] = info[..8] else {
+                unreachable!()
+            };
+            let [.., external, share] = info[11].to_le_bytes();
+            if protection & libc::PROT_WRITE != 0 && external == 0 {
+                pages += match share {
+                    COW => copied as u64,
+                    PRIVATE => resident as u64,
+                    _ => 0,
+                };
+            }
+            address += size;
+        }
+        // SAFETY: ingen forutsetninger.
+        pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn private_bytes() -> u64 {
+        0
+    }
+
     struct Worker {
         id: u8,
         pid: libc::pid_t,
@@ -545,7 +610,7 @@ mod unix {
         stats: Option<Stats>,
     }
 
-    fn parse_end(mut input: &[u8]) -> Option<(u64, Vec<PathBuf>)> {
+    fn parse_end(mut input: &[u8]) -> Option<(u64, u64, Vec<PathBuf>)> {
         fn take<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
             let (head, rest) = input.split_at_checked(len)?;
             *input = rest;
@@ -557,11 +622,12 @@ mod unix {
             Some(std::ffi::OsString::from_vec(bytes.to_vec()).into())
         }
         let elapsed = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
+        let private = u64::from_le_bytes(take(&mut input, 8)?.try_into().ok()?);
         let mut dirs = Vec::new();
         while !input.is_empty() {
             dirs.push(path(&mut input)?);
         }
-        Some((elapsed, dirs))
+        Some((elapsed, private, dirs))
     }
 
     struct Stats {
@@ -570,6 +636,8 @@ mod unix {
         waited: f64,
         wrote: f64,
         children: Vec<f64>,
+        /// Sider hvert barn har kopiert eller laget selv, i MiB.
+        private: Vec<u64>,
         footprints: Vec<u64>,
     }
 
@@ -640,6 +708,7 @@ mod unix {
                     reported: Vec::new(),
                     draft: None,
                     started: start,
+                    private: std::env::var_os("RAVAC_JOBS_STATS").map(|_| ()),
                     carried: Default::default(),
                     // SAFETY: barnet eier disse endene alene.
                     report: unsafe { File::from_raw_fd(report_write) },
@@ -680,6 +749,7 @@ mod unix {
                 waited: 0.0,
                 wrote: 0.0,
                 children: Vec::new(),
+                private: Vec::new(),
                 footprints: Vec::new(),
             });
         Split::Parent(Parent {
@@ -795,7 +865,7 @@ mod unix {
                     }
                     match (file, kind) {
                         (END, MAGIC) => {
-                            let Some((elapsed, dirs)) = parse_end(payload) else {
+                            let Some((elapsed, private, dirs)) = parse_end(payload) else {
                                 self.fail(k);
                                 break;
                             };
@@ -803,6 +873,7 @@ mod unix {
                             self.workers[k].dirs = dirs;
                             if let Some(stats) = &mut self.stats {
                                 stats.children.push(elapsed as f64 / 1e3);
+                                stats.private.push(private >> 20);
                             }
                         }
                         (file, kind) if (file as usize) < self.status.len() => {
@@ -988,7 +1059,7 @@ mod unix {
             if let Some(stats) = &self.stats {
                 let clean = self.status.iter().filter(|&&s| s == CLEAN).count();
                 eprintln!(
-                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}",
+                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}, child private MiB {:?} sum {}",
                     stats.forked * 1e3,
                     stats.children,
                     stats.waited * 1e3,
@@ -998,6 +1069,8 @@ mod unix {
                     peak >> 20,
                     total >> 20,
                     stats.footprints,
+                    stats.private,
+                    stats.private.iter().sum::<u64>(),
                 );
             }
         }
