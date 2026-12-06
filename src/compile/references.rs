@@ -58,7 +58,7 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
         ret,
         exceptions: sam.exceptions.clone(),
         params: vec![],
-        final_params: HashSet::default(),
+        final_params: Default::default(),
         parameter_annotations: vec![],
         body: vec![].into(),
         override_site: None,

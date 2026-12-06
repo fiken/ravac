@@ -705,7 +705,7 @@ pub struct SuperConstructor {
     pub bridge: Option<(String, usize)>,
     pub descriptor: String,
     pub params: Vec<(String, Type)>,
-    pub final_params: HashSet<String>,
+    pub final_params: Names,
     pub varargs: bool,
     pub outer: Option<String>,
     pub captures: Vec<String>,
@@ -1634,15 +1634,29 @@ pub struct Method {
     pub source_span: Option<Box<MethodSpan>>,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
-    pub override_site: Option<usize>,
+    pub override_site: Option<u32>,
     pub binary_signature: Option<String>,
     pub exceptions: Vec<String>,
     pub name: String,
     pub flags: u16,
     pub params: Vec<(String, Type)>,
-    pub final_params: HashSet<String>,
+    pub final_params: Names,
     pub ret: Type,
     pub body: Body,
+}
+
+/// En navnemengde som nesten alltid er tom, og da ikke tar mer plass enn en peker.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Names(Option<Box<HashSet<String>>>);
+
+impl Names {
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.as_ref().is_some_and(|names| names.contains(name))
+    }
+
+    pub fn insert(&mut self, name: String) {
+        self.0.get_or_insert_default().insert(name);
+    }
 }
 
 /// Setningene i en metode. En utsatt kropp er hoppet over av parseren og fylles inn fra en
@@ -5407,7 +5421,8 @@ impl<'a> Parser<'a> {
             let override_site = annotations
                 .iter()
                 .find(|a| a.name == "java/lang/Override")
-                .and_then(|a| a.offset);
+                .and_then(|a| a.offset)
+                .map(|offset| offset as u32);
             if override_site.is_some() {
                 annotations.retain(|a| a.name != "java/lang/Override");
             }
@@ -5786,7 +5801,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 vec![]
             };
-            let mut final_params = HashSet::default();
+            let mut final_params = Names::default();
             let mut parameter_annotations = if compact {
                 records::parameter_annotations(class.components.as_ref().unwrap())
             } else {
@@ -6341,7 +6356,7 @@ impl<'a> Parser<'a> {
                     } else {
                         class.flags & (PUBLIC | PROTECTED | PRIVATE)
                     },
-                    final_params: HashSet::default(),
+                    final_params: Names::default(),
                     params: vec![],
                     ret: Type::Void,
                     body: vec![].into(),
@@ -6425,7 +6440,7 @@ impl<'a> Parser<'a> {
                 exceptions: vec![],
                 name: "<clinit>".into(),
                 flags: STATIC,
-                final_params: HashSet::default(),
+                final_params: Names::default(),
                 params: vec![],
                 ret: Type::Void,
                 body: static_init.into(),

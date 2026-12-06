@@ -67,7 +67,7 @@ pub(super) struct ProbeInputs {
     flags: u16,
     ret: Type,
     params: Vec<(String, Type)>,
-    final_params: HashSet<String>,
+    final_params: crate::syntax::Names,
     exceptions: Vec<String>,
 }
 

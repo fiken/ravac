@@ -415,7 +415,7 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
         ret: Type::Object("java/lang/Object".into()),
         annotations: vec![],
         parameter_annotations: vec![],
-        final_params: HashSet::default(),
+        final_params: Default::default(),
         body: vec![].into(),
         override_site: None,
         exceptions: vec![],

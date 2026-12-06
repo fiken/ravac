@@ -649,10 +649,13 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
     match method.override_site {
         Some(site) if method.flags & STATIC != 0 => (
-            site,
+            site as usize,
             "compiler.err.static.methods.cannot.be.annotated.with.override",
         ),
-        Some(site) => (site, "compiler.err.method.does.not.override.superclass"),
+        Some(site) => (
+            site as usize,
+            "compiler.err.method.does.not.override.superclass",
+        ),
         None => (
             name_site,
             "compiler.err.anonymous.diamond.method.does.not.override.superclass: (compiler.misc.diamond.anonymous.methods.implicitly.override)",
