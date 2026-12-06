@@ -1021,6 +1021,7 @@ fn run() -> Result<ExitCode> {
             load(&inputs[i], bytes[i].lock().unwrap().take().unwrap())
         })?
     } else {
+        libraries.open_archives();
         map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };
     console::phase("read");

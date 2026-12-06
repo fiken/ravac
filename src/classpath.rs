@@ -262,9 +262,18 @@ impl Entry {
     }
 }
 
+/// Flere tråder enn dette åpner ikke arkivene raskere, men bruker mer CPU og minne.
+const OPENERS: usize = 8;
+
 /// Fordeler jobbene på trådene, tyngste først.
-fn spread<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+fn spread<T>(jobs: Vec<T>, weight: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+    spread_over(jobs, weight, usize::MAX)
+}
+
+fn spread_over<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize, limit: usize) -> Vec<Vec<T>> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(limit);
     jobs.sort_by_key(|job| std::cmp::Reverse(weight(job)));
     let mut buckets: Vec<(usize, Vec<T>)> =
         (0..workers.min(jobs.len())).map(|_| (0, vec![])).collect();
@@ -328,7 +337,7 @@ impl ArchiveIndex {
         let buckets = if archives.len() < 16 {
             vec![archives]
         } else {
-            spread(archives, |_| 1)
+            spread_over(archives, |_| 1, OPENERS)
         };
         let mut packages = in_parallel(buckets, |(i, archive, jmod)| {
             let packages: HashSet<_> = archive
@@ -697,7 +706,7 @@ impl Libraries {
             })
             .collect();
         let mut failed = false;
-        for (i, archive) in in_parallel(spread(closed, |_| 1), |(i, path, target)| {
+        for (i, archive) in in_parallel(spread_over(closed, |_| 1, OPENERS), |(i, path, target)| {
             (i, Archive::open(&path, target))
         }) {
             match archive {
