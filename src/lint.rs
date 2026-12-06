@@ -332,6 +332,22 @@ impl SourceWarnings {
         ]);
     }
 
+    /// Det en utsatt kropp ikke får endre: `noise` uten typebruken, som meldes for seg.
+    pub fn shape(&self, out: &mut Vec<usize>) {
+        out.extend([
+            self.identity_types.len(),
+            self.serial_fields.len(),
+            self.raw_order.len(),
+            self.preview_imports.len(),
+            self.expression_annotations.len(),
+            self.top_levels.len(),
+            self.deferred_type_uses.len(),
+            self.suppressed.len(),
+            self.pending.len(),
+            self.events.len(),
+        ]);
+    }
+
     pub fn reflective_preview(&mut self, offset: usize, symbol: String) {
         self.events.push(Warning {
             offset,

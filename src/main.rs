@@ -1038,6 +1038,15 @@ fn run() -> Result<ExitCode> {
             &[],
             module.as_ref(),
         );
+        if DEFER_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            // Noe ble meldt eller avvek mens kropper var utsatt: start på nytt uten utsettelse.
+            console::release(false);
+            DEFER_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+            if env::var_os("RAVAC_JOBS_STATS").is_some() {
+                eprintln!("ravac-jobs: restarted without deferred bodies");
+            }
+            continue;
+        }
         if qualified_parents.len() != resolved {
             continue;
         }
@@ -1093,6 +1102,186 @@ fn print_diagnostics(
     ExitCode::FAILURE
 }
 
+/// Kompileringen har utsatte kropper som ikke er fylt inn; returnerer den nå, kjøres den på nytt.
+static DEFER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DEFER_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Det som trengs for å parse en fil på nytt etter at klassetabellen er bundet.
+struct Reparse<'a> {
+    inputs: &'a [PathBuf],
+    texts: &'a [syntax::unicode::Translated],
+    names: &'a elsa::sync::FrozenVec<Box<str>>,
+    flags: &'a crate::hash::HashMap<&'a str, &'a syntax::Declaration>,
+    import_roots: &'a syntax::ImportRoots,
+    qualified_parents: &'a crate::hash::HashMap<String, Option<syntax::Type>>,
+    release: u8,
+    compiler_release: u8,
+    rawtypes: bool,
+    serial: bool,
+    draw_diagnostics: bool,
+    warn_internal: bool,
+}
+
+/// Formen på en parset fil: alt utenom kroppene, som en ny parsing må gi likt.
+fn file_shape(
+    group: &[Class],
+    checks: &syntax::SourceChecks,
+    warnings: &lint::SourceWarnings,
+    reports: usize,
+) -> Vec<usize> {
+    let mut shape = vec![reports];
+    syntax::class_shape(group, &mut shape);
+    checks.shape(&mut shape);
+    warnings.shape(&mut shape);
+    shape
+}
+
+impl Reparse<'_> {
+    /// Parser filen fullt og fyller inn de utsatte kroppene i `group`. Gir varslene for
+    /// typebruk i kroppene, eller `None` om den nye parsingen avviker fra den første.
+    fn fill_bodies(
+        &self,
+        file: usize,
+        classes: &classpath::Classes<'_>,
+        group: &[Class],
+        shape: &[usize],
+    ) -> Result<Option<Vec<lint::Warning>>> {
+        let flags = self.flags;
+        let type_flags = |name: &str| {
+            if let Some(&value) = flags.get(name) {
+                Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
+            } else if let Some(flags) = classes.local_member_flags(name) {
+                Ok(Some(flags))
+            } else {
+                Ok(classes.find(name)?.map(|c| c.flags))
+            }
+        };
+        let inner_depth = |name: &str| -> Result<usize> {
+            let mut name = name;
+            let mut depth = 0;
+            while let Some(decl) = flags.get(name) {
+                let Some(owner) = decl
+                    .owner
+                    .as_deref()
+                    .filter(|_| decl.flags & syntax::STATIC == 0)
+                else {
+                    return Ok(depth);
+                };
+                depth += 1;
+                name = owner;
+            }
+            Ok(depth + classes.inner_type_depth(name)?)
+        };
+        let lookup = syntax::Lookup {
+            import_roots: self.import_roots,
+            historical_signatures: classes.historical_signatures(),
+            verify_builtins: false,
+            bad_class: &|n| classes.is_bad_class(n),
+            bad_sources: &classes.bad_sources,
+            print_type: &|t| diagnostics::TypePrinter::new(classes).print(t),
+            arity: &|n| classes.class_arity(n),
+            parameters: &|n| classes.class_parameters(n),
+            has_package: &|p| classes.has_package(p, true),
+            check_package: &|p| classes.check_package(p),
+            package_type: &|n, mode| {
+                if let Some(d) = flags.get(n) {
+                    Ok((d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0).then_some(d.flags))
+                } else {
+                    classes.package_type_flags(n, mode)
+                }
+            },
+            project: &|ty, owner, entering| {
+                compile::as_super_in_header(classes, ty, owner, entering)
+            },
+            flags: &type_flags,
+            inner_depth: &inner_depth,
+            member: &|o, n| classes.member_type(o, n),
+            static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
+        };
+        let mut source = syntax::Source::with_doc_comments(
+            &self.texts[file],
+            self.release,
+            self.compiler_release,
+            self.names,
+            None,
+        )?;
+        source.declarations(&self.inputs[file])?;
+        let mut checks = syntax::SourceChecks::default();
+        let mut warnings = lint::SourceWarnings::new(
+            self.rawtypes,
+            self.serial,
+            self.compiler_release,
+            classes.lint_identity,
+        );
+        let mut reports = 0;
+        let parsed = source.parse(
+            &lookup,
+            &|_, _| Ok(()),
+            self.qualified_parents,
+            &mut checks,
+            self.draw_diagnostics,
+            &mut warnings,
+            |_, _, _, _| reports += 1,
+        );
+        let Ok(mut parsed) = parsed else {
+            return Ok(None);
+        };
+        let mut spans: Vec<_> = group
+            .iter()
+            .flat_map(|class| &class.methods)
+            .filter(|method| method.body.is_deferred())
+            .filter_map(|method| method.source_span.as_deref())
+            .map(|span| span.body..span.end + 1)
+            .collect();
+        spans.sort_by_key(|span| span.start);
+        let identity = warnings.take_body_identity(&spans);
+        // Tilgangssjekker for typenavn i kroppene; alt annet der er en feil forelderen må melde.
+        let mut body_issues: Vec<_> = checks
+            .enter_issues
+            .extract_if(.., |issue| {
+                let after = spans.partition_point(|span| span.end <= issue.offset);
+                spans.get(after).is_some_and(|span| span.start <= issue.offset)
+            })
+            .collect();
+        syntax::missing::resolve_access(&mut body_issues, classes)?;
+        if !body_issues.is_empty() {
+            return Ok(None);
+        }
+        let full = file_shape(&parsed, &checks, &warnings, reports);
+        if full != shape {
+            if let Some(log) = env::var_os("RAVAC_DEFER_LOG") {
+                use std::io::Write;
+                if let Ok(mut log) = std::fs::File::options().append(true).create(true).open(log) {
+                    let _ = writeln!(log, "{} {shape:?} {full:?}", self.inputs[file].display());
+                }
+            }
+            return Ok(None);
+        }
+        for (class, full) in group.iter().zip(&mut parsed) {
+            for (method, full) in class.methods.iter().zip(&mut full.methods) {
+                if method.body.is_deferred() {
+                    method.body.fill(std::mem::take(&mut *full.body));
+                }
+            }
+        }
+        if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
+            let _ = info.bodies.set(syntax::unicode::BodySites {
+                type_applications: checks.type_applications,
+                call_arguments: checks.call_arguments,
+                grouped_arguments: checks.grouped_arguments,
+            });
+        } else {
+            return Ok(None);
+        }
+        let mut events = warnings.body_type_events(&spans, identity, classes, self.warn_internal);
+        events.append(&mut classes.warnings.borrow_mut());
+        if !classes.preview_errors.borrow().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(events))
+    }
+}
+
 fn compile_sources(
     inputs: &[PathBuf],
     texts: &[syntax::unicode::Translated],
@@ -1146,6 +1335,29 @@ fn compile_sources(
     let mut declarations = Vec::with_capacity(inputs.len());
     let mut line_starts = Vec::with_capacity(inputs.len());
     let prefetch = parallel_reads(inputs.len());
+    // Kropper utsettes bare når bygget ventelig forkes; ellers starter kompileringen på nytt.
+    let defer = duplicates.is_empty()
+        && module.is_none()
+        && !draw_diagnostics
+        && !lint.expected.active()
+        && lint.formatter.is_none()
+        && doc_comments.is_none()
+        && binary.source_output.is_none()
+        && binary.dump_modifiers.is_none()
+        && !binary.dump_lambda_deduplication
+        && !binary.preview
+        && !implicit_str
+        && binary.source_level >= 14
+        && !binary.discovering()
+        && binary.fail_complete.is_none()
+        && binary.policy.is_none()
+        && binary.stop.allows(Phase::Generate, false)
+        && !binary.debug.coverage
+        && libraries.this_escape.is_none()
+        && parallel::jobs(inputs.len().min(emit_count)) > 1
+        && !DEFER_OFF.load(std::sync::atomic::Ordering::Relaxed)
+        && env::var_os("RAVAC_INFER_DEBUG").is_none()
+        && env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0");
     let mut imported = vec![];
     let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::with_doc_comments(
@@ -1158,6 +1370,7 @@ fn compile_sources(
         .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
         source.implicit_str = implicit_str;
         source.preview = preview;
+        source.defer_bodies = defer;
         if !duplicates.is_empty() {
             let spans: Vec<_> = duplicates
                 .iter()
@@ -1167,6 +1380,9 @@ fn compile_sources(
             source.omit_types(&spans);
         }
         let declarations = source.declarations(&inputs[i])?;
+        if !source.unnamed_sites.is_empty() || !source.lexical_errors.is_empty() {
+            source.defer_bodies = false;
+        }
         let starts = if debug_lines {
             texts[i].line_starts()
         } else {
@@ -1595,6 +1811,15 @@ fn compile_sources(
     let mut package_infos = crate::hash::HashMap::default();
     let package_info_always = libraries.package_info_always;
     let mut enter_warnings = vec![];
+    let mut body_shapes: Vec<Option<Vec<usize>>> = Vec::new();
+    let mut file_units = Vec::new();
+    if defer {
+        body_shapes.resize(sources.len(), None);
+        file_units.resize(sources.len(), 0..0);
+        DEFER_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+        console::hold();
+    }
+    let parse_start = std::time::Instant::now();
     for (i, source) in sources.into_iter().enumerate() {
         source_checks.push(syntax::SourceChecks {
             coverage_sites: binary.debug.coverage.then(Default::default),
@@ -1622,6 +1847,8 @@ fn compile_sources(
         let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
         let package_info = path.file_name() == Some(std::ffi::OsStr::new("package-info.java"));
         let package = package_info.then(|| source.package_name()).flatten();
+        let mut parse_reports = 0;
+        let mut class_shape = vec![];
         let parsed = source
             .parse(
                 &lookup,
@@ -1631,6 +1858,7 @@ fn compile_sources(
                 draw_diagnostics,
                 &mut warnings[i],
                 |offset, anchor, issue, member_enter| {
+                    parse_reports += 1;
                     // Som javacs `Log.shouldReport`: én feil per posisjon.
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
@@ -1661,6 +1889,9 @@ fn compile_sources(
                 },
             )
             .map(|mut group| {
+                if defer {
+                    syntax::class_shape(&group, &mut class_shape);
+                }
                 let info = group.iter().position(|c| c.name.ends_with("package-info"));
                 if let Some((name, offset)) = package.clone() {
                     if let Some(annotated) = package_infos.get_mut(&name) {
@@ -1715,6 +1946,13 @@ fn compile_sources(
                 }
                 group
             });
+        if source_checks[i].deferred_bodies > 0 {
+            let mut shape = vec![parse_reports];
+            shape.append(&mut class_shape);
+            source_checks[i].shape(&mut shape);
+            warnings[i].shape(&mut shape);
+            body_shapes[i] = Some(shape);
+        }
         let checks = &mut source_checks[i];
         let vars = &mut checks.unnamed_variables;
         if binary.source_level >= 22 {
@@ -1830,6 +2068,7 @@ fn compile_sources(
                     || !source_checks[i].call_arguments.is_empty()
                     || !source_checks[i].grouped_arguments.is_empty()
                     || !source_checks[i].repeated_groups.is_empty()
+                    || source_checks[i].deferred_bodies > 0
                     || source_checks[i]
                         .annotations
                         .iter()
@@ -1856,6 +2095,7 @@ fn compile_sources(
                                 .into_owned()
                         }),
                         starts: std::mem::take(&mut line_starts[i]),
+                        bodies: Default::default(),
                     });
                     if !source.name_parens.is_empty() {
                         grouped_names.push((i, source.clone()));
@@ -1865,6 +2105,9 @@ fn compile_sources(
                     }
                 }
                 origins.extend(std::iter::repeat_n(i, group.len()));
+                if defer {
+                    file_units[i] = units.len()..units.len() + group.len();
+                }
                 units.extend(group);
             }
             Err(syntax::ParseFailure::Reported) => syntax_failed = true,
@@ -1875,6 +2118,14 @@ fn compile_sources(
         if binary.source_output.is_some() {
             printable.push(source);
         }
+    }
+    if env::var_os("RAVAC_JOBS_STATS").is_some() {
+        let methods = units.iter().map(|c| c.methods.len()).sum::<usize>();
+        let deferred: usize = source_checks.iter().map(|c| c.deferred_bodies).sum();
+        eprintln!(
+            "ravac-jobs: parse {:.0} ms, {deferred} of {methods} method bodies deferred",
+            parse_start.elapsed().as_secs_f64() * 1e3
+        );
     }
     let rejected = if duplicates.is_empty() && duplicate_names {
         class_names::duplicates(&units, &origins, inputs, draw_diagnostics)
@@ -1889,6 +2140,9 @@ fn compile_sources(
                 && !qualified_parents.contains_key(&c.name)
         })
         .collect();
+    if defer && (!rejected.is_empty() || !unresolved.is_empty()) {
+        return Ok(ExitCode::SUCCESS);
+    }
     if rejected.is_empty() && !unresolved.is_empty() {
         let mut probe = libraries.bind(&units)?;
         probe.qualified_parents = Some(Default::default());
@@ -2044,8 +2298,6 @@ fn compile_sources(
                 .annotations(&lookup, release, &names, draw_diagnostics)
         })
         .transpose()?;
-    drop(flags);
-    drop(declarations);
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -2776,6 +3028,23 @@ fn compile_sources(
         }
         _ => parallel::Split::Serial,
     };
+    if defer && matches!(split, parallel::Split::Serial) {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let reparse = Reparse {
+        inputs,
+        texts,
+        names: &names,
+        flags: &flags,
+        import_roots: &import_roots,
+        qualified_parents,
+        release,
+        compiler_release,
+        rawtypes: lint.enabled(lint::Category::Rawtypes, false),
+        serial: lint.enabled(lint::Category::Serial, false),
+        draw_diagnostics,
+        warn_internal: !lint.ignore_symbol_file,
+    };
     let _exit = split.exit_guard();
     let mut child_outputs = prepared.take_if(|_| split.is_child());
     // Det et barn må la være uendret for at filen skal være ren: alt som meldes senere.
@@ -2864,9 +3133,29 @@ fn compile_sources(
             }
             continue;
         }
+        let mut body_events = vec![];
+        if defer && let Some(shape) = body_shapes[file].take() {
+            let group = &units[file_units[file].clone()];
+            match reparse.fill_bodies(file, &classes, group, &shape)? {
+                Some(events) => body_events = events,
+                None if split.is_child() => {
+                    split.dirty(file);
+                    continue;
+                }
+                None if env::var_os("RAVAC_DEFER_LOG").is_some() => {
+                    body_shapes[file] = Some(shape);
+                    continue;
+                }
+                None => {
+                    split.abort();
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+        }
         let before = split
             .is_child()
             .then(|| (warnings[file].events.len(), noise!(file)));
+        warnings[file].events.append(&mut body_events);
         if lint.enabled(lint::Category::Overloads, false) {
             compile::overloads::check(class, &classes, &mut warnings[file], draw_diagnostics);
         }
@@ -3182,6 +3471,14 @@ fn compile_sources(
             {
                 continue;
             }
+            let file = origins[i];
+            if defer && let Some(shape) = body_shapes[file].take() {
+                let group = &units[file_units[file].clone()];
+                if reparse.fill_bodies(file, &classes, group, &shape)?.is_none() {
+                    split.abort();
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
             if let Ok(Some(output)) = compile::compile(class, &classes, None) {
                 compiled.push((class, output));
             }
@@ -3202,6 +3499,10 @@ fn compile_sources(
                 .collect();
             compiled.sort_by_key(|(class, _)| position[class.name.as_str()]);
         }
+    }
+    if defer {
+        DEFER_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
+        console::release(true);
     }
     diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));
     lint::retain_first_source_features(&mut diagnostics, &warnings, &classes);

@@ -26,6 +26,37 @@ pub(crate) struct SourceInfo {
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
     pub starts: Vec<u32>,
+    /// Posisjonene fra den fulle parsingen når kropper var utsatt.
+    pub bodies: std::cell::OnceCell<BodySites>,
+}
+
+pub(crate) struct BodySites {
+    pub type_applications: super::TypeApplications,
+    pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
+    pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
+}
+
+impl SourceInfo {
+    pub fn type_applications(&self) -> &super::TypeApplications {
+        match self.bodies.get() {
+            Some(bodies) => &bodies.type_applications,
+            None => &self.type_applications,
+        }
+    }
+
+    pub fn call_arguments(&self) -> &crate::hash::HashMap<usize, std::rc::Rc<[usize]>> {
+        match self.bodies.get() {
+            Some(bodies) => &bodies.call_arguments,
+            None => &self.call_arguments,
+        }
+    }
+
+    pub fn grouped_arguments(&self) -> &std::collections::BTreeMap<usize, usize> {
+        match self.bodies.get() {
+            Some(bodies) => &bodies.grouped_arguments,
+            None => &self.grouped_arguments,
+        }
+    }
 }
 
 pub(crate) struct CoverageSite {

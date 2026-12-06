@@ -328,7 +328,7 @@ pub(super) fn lower(
             ),
         ],
     );
-    for m in &mut class.methods {
+    for m in class.methods.iter_mut().filter(|m| !m.body.is_deferred()) {
         if let [
             stmt @ Statement {
                 kind: Stmt::EnumArray(_) | Stmt::EnumValues(_) | Stmt::EnumValueOf,

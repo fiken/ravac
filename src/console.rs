@@ -69,8 +69,36 @@ pub fn usage() {
     print!("{}{}", text(crate::USAGE), separator());
 }
 
+static HELD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Holder diagnosene tilbake til `release`, så en kompilering som må startes på nytt ikke
+/// har skrevet noe.
+pub fn hold() {
+    *HELD.lock().unwrap() = Some(Vec::new());
+}
+
+/// Skriver det som ble holdt tilbake, eller forkaster det.
+pub fn release(print: bool) {
+    let held = HELD.lock().unwrap().take();
+    for line in held.into_iter().flatten() {
+        if print {
+            emit(format_args!("{line}"));
+        } else {
+            PRINTED.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 pub fn diagnostic(args: fmt::Arguments<'_>) {
     PRINTED.fetch_add(1, Ordering::Relaxed);
+    if let Some(held) = &mut *HELD.lock().unwrap() {
+        held.push(args.to_string());
+        return;
+    }
+    emit(args);
+}
+
+fn emit(args: fmt::Arguments<'_>) {
     if separator() == "\n" {
         eprintln!("{args}");
     } else {

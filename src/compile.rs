@@ -68,7 +68,7 @@ fn check_declared_type(
     site: Option<TypeUseSite>,
     mut diagnostics: Option<&mut Vec<BodyDiagnostic>>,
 ) -> Result<()> {
-    let Some(sites) = site.and_then(|k| class.source.as_ref()?.type_applications.get(&k)) else {
+    let Some(sites) = site.and_then(|k| class.source.as_ref()?.type_applications().get(&k)) else {
         return check_type(ty, classes);
     };
     validate_type(ty, classes, &mut sites.iter().peekable(), &mut diagnostics)
@@ -4344,7 +4344,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let positions = site.and_then(|s| {
             let source = self.class.source.as_ref()?;
-            source.call_arguments.get(&s.arguments).map(|p| &**p)
+            source.call_arguments().get(&s.arguments).map(|p| &**p)
         });
         self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
             this.attribution_at(site.map(|s| s.arguments), |ctx| {

@@ -309,6 +309,37 @@ impl SourceWarnings {
     }
 
     /// Varsler om bruk av utfasede typer og om hjelpeklasser brukt utenfor sin egen kildefil.
+    /// Varslene for typebruk i utsatte kropper (`spans`), fra den fulle parsingen av filen.
+    pub fn body_type_events(
+        mut self,
+        spans: &[std::ops::Range<usize>],
+        identity: Vec<super::identity::TypeSite>,
+        classes: &Classes<'_>,
+        warn_internal: bool,
+    ) -> Vec<Warning> {
+        self.events.clear();
+        self.preview_imports.clear();
+        self.expression_annotations.clear();
+        self.used_types.retain(|_, offsets| {
+            offsets.retain(|offset| within(spans, *offset));
+            !offsets.is_empty()
+        });
+        self.check_used_types(classes, &[], warn_internal);
+        self.identity_types = identity;
+        super::identity::resolve(&mut self, classes);
+        self.events
+    }
+
+    /// Tar ut typene i utsatte kropper som kan kreve identitet; de meldes med kroppen.
+    pub fn take_body_identity(
+        &mut self,
+        spans: &[std::ops::Range<usize>],
+    ) -> Vec<super::identity::TypeSite> {
+        self.identity_types
+            .extract_if(.., |site| within(spans, site.offset()))
+            .collect()
+    }
+
     pub fn check_used_types(
         &mut self,
         classes: &Classes<'_>,
@@ -423,6 +454,11 @@ impl SourceWarnings {
 
 fn same_package(a: &str, b: &str) -> bool {
     a.rsplit_once('/').map(|(p, _)| p) == b.rsplit_once('/').map(|(p, _)| p)
+}
+
+fn within(spans: &[std::ops::Range<usize>], offset: usize) -> bool {
+    let after = spans.partition_point(|span| span.end <= offset);
+    spans.get(after).is_some_and(|span| span.start <= offset)
 }
 
 fn class_use(classes: &Classes<'_>, class: &Class) -> Deprecation {
