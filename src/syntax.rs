@@ -6081,7 +6081,7 @@ impl<'a> Parser<'a> {
                     let (body, delegates) = self.record_constructor_body()?;
                     record_delegates = delegates;
                     body
-                } else if let Some(end) = self.deferrable_body(constructor) {
+                } else if let Some(end) = self.deferrable_body(constructor && is_enum) {
                     let scope = body_scope.get_or_insert_with(|| {
                         Rc::new(BodyScope {
                             package: self.package.clone(),
@@ -6329,9 +6329,9 @@ impl<'a> Parser<'a> {
     /// Slutten på metodekroppen parseren står ved, om den kan parses senere uten at noe utenfor
     /// kroppen endres: ingen klasser (navn og nummerering), annotasjoner eller `assert`. Det
     /// er en gjetning fra tokenene; `Source::parse_bodies` avviser kropper som likevel ga mer.
-    fn deferrable_body(&self, constructor: bool) -> Option<usize> {
+    fn deferrable_body(&self, enum_constructor: bool) -> Option<usize> {
         if !self.source.defer_bodies
-            || constructor
+            || enum_constructor
             || self.in_local_class
             || self.block_depth != 0
             || self.initializer_depth != 0
