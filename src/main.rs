@@ -3122,7 +3122,11 @@ fn compile_sources(
         if defer && !deferred_bodies[file].is_empty() {
             let bodies = std::mem::take(&mut deferred_bodies[file]);
             let group = &units[file_units[file].clone()];
-            match reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])? {
+            let filled =
+                reparse.fill_bodies(file, &classes, group, &bodies, &mut warnings[file])?;
+            // Barnet arvet kroppene; å frigjøre dem skriver til delte sider.
+            std::mem::forget(bodies);
+            match filled {
                 Some(events) => body_events = events,
                 None if split.is_child() => {
                     split.dirty(file);

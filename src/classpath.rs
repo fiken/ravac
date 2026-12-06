@@ -1663,7 +1663,8 @@ impl<'a> Classes<'a> {
             }
         }
         for h in self.headers.values_mut() {
-            h.class.take();
+            // Frigjøring av alle headerne tar målbar tid i store bygg.
+            std::mem::forget(h.class.take());
         }
         self.local_parents = FrozenMap::default();
         self.member_type_cache.clear();
