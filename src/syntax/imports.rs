@@ -2,9 +2,16 @@ use super::*;
 use crate::classpath::Classes;
 
 pub(super) struct Single {
+    name: Rc<str>,
     binary: Rc<str>,
     offset: usize,
+    /// Hashen av `name`, som listen sorteres og søkes på først.
+    key: u32,
     is_static: bool,
+}
+
+fn key(name: &str) -> u32 {
+    (std::hash::BuildHasher::hash_one(&crate::hash::BuildFx::default(), name) >> 32) as u32
 }
 
 thread_local! {
@@ -114,19 +121,28 @@ impl FileImports {
         offset: usize,
         is_static: bool,
     ) {
-        let types = types.into_iter();
-        let singles = match self.singles.get_mut(simple) {
-            Some(singles) => singles,
-            None => self.singles.entry(intern(simple)).or_default(),
-        };
-        if singles.capacity() == 0 {
-            singles.reserve_exact(types.size_hint().0);
-        }
-        singles.extend(types.map(|binary| Single {
+        let name = intern(simple);
+        let key = key(simple);
+        self.singles.extend(types.into_iter().map(|binary| Single {
+            name: name.clone(),
+            key,
             binary: intern(&binary),
             offset,
             is_static,
         }));
+    }
+
+    /// Enkeltimportene av `name`, i kilderekkefølge.
+    fn named(&self, name: &str) -> &[Single] {
+        if self.singles.is_empty() {
+            return &[];
+        }
+        let key = key(name);
+        let start = self
+            .singles
+            .partition_point(|s| (s.key, &*s.name) < (key, name));
+        let len = self.singles[start..].partition_point(|s| s.key == key && &*s.name == name);
+        &self.singles[start..start + len]
     }
 
     pub(super) fn check_singles(&self, classes: &[Class], checks: &mut Vec<(usize, Check)>) {
@@ -134,13 +150,12 @@ impl FileImports {
             .iter()
             .filter_map(|c| {
                 let name = c.name.rsplit('/').next().unwrap();
-                (c.enclosing.is_none() && self.singles.contains_key(name))
-                    .then_some((name, &c.name))
+                (c.enclosing.is_none() && !self.named(name).is_empty()).then_some((name, &c.name))
             })
             .collect();
         let mut conflicts = Vec::new();
-        for (name, singles) in &self.singles {
-            let local = declared.get(&**name);
+        for singles in self.singles.chunk_by(|a, b| a.name == b.name) {
+            let local = declared.get(&*singles[0].name);
             if singles.len() == 1 && local.is_none() {
                 continue;
             }
@@ -200,9 +215,10 @@ impl FileImports {
             Ok(Some(first.to_string()))
         }
 
-        let Some(singles) = self.singles.get(name) else {
+        let singles = self.named(name);
+        if singles.is_empty() {
             return Ok(None);
-        };
+        }
         if singles.len() == 1 {
             return Ok(Some(singles[0].binary.to_string()));
         }
@@ -218,8 +234,7 @@ impl Imports {
         let mut singles: Vec<_> = self
             .file
             .singles
-            .values()
-            .flatten()
+            .iter()
             .map(|s| (s.offset, &*s.binary))
             .collect();
         if let Some(checks) = checks {
@@ -246,9 +261,9 @@ impl Imports {
 
     pub(crate) fn named_type_import(&self, simple: &str, binary: &str) -> bool {
         self.file
-            .singles
-            .get(simple)
-            .is_some_and(|singles| singles.iter().any(|s| !s.is_static && &*s.binary == binary))
+            .named(simple)
+            .iter()
+            .any(|s| !s.is_static && &*s.binary == binary)
     }
 }
 
@@ -477,6 +492,9 @@ impl Parser<'_> {
                 file.add_single(path.rsplit('/').next().unwrap(), [binary], offset, false);
             }
         }
+        file.singles
+            .sort_by(|a, b| (a.key, &a.name).cmp(&(b.key, &b.name)));
+        file.singles = exact(&mut file.singles);
         self.imports.file = Rc::new(file);
         Ok(annotated_package)
     }

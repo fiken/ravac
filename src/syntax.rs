@@ -1277,7 +1277,8 @@ impl TypeVariable {
 #[derive(Default)]
 struct FileImports {
     base_imports: Option<std::sync::Arc<[String]>>,
-    singles: HashMap<Rc<str>, Vec<imports::Single>>,
+    /// Sortert på hashen av navnet og navnet.
+    singles: Vec<imports::Single>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
     on_demand: Vec<OnDemand>,
