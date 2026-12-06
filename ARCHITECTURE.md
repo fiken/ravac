@@ -17,6 +17,8 @@ Når bygget ventelig forkes, hopper parseren over metode- og konstruktørkropper
 
 Rett før en fil kompileres, fyller `Reparse::fill_bodies` (`main.rs`) inn kroppene: `Source::for_bodies` tokeniserer bare kroppene, og `Source::parse_bodies` parser dem fra den lagrede tilstanden. Det skjer i barnet, eller i forelderen for filer den kompilerer selv. Gir en kropp noe annet enn setninger og posisjoner for kall- og typeargumenter (feil, varsler utenom typebruk, nye klasser), regnes filen som skitten i barnet. I forelderen avbrytes bygget og startes på nytt uten utsettelse. Det samme skjer når kompileringen stopper før kroppene, for eksempel ved feil i deklarasjonene eller når den likevel ikke forker, og når en ufylt kropp leses (panikken `UnfilledBody`). Diagnoser holdes tilbake til bygget er ferdig (`console::hold`), så en omstart ikke har skrevet noe.
 
+Med utsatte kropper valideres deklarasjonsannotasjonene (`annotation::attribute` og `annotation::check`) i forelderen etter fork, mens barna kompilerer. Melder valideringen noe, eller endrer den `noise()`, startes bygget på nytt uten utsettelse, og da valideres de før fork som ellers.
+
 Svakheter:
 
 - Et bygg med feil eller varsler fra kroppene parses to ganger. Forelderens del av parsingen gjøres på nytt.
