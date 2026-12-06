@@ -1149,6 +1149,7 @@ pub struct Classes<'a> {
     pub lint_divzero: bool,
     pub lint_lossy_conversions: bool,
     pub lint_auxiliary_class: bool,
+    pub free_headers: bool,
     /// javacs `-Xdiags:compact`: argumentfeil i kall meldes som `prob.found.req` ved argumentet.
     pub compact_method_diagnostics: bool,
     /// Om en diagnose er forenklet, så javac legger til `compiler.note.compressed.diags`.
@@ -1298,6 +1299,7 @@ impl<'a> Classes<'a> {
             lint_divzero: false,
             lint_lossy_conversions: false,
             lint_auxiliary_class: false,
+            free_headers: false,
             compact_method_diagnostics: false,
             compressed_diagnostics: Default::default(),
             warn_forward_reference: false,
@@ -1826,8 +1828,12 @@ impl<'a> Classes<'a> {
             }
         }
         for h in self.headers.values_mut() {
-            // Frigjøring av alle headerne tar målbar tid i store bygg.
-            std::mem::forget(h.class.take());
+            // Frigjøring av alle headerne tar målbar tid i store bygg. Seriell kjøring bruker
+            // plassen om igjen til kroppene.
+            let class = h.class.take();
+            if !self.free_headers {
+                std::mem::forget(class);
+            }
         }
         self.local_parents = FrozenMap::default();
         self.member_type_cache.clear();

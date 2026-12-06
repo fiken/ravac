@@ -2361,6 +2361,7 @@ fn compile_sources(
             module,
         );
     }
+    libraries.free_headers = parallel::jobs(inputs.len().min(emit_count)) <= 1;
     let mut classes = libraries.bind(&units)?;
     if !lint.quiet || lint.expected.active() {
         classes.resolution_notes = binary.verbose_resolution.notes(draw_diagnostics);
