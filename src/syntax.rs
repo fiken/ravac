@@ -2978,6 +2978,12 @@ fn exact<T>(list: &mut Vec<T>) -> Vec<T> {
     out
 }
 
+fn fit<T>(list: &mut Vec<T>) {
+    if list.capacity() > list.len() {
+        *list = exact(list);
+    }
+}
+
 struct Parser<'a> {
     source: &'a Source<'a>,
     pending_docs: &'a [doc_comments::Comment],
@@ -3456,6 +3462,13 @@ impl<'a> Source<'a> {
         }
         *checks = parser.checks;
         *warnings = parser.warnings;
+        fit(&mut checks.annotations);
+        fit(&mut checks.deferred_bodies);
+        fit(&mut checks.variables);
+        fit(&mut checks.header_types);
+        fit(&mut checks.imports);
+        fit(&mut warnings.deferred_type_uses);
+        fit(&mut warnings.events);
         for (offset, error) in parser
             .header_errors
             .into_iter()
