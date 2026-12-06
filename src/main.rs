@@ -861,6 +861,16 @@ fn run() -> Result<ExitCode> {
             return Ok(lint.expected.finish(status));
         }
     }
+    // Kjernen leser kildefilene én om gangen uansett trådantall, så lesingen starter her og
+    // går mens søkestien settes opp.
+    let early_sources = (selection.is_none() && parallel_reads(inputs.len())).then(|| {
+        let paths = inputs.clone();
+        thread::spawn(move || {
+            map_source_files(paths.len(), |i| {
+                fs::read(&paths[i]).map_err(|err| format!("{}: {err}", paths[i].display()))
+            })
+        })
+    });
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
         None if versions.source >= 9 && !multi_module_layout => {
@@ -998,6 +1008,17 @@ fn run() -> Result<ExitCode> {
             .iter()
             .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
             .collect()
+    } else if let Some(reader) = early_sources {
+        libraries.open_archives();
+        let bytes: Vec<_> = reader
+            .join()
+            .expect("source reader panicked")?
+            .into_iter()
+            .map(|bytes| std::sync::Mutex::new(Some(bytes)))
+            .collect();
+        map_source_files(inputs.len(), |i| {
+            load(&inputs[i], bytes[i].lock().unwrap().take().unwrap())
+        })?
     } else {
         map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };

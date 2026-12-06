@@ -677,7 +677,7 @@ impl Libraries {
 
     /// Åpner arkivene parallelt og bygger pakkeindeksen. Usant om et arkiv ikke lot seg åpne;
     /// feilen meldes ved første oppslag som før.
-    fn open_archives(&self) -> bool {
+    pub fn open_archives(&self) -> bool {
         let mut path = self.path.borrow_mut();
         let SearchPath {
             entries,
