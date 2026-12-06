@@ -4268,6 +4268,13 @@ fn main() -> ExitCode {
         use std::io::Write;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
+        #[cfg(ravac_pgo)]
+        unsafe {
+            unsafe extern "C" {
+                fn __llvm_profile_write_file() -> i32;
+            }
+            __llvm_profile_write_file();
+        }
         unsafe { libc::_exit(status as i32) }
     }
     code

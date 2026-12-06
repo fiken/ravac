@@ -10,6 +10,9 @@ lto = "thin"
 inherits = "release"
 debug = true
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ravac_pgo)"] }
+
 [dependencies]
 cesu8 = "1.1"
 chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
