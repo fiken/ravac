@@ -2662,12 +2662,14 @@ fn compile_sources(
         recoverable = true;
     }
     diagnostics.append(&mut import_errors);
+    // Med utsatte kropper valideres deklarasjonsannotasjonene mens barna kompilerer.
+    let late_annotations = defer && !annotations_checked;
     if !annotations_checked {
         if !module_constants {
             compile::resolve_constants(&units, &classes)?;
         }
         let before = diagnostics.len();
-        for body in [false, true] {
+        for body in [late_annotations, true] {
             annotation::attribute(
                 &source_checks,
                 &units,
@@ -2681,15 +2683,17 @@ fn compile_sources(
             )?;
         }
         let attributed = diagnostics.len() == before;
-        annotation_validation = annotation::check(
-            &source_checks,
-            &units,
-            &origins,
-            &classes,
-            draw_diagnostics,
-            &mut annotated,
-            |file, offset, msg| diagnostics.push(located(file, offset, msg)),
-        )?;
+        if !late_annotations {
+            annotation_validation = annotation::check(
+                &source_checks,
+                &units,
+                &origins,
+                &classes,
+                draw_diagnostics,
+                &mut annotated,
+                |file, offset, msg| diagnostics.push(located(file, offset, msg)),
+            )?;
+        }
         // Valideringsfeil i signaturer (javacs `Check`) stopper ikke attribueringen.
         if before == 0 && diagnostics.len() > before {
             recoverable = binary.stop.attributes_after_error();
@@ -2875,10 +2879,10 @@ fn compile_sources(
     let body_start = diagnostics.len();
     diagnostics.append(&mut body_preview);
     let inner_statics: Vec<_> = source_checks
-        .into_iter()
+        .iter_mut()
         .enumerate()
         .filter(|(_, c)| !c.inner_statics.is_empty())
-        .map(|(file, c)| (file, c.inner_statics))
+        .map(|(file, c)| (file, std::mem::take(&mut c.inner_statics)))
         .collect();
     compile::check_inner_statics(
         inner_statics,
@@ -3013,6 +3017,43 @@ fn compile_sources(
     };
     if defer && matches!(split, parallel::Split::Serial) {
         return Ok(ExitCode::SUCCESS);
+    }
+    if late_annotations && split.is_parent() {
+        // Alt valideringen melder eller etterlater, hører hjemme før kroppene: start på nytt.
+        let reported = std::cell::Cell::new(false);
+        let mut before = vec![];
+        classes.noise(&mut before);
+        annotation::attribute(
+            &source_checks,
+            &units,
+            &origins,
+            &classes,
+            draw_diagnostics,
+            false,
+            &mut annotated,
+            |_, _, _| reported.set(true),
+            |_, _, _| reported.set(true),
+        )?;
+        let validation = annotation::check(
+            &source_checks,
+            &units,
+            &origins,
+            &classes,
+            draw_diagnostics,
+            &mut annotated,
+            |_, _, _| reported.set(true),
+        )?;
+        let mut after = vec![];
+        classes.noise(&mut after);
+        if reported.get()
+            || validation.stops
+            || !validation.body_anchors.is_empty()
+            || annotated.iter().any(|offsets| !offsets.is_empty())
+            || before != after
+        {
+            split.abort();
+            return Ok(ExitCode::SUCCESS);
+        }
     }
     console::phase("fork");
     let reparse = Reparse {
@@ -3898,6 +3939,7 @@ fn compile_sources(
     // Prosessen avsluttes like etter. Å frigjøre syntakstrær og klassetabell tar målbar tid.
     std::mem::forget(files);
     std::mem::forget(deferred_bodies);
+    std::mem::forget(source_checks);
     std::mem::forget(classes);
     std::mem::forget(units);
     std::mem::forget(warnings);
