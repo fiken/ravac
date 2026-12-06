@@ -6125,7 +6125,7 @@ impl<'a> Parser<'a> {
             let docs = self.save_doc_comments(Some(declaration_start), self.words[self.pos].0);
             let header_end = self.words[self.pos].0;
             for deferral in &mut self.warnings.deferred_type_uses[parameter_deferrals..] {
-                deferral.anchor = header_end;
+                deferral.set_anchor(header_end);
             }
             // Metodens signatur og annotasjoner meldes før overstyringssjekken ved navnet,
             // parametrene etter den.

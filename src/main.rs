@@ -2901,10 +2901,7 @@ fn compile_sources(
         );
         for error in preview_errors(file, &mut reported_positions) {
             let offset = error.1;
-            if source
-                .deferred_type_uses
-                .iter()
-                .any(|d| d.span.contains(&offset))
+            if source.deferred_type_uses.iter().any(|d| d.contains(offset))
                 || !source
                     .top_levels
                     .iter()

@@ -174,7 +174,7 @@ impl RoundDeprecations {
             if let Some(header) = source
                 .deferred_type_uses
                 .iter()
-                .find(|d| d.span.contains(&offset))
+                .find(|d| d.contains(offset))
             {
                 let mut usage = usage.clone();
                 usage.order = Some(header.order(offset));
@@ -443,7 +443,7 @@ impl SourceWarnings {
                     usage.order = self
                         .deferred_type_uses
                         .iter()
-                        .find(|d| d.span.contains(&offset))
+                        .find(|d| d.contains(offset))
                         .map(|d| d.order(offset));
                 }
                 self.events.push(Warning {

@@ -276,22 +276,34 @@ pub(crate) enum WarningKind {
 /// signaturtypene, så annotasjonene, og parametrene etter metoden. Ordnes etter
 /// (`anchor`, `group`, posisjon).
 pub(crate) struct Deferral {
-    pub span: Range<usize>,
-    pub anchor: usize,
-    pub group: usize,
+    start: u32,
+    end: u32,
+    anchor: u32,
+    group: u32,
 }
 
 impl Deferral {
     pub fn new(span: Range<usize>, anchor: usize, group: usize) -> Self {
+        // Posisjoner over 4 GiB mettes; de styrer bare rekkefølgen på varsler.
+        let short = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Self {
-            span,
-            anchor,
-            group,
+            start: short(span.start),
+            end: short(span.end),
+            anchor: short(anchor),
+            group: short(group),
         }
     }
 
+    pub fn contains(&self, offset: usize) -> bool {
+        (self.start as usize..self.end as usize).contains(&offset)
+    }
+
+    pub fn set_anchor(&mut self, anchor: usize) {
+        self.anchor = u32::try_from(anchor).unwrap_or(u32::MAX);
+    }
+
     pub fn order(&self, offset: usize) -> (usize, usize, usize) {
-        (self.anchor, self.group, offset)
+        (self.anchor as usize, self.group as usize, offset)
     }
 }
 
