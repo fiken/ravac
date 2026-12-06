@@ -11,6 +11,19 @@ Ravac er ett Rust-crate som leser Java-kilder og skriver klassefiler. Dette nota
 5. **Kompilering av klasser** (`compile.rs`, `compile/`). `compile::compile` tar én klasse om gangen. Store bygg forker barn som kompilerer hver sin del av filene fra et COW-øyeblikksbilde (`parallel.rs`); filer med diagnoser kompileres på nytt i forelderen. `Context` typesjekker, gjør flytanalyse og skriver bytekode til `classfile::Code` i samme gjennomgang. Lambdaer og overlastvalg avgjøres ved spekulativ kompilering (`compile/probes.rs`). Generisk inferens gjøres av en JLS 18-løser i `compile/infer.rs`, med den eldre inferensen i `compile/generics.rs` som reserve der løseren gir opp.
 6. **Koding og skriving** (`classfile.rs`, `classfile/`, `output.rs`). Konstantpool, stack map-rammer og attributter kodes. Klassefilene skrives til midlertidige filer og publiseres samlet.
 
+### Utsatte metodekropper
+
+Når bygget ventelig forkes, hopper parseren over metode- og konstruktørkropper (`Source::defer_bodies`), slik at forelderen parser mindre før fork. `Parser::deferrable_body` ser på tokenene og utsetter bare kropper uten klasser, annotasjoner, `assert`, `_` og `&`, utenfor lokale og anonyme klasser og ikke i enum-konstruktører. Parseren lagrer tilstanden ved kroppen i en `DeferredBody`, og metoden får en tom `syntax::Body`.
+
+Rett før en fil kompileres, fyller `Reparse::fill_bodies` (`main.rs`) inn kroppene: `Source::for_bodies` tokeniserer bare kroppene, og `Source::parse_bodies` parser dem fra den lagrede tilstanden. Det skjer i barnet, eller i forelderen for filer den kompilerer selv. Gir en kropp noe annet enn setninger og posisjoner for kall- og typeargumenter (feil, varsler utenom typebruk, nye klasser), regnes filen som skitten i barnet. I forelderen avbrytes bygget og startes på nytt uten utsettelse. Det samme skjer når kompileringen stopper før kroppene, for eksempel ved feil i deklarasjonene eller når den likevel ikke forker, og når en ufylt kropp leses (panikken `UnfilledBody`). Diagnoser holdes tilbake til bygget er ferdig (`console::hold`), så en omstart ikke har skrevet noe.
+
+Svakheter:
+
+- Et bygg med feil eller varsler fra kroppene parses to ganger. Forelderens del av parsingen gjøres på nytt.
+- Utsettelsen er av ved `-XDrawDiagnostics`, lint utover standard, annotasjonsprosessering, moduler, kildenivå under 14 og flere andre valg (`defer` i `compile_sources`). Disse byggene parser alt i forelderen som før.
+- Kode som leser `Method::body` før kroppsløkken, gir omstart eller tapte barn i stedet for en feil. Det koster tid, men gir riktig resultat.
+- `RAVAC_DEFER=0` slår av utsettelsen.
+
 Ved siden av hovedflyten:
 
 - `diagnostics.rs` formaterer javac-kompatible meldinger. `lint.rs` og `lint/` håndterer `-Xlint`-kategorier.
