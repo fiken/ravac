@@ -538,7 +538,7 @@ impl Archive {
         let count = usize::try_from(end.count)
             .unwrap_or(usize::MAX)
             .min(central.len() / CENTRAL);
-        let mut names = String::new();
+        let mut names = String::with_capacity(Self::name_bytes(&central, count));
         let mut members: Vec<Member> = Vec::with_capacity(count);
         let mut table = vec![0u32; (count * 2).next_power_of_two().max(8)].into_boxed_slice();
         let mask = table.len() - 1;
@@ -581,6 +581,20 @@ impl Archive {
         }
         u32::try_from(names.len()).ok()?;
         Some((names, members, table))
+    }
+
+    /// Navnelengdene i katalogen, så navnene får plassen sin med en gang.
+    fn name_bytes(central: &[u8], count: usize) -> usize {
+        let (mut at, mut total) = (0, 0);
+        for _ in 0..count {
+            let Some(fixed) = central.get(at..at + CENTRAL) else {
+                break;
+            };
+            let [name, extra, comment] = [28, 30, 32].map(|i| usize::from(u16_at(fixed, i)));
+            total += name;
+            at += CENTRAL + name + extra + comment;
+        }
+        total
     }
 
     fn name_in<'a>(names: &'a str, members: &[Member], index: usize) -> &'a str {
