@@ -252,9 +252,12 @@ pub fn release_pending() {
 }
 
 #[cfg(unix)]
-fn hand_over(batch: Vec<(usize, usize)>) {
+type Batch = Vec<(usize, usize)>;
+
+#[cfg(unix)]
+fn hand_over(batch: Batch) {
     use std::sync::{OnceLock, mpsc};
-    static QUEUE: OnceLock<Option<mpsc::Sender<Vec<(usize, usize)>>>> = OnceLock::new();
+    static QUEUE: OnceLock<Option<mpsc::Sender<Batch>>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
@@ -271,7 +274,7 @@ fn hand_over(batch: Vec<(usize, usize)>) {
 }
 
 #[cfg(unix)]
-fn release(batch: Vec<(usize, usize)>) {
+fn release(batch: Batch) {
     for (start, bytes) in batch {
         // SAFETY: avbildningen ble laget i `Mapped::copy` med samme lengde, og ingen bruker den.
         unsafe { libc::munmap(start as *mut _, bytes) };
