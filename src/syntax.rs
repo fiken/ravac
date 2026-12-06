@@ -1604,7 +1604,7 @@ pub enum Literal {
 
 pub struct Field {
     pub offset: Option<usize>,
-    pub binary_signature: Option<String>,
+    pub binary_signature: Option<Box<str>>,
     pub initializer: Option<Box<LocatedExpr>>,
     pub annotations: Vec<Annotation>,
     pub deprecated: bool,
@@ -1632,11 +1632,12 @@ pub struct Method {
     pub deprecated: bool,
     pub binary_metadata: Option<std::num::NonZeroUsize>,
     pub source_span: Option<Box<MethodSpan>>,
-    pub parameter_annotations: Vec<Vec<Annotation>>,
+    pub parameter_annotations: Sparse<Vec<Annotation>>,
     pub annotations: Vec<Annotation>,
-    pub override_site: Option<u32>,
-    pub binary_signature: Option<String>,
-    pub exceptions: Vec<String>,
+    /// Posisjonen til `@Override`, pluss én.
+    pub override_site: Option<std::num::NonZeroU32>,
+    pub binary_signature: Option<Box<str>>,
+    pub exceptions: Sparse<String>,
     pub name: String,
     pub flags: u16,
     pub params: Vec<(String, Type)>,
@@ -1656,6 +1657,67 @@ impl Names {
 
     pub fn insert(&mut self, name: String) {
         self.0.get_or_insert_default().insert(name);
+    }
+}
+
+/// En liste som nesten alltid er tom, og da ikke tar mer plass enn en peker.
+#[allow(clippy::box_collection)]
+pub struct Sparse<T>(Option<Box<Vec<T>>>);
+
+impl<T> Sparse<T> {
+    pub fn push(&mut self, item: T) {
+        self.0.get_or_insert_default().push(item);
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl<T> Default for Sparse<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Clone> Clone for Sparse<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> std::ops::Deref for Sparse<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.0.as_ref().map_or(&[], |list| list)
+    }
+}
+
+impl<T> std::ops::DerefMut for Sparse<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.0.as_mut().map_or(&mut [], |list| list)
+    }
+}
+
+impl<T> From<Vec<T>> for Sparse<T> {
+    fn from(list: Vec<T>) -> Self {
+        Self((!list.is_empty()).then(|| Box::new(list)))
+    }
+}
+
+impl<T> FromIterator<T> for Sparse<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Sparse<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
     }
 }
 
@@ -5422,7 +5484,7 @@ impl<'a> Parser<'a> {
                 .iter()
                 .find(|a| a.name == "java/lang/Override")
                 .and_then(|a| a.offset)
-                .map(|offset| offset as u32);
+                .and_then(|offset| std::num::NonZeroU32::new((offset as u32).wrapping_add(1)));
             if override_site.is_some() {
                 annotations.retain(|a| a.name != "java/lang/Override");
             }
@@ -6319,11 +6381,11 @@ impl<'a> Parser<'a> {
                     end: parameter_semicolon.unwrap_or(self.words[self.pos - 1].0),
                     default_value,
                 })),
-                parameter_annotations,
+                parameter_annotations: parameter_annotations.into(),
                 annotations,
-                binary_signature,
+                binary_signature: binary_signature.map(Into::into),
                 override_site,
-                exceptions,
+                exceptions: exceptions.into(),
                 name,
                 flags,
                 params,
@@ -6345,11 +6407,11 @@ impl<'a> Parser<'a> {
                     deprecated: false,
                     binary_metadata: None,
                     source_span: None,
-                    parameter_annotations: vec![],
+                    parameter_annotations: Default::default(),
                     annotations: vec![],
                     binary_signature: None,
                     override_site: None,
-                    exceptions: vec![],
+                    exceptions: Default::default(),
                     name: "<init>".into(),
                     flags: if is_enum || class.flags & ENUM != 0 {
                         PRIVATE
@@ -6433,11 +6495,11 @@ impl<'a> Parser<'a> {
                 deprecated: false,
                 binary_metadata: None,
                 source_span: None,
-                parameter_annotations: vec![],
+                parameter_annotations: Default::default(),
                 annotations: vec![],
                 binary_signature: None,
                 override_site: None,
-                exceptions: vec![],
+                exceptions: Default::default(),
                 name: "<clinit>".into(),
                 flags: STATIC,
                 final_params: Names::default(),

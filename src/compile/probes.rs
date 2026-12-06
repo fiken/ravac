@@ -158,7 +158,7 @@ impl<'a> Context<'a, '_> {
             ret: method.ret.clone(),
             params: method.params.clone(),
             final_params: method.final_params.clone(),
-            exceptions: method.exceptions.clone(),
+            exceptions: method.exceptions.to_vec(),
         };
         if let Some(entries) = cache(&mut probes.borrow_mut()).get(&key)
             && let Some((_, result)) = entries.iter().find(|(seen, _)| seen == &inputs)

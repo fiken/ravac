@@ -41,15 +41,18 @@ fn java_hash(text: &str) -> i32 {
 
 /// Metodetypen javac bruker i navnet: generisk signatur uten syntetiske parametre.
 fn method_type_signature(method: &Method) -> String {
-    method.binary_signature.clone().unwrap_or_else(|| {
-        let params: String = method
-            .params
-            .iter()
-            .filter(|(name, _)| !name.starts_with('<'))
-            .map(|(_, ty)| ty.signature())
-            .collect();
-        format!("({params}){}", method.ret.signature())
-    })
+    method.binary_signature.clone().map_or_else(
+        || {
+            let params: String = method
+                .params
+                .iter()
+                .filter(|(name, _)| !name.starts_with('<'))
+                .map(|(_, ty)| ty.signature())
+                .collect();
+            format!("({params}){}", method.ret.signature())
+        },
+        String::from,
+    )
 }
 
 impl<'a> Context<'a, '_> {
@@ -414,11 +417,11 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
         params: vec![("lambda".into(), lambda)],
         ret: Type::Object("java/lang/Object".into()),
         annotations: vec![],
-        parameter_annotations: vec![],
+        parameter_annotations: Default::default(),
         final_params: Default::default(),
         body: vec![].into(),
         override_site: None,
-        exceptions: vec![],
+        exceptions: Default::default(),
         binary_signature: None,
     };
     Ok(Some((method, code)))

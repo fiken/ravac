@@ -649,11 +649,11 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
     match method.override_site {
         Some(site) if method.flags & STATIC != 0 => (
-            site as usize,
+            site.get() as usize - 1,
             "compiler.err.static.methods.cannot.be.annotated.with.override",
         ),
         Some(site) => (
-            site as usize,
+            site.get() as usize - 1,
             "compiler.err.method.does.not.override.superclass",
         ),
         None => (

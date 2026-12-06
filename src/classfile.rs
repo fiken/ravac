@@ -1955,15 +1955,18 @@ pub fn encode(
         let derived_constructor =
             method.name == "<init>" && class.anonymous.is_some() && class.interfaces.is_empty();
         if method.flags & 0x1000 == 0 && !derived_constructor {
-            let sig = method.binary_signature.clone().unwrap_or_else(|| {
-                let params: String = method
-                    .params
-                    .iter()
-                    .filter(|(name, _)| !name.starts_with('<'))
-                    .map(|(_, ty)| ty.signature())
-                    .collect();
-                format!("({params}){}", method.ret.signature())
-            });
+            let sig = method.binary_signature.clone().map_or_else(
+                || {
+                    let params: String = method
+                        .params
+                        .iter()
+                        .filter(|(name, _)| !name.starts_with('<'))
+                        .map(|(_, ty)| ty.signature())
+                        .collect();
+                    format!("({params}){}", method.ret.signature())
+                },
+                String::from,
+            );
             let descriptor = if method.name == "<init>" && class.local_captures().next().is_some() {
                 class.binary_descriptor(method)
             } else {

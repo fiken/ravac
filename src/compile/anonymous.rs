@@ -79,7 +79,7 @@ impl Anonymous {
                     0
                 },
             body: vec![].into(),
-            parameter_annotations: vec![],
+            parameter_annotations: Default::default(),
             annotations: vec![],
             override_site: None,
             binary_signature: None,
@@ -88,7 +88,8 @@ impl Anonymous {
                 .get()
                 .cloned()
                 .or_else(|| super_init.and_then(|m| generics::exception_names(&m.exceptions)))
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
             final_params: super_init
                 .map(|s| s.final_params.clone())
                 .unwrap_or_default(),

@@ -117,10 +117,10 @@ fn add_method<'a>(
         ret,
         body: Body::record(body),
         annotations: vec![],
-        parameter_annotations: vec![],
+        parameter_annotations: Default::default(),
         binary_signature: None,
         override_site: None,
-        exceptions: vec![],
+        exceptions: Default::default(),
         final_params: Default::default(),
     };
     if !methods
@@ -128,7 +128,7 @@ fn add_method<'a>(
         .any(|m| m.name == name && m.descriptor() == method.descriptor())
     {
         let sig = method.signature_from_types();
-        method.binary_signature = (sig != method.descriptor()).then_some(sig);
+        method.binary_signature = (sig != method.descriptor()).then(|| sig.into());
         methods.push(method);
         methods.last_mut()
     } else {
@@ -197,7 +197,7 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
         Type::Void,
         body,
     ) {
-        constructor.parameter_annotations = parameter_annotations(components);
+        constructor.parameter_annotations = parameter_annotations(components).into();
     }
     for (name, params, ret) in [
         (

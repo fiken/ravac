@@ -59,7 +59,7 @@ fn lambda_method(name: String, is_static: bool, ret: Type, sam: &Method) -> Meth
         exceptions: sam.exceptions.clone(),
         params: vec![],
         final_params: Default::default(),
-        parameter_annotations: vec![],
+        parameter_annotations: Default::default(),
         body: vec![].into(),
         override_site: None,
         binary_signature: None,
@@ -1113,7 +1113,7 @@ impl<'a> Context<'a, '_> {
             Type::Null,
             self.method,
         );
-        method.exceptions = vec!["java/lang/Throwable".into()];
+        method.exceptions = vec!["java/lang/Throwable".into()].into();
         let mut probe = self.type_probe(&mut pool);
         probe.method = &method;
         probe.trace_resolution = self.trace_resolution;
@@ -1363,7 +1363,7 @@ impl<'a> Context<'a, '_> {
         if let Some(types) = &lambda_throws
             && let Some(names) = generics::exception_names(types)
         {
-            method.exceptions = names;
+            method.exceptions = names.into();
         }
         let capture_count = method_params.len();
         let parameter_types = if invalid_params {
@@ -1379,9 +1379,7 @@ impl<'a> Context<'a, '_> {
                 .zip(parameter_types.iter().cloned()),
         );
         method.params = method_params;
-        method
-            .parameter_annotations
-            .clone_from(&lambda.parameter_annotations);
+        method.parameter_annotations = lambda.parameter_annotations.to_vec().into();
         if method.parameter_slots() + i32::from(!is_static) > 255 {
             return Err("too many lambda parameters".into());
         }
@@ -2859,13 +2857,13 @@ impl<'a> Context<'a, '_> {
     ) -> Option<probes::LambdaReturns> {
         self.probe_lambda(
             lambda,
-            probes::Query::Returns(params.to_vec(), sam.exceptions.clone(), mode),
+            probes::Query::Returns(params.to_vec(), sam.exceptions.to_vec(), mode),
             |p| &mut p.returns,
             || {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
                 let block_method;
-                probe.catches.clone_from(&sam.exceptions);
+                probe.catches = sam.exceptions.to_vec();
                 if lambda.params.len() != params.len() {
                     return None;
                 }
@@ -3177,11 +3175,11 @@ impl<'a> Context<'a, '_> {
             params: vec![("length".into(), Type::Int)],
             ret: array.clone(),
             annotations: vec![],
-            parameter_annotations: vec![],
+            parameter_annotations: Default::default(),
             final_params: Default::default(),
             body: vec![].into(),
             override_site: None,
-            exceptions: vec![],
+            exceptions: Default::default(),
             binary_signature: None,
         };
         let mut code = Code::default();

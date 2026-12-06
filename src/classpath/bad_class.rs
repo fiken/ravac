@@ -57,11 +57,11 @@ pub(super) fn synthesize(name: &str) -> Option<Class> {
                 deprecated: false,
                 source_span: None,
                 binary_metadata: None,
-                parameter_annotations: vec![],
+                parameter_annotations: Default::default(),
                 annotations: vec![],
                 override_site: None,
                 binary_signature: None,
-                exceptions: vec![],
+                exceptions: Default::default(),
                 final_params: Default::default(),
             });
         }

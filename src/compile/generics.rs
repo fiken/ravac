@@ -859,7 +859,7 @@ pub(crate) fn field_type(
         let signature = field
             .binary_signature
             .clone()
-            .unwrap_or_else(|| field.ty.signature());
+            .map_or_else(|| field.ty.signature(), String::from);
         if signature != field.ty.descriptor() {
             match as_super(classes, receiver, &owner.name)? {
                 Some(actual @ (Type::Parameterized(..) | Type::Member(..))) => {

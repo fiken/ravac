@@ -3093,7 +3093,7 @@ fn decode(
                     has_default = true;
                 }
                 if attr == "Signature" {
-                    binary_signature = Some(text(&pool, Reader(data).u2()?)?.into_owned());
+                    binary_signature = Some(Box::<str>::from(text(&pool, Reader(data).u2()?)?));
                 } else if is_method
                     && (flags & crate::syntax::VARARGS != 0 && attr == "RuntimeVisibleAnnotations"
                         || libraries.lint_restricted
@@ -3221,11 +3221,11 @@ fn decode(
                         deprecated,
                         binary_metadata,
                         source_span: None,
-                        parameter_annotations: identity_parameters,
+                        parameter_annotations: identity_parameters.into(),
                         annotations,
                         binary_signature,
                         override_site: None,
-                        exceptions,
+                        exceptions: exceptions.into(),
                         name: name.into_owned(),
                         flags,
                         final_params: Default::default(),
@@ -3430,7 +3430,7 @@ fn decode(
             .collect();
         for (index, signature) in field_signatures {
             let field = &mut class.fields[index];
-            let mut rest = signature.as_str();
+            let mut rest = &*signature;
             if let Some(ty) = crate::signature::ty(&mut rest, &vars)
                 && rest.is_empty()
                 && ty.descriptor() == field.ty.descriptor()

@@ -172,9 +172,9 @@ impl<'a> Context<'a, '_> {
                     binary_signature: None,
                     final_params: Default::default(),
                     body: vec![].into(),
-                    exceptions: vec![],
+                    exceptions: Default::default(),
                     annotations: vec![],
-                    parameter_annotations: vec![],
+                    parameter_annotations: Default::default(),
                     override_site: None,
                 };
                 bridges.push(ProtectedCall {
@@ -260,7 +260,7 @@ pub(super) fn constructor_bridge(
         body: vec![].into(),
         exceptions: target.exceptions.clone(),
         annotations: vec![],
-        parameter_annotations: vec![],
+        parameter_annotations: Default::default(),
         override_site: None,
     };
     let result = (owner.binary_descriptor(&bridge), bridges.len());

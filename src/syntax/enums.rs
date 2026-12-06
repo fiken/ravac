@@ -157,7 +157,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
         deprecated: false,
         binary_metadata: None,
         source_span: None,
-        parameter_annotations: vec![],
+        parameter_annotations: Default::default(),
         name: name.into(),
         flags: PUBLIC | STATIC,
         final_params: Default::default(),
@@ -167,7 +167,7 @@ fn method(name: &str, params: Vec<(String, Type)>, ret: Type, body: Stmt) -> Met
         annotations: vec![],
         binary_signature: None,
         override_site: None,
-        exceptions: vec![],
+        exceptions: Default::default(),
     }
 }
 
