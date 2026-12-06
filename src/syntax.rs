@@ -6180,6 +6180,8 @@ impl<'a> Parser<'a> {
                     kind: crate::lint::WarningKind::Varargs((**element).clone()),
                 });
             }
+            params.shrink_to_fit();
+            parameter_annotations.shrink_to_fit();
             class.methods.push(Method {
                 deprecated: self.deprecated(
                     declaration_start,
