@@ -272,12 +272,10 @@ impl Entry {
     }
 }
 
-/// Flere tråder enn dette åpner ikke arkivene raskere, men bruker mer CPU og minne. Uten
-/// katalogene gjør hver tråd lite annet enn `open`, og to tråder færre koster under et
-/// millisekund og sparer en tidel av CPU-tiden.
-fn openers() -> usize {
-    if archive::keeps_directories() { 8 } else { 6 }
-}
+/// Flere tråder enn dette åpner ikke arkivene raskere, men bruker mer CPU og minne. Hver tråd
+/// gjør lite annet enn `open`; åtte tråder sparer under et millisekund og bruker en tidel mer
+/// CPU-tid.
+const OPENERS: usize = 6;
 
 /// Fordeler jobbene på trådene, tyngste først.
 fn spread_over<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize, limit: usize) -> Vec<Vec<T>> {
@@ -325,10 +323,7 @@ pub struct Preopened {
     thread: std::thread::JoinHandle<Vec<(PathBuf, Archive)>>,
 }
 
-/// `keep_directories`: bygget er stort nok til å slå opp i de fleste arkivene, så katalogene
-/// leses inn ved åpning.
-pub fn preopen(paths: &[PathBuf], target: u8, keep_directories: bool) -> Option<Preopened> {
-    archive::keep_directories(keep_directories);
+pub fn preopen(paths: &[PathBuf], target: u8) -> Option<Preopened> {
     let jars: Vec<_> = paths
         .iter()
         .filter(|path| {
@@ -341,7 +336,7 @@ pub fn preopen(paths: &[PathBuf], target: u8, keep_directories: bool) -> Option<
         return None;
     }
     let work = move || {
-        in_parallel(spread_over(jars, |_| 1, openers()), |path| {
+        in_parallel(spread_over(jars, |_| 1, OPENERS), |path| {
             (Archive::open(&path, target).ok(), path)
         })
         .into_iter()
@@ -776,10 +771,9 @@ impl Libraries {
             })
             .collect();
         let mut failed = false;
-        for (i, archive) in in_parallel(
-            spread_over(closed, |_| 1, openers()),
-            |(i, path, target)| (i, Archive::open(&path, target)),
-        ) {
+        for (i, archive) in in_parallel(spread_over(closed, |_| 1, OPENERS), |(i, path, target)| {
+            (i, Archive::open(&path, target))
+        }) {
             match archive {
                 Ok(archive) => entries[i].archive = Some(archive),
                 Err(_) => failed = true,

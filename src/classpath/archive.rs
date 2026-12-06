@@ -1,7 +1,6 @@
 use super::Result;
 use crate::hash::HashSet;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, io::Read, path::Path};
 
 // Leseren følger zip-craten (4.6) i hva den godtar, hvordan navn dekodes og hvilke feiltekster
@@ -9,18 +8,8 @@ use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, io::Rea
 // All lesing er posisjonert, så arkivet kan deles mellom tråder og fork-barn.
 //
 // Åpningen leser hele katalogen, men beholder bare pakkene med klasser. Navn og oppføringer
-// bygges første gang noe slås opp i arkivet, eller med en gang når `keep_directories` er satt.
-
-static KEEP: AtomicBool = AtomicBool::new(false);
-
-/// Større bygg slår opp i de fleste arkivene, og fork-barn skal arve katalogene ferdige.
-pub(super) fn keep_directories(keep: bool) {
-    KEEP.store(keep, Ordering::Relaxed);
-}
-
-pub(super) fn keeps_directories() -> bool {
-    KEEP.load(Ordering::Relaxed)
-}
+// bygges første gang noe slås opp i arkivet: de fleste arkivene på en lang klassesti blir
+// aldri slått opp i.
 
 const ENCRYPTED: u8 = 1;
 const AES: u8 = 2;
@@ -616,19 +605,15 @@ impl<'a> Central<'a> {
 
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
-        Self::open_with(path, target, keeps_directories())
-    }
-
-    fn open_with(path: &Path, target: u8, keep: bool) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|_| IO)?.len();
         // Som `ZipArchive::get_metadata`: en sluttpost med ugyldig katalog gjør at søket
         // fortsetter foran den.
         let mut end = length;
-        let (found, summary, directory) = loop {
+        let (found, summary) = loop {
             let found = find_end(&file, length, end)?;
-            if let Some((summary, directory)) = Self::scan(&file, length, &found, target, keep) {
-                break (found, summary, directory);
+            if let Some((summary, _)) = Self::scan(&file, length, &found, target, false) {
+                break (found, summary);
             }
             end = found.position;
         };
@@ -659,10 +644,6 @@ impl Archive {
             packages.extend(versioned);
         }
         archive.packages = packages;
-        if let Some(mut directory) = directory {
-            archive.add_versions(&mut directory);
-            let _ = archive.directory.set(directory);
-        }
         Ok(archive)
     }
 
@@ -1019,20 +1000,13 @@ mod tests {
     use std::path::{Path, PathBuf};
     use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 
-    /// Sammenligner med zip-craten, både med katalogen lest ved åpning og ved første oppslag.
+    /// Sammenligner med zip-craten: åpning, navneliste, pakker, oppslag, innhold og endringstid.
     fn compare(path: &Path) -> usize {
-        let count = compare_with(path, true);
-        assert_eq!(count, compare_with(path, false));
-        count
-    }
-
-    /// Åpning, navneliste, pakker, oppslag, innhold og endringstid.
-    fn compare_with(path: &Path, keep: bool) -> usize {
         let at = path.display();
         let theirs = std::fs::File::open(path)
             .map_err(|e| e.to_string())
             .and_then(|file| zip::ZipArchive::new(file).map_err(|e| e.to_string()));
-        let ours = Archive::open_with(path, 0, keep);
+        let ours = Archive::open(path, 0);
         let (mut theirs, ours) = match (theirs, ours) {
             (Ok(theirs), Ok(ours)) => (theirs, ours),
             (theirs, ours) => {
@@ -1042,7 +1016,7 @@ mod tests {
         };
         let names: Vec<String> = theirs.file_names().map(Into::into).collect();
         // Pakkene kommer fra åpningen og skal ikke ha lest inn katalogen.
-        assert_eq!(ours.directory.get().is_some(), keep, "{at}");
+        assert!(ours.directory.get().is_none(), "{at}");
         let packages: BTreeSet<&str> = names
             .iter()
             .filter(|name| name.ends_with(".class"))
@@ -1197,8 +1171,8 @@ mod tests {
         path
     }
 
-    /// Pakkene og oppslagene er like enten katalogen leses ved åpning eller senere, også for
-    /// flerversjonsarkiver, gjentatte navn og kataloger større enn én lesebit.
+    /// Pakkene fra åpningen er de samme som navnelisten gir, også for flerversjonsarkiver og
+    /// kataloger større enn én lesebit.
     #[test]
     fn summary_matches_directory() {
         let dir = std::env::temp_dir().join(format!("ravac-summary-{}", std::process::id()));
@@ -1218,38 +1192,36 @@ mod tests {
         multi.extend(versioned);
         let multi = archive(&dir, "multi.jar", &multi);
         let plain = archive(&dir, "plain.jar", &versioned);
-        for keep in [true, false] {
-            for (target, a, packages) in [
-                (17, "seventeen", vec!["", "p", "q"]),
-                (9, "nine", vec!["", "p", "q"]),
-                (8, "base", vec!["", "p"]),
-                (0, "base", vec!["", "p"]),
-            ] {
-                let ours = Archive::open_with(&multi, target, keep).unwrap();
-                let found: BTreeSet<&str> = ours
-                    .packages()
-                    .filter(|p| !p.starts_with("META-INF"))
-                    .collect();
-                assert_eq!(found, packages.into_iter().collect(), "{target} {keep}");
-                // Slik pakkeindeksen før ble bygget fra navnelisten.
-                let derived: BTreeSet<&str> = ours
-                    .names()
-                    .filter_map(|name| name.strip_suffix(".class"))
-                    .map(|name| name.rsplit_once('/').map_or("", |n| n.0))
-                    .collect();
-                assert_eq!(derived, ours.packages().collect(), "{target} {keep}");
-                let index = ours.index("p/A.class").unwrap();
-                assert_eq!(ours.read(index).unwrap(), a.as_bytes(), "{target} {keep}");
-                assert_eq!(ours.index("q/New.class").is_some(), target >= 9);
-                assert_eq!(ours.index("s/Source.java").is_some(), target >= 11);
-                assert!(ours.index("r/Late.class").is_none());
-                assert!(ours.has_sources());
-            }
-            let ours = Archive::open_with(&plain, 17, keep).unwrap();
-            assert!(ours.index("q/New.class").is_none());
-            assert!(!ours.packages().any(|p| p == "q"));
+        for (target, a, packages) in [
+            (17, "seventeen", vec!["", "p", "q"]),
+            (9, "nine", vec!["", "p", "q"]),
+            (8, "base", vec!["", "p"]),
+            (0, "base", vec!["", "p"]),
+        ] {
+            let ours = Archive::open(&multi, target).unwrap();
+            let found: BTreeSet<&str> = ours
+                .packages()
+                .filter(|p| !p.starts_with("META-INF"))
+                .collect();
+            assert_eq!(found, packages.into_iter().collect(), "{target}");
+            // Slik pakkeindeksen før ble bygget fra navnelisten.
+            let derived: BTreeSet<&str> = ours
+                .names()
+                .filter_map(|name| name.strip_suffix(".class"))
+                .map(|name| name.rsplit_once('/').map_or("", |n| n.0))
+                .collect();
+            assert_eq!(derived, ours.packages().collect(), "{target}");
+            let index = ours.index("p/A.class").unwrap();
+            assert_eq!(ours.read(index).unwrap(), a.as_bytes(), "{target}");
+            assert_eq!(ours.index("q/New.class").is_some(), target >= 9);
+            assert_eq!(ours.index("s/Source.java").is_some(), target >= 11);
+            assert!(ours.index("r/Late.class").is_none());
+            assert!(ours.has_sources());
         }
-        // Mange nok oppføringer til at katalogen leses i flere biter, med gjentatte navn.
+        let ours = Archive::open(&plain, 17).unwrap();
+        assert!(ours.index("q/New.class").is_none());
+        assert!(!ours.packages().any(|p| p == "q"));
+        // Mange nok oppføringer til at katalogen leses i flere biter.
         let mut zip = ZipWriter::new(Cursor::new(vec![]));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         for i in 0..4000 {
@@ -1260,7 +1232,7 @@ mod tests {
         let big = dir.join("big.jar");
         std::fs::write(&big, zip.finish().unwrap().into_inner()).unwrap();
         assert_eq!(compare(&big), 4000);
-        let lazy = Archive::open_with(&big, 0, false).unwrap();
+        let lazy = Archive::open(&big, 0).unwrap();
         assert_eq!(lazy.packages().count(), 37);
         let index = lazy
             .index("pakke3/en/ganske/lang/sti/Klasse3999.class")

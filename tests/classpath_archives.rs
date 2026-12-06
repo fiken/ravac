@@ -4,8 +4,8 @@ use common::{Workspace, jdk, ravac, success};
 use std::{fs, io::Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-/// Arkivene åpnes uten at katalogen beholdes i små bygg; oppslagene skal gi det samme som før,
-/// også med `RAVAC_JOBS` satt, der katalogene leses ved åpning.
+/// Arkivene åpnes uten at katalogen beholdes; oppslagene skal gi det samme som før, også når
+/// fork-barn leser katalogene selv (`RAVAC_JOBS`).
 #[test]
 fn archives_on_the_class_path_resolve_in_order_and_report_broken_files() {
     let w = Workspace::new("classpath-archives");
