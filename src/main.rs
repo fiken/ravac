@@ -904,6 +904,7 @@ fn run() -> Result<ExitCode> {
         }
         source_roots.get_or_insert_with(Vec::new);
     }
+    let preopened = classpath::preopen(&paths, versions.target);
     let mut path_warnings = Vec::new();
     let mut check = |paths: &mut Vec<PathBuf>| {
         classpath::check_search_path(
@@ -1010,7 +1011,7 @@ fn run() -> Result<ExitCode> {
             .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
             .collect()
     } else if let Some(reader) = early_sources {
-        libraries.open_archives();
+        libraries.adopt(preopened);
         let bytes: Vec<_> = reader
             .join()
             .expect("source reader panicked")?
@@ -1021,7 +1022,7 @@ fn run() -> Result<ExitCode> {
             load(&inputs[i], bytes[i].lock().unwrap().take().unwrap())
         })?
     } else {
-        libraries.open_archives();
+        libraries.adopt(preopened);
         map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };
     console::phase("read");

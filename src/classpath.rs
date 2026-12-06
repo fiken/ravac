@@ -309,6 +309,36 @@ fn in_parallel<T: Send, R: Send>(buckets: Vec<Vec<T>>, f: impl Fn(T) -> R + Sync
     })
 }
 
+/// JAR-er som åpnes mens resten av søkestien settes opp.
+pub struct Preopened {
+    target: u8,
+    thread: std::thread::JoinHandle<Vec<(PathBuf, Archive)>>,
+}
+
+pub fn preopen(paths: &[PathBuf], target: u8) -> Option<Preopened> {
+    let jars: Vec<_> = paths
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("jar") || s.eq_ignore_ascii_case("zip"))
+        })
+        .cloned()
+        .collect();
+    if jars.len() < 2 {
+        return None;
+    }
+    let work = move || {
+        in_parallel(spread_over(jars, |_| 1, OPENERS), |path| {
+            (Archive::open(&path, target).ok(), path)
+        })
+        .into_iter()
+        .filter_map(|(archive, path)| Some((path, archive?)))
+        .collect()
+    };
+    let thread = std::thread::Builder::new().spawn(work).ok()?;
+    Some(Preopened { target, thread })
+}
+
 #[derive(Default)]
 struct ArchiveIndex {
     packages: HashMap<Box<str>, Vec<usize>>,
@@ -682,6 +712,27 @@ impl Libraries {
                 index: None,
             }),
         })
+    }
+
+    /// Tar imot arkivene fra `preopen` og åpner resten.
+    pub fn adopt(&self, preopened: Option<Preopened>) -> bool {
+        if let Some(Preopened { target, thread }) = preopened {
+            let mut opened: HashMap<PathBuf, Vec<Archive>> = HashMap::default();
+            for (path, archive) in thread.join().expect("archive opener panicked") {
+                opened.entry(path).or_default().push(archive);
+            }
+            let mut path = self.path.borrow_mut();
+            let count = path.binary_count;
+            for entry in &mut path.entries[..count] {
+                if entry.archive.is_none()
+                    && matches!(entry.kind, EntryKind::Jar(t) if t == target)
+                    && let Some(archives) = opened.get_mut(&entry.path)
+                {
+                    entry.archive = archives.pop();
+                }
+            }
+        }
+        self.open_archives()
     }
 
     /// Åpner arkivene parallelt og bygger pakkeindeksen. Usant om et arkiv ikke lot seg åpne;
