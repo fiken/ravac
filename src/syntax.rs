@@ -2636,9 +2636,21 @@ impl<'a> Source<'a> {
         names: &'a elsa::sync::FrozenVec<Box<str>>,
         doc_comments: Option<bool>,
     ) -> Result<()> {
-        let source = self.text;
-        let mut i = 0;
-        let mut pending = 0;
+        let end = self.tokenize_range(names, doc_comments, 0..self.text.len())?;
+        self.words.push((end, ""));
+        Ok(())
+    }
+
+    /// Tokeniserer `range`, som må begynne utenfor kommentarer og literaler. Gir der den stoppet.
+    fn tokenize_range(
+        &mut self,
+        names: &'a elsa::sync::FrozenVec<Box<str>>,
+        doc_comments: Option<bool>,
+        range: std::ops::Range<usize>,
+    ) -> Result<usize> {
+        let source = &self.text[..range.end];
+        let mut i = range.start;
+        let mut pending = self.doc_comments.len();
         let mut deprecated = false;
         let mut templates: Vec<(bool, usize)> = Vec::new();
         while i < source.len() {
@@ -2789,8 +2801,7 @@ impl<'a> Source<'a> {
             self.words.push((i, &tail[..len]));
             i += len;
         }
-        self.words.push((i, ""));
-        Ok(())
+        Ok(i)
     }
 }
 
@@ -2858,10 +2869,13 @@ pub struct SourceChecks {
 /// Parserens tilstand ved en metodekropp den hoppet over, så kroppen kan parses senere.
 pub struct DeferredBody {
     scope: Rc<BodyScope>,
-    pos: usize,
-    end: usize,
+    /// Posisjonen til ordet før `{`.
+    before: usize,
     /// Posisjonen til `{`, som `MethodSpan::body`.
     pub offset: usize,
+    /// Posisjonen etter `}`.
+    end: usize,
+    tokens: usize,
     type_variables: HashMap<String, TypeVariable>,
     static_boundary: usize,
     strict_context: bool,
@@ -3059,7 +3073,13 @@ impl<'a> Source<'a> {
         names: &'a elsa::sync::FrozenVec<Box<str>>,
         doc_comments: Option<bool>,
     ) -> Result<Self> {
-        let mut source = Self {
+        let mut source = Self::untokenized(translated, release, compiler_release);
+        source.tokenize(names, doc_comments)?;
+        Ok(source)
+    }
+
+    fn untokenized(translated: &'a unicode::Translated, release: u8, compiler_release: u8) -> Self {
+        Self {
             release,
             base_imports: None,
             implicit_str: false,
@@ -3075,8 +3095,25 @@ impl<'a> Source<'a> {
             lexical_errors: Vec::new(),
             token_ends: Default::default(),
             surrogates: &translated.surrogates,
-        };
-        source.tokenize(names, doc_comments)?;
+        }
+    }
+
+    /// Bare ordene i de utsatte kroppene, med ordet foran hver, til `parse_bodies`.
+    pub fn for_bodies(
+        translated: &'a unicode::Translated,
+        release: u8,
+        compiler_release: u8,
+        names: &'a elsa::sync::FrozenVec<Box<str>>,
+        bodies: &[DeferredBody],
+    ) -> Result<Self> {
+        let mut source = Self::untokenized(translated, release, compiler_release);
+        for body in bodies {
+            let end = source.tokenize_range(names, None, body.before..body.end)?;
+            if end != body.end {
+                return Err("deferred body ends inside a token".into());
+            }
+        }
+        source.words.push((source.text.len(), ""));
         Ok(source)
     }
 
@@ -3451,8 +3488,8 @@ impl<'a> Source<'a> {
 }
 
 impl Source<'_> {
-    /// Parser kroppene `parse` hoppet over, i samme rekkefølge. `None` om en kropp gir noe
-    /// annet enn setninger: en feil, en klasse eller en `assert`.
+    /// Parser kroppene `parse` hoppet over, i samme rekkefølge, fra `Source::for_bodies`. `None`
+    /// om en kropp gir noe annet enn setninger: en feil, en klasse eller en `assert`.
     pub fn parse_bodies(
         &self,
         lookup: &Lookup<'_>,
@@ -3468,6 +3505,7 @@ impl Source<'_> {
         parser.warnings = std::mem::take(warnings);
         let mut parsed = Vec::with_capacity(bodies.len());
         let mut scope = None;
+        let mut start = 0;
         for body in bodies {
             if !scope.is_some_and(|scope| Rc::ptr_eq(scope, &body.scope)) {
                 parser.package.clone_from(&body.scope.package);
@@ -3483,11 +3521,18 @@ impl Source<'_> {
             parser.parameterized_context = body.parameterized_context;
             parser.enclosing_method.clone_from(&body.enclosing_method);
             parser.classes_entered = body.classes_entered;
-            parser.pos = body.pos;
-            let statements = parser.member_block().ok()?;
-            if parser.pos != body.end {
+            parser.pos = start + 1;
+            let end = parser.pos + body.tokens;
+            if self.words.get(parser.pos).map(|w| w.0) != Some(body.offset)
+                || self.words.get(end - 1).map(|w| w.0 + 1) != Some(body.end)
+            {
                 return None;
             }
+            let statements = parser.member_block().ok()?;
+            if parser.pos != end {
+                return None;
+            }
+            start = end;
             parsed.push(statements);
         }
         *checks = std::mem::take(&mut parser.checks);
@@ -6048,9 +6093,10 @@ impl<'a> Parser<'a> {
                     });
                     self.checks.deferred_bodies.push(DeferredBody {
                         scope: scope.clone(),
-                        pos: self.pos,
-                        end,
+                        before: self.words[self.pos - 1].0,
                         offset: self.words[self.pos].0,
+                        end: self.words[end - 1].0 + 1,
+                        tokens: end - self.pos,
                         type_variables: self.type_variables.clone(),
                         static_boundary: self.static_boundary,
                         strict_context: self.strict_context,

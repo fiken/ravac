@@ -1184,13 +1184,15 @@ impl Reparse<'_> {
             member: &|o, n| classes.member_type(o, n),
             static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
         };
-        let source = syntax::Source::with_doc_comments(
+        let Ok(source) = syntax::Source::for_bodies(
             &self.texts[file],
             self.release,
             self.compiler_release,
             self.names,
-            None,
-        )?;
+            bodies,
+        ) else {
+            return Ok(None);
+        };
         let mut checks = syntax::SourceChecks::default();
         let mut warnings = lint::SourceWarnings::new(
             self.rawtypes,
