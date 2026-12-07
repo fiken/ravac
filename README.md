@@ -20,7 +20,7 @@ java -Xverify:all -cp out demo.Main
 
 The example prints `18` and `5`.
 
-ravac is developed on macOS. Other Unix-like systems should work. Windows is untested, and there ravac compiles serially.
+ravac is tested on macOS and Linux. Windows is untested, and there ravac compiles serially.
 
 ## Usage
 
