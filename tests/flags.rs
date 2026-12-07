@@ -333,7 +333,7 @@ public class Provider implements Plugin {
         assert!(
             String::from_utf8(out.stderr)
                 .unwrap()
-                .contains("cannot run javac plug-in chosen")
+                .starts_with("error: ravac: cannot run javac plug-in chosen")
         );
     }
     for options in [

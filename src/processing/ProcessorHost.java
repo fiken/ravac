@@ -108,7 +108,7 @@ class ProcessorHost {
                 for (var request : requests) {
                     String name = request.isEmpty() ? null : request.get(0);
                     if (names.remove(name)) {
-                        errors.write("ravac: cannot run javac plug-in " + name + ": JavacTask is required");
+                        errors.write((raw ? "" : "error: ") + "ravac: cannot run javac plug-in " + name + ": JavacTask is required");
                     } else {
                         errors.write((raw ? "- compiler.err.plugin.not.found: " : "error: plug-in not found: ") + name);
                     }
