@@ -1,0 +1,109 @@
+"""Check ravac's output for recorded compilations: byte comparison with javac, JVM verification,
+and the library's own tests run against ravac-compiled production classes."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+from common import RESULTS, ROOT, WORK, java_home, load_record, manifest, record_path
+
+SUMMARY = re.compile(r"^\[\w+\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)$")
+
+
+def compile_with(compiler, record, out):
+    shutil.rmtree(out, ignore_errors=True)
+    result = subprocess.run([compiler, "-d", str(out), f"@{record['argfile']}"], cwd=record["cwd"],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit(f"{compiler} failed\n{result.stderr[-3000:]}")
+
+
+def classes(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*.class")}
+
+
+def compare(ravac_out, javac_out):
+    r, j = classes(ravac_out), classes(javac_out)
+    same = sum(r[k] == j[k] for k in r.keys() & j.keys())
+    return {"javac_classes": len(j), "identical": same,
+            "different": len(r.keys() & j.keys()) - same,
+            "only_javac": sorted(j.keys() - r.keys()), "only_ravac": sorted(r.keys() - j.keys())}
+
+
+def dependencies(record):
+    opts, paths = record["options"], []
+    for flag in ("-classpath", "-cp", "--class-path", "--module-path", "-p"):
+        if flag in opts:
+            paths += [e for e in opts[opts.index(flag) + 1].split(os.pathsep) if e]
+    return paths
+
+
+def jvm_verify(record, out):
+    cp = os.pathsep.join([str(out), *dependencies(record)])
+    result = subprocess.run([str(java_home() / "bin/java"), "-Xverify:all", "-cp", cp, str(ROOT / "bench/VerifyClasses.java"), str(out)],
+                            capture_output=True, text=True)
+    return {"ok": result.returncode == 0, "output": (result.stdout + result.stderr).strip()[-2000:]}
+
+
+def run_tests(name, project, defaults, records, outs):
+    src = WORK / name / "src"
+    for record, out in zip(records, outs):
+        target = Path(record["classes"])
+        for old in target.rglob("*.class"):
+            old.unlink()
+        shutil.copytree(out, target, dirs_exist_ok=True)
+    cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], "-Dmaven.main.skip=true", "test"]
+    if project["test_modules"] != ["."]:
+        cmd += ["-pl", ",".join(project["test_modules"])]
+    log = WORK / name / "tests.log"
+    with log.open("w") as f:
+        code = subprocess.run(cmd, cwd=src, stdout=f, stderr=subprocess.STDOUT).returncode
+    totals = [0, 0, 0, 0]
+    for line in log.read_text().splitlines():
+        if m := SUMMARY.match(line):
+            totals = [t + int(v) for t, v in zip(totals, m.groups())]
+    return {"build_ok": code == 0, "log": str(log.relative_to(ROOT)),
+            **dict(zip(["run", "failures", "errors", "skipped"], totals))}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("projects", nargs="*")
+    parser.add_argument("--ravac", type=Path, default=ROOT / "target/release/ravac")
+    parser.add_argument("--skip-tests", action="store_true")
+    args = parser.parse_args()
+    defaults, projects = manifest()
+    javac = str(java_home() / "bin/javac")
+    for name in args.projects or projects:
+        project = projects[name]
+        report, records, outs = {"project": name, "ref": project["ref"], "modules": {}}, [], []
+        for module in project["modules"]:
+            record = load_record(name, module)
+            base = record_path(name, module).parent
+            ravac_out, javac_out = base / "ravac-classes", base / "javac-classes"
+            compile_with(str(args.ravac.resolve()), record, ravac_out)
+            compile_with(javac, record, javac_out)
+            report["modules"][module] = {"compare": compare(ravac_out, javac_out),
+                                         "jvm_verify": jvm_verify(record, ravac_out)}
+            records.append(record)
+            outs.append(ravac_out)
+        if not args.skip_tests:
+            report["tests"] = run_tests(name, project, defaults, records, outs)
+        RESULTS.mkdir(exist_ok=True)
+        (RESULTS / f"{name}-verify.json").write_text(json.dumps(report, indent=1) + "\n")
+        for module, m in report["modules"].items():
+            c = m["compare"]
+            print(f"{name}/{module}: {c['identical']}/{c['javac_classes']} identical, "
+                  f"{c['different']} different, {len(c['only_javac'])} missing, "
+                  f"{len(c['only_ravac'])} extra; JVM verify {'ok' if m['jvm_verify']['ok'] else 'FAILED'}")
+        if "tests" in report:
+            t = report["tests"]
+            print(f"{name}: tests run {t['run']}, failures {t['failures']}, errors {t['errors']}, "
+                  f"skipped {t['skipped']}, build {'ok' if t['build_ok'] else 'FAILED'}")
+
+
+if __name__ == "__main__":
+    main()

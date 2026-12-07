@@ -63,7 +63,7 @@ You can also set `<fork>` and `<executable>` in the POM. The plugin checks the c
 
 - ravac is a command-line compiler only. It does not provide the `javax.tools` compiler API, and javac plug-ins (`-Xplugin`) are not supported.
 - Without `-XDrawDiagnostics`, ravac stops type-checking a method body at its first error, so it can report fewer errors than javac.
-- Class files match javac's byte for byte in most cases, but not always.
+- Class files are not byte-identical to javac's. Constant pool order and some instruction sequences differ.
 - Java 25 is the newest supported version.
 
 ## Testing

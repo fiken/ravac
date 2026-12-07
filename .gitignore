@@ -1,3 +1,4 @@
 /target/
 /out/
 /work/
+__pycache__/

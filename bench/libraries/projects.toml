@@ -1,0 +1,30 @@
+# Open source libraries for compiler benchmarks. `capture` builds with javac and records each
+# main compilation; `modules` are the ones that are timed and verified. `maven_args` force a
+# forked compiler where the POM hard-wires it; `{wrapper}` is replaced by javac_capture.py.
+
+[defaults]
+maven_skips = [
+  "-Drat.skip=true", "-Djapicmp.skip=true", "-Dcheckstyle.skip=true", "-Dspotbugs.skip=true",
+  "-Dpmd.skip=true", "-Dcpd.skip=true", "-Danimal.sniffer.skip=true", "-Dmaven.javadoc.skip=true",
+  "-Djacoco.skip=true", "-Dcyclonedx.skip=true", "-Denforcer.skip=true", "-Dspotless.check.skip=true",
+  "-Dspotless.apply.skip=true", "-Dmaven.source.skip=true", "-Drevapi.skip=true", "-Dgpg.skip=true",
+]
+
+[projects.commons-lang]
+repo = "https://github.com/apache/commons-lang.git"
+ref = "rel/commons-lang-3.22.0"
+maven_args = ["-Dcommons.compiler.fork=true", "-Dcommons.compiler.javac={wrapper}"]
+modules = ["."]
+test_modules = ["."]
+
+[projects.jackson-databind]
+repo = "https://github.com/FasterXML/jackson-databind.git"
+ref = "jackson-databind-3.3.0"
+modules = ["."]
+test_modules = ["."]
+
+[projects.guava]
+repo = "https://github.com/google/guava.git"
+ref = "v33.8.0"
+modules = ["guava"]
+test_modules = ["guava", "guava-testlib", "guava-tests"]
