@@ -2828,12 +2828,43 @@ fn within_cast_bound(
     lower: &Type,
     upper: &Type,
     argument: &Type,
+    active: &BoundCheck,
 ) -> Result<bool> {
     if assignable(classes, lower, upper)? {
         return Ok(true);
     }
+    // javac's notSoftSubtype casts from a type variable's upper bound; a
+    // recursive bound revisiting the same pair is not disjoint.
+    if let Type::Variable(_, bound) = lower {
+        let mut enclosing = Some(active);
+        while let Some(pair) = enclosing {
+            if same_type_reference(pair.variable, lower) && same_type_reference(pair.target, upper)
+            {
+                return Ok(true);
+            }
+            enclosing = pair.parent;
+        }
+        let pair = BoundCheck {
+            variable: lower,
+            target: upper,
+            parent: Some(active),
+        };
+        return reference_cast_in(
+            classes,
+            &upper_bound(&bound.resolved(), lower),
+            upper,
+            Some(&pair),
+        );
+    }
     if let Type::Variable(name, _) = argument {
-        return assignable(classes, lower, &replace_variable(upper, name, lower));
+        if assignable(classes, lower, &replace_variable(upper, name, lower))? {
+            return Ok(true);
+        }
+        // relaxBound rewrites the variables of the bound to wildcards.
+        return match cast_projection(upper, true, CastVariables::Rewrite) {
+            Some(relaxed) => assignable(classes, lower, &relaxed),
+            None => Ok(false),
+        };
     }
     Ok(false)
 }
@@ -2873,12 +2904,12 @@ fn cast_arguments_overlap(
         return Ok(false);
     }
     if let (Some(lower), Some(upper)) = (a_min, b_max)
-        && !within_cast_bound(classes, lower, upper, b)?
+        && !within_cast_bound(classes, lower, upper, b, &pair)?
     {
         return Ok(false);
     }
     if let (Some(lower), Some(upper)) = (b_min, a_max)
-        && !within_cast_bound(classes, lower, upper, a)?
+        && !within_cast_bound(classes, lower, upper, a, &pair)?
     {
         return Ok(false);
     }

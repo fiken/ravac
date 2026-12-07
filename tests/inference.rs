@@ -1,6 +1,6 @@
 mod common;
 
-use common::{compare_diagnostics, compare_program};
+use common::{compare_class_files, compare_diagnostics, compare_program};
 
 #[test]
 fn wildcard_lambda_conversion_uses_the_instantiated_function_type() {
@@ -1936,4 +1936,139 @@ class C {
         &[],
     );
     assert!(diagnostics.is_empty());
+}
+
+#[test]
+fn nested_generic_calls_join_inference_when_the_target_guess_does_not_fit() {
+    compare_class_files(
+        "inference-nested-call-target-guess",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.Predicate;
+public class Main<R, V> {
+    static <T> Predicate<T> in(Collection<? extends T> c) { return c::contains; }
+    static <T> Predicate<T> not(Predicate<T> p) { return p.negate(); }
+    final List<Map.Entry<R, V>> entries = new ArrayList<>();
+    boolean removeIf(Predicate<? super Map.Entry<R, V>> p) { return entries.removeIf(p); }
+    boolean retainAll(Collection<?> c) { return removeIf(not(in(c))); }
+    static boolean number(Predicate<? super Number> p) { return p.test(1); }
+    public static void main(String[] args) {
+        Main<String, Integer> m = new Main<>();
+        m.entries.add(Map.entry("a", 1));
+        m.entries.add(Map.entry("b", 2));
+        System.out.println(m.retainAll(List.of(Map.entry("a", 1))) + " " + m.entries);
+        Predicate<? super Number> p = not(in(List.of("x")));
+        System.out.println(p.test(2) + " " + number(not(in(Set.of("y")))));
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn nested_calls_join_inference_despite_captured_guesses_and_overloads() {
+    let output = compare_program(
+        "inference-nested-capture-overload",
+        r#"package demo;
+import java.util.*;
+import java.util.Map.Entry;
+import java.util.function.Function;
+public class Main<K, V1, V2> {
+    interface Transformer<K, V1, V2> { V2 apply(K k, V1 v); }
+    static <F, T> Iterator<T> transform(Iterator<F> it, Function<? super F, ? extends T> f) {
+        List<T> out = new ArrayList<>();
+        it.forEachRemaining(e -> out.add(f.apply(e)));
+        return out.iterator();
+    }
+    static <K, V1, V2> Function<Entry<K, V1>, Entry<K, V2>> entries(
+            Transformer<? super K, ? super V1, V2> t) {
+        return e -> Map.entry(e.getKey(), t.apply(e.getKey(), e.getValue()));
+    }
+    final Map<K, V1> from;
+    final Transformer<? super K, ? super V1, V2> transformer;
+    Main(Map<K, V1> from, Transformer<? super K, ? super V1, V2> transformer) {
+        this.from = from;
+        this.transformer = transformer;
+    }
+    Iterator<Entry<K, V2>> iterator() {
+        return transform(from.entrySet().iterator(), entries(transformer));
+    }
+    static final class Indexed<E> {
+        final Iterator<E> iterator;
+        final int index;
+        Indexed(Iterator<E> iterator, int index) { this.iterator = iterator; this.index = index; }
+    }
+    interface Peeking<E> extends Iterator<E> {}
+    static <T> Peeking<T> peeking(Iterator<? extends T> it) {
+        return new Peeking<T>() {
+            public boolean hasNext() { return it.hasNext(); }
+            public T next() { return it.next(); }
+        };
+    }
+    static <T> Peeking<T> peeking(Peeking<T> it) { return it; }
+    static <T> Queue<Indexed<T>> merge(Iterable<? extends Iterator<? extends T>> iterators) {
+        Queue<Indexed<T>> queue = new ArrayDeque<>();
+        int index = 0;
+        for (Iterator<? extends T> iterator : iterators) {
+            queue.add(new Indexed<>(peeking(iterator), index++));
+        }
+        return queue;
+    }
+    public static void main(String[] args) {
+        Map<String, Integer> map = new TreeMap<>(Map.of("a", 1, "b", 2));
+        Main<String, Integer, String> m = new Main<>(map, (Object k, Number v) -> k + "=" + v);
+        m.iterator().forEachRemaining(System.out::println);
+        Queue<Indexed<Number>> q = merge(List.of(List.of(1).iterator(), List.of(2.5).iterator()));
+        for (Indexed<Number> i : q) System.out.println(i.index + " " + i.iterator.next());
+    }
+}"#,
+    );
+    assert_eq!(output, b"a=a=1\nb=b=2\n0 1\n1 2.5\n");
+}
+
+#[test]
+fn captured_arrays_constructor_references_and_explicit_lambdas_infer_like_javac() {
+    let output = compare_program(
+        "inference-captured-array-constructor-reference",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    @SuppressWarnings("unchecked")
+    static <T> T[] copy(Object[] source, int from, int to, T[] arrayOfType) {
+        return Arrays.copyOfRange(source, from, to, (Class<? extends T[]>) arrayOfType.getClass());
+    }
+    static <A, B, R> Stream<R> zip(List<A> a, List<B> b, BiFunction<? super A, ? super B, R> f) {
+        return IntStream.range(0, a.size()).mapToObj(i -> f.apply(a.get(i), b.get(i)));
+    }
+    static final class Pair<A, B> {
+        final A a;
+        final B b;
+        Pair(A a, B b) { this.a = a; this.b = b; }
+    }
+    static <A, B> void forEachPair(List<A> a, List<B> b, BiConsumer<? super A, ? super B> c) {
+        zip(a, b, Pair::new).forEach(p -> c.accept(p.a, p.b));
+    }
+    static <E> TreeSet<E> create(Comparator<? super E> c) { return new TreeSet<>(c); }
+    static <T, E> Collector<T, ?, List<E>> sorted(
+            Comparator<? super E> comparator, Function<? super T, ? extends E> f) {
+        return Collector.of(
+            () -> create(comparator),
+            (set, t) -> set.add(f.apply(t)),
+            (x, y) -> { x.addAll(y); return x; },
+            (Set<E> set) -> new ArrayList<>(set));
+    }
+    public static void main(String[] args) {
+        String[] s = copy(new Object[] {"a", "b", "c"}, 1, 3, new String[0]);
+        System.out.println(s.getClass().getSimpleName() + Arrays.toString(s));
+        forEachPair(List.of(1, 2), List.of("x", "y"), (n, t) -> System.out.println(n + t));
+        System.out.println(Stream.of("b", "a", "c").collect(sorted(Comparator.reverseOrder(), String::trim)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"String[][b, c]\n1x\n2y\n[c, b, a]\n");
 }

@@ -1051,3 +1051,39 @@ fn only_retained_enclosing_fields_have_constant_pool_references() {
         }
     }
 }
+
+#[test]
+fn super_access_to_private_outer_members_uses_accessors_before_nestmates() {
+    let w = Workspace::new("super-private-accessors");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+public class Main {
+    private String name = "outer";
+    private int count;
+    private String hello() { return "hi"; }
+    private static final class Inner extends Main {
+        String viaSuper() {
+            super.count += 2;
+            super.count++;
+            super.name = super.name + count();
+            return super.name + super.hello();
+        }
+        int count() { return super.count; }
+    }
+    public static void main(String[] args) { System.out.println(new Inner().viaSuper()); }
+}"#,
+    )
+    .unwrap();
+    for release in ["8", "21"] {
+        let dest = w.0.join(release);
+        success(
+            ravac()
+                .args(["--release", release, "-d"])
+                .arg(&dest)
+                .arg(&file),
+        );
+        assert_eq!(execute(&dest).stdout, b"outer3hi\n", "release {release}");
+    }
+}

@@ -699,3 +699,42 @@ class Multiple extends Base implements Parent<Number> {
         &[],
     );
 }
+
+#[test]
+fn covariant_overrides_below_abstract_declarations_implement_interfaces() {
+    compare_class_files(
+        "covariant-override-below-abstract",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+abstract class Unmodifiable<E> implements Iterator<E> {
+    public final void remove() { throw new UnsupportedOperationException(); }
+}
+interface SortedIterable<T> extends Iterable<T> { Iterator<T> iterator(); }
+interface SortedBag<E> extends Collection<E>, SortedIterable<E> { Iterator<E> iterator(); }
+abstract class Immutable<E> extends AbstractCollection<E> {
+    public abstract Unmodifiable<E> iterator();
+}
+abstract class Bag<E> extends Immutable<E> {
+    public final Unmodifiable<E> iterator() {
+        return new Unmodifiable<E>() {
+            public boolean hasNext() { return false; }
+            public E next() { throw new NoSuchElementException(); }
+        };
+    }
+    public int size() { return 0; }
+}
+abstract class SortedImmutableBag<E> extends Bag<E> implements SortedBag<E> {}
+final class Descending<E> extends SortedImmutableBag<E> {}
+public class Main {
+    public static void main(String[] args) {
+        SortedBag<String> bag = new Descending<>();
+        SortedIterable<String> it = bag;
+        System.out.println(bag.iterator().hasNext() + " " + it.iterator().getClass().getName());
+    }
+}"#,
+        )],
+        &["demo.Descending", "demo.SortedImmutableBag", "demo.Bag"],
+    );
+}

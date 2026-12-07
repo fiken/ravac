@@ -842,3 +842,54 @@ fn wildcard_targets_still_reject_checked_exceptions_outside_the_bound() {
         &[],
     );
 }
+
+#[test]
+fn constructor_and_explicit_generic_references_infer_from_the_collector() {
+    let output = compare_program(
+        "mref-self-bounded-constructor-explicit-generic",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    enum Color { RED, GREEN }
+    static final class Acc<E extends Enum<E>> {
+        EnumSet<E> set;
+        void add(E e) { if (set == null) set = EnumSet.of(e); else set.add(e); }
+        Acc<E> combine(Acc<E> o) { if (o.set != null) o.set.forEach(this::add); return this; }
+        Set<E> toSet() { return set == null ? Set.of() : set; }
+    }
+    static <E extends Enum<E>> Collector<E, Acc<E>, Set<E>> toEnumSet() {
+        return Collector.of(Acc::new, Acc::add, Acc::combine, Acc::toSet);
+    }
+    static final class Pairs<K, V> {
+        final List<String> items = new ArrayList<>();
+        static <K, V> Builder<K, V> builder() { return new Builder<>(); }
+        static final class Builder<K, V> {
+            final Pairs<K, V> pairs = new Pairs<>();
+            Builder<K, V> put(K k, V v) { pairs.items.add(k + "=" + v); return this; }
+            Builder<K, V> combine(Builder<K, V> o) { pairs.items.addAll(o.pairs.items); return this; }
+            Pairs<K, V> build() { return pairs; }
+        }
+    }
+    static <T, K, V> Collector<T, ?, Pairs<K, V>> toPairs(
+            Function<? super T, ? extends K> k, Function<? super T, ? extends V> v) {
+        return Collector.of(
+            Pairs::<K, V>builder,
+            (b, t) -> b.put(k.apply(t), v.apply(t)),
+            Pairs.Builder::combine,
+            Pairs.Builder::build);
+    }
+    public static void main(String[] args) {
+        Supplier<Acc<Color>> s = Acc::new;
+        Acc<Color> acc = s.get();
+        acc.add(Color.GREEN);
+        System.out.println(acc.toSet());
+        System.out.println(Stream.of(Color.GREEN, Color.RED).collect(toEnumSet()));
+        Pairs<String, Integer> p = Stream.of("a", "bb").collect(toPairs(x -> x, String::length));
+        System.out.println(p.items);
+    }
+}"#,
+    );
+    assert_eq!(output, b"[GREEN]\n[RED, GREEN]\n[a=1, bb=2]\n");
+}

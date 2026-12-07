@@ -1367,7 +1367,9 @@ impl<'a> Context<'a, '_> {
                         params,
                         result,
                     };
-                    if super_host.is_none()
+                    if (super_host.is_none()
+                        || super_host.is_some_and(|host| host.name == self.class.name)
+                            && method.flags & PRIVATE != 0)
                         && name != "<init>"
                         && let Some(host) = self.protected_host(declaring, method.flags, owner)?
                     {
@@ -2598,6 +2600,24 @@ impl<'a> Context<'a, '_> {
                     // A typed prefix does not retain a poly sibling's inference variables.
                     if independent_diamond
                         && !m.fixed_parameters
+                        && let Some(target) = infer::argument_target(
+                            self,
+                            m,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            invocation_target,
+                        )
+                    {
+                        return Some(target);
+                    }
+                    // A target-first guess may not fit a nested generic call whose own
+                    // inference joins the invocation's (JLS 18.5.2.2).
+                    if !m.fixed_parameters
+                        && m.inference_target.is_some()
+                        && param != declared
+                        && matches!(arg, Expr::Call(_, _, _, None, _))
+                        && !self.standalone_call(arg).unwrap_or(true)
                         && let Some(target) = infer::argument_target(
                             self,
                             m,

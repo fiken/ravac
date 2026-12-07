@@ -852,7 +852,14 @@ pub(super) fn check_implementations<'a>(
             {
                 continue;
             }
-            if declared.is_none_or(|(_, method)| std::ptr::eq(method, required))
+            // A concrete covariant override below an abstract superclass declaration
+            // implements the interface method through that override's bridge.
+            let bridged = declared.is_some_and(|(c, method)| {
+                !std::ptr::eq(method, required)
+                    && c.name != class.name
+                    && method.flags & ABSTRACT != 0
+            });
+            if (bridged || declared.is_none_or(|(_, method)| std::ptr::eq(method, required)))
                 && visible_method(required, owner, class, || {
                     package(&class.name) == package(&owner.name)
                 })
@@ -873,6 +880,7 @@ pub(super) fn check_implementations<'a>(
                 let inherited = required.flags & (PUBLIC | PROTECTED) != 0
                     || inherits_package_member(class, owner, supers);
                 if inherited
+                    && !bridged
                     && (!classes.is_subtype(&parent.name, &owner.name)?
                         || !clashes::adapted_return(
                             classes,

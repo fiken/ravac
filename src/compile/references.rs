@@ -355,6 +355,12 @@ impl RawConstructor {
                 actual,
                 CallContext::ReferenceResult(&Type::Void),
             ) else {
+                // A self-referential class bound needs the target to resolve (JLS 18.4).
+                // Look the constructor up by erasure; the target types it later.
+                if self_bounded(method.owner) {
+                    method.erase();
+                    return true;
+                }
                 return false;
             };
             method.params = call.params;
@@ -363,6 +369,23 @@ impl RawConstructor {
         }
         true
     }
+}
+
+fn self_bounded(class: &Class) -> bool {
+    let Some((formals, _)) = class
+        .signature
+        .as_deref()
+        .and_then(crate::signature::formals)
+    else {
+        return false;
+    };
+    formals.iter().any(|(_, bounds)| {
+        bounds.iter().any(|bound| {
+            formals
+                .iter()
+                .any(|(name, _)| bound.contains(&format!("T{name};")))
+        })
+    })
 }
 
 /// Whether `target` is the raw form of the generic `interface`.

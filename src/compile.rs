@@ -5093,8 +5093,10 @@ impl<'a, 'p> Context<'a, 'p> {
         self.truncate_locals(scope);
         let binary_owner = method.binary_owner();
         let interface = binary_owner.flags & INTERFACE != 0;
-        let bridge = if let Some(target) = super_target {
-            (target.host.name != self.class.name).then(|| self.super_call_index(target, method))
+        let bridge = if let Some(target) = super_target
+            && target.host.name != self.class.name
+        {
+            Some(self.super_call_index(target, method))
         } else {
             (method.access_from.name != self.class.name).then(|| self.protected_call_index(method))
         };

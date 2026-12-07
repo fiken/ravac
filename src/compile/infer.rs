@@ -428,6 +428,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     _ => Err(()),
                 }
             }
+            Type::Array(_) if matches!(s, Type::Capture(_)) => {
+                self.subtype(s.capture_upper_bound(), t)
+            }
             Type::Array(te) => {
                 let se = match s {
                     Type::Array(se) => se.as_ref().clone(),
@@ -2591,6 +2594,10 @@ pub(super) fn has_implicit_call_result(arg: &Expr) -> bool {
     })
 }
 
+fn explicit_lambda(arg: &Expr) -> bool {
+    matches!(arg, Expr::Lambda(lambda) if !lambda.explicit_types.is_empty())
+}
+
 fn implicit_lambda(arg: &Expr) -> bool {
     matches!(arg, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty())
 }
@@ -2772,6 +2779,20 @@ impl<'e> Solver<'_, '_, 'e> {
         }
     }
 
+    fn explicit_inputs(&mut self, ctx: &Context<'_, '_>, arg: &Expr, f: &Type) -> Option<()> {
+        let Expr::Lambda(lambda) = arg else {
+            return None;
+        };
+        let (_, params, _) = ctx.functional_signature(f).ok()?;
+        if lambda.params.len() != params.len() {
+            return None;
+        }
+        for (declared, param) in lambda.explicit_types.iter().zip(&params) {
+            self.equal(declared, param).ok()?;
+        }
+        Some(())
+    }
+
     fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
         let explicit = matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty());
@@ -2938,6 +2959,22 @@ impl<'e> Solver<'_, '_, 'e> {
                 let mut output = call.result.clone();
                 if name == "<init>"
                     && matches!(owner, Type::Object(_))
+                    && call.owner.signature.is_some()
+                    && call.flags & VARARGS == 0
+                    && let mut attempt = self.clone()
+                    && let Some(constructor) =
+                        attempt.constructor_type(call.owner, Some(call.method), None)
+                    && constructor.params.len() == params.len()
+                    && params
+                        .iter()
+                        .zip(&constructor.params)
+                        .all(|(a, p)| attempt.compatible(a, p).is_ok())
+                {
+                    // The constructor's parameters bound the inferred class arguments, as for a diamond.
+                    *self = attempt;
+                    output = constructor.result;
+                } else if name == "<init>"
+                    && matches!(owner, Type::Object(_))
                     && let Some((fs, _)) = call.owner.signature.as_deref().and_then(formals)
                 {
                     let fresh = self.fresh(
@@ -2950,7 +2987,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         call.owner.name.clone(),
                         fs.iter().map(|(n, _)| fresh[n].clone()).collect(),
                     );
-                } else if call.generic() {
+                } else if call.generic() && explicit.is_none() {
                     let mut attempt = self.clone();
                     if let Some(method) = attempt.method_type(call.owner, Some(&owner), &call) {
                         *self = attempt;
@@ -3426,12 +3463,25 @@ impl<'e> Solver<'_, '_, 'e> {
             [method] => method,
             _ => {
                 // Fixed arity precedes variable arity in overload resolution.
-                let mut fixed = methods.iter().filter(|m| m.params.len() == args.len());
-                let method = fixed.next()?;
-                if method.flags & VARARGS != 0 || fixed.next().is_some() {
-                    return None;
+                let mut fixed: Vec<_> = methods
+                    .iter()
+                    .filter(|m| m.params.len() == args.len())
+                    .collect();
+                if fixed.len() > 1 {
+                    // Standalone argument types rule out candidates by their erased parameters.
+                    fixed.retain(|m| {
+                        args.iter().zip(&m.params).all(|(arg, param)| {
+                            poly(arg)
+                                || ctx.evidence(arg).is_none_or(|ty| {
+                                    ctx.convertible(&ty, &param.erased(), true).unwrap_or(true)
+                                })
+                        })
+                    });
                 }
-                method
+                match *fixed.as_slice() {
+                    [method] if method.flags & VARARGS == 0 => method,
+                    _ => return None,
+                }
             }
         };
         if method.fixed_parameters {
@@ -4206,6 +4256,13 @@ fn argument_target_uncached(
             !poly(later)
         };
         let param = param_for(index + k)?;
+        if explicit_lambda(later) && ivar(&param).is_none() {
+            // Explicit parameter types are known before any implicit lambda is typed (JLS 18.2.1).
+            let mut attempt = solver.clone();
+            if attempt.explicit_inputs(ctx, later, &param).is_some() {
+                solver = attempt;
+            }
+        }
         if pertinent && !(ivar(&param).is_some() && functional_branch(later)) {
             let mut attempt = solver.clone();
             if attempt.argument(ctx, later, &param).is_some() {

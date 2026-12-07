@@ -658,3 +658,35 @@ public class Main<T> {
     );
     assert_eq!(output, b"true\ntrue\ntrue\ntrue\ntrue\nfalse\n");
 }
+
+#[test]
+fn casts_to_lower_bounded_wildcards_relax_variable_bounds() {
+    compare_diagnostics(
+        "cast-lower-bounded-wildcard",
+        &[(
+            "C.java",
+            r#"import java.util.*;
+class C<E> {
+    interface Entry<K, V, S extends Entry<K, V, S>> {}
+    interface Ref<K, V, S extends Entry<K, V, S>> {}
+    static final class Dummy implements Entry<Object, Object, Dummy> {}
+    static final Ref<Object, Object, Dummy> UNSET = null;
+    static <C extends Comparable> List<C> natural() { return null; }
+    static <K, V, S extends Entry<K, V, S>> Ref<K, V, S> unset() {
+        return (Ref<K, V, S>) UNSET;
+    }
+    Comparator<? super E> c(List<Comparable> l, Comparator<Comparable> k) {
+        Object o = (List<? super E>) l;
+        Object p = (List<? super E>) natural();
+        return (Comparator<? super E>) k;
+    }
+    static <X extends Number> void g(List<String> s, List<Number> n, List<Object> o) {
+        Object a = (List<? super X>) n;
+        Object b = (List<? super X>) s;
+        Object c = (List<? extends X>) o;
+    }
+}"#,
+        )],
+        &[],
+    );
+}

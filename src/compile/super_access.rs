@@ -209,7 +209,14 @@ impl<'a> Context<'a, '_> {
             crate::lint::api::field(self.classes, self.class, owner, field, offset);
         }
         self.check_enum_reference(owner, field, offset)?;
-        let reference = if target.host.name == self.class.name {
+        let private_host = if field.flags & PRIVATE != 0 {
+            self.protected_host(owner, field.flags, target.owner)?
+        } else {
+            None
+        };
+        let reference = if let Some(host) = private_host {
+            FieldRef::Bridged(host, &owner.name)
+        } else if target.host.name == self.class.name {
             FieldRef::Direct(
                 self.pool
                     .field(&target.owner.name, name, &field.ty.descriptor()),

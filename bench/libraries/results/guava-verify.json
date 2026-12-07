@@ -1,0 +1,27 @@
+{
+ "project": "guava",
+ "ref": "v33.8.0",
+ "modules": {
+  "guava": {
+   "compare": {
+    "javac_classes": 1971,
+    "identical": 0,
+    "different": 1971,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 1971 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/guava/tests.log",
+  "run": 1738922,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 519
+ }
+}
