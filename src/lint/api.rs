@@ -309,20 +309,19 @@ impl SourceWarnings {
         }
     }
 
-    /// Varsler om bruk av utfasede typer og om hjelpeklasser brukt utenfor sin egen kildefil.
-    /// Varslene for typebruk i utsatte kropper (`spans`), fra den fulle parsingen av filen.
-    /// Varslene for typebruk i utsatte kropper. `self` er fra parsingen av kroppene, `file`
-    /// fra resten av filen.
+    /// Warns about deprecated types and auxiliary classes used outside their source file. For type
+    /// uses in deferred bodies (`spans`), `self` comes from parsing the bodies and `file` from the
+    /// rest of the file.
     pub fn body_type_events(
         self,
         file: &SourceWarnings,
         classes: &Classes<'_>,
         warn_internal: bool,
     ) -> Vec<Warning> {
-        // `file` er arvet i et fork-barn og skal ikke skrives, så listene lånes som kopier av
-        // vektorhodene i stedet for å byttes inn. Ved panikk lekker `this`.
+        // A forked child inherits `file`. Borrow lists by copying vector headers to avoid modifying
+        // it. A panic leaks `this`.
         let mut this = std::mem::ManuallyDrop::new(self);
-        // SAFETY: kopiene leses bare, og legges bort uten å droppes før `file` kan endres.
+        // SAFETY: the copies are read-only and discarded without dropping before `file` can change.
         let own = unsafe {
             (
                 std::mem::replace(&mut this.top_levels, std::ptr::read(&file.top_levels)),
@@ -384,7 +383,7 @@ impl SourceWarnings {
                         .and_then(|m| m.package_owner(package))
                         == Some("jdk.unsupported")
                 });
-            // De fleste typene gir ingenting i noen fil; `plain` husker dem.
+            // Most types produce nothing in any file. `plain` caches them.
             if !internal
                 && class.annotations.is_empty()
                 && class.auxiliary.is_none()
@@ -619,7 +618,7 @@ pub fn method(
     }
 }
 
-/// En diamant bruker konstruktøren javac syntetiserer i `Resolve.findDiamond`.
+/// Diamond uses the constructor javac synthesizes in `Resolve.findDiamond`.
 pub fn constructor(
     classes: &Classes<'_>,
     caller: &Class,

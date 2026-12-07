@@ -70,7 +70,7 @@ impl Parser<'_> {
         let annotations = self.annotations()?;
         let offset = self.words[self.pos].0;
         let name = self.name()?;
-        // javac ser én token frem etter et uannotert konstantnavn og hopper over kommentarene.
+        // After an unannotated constant name, javac looks ahead one token, skipping comments.
         let looked_ahead = start == offset && name != simple;
         let until = if looked_ahead {
             offset
@@ -183,7 +183,7 @@ pub(super) fn lower(
         .iter()
         .filter_map(|c| c.subclass.clone())
         .collect();
-    // Som hos javac er en enum med abstrakte metoder bare abstrakt når en konstant har kropp.
+    // Like javac, an enum with abstract methods is abstract only if a constant has a body.
     if !subclasses.is_empty() && class.methods.iter().any(|m| m.flags & ABSTRACT != 0) {
         if subclasses.len() != constants.len() {
             return Err(
@@ -308,7 +308,7 @@ pub(super) fn lower(
     factory.flags = PRIVATE | STATIC | 0x1000;
     class.methods.push(factory);
     let create = Expr::Call(None, helper, vec![], None, None);
-    // javac gir de syntetiske metodene og `$VALUES`-tilordningen linjen til enumdeklarasjonen.
+    // javac assigns synthetic methods and the `$VALUES` assignment the enum declaration's line.
     let declaration = class.hierarchy_sites.as_ref().map(|s| s.declaration);
     init.push(Statement {
         offset: declaration,

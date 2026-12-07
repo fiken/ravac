@@ -1,9 +1,15 @@
 #!/bin/sh
-# Bygger target/pgo/release/ravac med profilstyrt optimalisering (PGO).
+# Build target/pgo/release/ravac with profile-guided optimization.
+# Each training module needs src/main/java and target/compile-cp.txt.
 set -eu
+if [ "$#" -lt 1 ]; then
+    echo "Usage: $0 CHECKOUT [MODULE ...]" >&2
+    exit 2
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 checkout=$(cd "$1" && pwd)
 shift
+[ $# -gt 0 ] || set -- .
 work="$root/target/pgo"
 profdata=$(xcrun -f llvm-profdata 2>/dev/null || command -v llvm-profdata)
 rm -rf "$work/raw"

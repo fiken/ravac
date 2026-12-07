@@ -1,5 +1,5 @@
-//! Utsatte metodekropper (`Source::defer_bodies`) med tvunget fork: resultatet skal være det
-//! samme som uten utsettelse, også når kroppene gir feil eller varsler.
+//! Deferred method bodies (`Source::defer_bodies`) with forced fork must match eager compilation,
+//! including errors and warnings from bodies.
 mod common;
 
 use common::{Workspace, execute, jdk, ravac};
@@ -48,9 +48,9 @@ fn ravac_with(env: &[(&str, &str)]) -> Command {
     command
 }
 
-/// Bygger med utsatte kropper og tre barn, uten utsettelse og serielt, og krever samme
-/// avslutningskode, diagnoser og klassefiler, og samme avslutningskode og programutdata som
-/// javac. Gir bygget med utsettelse og statistikken for det.
+/// Compares exit codes, diagnostics and class files for deferred three-child, eager and serial
+/// builds. Checks exit code and program output against javac. Returns the deferred build and its
+/// statistics.
 fn compare(name: &str, sources: &[(&str, &str)]) -> (Build, String) {
     let workspace = Workspace::new(name);
     for (path, source) in sources {
@@ -86,10 +86,10 @@ fn compare(name: &str, sources: &[(&str, &str)]) -> (Build, String) {
         assert_eq!(deferred.stderr, other.stderr, "{out}");
         assert!(
             deferred.classes == other.classes,
-            "{out}: klassefilene avviker"
+            "{out}: class files differ"
         );
     }
-    // Diagnosetekstene er ikke javacs uten `-XDrawDiagnostics`, som slår av utsettelsen.
+    // Diagnostic text differs from javac without `-XDrawDiagnostics`, which disables deferral.
     let reference = build(&workspace, jdk("javac"), "reference", &files);
     assert_eq!(deferred.code, reference.code);
     if deferred.code == Some(0) {
@@ -105,7 +105,7 @@ fn deferred_count(stats: &str) -> usize {
     let line = stats
         .lines()
         .find(|line| line.contains("method bodies deferred"))
-        .unwrap_or_else(|| panic!("ingen parsestatistikk:\n{stats}"));
+        .unwrap_or_else(|| panic!("missing parser statistics:\n{stats}"));
     line.split(", ")
         .nth(1)
         .and_then(|part| part.split(' ').next())
@@ -113,7 +113,7 @@ fn deferred_count(stats: &str) -> usize {
         .unwrap()
 }
 
-/// Filer med metoder og konstruktører av flere slag; `extra` legges i `demo/Extra.java`.
+/// Files with several kinds of methods and constructors. Place `extra` in `demo/Extra.java`.
 fn sources(extra: &str) -> Vec<(String, String)> {
     let mut sources = vec![(
         "demo/Main.java".to_string(),
@@ -278,8 +278,8 @@ fn warnings_from_deferred_bodies_match_eager_parsing() {
     assert!(deferred_count(&stats) > 10, "{stats}");
 }
 
-/// Barna skriver klassefiler før forelderen vet at bygget feiler. Da skal også katalogene
-/// de laget, bort, som ved seriell kjøring.
+/// Children write class files before the parent knows the build failed. Remove the directories they
+/// created too, matching serial compilation.
 #[test]
 fn failed_forked_build_leaves_no_package_directories() {
     let workspace = Workspace::new("deferred_failed_build_directories");
@@ -315,9 +315,9 @@ fn failed_forked_build_leaves_no_package_directories() {
     }
 }
 
-/// Seriell kjøring med utsatte kropper skriver klassefilene til rene filer underveis. Et bygg
-/// som feiler, skal likevel la utmappen stå urørt, og en faseplan (feil fra Lower) skal skrive
-/// de samme klassene som uten utsettelse.
+/// Serial builds with deferred bodies write clean files' classes as they finish. Failed builds must
+/// leave the output directory untouched. A phase schedule (Lower error) must write the same classes
+/// as eager compilation.
 #[test]
 fn serial_build_writes_early_and_leaves_failed_output_untouched() {
     let workspace = Workspace::new("deferred_serial_stream");
@@ -341,7 +341,7 @@ fn serial_build_writes_early_and_leaves_failed_output_untouched() {
     let old = |out: &str| {
         fs::create_dir_all(workspace.0.join(out).join("p")).unwrap();
         for name in ["F3.class", "F38.class", "F3$E.class"] {
-            fs::write(workspace.0.join(out).join("p").join(name), b"gammel").unwrap();
+            fs::write(workspace.0.join(out).join("p").join(name), b"old").unwrap();
         }
     };
 
@@ -356,10 +356,10 @@ fn serial_build_writes_early_and_leaves_failed_output_untouched() {
             ["p/F3$E.class", "p/F3.class", "p/F38.class"],
             "{out}"
         );
-        assert!(result.classes.values().all(|bytes| bytes == b"gammel"));
+        assert!(result.classes.values().all(|bytes| bytes == b"old"));
     }
 
-    // Feilen kommer fra Lower, så javac og ravac skriver klassene fra filene før den.
+    // The error occurs in Lower, so javac and ravac write classes from the preceding files.
     write(Some((
         20,
         "    class I { I(int a) {} }\n    static class S extends I { S() { super(1); } }\n",
@@ -385,6 +385,6 @@ fn serial_build_writes_early_and_leaves_failed_output_untouched() {
     assert_eq!(clean.code, Some(0), "{}", clean.stderr);
     assert!(!clean.stderr.contains("restarted"), "{}", clean.stderr);
     assert!(clean.classes.len() > 150, "{}", clean.classes.len());
-    assert!(clean.classes.values().all(|bytes| bytes != b"gammel"));
+    assert!(clean.classes.values().all(|bytes| bytes != b"old"));
     assert!(clean.classes == clean_eager.classes);
 }

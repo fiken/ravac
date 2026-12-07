@@ -35,7 +35,7 @@ pub struct ScopingAnnotations {
     pub modifiers: bool,
 }
 
-/// En gruppe i attribueringsrekkefølge, med køpunktet i kroppen når gruppen tilhører en kropp.
+/// A group in attribution order, with its queue position if it belongs to a body.
 pub struct RepeatedGroup {
     pub offset: usize,
     pub body_anchor: Option<usize>,
@@ -48,17 +48,19 @@ pub struct UseSite {
     pub type_position: bool,
     pub erroneous_qualifier: bool,
     pub nested: bool,
-    /// Klassen hvis kropp omslutter annotasjonen; `None` for toppnivåklassens egne annotasjoner.
+    /// Class whose body encloses the annotation. Top-level class annotations have no enclosing
+    /// class.
     pub scope: Option<std::rc::Rc<str>>,
-    /// Annotasjonen står i en metodekropp, der lokale variabler også er synlige.
+    /// The annotation occurs in a method body, where local variables are also visible.
     pub in_body: bool,
-    /// Navnet viser til en typevariabel, ikke en annotasjonstype.
+    /// The name resolves to a type variable rather than an annotation type.
     pub type_variable: bool,
-    /// Kropper og initialiserere annotasjonen står i; 0 for det javacs Enter validerer.
+    /// Enclosing bodies and initializers. Zero denotes annotations validated by javac's Enter
+    /// phase.
     pub depth: usize,
-    /// Klassen som køer annotasjonen i javacs `Annotate`, i fullføringsrekkefølge.
+    /// Class that queues the annotation in javac's `Annotate`, in completion order.
     pub class: usize,
-    /// For typeannotasjoner i kropper: der javac er ferdig med å attribuere klassen deres.
+    /// For type annotations in bodies, the point where javac finishes attributing their class.
     pub validated: Option<usize>,
     pub name: std::rc::Rc<str>,
     pub repeated: bool,
@@ -72,7 +74,7 @@ pub struct ArgumentSite {
 }
 
 impl UseSite {
-    /// Enter validerer signaturer klasse for klasse før Attr validerer kroppene.
+    /// Enter validates signatures class by class before Attr validates the bodies.
     fn validation_order(&self) -> (bool, usize, bool, usize) {
         match self.validated {
             Some(at) if self.depth > 0 => (true, 0, false, at),
@@ -88,10 +90,9 @@ impl UseSite {
     }
 }
 
-/// Attribuerer annotasjoner og standardverdier i alle filer, slik javac gjør før `Attr`.
-/// Returnerer posisjonene som fikk en feil per fil.
-/// Attribuerer deklarasjonsannotasjonene i alle filer (javacs `Annotate`), eller med `body`
-/// annotasjonene i kropper (javacs Attr). `reported` holder posisjonene som har fått en feil.
+/// Attributes declaration annotations and default values across files in javac's `Annotate` order.
+/// With `body`, attributes annotations in bodies as in Attr. Tracks error positions per file in
+/// `reported`.
 #[allow(clippy::too_many_arguments)]
 pub fn attribute(
     checks: &[crate::syntax::SourceChecks],
@@ -138,7 +139,7 @@ pub fn attribute(
             }
             continue;
         }
-        // Annotate-køen fylles klasse for klasse, i rekkefølgen javac fullfører dem.
+        // Classes populate the Annotate queue in javac's completion order.
         let mut queue: Vec<_> = uses
             .iter()
             .enumerate()
@@ -168,10 +169,10 @@ pub struct Validation {
     pub body_anchors: HashMap<(usize, usize), usize>,
 }
 
-/// Attribuerer annotasjonene i kropper (og deklarasjonene om de ikke er attribuert) og validerer alle.
+/// Attributes body annotations and any pending declaration annotations, then validates both.
 #[allow(clippy::too_many_arguments)]
-/// Validerer alle annotasjonsbruk som javacs `Check.validateAnnotation`. Gir om en feil må
-/// stoppe attribueringen; feil i signaturer gjør ikke det, som i javac.
+/// Validates annotation uses like javac's `Check.validateAnnotation`. Returns whether an error must
+/// stop attribution. Signature errors allow attribution to continue.
 pub fn check(
     checks: &[crate::syntax::SourceChecks],
     units: &[crate::syntax::Class],
@@ -201,7 +202,7 @@ pub fn check(
     Ok(result)
 }
 
-/// Den første toppnivåklassen i hver fil.
+/// First top-level class in each file.
 fn hosts<'u>(
     checks: &[crate::syntax::SourceChecks],
     units: &'u [crate::syntax::Class],
@@ -215,7 +216,7 @@ fn hosts<'u>(
 }
 
 impl UseSite {
-    /// Annotasjonstypen er utilgjengelig herfra; Enter har meldt det, og javac validerer den ikke.
+    /// Enter already reported this inaccessible annotation type. javac skips its validation.
     pub(crate) fn inaccessible(
         &self,
         class: &crate::syntax::Class,
@@ -310,7 +311,7 @@ fn check_uses(
                 error,
             ));
         }
-        // javacs `validateAnnotation`; grensesnitt sjekkes etter klassekroppen.
+        // Like javac's `validateAnnotation`, checks interfaces after the class body.
         if &*site.name == "java/lang/FunctionalInterface"
             && let Some(target) = placement.and_then(|p| p.class())
             && target.flags & (crate::syntax::INTERFACE | crate::syntax::ANNOTATION)
@@ -410,17 +411,17 @@ pub enum TypeTarget {
     Throws(u16),
     Invocation(u8),
     ConstructorInvocation(u8),
-    /// Typen foran `::`.
+    /// Type before `::`.
     Reference {
         constructor: bool,
     },
-    /// Eksplisitt typeargument etter `::`.
+    /// Explicit type argument after `::`.
     ReferenceArgument {
         constructor: bool,
         index: u8,
     },
     Receiver,
-    /// Komponentindeks i et krysningskast.
+    /// Component index in an intersection cast.
     Cast(u8),
     InstanceOf,
     New,

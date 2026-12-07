@@ -8,7 +8,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// javacs standardformat: `fil:linje: error: melding`, kildelinjen og en markør.
+    /// javac's default format prints `file:line: error: message`, the source line and a caret.
     pub fn javac() -> Self {
         Self {
             positioned: "%f:%l:%_%p%L%m".into(),

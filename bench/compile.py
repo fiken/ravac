@@ -1,4 +1,4 @@
-"""Mål Java-kompilering i Digdirs commons-asic på en fast revisjon."""
+"""Benchmark Java compilation at a pinned revision of Digdir's commons-asic."""
 
 import argparse
 from collections import defaultdict
@@ -27,14 +27,14 @@ def run(args, cwd):
     result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     elapsed_ms = (time.perf_counter_ns() - start) / 1_000_000
     if result.returncode:
-        raise RuntimeError(f"{args[0]} feilet ({result.returncode})\n{result.stdout[-8000:]}")
+        raise RuntimeError(f"{args[0]} failed ({result.returncode})\n{result.stdout[-8000:]}")
     return elapsed_ms, result.stdout
 
 
 def edit(path, before, after):
     original = path.read_text()
     if original.count(before) != 1:
-        raise ValueError(f"Uventet kildekode i {path.name}")
+        raise ValueError(f"Unexpected source code in {path.name}")
     path.write_text(original.replace(before, after))
     return original
 
@@ -54,14 +54,14 @@ def maven_round(repo, command, source_count, daemon_ids):
         else:
             valid = 0 < compiled <= source_count
         if not valid:
-            raise RuntimeError(f"Uventet kompilering for {scenario}\n{log[-3500:]}")
+            raise RuntimeError(f"Unexpected compilation for {scenario}\n{log[-3500:]}")
         if command[0] == "mvnd":
             daemon = re.search(r"Processing build on daemon (\w+)", log)
             if not daemon:
-                raise RuntimeError("Fant ikke daemon-ID i byggeloggen")
+                raise RuntimeError("Missing daemon ID in build log")
             daemon_ids.add(daemon[1])
             if len(daemon_ids) > 1:
-                raise RuntimeError("Maven byttet daemon under målingen")
+                raise RuntimeError("Maven switched daemons during the benchmark")
         times[scenario] = elapsed, compiled
 
     build("clean")
@@ -74,7 +74,7 @@ def maven_round(repo, command, source_count, daemon_ids):
     original_mime = edit(mime, "return mimeType;", "return java.util.Objects.toString(mimeType, null);")
     build("body")
     if mime_class.read_bytes() == before:
-        raise RuntimeError("Endret metodekropp ga gammel bytekode")
+        raise RuntimeError("Changed method body produced stale bytecode")
 
     callers = [classes / f"{name}.class" for name in CALLERS]
     previous = [path.read_bytes() for path in callers]
@@ -83,7 +83,7 @@ def maven_round(repo, command, source_count, daemon_ids):
     build("signature")
     for path, old in zip(callers, previous):
         if path.read_bytes() == old:
-            raise RuntimeError(f"Gammel bytekode i {path.name} etter signaturendring")
+            raise RuntimeError(f"Stale bytecode in {path.name} after signature change")
     signature.write_text(original_signature)
     mime.write_text(original_mime)
     return times
@@ -111,7 +111,7 @@ def benchmark(repo, temp, args, javac, mvnd):
         elapsed, _ = run([javac, "--release", "21", "-encoding", "UTF-8", "-g",
                           "-cp", classpath, "-d", direct, *sources], repo)
         if not (direct / PACKAGE / "SignatureMethod.class").is_file():
-            raise RuntimeError("javac mangler forventet klassefil")
+            raise RuntimeError("javac did not produce the expected class file")
         shutil.rmtree(direct)
         times = {"javac.clean": (elapsed, len(sources))}
         for name, cmd in [("mvn", ["mvn"]), ("mvnd", mvnd)]:
@@ -121,7 +121,7 @@ def benchmark(repo, temp, args, javac, mvnd):
             for name, (ms, compiled) in times.items():
                 samples[name].append(round(ms, 3))
                 compiled_counts[name].add(compiled)
-        print(f"Runde {i + 1}/{args.warmups + args.runs}", file=sys.stderr, flush=True)
+        print(f"Round {i + 1}/{args.warmups + args.runs}", file=sys.stderr, flush=True)
 
     results = {}
     for name, values in samples.items():
@@ -144,19 +144,19 @@ def benchmark(repo, temp, args, javac, mvnd):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("repo", type=Path, help="lokal Git-klon av felleslosninger/efm-asic")
+    parser.add_argument("repo", type=Path, help="local Git clone of felleslosninger/efm-asic")
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--warmups", type=int, default=3)
-    parser.add_argument("--output", type=Path, help="lagre målinger som JSON")
+    parser.add_argument("--output", type=Path, help="save measurements as JSON")
     args = parser.parse_args()
     if args.runs < 1 or args.warmups < 1:
-        parser.error("--runs og --warmups må være positive")
+        parser.error("--runs and --warmups must be positive")
     if not os.environ.get("JAVA_HOME"):
-        parser.error("sett JAVA_HOME til ønsket JDK (21 eller nyere)")
+        parser.error("set JAVA_HOME to the desired JDK (21 or newer)")
     javac = Path(os.environ["JAVA_HOME"]) / "bin/javac"
     for tool in [javac, "git", "mvn", "mvnd"]:
         if not shutil.which(tool):
-            parser.error(f"finner ikke {tool}")
+            parser.error(f"cannot find {tool}")
     with tempfile.TemporaryDirectory(prefix="ravac-bench-") as directory:
         temp = Path(directory)
         repo = temp / "commons-asic"

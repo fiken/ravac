@@ -8,7 +8,7 @@ use std::rc::Rc;
 const ANNOTATION_TYPE: &str = "java/lang/annotation/Annotation";
 const CLASS: &str = "java/lang/Class";
 
-/// Elementverdien slik den står i kilden, med javacs foretrukne posisjoner.
+/// Element value as written, with javac's preferred source positions.
 pub enum ValueSite {
     Expression(usize, Rc<Expr>, Box<[usize]>),
     Array {
@@ -16,9 +16,9 @@ pub enum ValueSite {
         new_type: Option<usize>,
         items: Vec<ValueSite>,
     },
-    /// Indeks i filens `UseSite`-liste.
+    /// Index in the file's `UseSite` list.
     Annotation(usize),
-    /// Et uttrykk parseren ikke bygger, som `new Object() {}`.
+    /// An expression the parser does not build, such as `new Object() {}`.
     Invalid(usize),
 }
 
@@ -35,7 +35,7 @@ impl ValueSite {
 
 pub struct DefaultSite {
     pub scope: Option<String>,
-    /// Klassen som køer verdien i javacs `Annotate`, i fullføringsrekkefølge.
+    /// Class that queues the value in javac's `Annotate`, in completion order.
     pub class: usize,
     pub ty: Type,
     pub value: ValueSite,
@@ -150,11 +150,11 @@ impl Problem {
 
 enum Member<'c> {
     Field(&'c Class, &'c Field),
-    /// Et felt eller uttrykk som er løst, men ikke er en statisk konstant, som `this.x`.
+    /// A resolved field or expression that is not a static constant, such as `this.x`.
     Value,
     Unbound(usize, Problem),
     Missing(usize, Problem),
-    /// Navnet viser til noe annet enn et typekvalifisert felt; javac avviser det senere.
+    /// The name resolves to something other than a type-qualified field. javac rejects it later.
     Unknown,
 }
 
@@ -276,14 +276,14 @@ fn constant_compatible(
             .unwrap_or(false))
 }
 
-/// Attribuerer annotasjonsverdier som javacs `Annotate` før kroppene typesjekkes.
+/// Attributes annotation values like javac's `Annotate` before type checking bodies.
 pub(super) struct Attribution<'u, 'c, 'e> {
     uses: &'u [UseSite],
     issues: &'u [EnterIssue],
     classes: &'c Classes<'c>,
     host: Option<&'c Class>,
     raw: bool,
-    /// Gjeldende annotasjon står i en metodekropp; ukjente navn kan da være lokale variabler.
+    /// The current annotation occurs in a method body, so unknown names may be local variables.
     body: bool,
     pub(super) local_declaration: Option<usize>,
     emit: &'e mut dyn FnMut(usize, String),
@@ -321,7 +321,8 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         crate::diagnostics::print_types(self.classes, std::slice::from_ref(ty))
     }
 
-    /// `expected` er elementtypen for en nestet annotasjon og `None` for en annotasjon på en deklarasjon.
+    /// `expected` is the element type for a nested annotation and `None` for a declaration
+    /// annotation.
     pub(super) fn annotation(
         &mut self,
         index: usize,
@@ -332,7 +333,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         if expected.is_none() {
             self.body = site.in_body;
         }
-        // Navneoppslaget feiler ved navnets første del eller ved et punktum i det.
+        // Name lookup fails at the first component or at a dot within the name.
         let name = site.offset..=site.name_offset;
         for issue in self.issues {
             if issue.phase == Phase::Annotation
@@ -513,7 +514,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         }
     }
 
-    /// En elementtype javac ikke kan løse, attribueres som feiltype uten egne feil.
+    /// javac attributes an unresolved element type as an error type without further diagnostics.
     fn resolved(&self, ty: &Type) -> Result<bool> {
         Ok(match ty {
             Type::Array(component) => self.resolved(component)?,
@@ -682,7 +683,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     .ok()
                     .flatten();
                 let Some(owner) = owner else {
-                    // Et ukjent pakkeprefiks rapporteres ikke her.
+                    // An unknown package prefix is reported elsewhere.
                     return Ok(match self.member(base, scope.map(|c| c.name.as_str()))? {
                         Member::Field(..) | Member::Value => Member::Value,
                         missing @ Member::Missing(..) => missing,
@@ -802,7 +803,7 @@ fn visit_members<'x>(expr: &'x Expr, visit: &mut impl FnMut(&'x Expr)) {
     }
 }
 
-/// Uttrykkene javacs `MemberEnter.InitTreeVisitor` godtar i en annotasjonsverdi.
+/// Expressions accepted by javac's `MemberEnter.InitTreeVisitor` in an annotation value.
 fn allowable(expr: &Expr) -> bool {
     match expr {
         Expr::Int(_)

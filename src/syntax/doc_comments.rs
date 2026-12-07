@@ -68,7 +68,7 @@ impl<'a> Parser<'a> {
         if let Some(primary) = start.filter(|&token| self.has_doc_comment(token)) {
             return Some((primary, comments));
         }
-        // javac deler ventende kommentarer mellom deklarasjoner uten primærkommentar.
+        // javac shares pending comments among declarations without a primary comment.
         if !comments.is_empty() {
             self.unattached_docs = comments;
         }

@@ -1,6 +1,6 @@
 # ravac
 
-En Java-kompilator skrevet i Rust. Ravac registrerer typene og medlemssignaturene på tvers av kildefilene og skriver som standard JVM-bytekode for samme Java-versjon som JDK-en i `JAVA_HOME`, slik javac gjør, opptil Java 25. En kildefil kan inneholde flere toppnivåtyper. Kompiler kilder sammen eller bruk `-cp` for ferdigbygde klasser i kataloger og JAR-er. Ravac finner kildeavhengigheter på `--source-path`, eller på classpath når kildesøkestien er utelatt. Med `-implicit:none` skriver ravac bare klassefiler for eksplisitte kildefiler. `JAVA_HOME` eller `--system` velger JDK for oppslag i JDK-modulene. Ved kompilering på classpath kan `--add-modules` legge til systemmoduler og `--add-exports modul/pakke=ALL-UNNAMED` gi tilgang til en intern pakke.
+Ravac is a Java compiler written in Rust. It resolves types and member signatures across source files. By default it emits JVM bytecode for the version of the JDK in `JAVA_HOME`, up to Java 25. A source file can contain multiple top-level types. Compile sources together or use `-cp` for compiled classes in directories and JARs. Ravac finds source dependencies on `--source-path`, or on the classpath when no source path is specified. With `-implicit:none`, it writes class files only for explicitly listed sources. Select the JDK for system module lookup with `JAVA_HOME` or `--system`. When compiling on the classpath, use `--add-modules` to include additional system modules and `--add-exports module/package=ALL-UNNAMED` to access an internal package.
 
 ```sh
 cargo build --release
@@ -8,50 +8,52 @@ target/release/ravac -d out examples/mutual/Main.java examples/mutual/Worker.jav
 java -Xverify:all -cp out demo.Main
 ```
 
-Programmet skriver `18` og `5` på hver sin linje. `Main` oppretter en `Worker` og kaller `compute` med to argumentverdier. Den ene grenen kaller tilbake til `Main.twice`.
+The example prints `18` and `5` on separate lines. `Main` creates a `Worker` and calls `compute` with two different values. One branch calls back into `Main.twice`.
 
-Med `JAVA_HOME` satt velger `--release 8` til `--release 25` klassefilversjon og JDK-API, opptil versjonen til JDK-en. For eldre utgaver enn JDK-en leser ravac API-signaturene fra JDK-ens `lib/ct.sym`. Klassene i JDK-en selv leses fra `lib/modules`, eller fra `jmods` når JDK-en ikke har `lib/modules`. Fra `--release 25` null-sjekker konstruktører i indre klasser den omsluttende instansen, slik javac 25 gjør.
+With `JAVA_HOME` set, `--release 8` through `--release 25` select the class file version and JDK API, up to the installed JDK version. For earlier releases, ravac reads API signatures from the JDK's `lib/ct.sym`. It reads the JDK's own classes from `lib/modules`, falling back to `jmods` when the runtime image is absent. From `--release 25`, inner class constructors null-check their enclosing instance, as in javac 25.
 
-Ravac kompilerer én navngitt modul per kjøring. Med `--module-source-path src -d out` hentes modulbeskrivelsen fra `src/<modul>/module-info.java`, og klassefilene skrives til `out/<modul>`. Modulroten kan også oppgis som `modul=sti` eller med `*` som modulkatalog i stien. Bruk `-p` eller `--module-path` for modulavhengigheter og `--module-version` for å sette versjonen i `module-info.class`.
+Ravac compiles one named module per invocation. With `--module-source-path src -d out`, it reads the module descriptor from `src/<module>/module-info.java` and writes class files to `out/<module>`. Specify the module root as `module=path` or use `*` for the module directory in the path. Use `-p` or `--module-path` for module dependencies and `--module-version` to set the version in `module-info.class`.
 
-Kildekodingen er UTF-8 som standard. `-encoding navn` gjelder også kilder funnet på kildesøkestien og i JAR-er. Ravac støtter UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 og Windows-1252.
+Source encoding defaults to UTF-8. `-encoding name` also applies to sources on the source path and in JARs. Supported encodings include UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 and Windows-1252.
 
-Java-identifikatorer følger tegntabellen i JDK 21. For eksempel er `€pris` et gyldig feltnavn, og `a\u200db` og `ab` betegner samme variabel. En uparret UTF-16-surrogatkode kan brukes i en `char`-literal. I strengliteraler og tekstblokker gir den fortsatt en kompileringsfeil.
+Java identifiers follow the JDK 21 character tables. For example, `€price` is a valid field name, and `a\u200db` and `ab` name the same variable. A `char` literal can contain an unpaired UTF-16 surrogate. An unpaired surrogate in a string literal or text block produces a compilation error.
 
-Ravac inkluderer kildefilnavn og linjenumre som standard. Bruk `-g` for lokale variabler og generiske signaturer, `-g:vars,lines,source` for å velge opplysninger, eller `-g:none` for å slå dem av.
+Ravac includes source file names and line numbers by default. Use `-g` to include local variables and generic signatures, `-g:vars,lines,source` to select debug information or `-g:none` to omit it.
 
-`-Xlint:cast` varsler om overflødige casts. `-Xlint:overrides` varsler når en klasse overstyrer `equals` uten en egen eller arvet `hashCode`, og når metoder endrer mellom array og varargs ved overstyring. `-Xlint:lossy-conversions` varsler om sammensatte tilordninger med mulig tap av presisjon, og `-Xlint:auxiliaryclass` om hjelpeklasser brukt utenfor sin egen kildefil.
+`-Xlint:cast` warns about redundant casts. `-Xlint:overrides` warns when a class overrides `equals` without declaring or inheriting a matching `hashCode`, and when an override switches between array and varargs parameters. `-Xlint:lossy-conversions` warns about compound assignments that may lose precision. `-Xlint:auxiliaryclass` warns about auxiliary classes used outside their source file.
 
-Som javac forkorter ravac feil om metodekall som ikke passer, til en feil ved argumentet. `-Xdiags:verbose` viser full forklaring. Med `-XDrawDiagnostics` er full forklaring standard.
+Like javac, ravac reports an inapplicable method call at the incompatible argument when possible. Use `-Xdiags:verbose` for the full explanation. Full explanations are the default with `-XDrawDiagnostics`.
 
-Fra kildeversjon 9 varsler ravac når en deklarasjon har Javadoc-taggen `@deprecated` uten annotasjonen `@Deprecated`. Bruk `-Xlint:dep-ann` for å aktivere varselet på Java 8, eller `@SuppressWarnings("dep-ann")` for å dempe det lokalt.
+From source level 9, ravac warns when a declaration has a Javadoc `@deprecated` tag without the `@Deprecated` annotation. Use `-Xlint:dep-ann` to enable the warning on Java 8 or `@SuppressWarnings("dep-ann")` to suppress it locally.
 
-Med `-Xlint:unchecked` viser ravac kildeposisjoner for blant annet ukontrollerte typekonverteringer, kall på råtyper og generiske varargs. `@SuppressWarnings("unchecked")` demper dem i deklarasjonen. `-Werror` gjør advarsler til kompileringsfeil. `-nowarn` og `-Xlint:none` demper valgfrie advarsler. `-Xmaxerrs N` og `-Xmaxwarns N` begrenser antall viste feil og advarsler (standard 100 per kategori, 0 viser alle).
+`-Xlint:unchecked` reports source positions for unchecked conversions, raw type calls and generic varargs, among other warnings. `@SuppressWarnings("unchecked")` suppresses them in the declaration. `-Werror` turns warnings into compilation errors. `-nowarn` and `-Xlint:none` suppress optional warnings. `-Xmaxerrs N` and `-Xmaxwarns N` limit the number of errors and warnings displayed (default 100 each, 0 for unlimited).
 
-Bruk `-parameters` når rammeverk leser parameternavn via refleksjon.
+Use `-parameters` when frameworks read parameter names via reflection.
 
 ## Maven
 
-maven-compiler-plugin kan kjøre ravac som ekstern kompilator. Det krever ingen egen plugin:
+The Maven Compiler Plugin can run ravac as an external compiler.
 
 ```sh
-mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable=/sti/til/ravac
+mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable=/path/to/ravac
 ```
 
-Valgene kan også settes som `<fork>` og `<executable>` i pom-en. Pluginen spør først etter versjonen med `-version`, og ravac svarer `javac <JDK-versjon> (ravac <versjon>)`. Feil og advarsler skrives i javacs format, `fil:linje: error: melding` med kildelinje og markør, så Maven viser dem med fil og posisjon. Feil uten kildeposisjon starter med `error: ravac:`. `-XDrawDiagnostics` og `--diags=layout=…` virker som før.
+You can also set `<fork>` and `<executable>` in the POM. The plugin queries `-version` first. Ravac responds with `javac <JDK-version> (ravac <version>)`. Errors and warnings use javac's format, `file:line: error: message`, followed by the source line and a caret so Maven can display the location. Errors without a source position start with `error: ravac:`. Use `-XDrawDiagnostics` or `--diags=layout=…` to select other formats.
 
-Uten `-XDrawDiagnostics` stopper ravac fortsatt kompileringen av en klasse ved første typefeil i en metodekropp, så javac kan vise flere feil enn ravac.
+Without `-XDrawDiagnostics`, ravac stops compiling a class at the first type error in a method body, so javac may report more errors.
 
-## Annotasjonsprosessorer
+## Annotation processors
 
-`-processor navn` velger prosessorer. Med `--processor-path katalog-eller-jar` eller `-proc:full` kan ravac også finne dem via `META-INF/services/javax.annotation.processing.Processor`. Uten egen prosessorsti brukes classpath. `-Akey=value` sender valg til prosessoren. `-s katalog` velger hvor genererte Java-kilder skrives.
+`-processor name` selects processors. With `--processor-path directory-or-jar` or `-proc:full`, ravac can also discover them via `META-INF/services/javax.annotation.processing.Processor`. The processor path defaults to the classpath. Pass processor options with `-Akey=value` and select the output directory for generated Java sources with `-s directory`.
 
-Ved eksplisitt annotasjonsbehandling starter ravac en JVM fra `JAVA_HOME` eller `PATH`. Prosessorene bruker JDK-ens JSR 269-implementasjon og språkmodell. Ravac kompilerer deretter de opprinnelige og genererte Java-kildene. `-proc:only` avslutter etter prosessorrundene. Vanlige bygg kjører i Rust.
+When annotation processing is requested, ravac starts a JVM from `JAVA_HOME` or `PATH`. Processors run with the JDK's JSR 269 implementation and language model. Ravac then compiles the original and generated Java sources. `-proc:only` stops after the processing rounds. Ordinary builds run in Rust.
 
-`-Xplugin:navn` slår opp javac-plugins med JDK-ens `ServiceLoader`. Kjøring av en funnet plugin krever en `JavacTask`, som ravac foreløpig mangler.
+`-Xplugin:name` looks up javac plugins through the JDK's `ServiceLoader`. Running a discovered plugin requires a `JavacTask`, which ravac does not yet provide.
 
-## Verifisering
+## Verification
 
-Kjør `cargo test` med JDK 21 eller nyere på `PATH`, eller sett `JAVA_HOME`. Integrasjonstesten sammenligner standardutdata med `javac --release 21`, kjører begge programmene med `java -Xverify:all` og prøver begge rekkefølger på kildefilene.
+Run `cargo test` with JDK 21 or newer on `PATH`, or set `JAVA_HOME`. Integration tests compare standard output against `javac --release 21`, run both programs with `java -Xverify:all` and exercise both source file orders.
 
-Oppbygningen av kompilatoren er beskrevet i [ARCHITECTURE.md](ARCHITECTURE.md).
+Ravac built all 132 production sources in commons-asic and all 6,571 in a multi-module application at the verified revisions. Javac compiled their tests against ravac's output. Maven ran the tests and packaged the application with its web resources. [Build commands and compilation times](bench/README.md)
+
+The [architecture notes](ARCHITECTURE.md) describe the compiler's implementation.

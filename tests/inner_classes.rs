@@ -1,5 +1,5 @@
-//! Indre, lokale og anonyme klasser skal få samme klassefilform som med javac: ytre instans,
-//! fangede variabler, konstruktørparametre, MethodParameters og feltrekkefølge.
+//! Inner, local and anonymous classes should match javac's class file structure for enclosing
+//! instances, captures, constructor parameters, MethodParameters and field order.
 mod common;
 
 use common::{Workspace, execute, javap, jdk, ravac, success};
@@ -136,7 +136,8 @@ fn recursive_member_owners_in_binary_clients() {
     }
 }
 
-/// Kompilerer `demo.Main` med begge, krever lik kjøring og lik klassefil for `classes`.
+/// Compiles `demo.Main` with both compilers and compares execution and class file output for
+/// `classes`.
 fn compare_classes(name: &str, source: &str, classes: &[&str], flags: &[&str]) {
     let workspace = Workspace::new(name);
     let file = workspace.0.join("Main.java");

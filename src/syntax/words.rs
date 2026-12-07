@@ -1,6 +1,6 @@
-//! Tokenlisten til en kildefil. Forseglet ligger den i egne sider fra `mmap`, så minnet går
-//! tilbake til systemet når filen er parset. mimalloc gjenbruker ikke frigjorte mellomstore
-//! blokker til de små blokkene i syntakstreet.
+//! Source file token list. Once sealed, it occupies dedicated `mmap` pages returned to the system
+//! after parsing. mimalloc cannot reuse freed medium-sized blocks for the syntax tree's small
+//! allocations.
 
 use std::cell::RefCell;
 use std::ops::Deref;
@@ -10,8 +10,8 @@ pub type Word<'a> = (usize, &'a str);
 pub struct Words<'a> {
     list: Vec<Word<'a>>,
     sealed: Option<Mapped<'a>>,
-    /// (`{`, slutt) for blokkene utenfor de som kan utsettes, sortert; slutt 0 når blokken
-    /// ikke kan utsettes.
+    /// Sorted (opening brace, end) pairs for blocks outside deferrable blocks. A zero end marks a
+    /// block that cannot be deferred.
     blocks: Option<Vec<(u32, u32)>>,
 }
 
@@ -20,7 +20,7 @@ struct Mapped<'a> {
     bytes: usize,
 }
 
-/// Under denne størrelsen havner listen i mimallocs små sider, som treet gjenbruker.
+/// Below this size the list occupies small mimalloc pages reusable by the tree.
 const MAPPED_FROM: usize = 8 << 10;
 
 thread_local! {
@@ -28,10 +28,10 @@ thread_local! {
 }
 
 impl<'a> Words<'a> {
-    /// Tom liste, med plassen etter trådens forrige forseglede liste.
+    /// Empty list reusing storage from the thread's previous sealed list.
     pub fn new() -> Self {
         let spare = SPARE.take();
-        // SAFETY: listen er tom, så ingen referanse med den gamle levetiden finnes igjen.
+        // SAFETY: the list is empty, so no reference with the old lifetime remains.
         let list = unsafe { std::mem::transmute::<Vec<Word<'static>>, Vec<Word<'a>>>(spare) };
         Self {
             list,
@@ -56,8 +56,8 @@ impl<'a> Words<'a> {
         self
     }
 
-    /// Finner blokkene som kan parses senere (se `Parser::deferrable_body`), så parseren
-    /// slipper å lete gjennom hver metodekropp. Kalles fra tråden som tokeniserer.
+    /// Finds blocks that can be parsed later (see `Parser::deferrable_body`) on the tokenizing
+    /// thread, saving the parser a scan of each method body.
     pub fn index_blocks(&mut self) {
         let words: &[Word<'a>] = self;
         if words.len() > u32::MAX as usize {
@@ -65,7 +65,8 @@ impl<'a> Words<'a> {
         }
         let mut blocks: Vec<(u32, u32)> = Vec::new();
         let mut open: Vec<u32> = Vec::new();
-        // Så mange av de åpne blokkene, utenfra, inneholder noe som hindrer utsettelse.
+        // Number of open blocks, counted from the outside, that contain something preventing
+        // deferral.
         let mut blocked = 0;
         for (i, &(_, word)) in words.iter().enumerate() {
             let bytes = word.as_bytes();
@@ -80,7 +81,7 @@ impl<'a> Words<'a> {
                     b'}' => {
                         if let Some(block) = open.pop() {
                             if open.len() >= blocked {
-                                // Parseren spør aldri om blokkene inni en utsatt blokk.
+                                // The parser never queries blocks inside a deferred block.
                                 blocks[block as usize].1 = i as u32 + 1;
                                 blocks.truncate(block as usize + 1);
                             }
@@ -106,8 +107,8 @@ impl<'a> Words<'a> {
         self.blocks = Some(blocks);
     }
 
-    /// Slutten på blokken som åpner i `open`, om den kan utsettes. Ytterste `None` når
-    /// blokkene ikke er funnet.
+    /// End of the block opening at `open` if deferrable. Outer `None` means blocks have not been
+    /// indexed.
     pub fn deferrable_block(&self, open: usize) -> Option<Option<usize>> {
         let blocks = self.blocks.as_ref()?;
         let block = blocks
@@ -119,7 +120,8 @@ impl<'a> Words<'a> {
         })
     }
 
-    /// Flytter listen til nøyaktig plass og gir arbeidslisten til trådens neste fil.
+    /// Moves the list into exactly sized storage and leaves the working list for the thread's next
+    /// file.
     pub fn seal(&mut self) {
         if self.sealed.is_some() {
             return;
@@ -135,13 +137,13 @@ impl<'a> Words<'a> {
             return;
         }
         list.clear();
-        // SAFETY: som i `new`.
+        // SAFETY: same as in `new`.
         SPARE.set(unsafe { std::mem::transmute::<Vec<Word<'a>>, Vec<Word<'static>>>(list) });
     }
 }
 
-/// `new T(…) {` er en anonym klasse; `new T[] {` er det ikke. En liste som tar slutt i
-/// argumentene, regnes også som hinder.
+/// `new T(…) {` starts an anonymous class. An array initializer `new T[] {` does not. A token list
+/// ending inside the arguments also blocks deferral.
 pub fn anonymous_class(words: &[Word<'_>], new: usize) -> bool {
     let mut j = new + 1;
     while !matches!(words[j].1, "(" | "{" | ";" | "") {
@@ -181,7 +183,7 @@ impl<'a> Mapped<'a> {
     #[cfg(unix)]
     fn copy(list: &[Word<'a>]) -> Option<Self> {
         let bytes = std::mem::size_of_val(list);
-        // SAFETY: en ny, privat avbildning; sidegrensen er justert for `Word`.
+        // SAFETY: a fresh private mapping with its page boundary aligned for `Word`.
         unsafe {
             let start = libc::mmap(
                 std::ptr::null_mut(),
@@ -218,13 +220,13 @@ impl Drop for Mapped<'_> {
 
 #[cfg(unix)]
 thread_local! {
-    /// Avbildninger tråden har lagt til side for frigjøring.
+    /// Mappings set aside by the thread for release.
     static PENDING: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Gir sidene tilbake fra en egen tråd, så `munmap` ikke tar tid fra tråden som parser.
-/// Avbildningene sendes samlet; en sending vekker tråden og koster like mye som ett kall. Et
-/// fork-barn har ikke tråden og frigjør selv.
+/// Releases pages on a separate thread so `munmap` does not delay parsing. Batch mappings because
+/// waking the thread costs about as much as one call. A forked child has no release thread and
+/// frees pages itself.
 #[cfg(unix)]
 fn unmap(start: usize, bytes: usize) {
     const BATCH: usize = 64;
@@ -240,7 +242,7 @@ fn unmap(start: usize, bytes: usize) {
     }
 }
 
-/// Sender det tråden har lagt til side. Kalles når en omgang med parsing er ferdig.
+/// Sends the mappings set aside by this thread after a round of parsing.
 pub fn release_pending() {
     #[cfg(unix)]
     {
@@ -276,7 +278,7 @@ fn hand_over(batch: Batch) {
 #[cfg(unix)]
 fn release(batch: Batch) {
     for (start, bytes) in batch {
-        // SAFETY: avbildningen ble laget i `Mapped::copy` med samme lengde, og ingen bruker den.
+        // SAFETY: `Mapped::copy` created the mapping with the same length and no users remain.
         unsafe { libc::munmap(start as *mut _, bytes) };
     }
 }

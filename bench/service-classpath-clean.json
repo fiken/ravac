@@ -1,0 +1,45 @@
+{
+  "module": "service",
+  "sources": 5206,
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "arch": "arm64",
+  "javac": "javac 25.0.4",
+  "binaries_sha256": {
+    "ravac": "46502192db5a1424b8cc74fcc5f51399f9231ab143394889e16ea2984995e56c",
+    "ravac_baseline": "5b7079b3b55f38b6bb4bebc6c91ef02306bf1a3d7f93b5dca84945931f47128f"
+  },
+  "warmups": 1,
+  "runs": 5,
+  "results": {
+    "ravac": {
+      "median_ms": 4953.67,
+      "samples_ms": [
+        4957.691,
+        4953.67,
+        5179.081,
+        4863.286,
+        4868.692
+      ]
+    },
+    "javac": {
+      "median_ms": 12903.912,
+      "samples_ms": [
+        13260.456,
+        12903.912,
+        12839.73,
+        12801.737,
+        13023.903
+      ]
+    },
+    "ravac_baseline": {
+      "median_ms": 5943.557,
+      "samples_ms": [
+        6223.1,
+        5799.721,
+        5988.778,
+        5943.557,
+        5645.694
+      ]
+    }
+  }
+}

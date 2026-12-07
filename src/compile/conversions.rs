@@ -118,7 +118,7 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
         return Ok(false);
     }
     match (from, to) {
-        // Javac nullstiller cast-varselet for hver eksplisitte grense.
+        // javac resets the cast warning for each explicit bound.
         (_, Type::Intersection(bounds)) => bounds
             .last()
             .map_or(Ok(false), |last| unchecked_cast(ctx, from, last)),
@@ -333,7 +333,7 @@ impl Context<'_, '_> {
         self.convert_at(from, to, None, None)
     }
 
-    /// Pakker typeavvik i lambda-returverdier inn slik javac gjør
+    /// Wraps lambda return type mismatches like javac
     /// (`compiler.misc.incompatible.ret.type.in.lambda`).
     pub(super) fn wrap_lambda_returns(&mut self, first: usize, expr: &Expr) {
         if !self.method.name.starts_with("lambda$") {
@@ -389,7 +389,7 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Pakker typeavvik i en gren av et poly-uttrykk inn slik javac gjør.
+    /// Wraps a type mismatch in a poly expression branch like javac.
     pub(super) fn wrap_arm_mismatches(
         &mut self,
         first: usize,

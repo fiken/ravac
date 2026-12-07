@@ -87,7 +87,7 @@ impl<'a> Processing<'a> {
         }
     }
 
-    /// Som javac skriver -Xprint ut elementene i stedet for å lage klassefiler.
+    /// Like javac, -Xprint prints elements instead of generating class files.
     pub fn only(&self) -> bool {
         self.print || self.mode == Some("-proc:only")
     }

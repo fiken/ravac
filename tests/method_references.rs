@@ -1,4 +1,4 @@
-//! Metodereferanser: oppslag, feilmeldinger og klassefiler som javac.
+//! Match javac method reference lookup, diagnostics and class files.
 mod common;
 
 use common::{
@@ -477,14 +477,14 @@ fn inexact_method_references_do_not_pick_overloads() {
 
 const BASE: &str = r#"package pkg;
 public class Base {
-    protected String greet(String s) { return "hei " + s; }
+    protected String greet(String s) { return "hello " + s; }
     protected static String shout(String s) { return s.toUpperCase(); }
 }
 "#;
 
 const HIDDEN: &str = r#"package pkg;
 class Hidden {
-    public static String m() { return "skjult"; }
+    public static String m() { return "hidden"; }
 }
 "#;
 
@@ -506,9 +506,9 @@ fn converted_method_references_match_javacs_lambdas() {
 import java.util.function.*;
 
 public class Main extends pkg.Base {
-    static class Parent { String name(int i) { return "forelder" + i; } }
+    static class Parent { String name(int i) { return "parent" + i; } }
     static class Child extends Parent {
-        String name(int i) { return "barn"; }
+        String name(int i) { return "child"; }
         IntFunction<String> parent() { return super::name; }
     }
     class Inner {
@@ -526,7 +526,7 @@ public class Main extends pkg.Base {
             Local(int x) { sum = x + extra; }
         }
         IntFunction<Local> local = Local::new;
-        String text = greet.apply("du") + shout.apply("x") + hidden.get();
+        String text = greet.apply("you") + shout.apply("x") + hidden.get();
         return text + inner.apply(4).value + local.apply(5).sum + new Child().parent().apply(6);
     }
 
@@ -567,7 +567,7 @@ public class Main {
         Get g = element::get;
         List<String> list = new ArrayList<>();
         a.apply(list, 0, "x");
-        System.out.println(r.apply("sopp", 'p', 't'));
+        System.out.println(r.apply("puppy", 'p', 't'));
         System.out.println(((Replace) replace::invoke).apply("aa", 'a', 'b'));
         System.out.println(list);
         System.out.println(g.get(new int[] {7, 8}, 1));

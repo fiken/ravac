@@ -318,7 +318,7 @@ impl Code {
         self.folded.push((start, jump, taken));
     }
 
-    /// Gir `false` uten å endre koden når metoden er for stor selv etter komprimering.
+    /// Returns `false` and leaves the code intact if the method is too large even after compaction.
     pub(super) fn compact_branches(&mut self) -> Result<bool> {
         let Some(mut ops) = instructions(&self.bytes) else {
             return Ok(true);
@@ -640,9 +640,9 @@ impl Code {
         }
     }
 
-    /// Fjerner rettlinjet kode i `start..end` og flytter hopp, switcher, tabeller og rammer.
-    /// Fjerner lagringen av `this$N` i konstruktøren. Med nullsjekk står den igjen som
-    /// `aload_1; dup; requireNonNull; pop; pop`, som hos javac.
+    /// Removes straight-line code in `start..end` and relocates branches, switches, tables and
+    /// frames. Removing the constructor's `this$N` store retains any null check as `aload_1; dup;
+    /// requireNonNull; pop; pop`, as in javac.
     pub(crate) fn remove_outer_this_store(&mut self, null_check: bool) -> Result<()> {
         if self.outer_this_store.is_none() {
             return Ok(());
@@ -662,7 +662,7 @@ impl Code {
         }
     }
 
-    /// Bytter hele instruksjoner i `start..end` med `with` (uten hopp) og flytter alt annet.
+    /// Replaces whole instructions in `start..end` with branch-free `with` and relocates the rest.
     fn rewrite(&mut self, edits: &[(usize, usize, &[u8])]) -> Result<()> {
         let edit = |pc: usize| {
             edits

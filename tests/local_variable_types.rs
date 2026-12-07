@@ -148,7 +148,7 @@ fn var_locals_run_like_javac() {
         public class Main {
             public static void main(String[] args) {
                 var supplier = new Supplier<>() {
-                    public Object get() { return "anonym"; }
+                    public Object get() { return "anonymous"; }
                 };
                 var list = new java.util.ArrayList<String>();
                 list.add("a");

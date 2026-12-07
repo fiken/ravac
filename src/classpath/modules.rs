@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 pub(crate) struct ModuleOptions {
     pub roots: Vec<String>,
     pub exports: Vec<String>,
-    /// `--patch-module modul=sti[:sti...]` i rekkefølge.
+    /// Ordered `--patch-module module=path[:path...]` entries.
     pub patches: Vec<String>,
     /// `--add-reads module=other[,other...]`.
     pub reads: Vec<String>,
@@ -17,7 +17,7 @@ pub(crate) struct ModuleOptions {
     pub module: Option<(String, Vec<String>)>,
 }
 
-/// Deler `modul=sti[:sti...]` fra `--patch-module`.
+/// Splits the `module=path[:path...]` argument to `--patch-module`.
 fn patch(option: &str) -> (&str, &str) {
     option.split_once('=').unwrap_or((option, ""))
 }
@@ -35,7 +35,7 @@ impl ModuleOptions {
         Ok(())
     }
 
-    /// Katalogene og arkivene som lapper moduler, i den rekkefølgen de ble oppgitt.
+    /// Directories and archives that patch modules, in argument order.
     pub fn patch_paths(&self) -> Result<Vec<std::path::PathBuf>> {
         let mut paths = vec![];
         for option in &self.patches {
@@ -235,7 +235,7 @@ impl SystemModules {
         let mut descriptors: HashMap<_, _> =
             system.into_iter().map(|d| (d.name.clone(), d)).collect();
         for desc in located {
-            // Som for klasser vinner den første forekomsten av en modul.
+            // As with classes, the first occurrence of a module wins.
             descriptors.entry(desc.name.clone()).or_insert(desc);
         }
         let automatic = |name: &String| descriptors.get(name).is_some_and(|d| d.automatic);
@@ -248,7 +248,7 @@ impl SystemModules {
                 pending.extend(desc.requires.iter().cloned());
             }
         }
-        // Én automatisk modul i grafen trekker inn alle de andre automatiske modulene.
+        // One automatic module in the graph pulls in all other automatic modules.
         if resolved.iter().any(automatic) {
             resolved.extend(all_automatic().map(|d| d.name.clone()));
         }
@@ -353,7 +353,7 @@ impl SystemModules {
                 desc.exports.insert(package.replace('.', "/"));
             }
         }
-        // Kildene kompileres som en del av en lappet modul og ser alle pakkene i den.
+        // Sources compiled as part of a patched module see all its packages.
         let patched: HashSet<_> = options.patches.iter().map(|p| patch(p).0).collect();
         let mut hidden = HashMap::default();
         let mut visible = HashSet::default();
@@ -403,7 +403,8 @@ impl SystemModules {
                 },
             );
         }
-        // En pakke som en lesbar modul eksporterer, skjules ikke av en annen modul med samme pakke.
+        // A package exported by a readable module remains visible if another module has the same
+        // package.
         hidden.retain(|package, _| !visible.contains(package));
         Ok(Self {
             reader: reader.map(str::to_owned),

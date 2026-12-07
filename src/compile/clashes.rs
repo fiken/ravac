@@ -443,8 +443,9 @@ pub(super) fn adapted_return(
             _ => false,
         }
     };
-    // JLS 8.4.8.1: overstyring avgjøres der metoden er deklarert og arves av subklassene.
-    // Først når den ikke holder der, kan en arvet metode implementere sett fra mottakeren.
+    // JLS 8.4.8.1 determines overriding at the method declaration and subclasses inherit it. If
+    // that test fails, an inherited method can still implement the requirement as seen from the
+    // receiver.
     let declaration = classes
         .is_subtype(&class.name, &owner.name)
         .unwrap_or(false)
@@ -518,7 +519,7 @@ pub(crate) fn check_duplicate_methods(
             .as_ref()
             .map_err(Clone::clone)
     };
-    // Bare metoder som deler navn kan kollidere; de fleste gjør ikke det.
+    // Only methods with the same name can clash. Most names are distinct.
     let mut names: Vec<_> = owner
         .methods
         .iter()
@@ -548,7 +549,7 @@ pub(crate) fn check_duplicate_methods(
             .collect::<String>();
         let erased_key = (method.name.as_str(), parameters);
         let mut prior = erased.get(&erased_key).copied();
-        // Omordnede grensesnittgrenser kan gi samme Java-signatur med ulik JVM-erasure.
+        // Reordered interface bounds can yield the same Java signature with different JVM erasures.
         if method
             .binary_signature
             .as_deref()
@@ -805,7 +806,7 @@ pub(crate) fn bound_conflict(
     Ok(best.map(|issue| issue.message))
 }
 
-/// javac godtar ingen `finalize()` i en enum, heller ikke i kroppen til en konstant.
+/// javac forbids `finalize()` in enums, including in enum constant bodies.
 fn enum_finalize<'g>(class: &Class, group: &'g [Member<'g>], n: usize) -> Option<&'g Member<'g>> {
     let m = group[..n].first()?;
     let generic = m

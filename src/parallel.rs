@@ -1,29 +1,28 @@
-//! Parallell kompilering med `fork()`. Barna kompilerer hver sin del av kildefilene fra et
-//! kopi-ved-skriving-bilde av prosessen. En fil er ren når kompileringen ikke etterlot noe som
-//! meldes eller kan endre resultatet; da skriver barnet klassefilene med en gang, og beholder
-//! eller fjerner dem når forelderen har avgjort om bygget lykkes. Forelderen går gjennom
-//! enhetene i vanlig rekkefølge samtidig, venter på svaret for hver fil og kompilerer de
-//! skitne selv, så diagnoser og utdata blir som ved seriell kjøring.
+//! Parallel compilation with `fork()`. Children compile disjoint sets of source files from a
+//! copy-on-write snapshot. A file is clean if compilation left nothing to report or affect the
+//! result. Children write clean files immediately and keep or remove them when the parent decides
+//! the build outcome. The parent visits units in serial order, waits for each result and compiles
+//! dirty files itself to preserve diagnostics and output.
 
 use std::path::Path;
 
-/// Skriverekkefølgen ved seriell kjøring: (gruppe, posisjon, delnummer).
+/// Serial write order (group, position, part number).
 pub type Order = (u8, u64, u8);
 
-/// `Order` som ett tall med samme rekkefølge.
+/// Numeric encoding of `Order` preserving its ordering.
 pub fn key((group, position, sub): Order) -> u64 {
     (u64::from(group) << 62) | (position.min((1 << 54) - 1) << 8) | u64::from(sub)
 }
 
 static IN_CHILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Sant i et fork-barn, der arvede tabeller helst ikke skal skrives.
+/// True in a forked child, where writes to inherited tables should be avoided.
 pub fn in_child() -> bool {
     IN_CHILD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// En `Rc` som et fork-barn kopierer og slipper uten å røre telleren, som ligger i en arvet
-/// side. Barnet frigjør derfor aldri innholdet.
+/// An `Rc` that a forked child clones and drops without touching its reference count on an
+/// inherited page. The child never frees its contents.
 pub struct Inherited<T>(std::mem::ManuallyDrop<std::rc::Rc<T>>);
 
 impl<T> Inherited<T> {
@@ -41,7 +40,8 @@ impl<T: Default> Default for Inherited<T> {
 impl<T> Clone for Inherited<T> {
     fn clone(&self) -> Self {
         if in_child() {
-            // SAFETY: barnet teller verken opp eller ned, så innholdet lever ut prosessen.
+            // SAFETY: the child never increments or decrements the count. The contents live until
+            // process exit.
             Self(unsafe { std::ptr::read(&self.0) })
         } else {
             Self(self.0.clone())
@@ -52,7 +52,7 @@ impl<T> Clone for Inherited<T> {
 impl<T> Drop for Inherited<T> {
     fn drop(&mut self) {
         if !in_child() {
-            // SAFETY: droppes én gang, her.
+            // SAFETY: dropped exactly once, here.
             unsafe { std::mem::ManuallyDrop::drop(&mut self.0) };
         }
     }
@@ -66,14 +66,15 @@ impl<T> std::ops::Deref for Inherited<T> {
     }
 }
 
-/// Under dette antallet kildefiler lønner det seg ikke å forke.
+/// Forking is uneconomical below this source file count.
 const MIN_FILES: usize = 32;
-/// Små bygg får ett barn per så mange filer.
+/// Small builds use one child per this many files.
 const FILES_PER_JOB: usize = 8;
-/// Flere barn enn dette gir lite.
+/// Additional children offer little benefit beyond this limit.
 const MAX_AUTO_JOBS: usize = 12;
 
-/// Antall barn fra `RAVAC_JOBS`: usatt eller 0 er automatisk, 1 er av, N ≥ 2 tvinger N barn.
+/// Child count from `RAVAC_JOBS`. Unset or 0 selects automatically, 1 disables forking and N ≥ 2
+/// forces N children.
 pub fn jobs(files: usize) -> usize {
     if !cfg!(unix) {
         return 1;
@@ -91,8 +92,8 @@ pub fn jobs(files: usize) -> usize {
     }
 }
 
-/// Om metodekroppene utsettes: bygget forkes ventelig, eller er stort nok til at seriell
-/// kjøring sparer minne på å parse én fil om gangen.
+/// Defer method bodies for builds likely to fork or large enough to save memory by parsing one file
+/// at a time in serial mode.
 pub fn defers(files: usize) -> bool {
     files >= MIN_FILES || jobs(files) > 1
 }
@@ -122,13 +123,13 @@ impl Split {
         false
     }
 
-    /// I barnet: avslutter stille om kompileringen returnerer i stedet for å fullføre.
+    /// In the child, exit silently if compilation returns before completion.
     pub fn exit_guard(&self) -> Option<ExitGuard> {
         self.is_child().then(|| ExitGuard)
     }
 
-    /// Kalles først for hver posisjon i rekkefølgen; barnet melder filene som er ferdige og
-    /// gir de som ble meldt rene.
+    /// Called first at each compilation position. The child reports completed files and returns
+    /// those reported clean.
     pub fn advance(&mut self, position: usize) -> Vec<usize> {
         #[cfg(unix)]
         if let Split::Child(child) = self {
@@ -138,7 +139,7 @@ impl Split {
         Vec::new()
     }
 
-    /// Barnet: skriver én ren fils klassefiler (nøkkel, mål, byter) i bakgrunnen.
+    /// Child writes one clean file's class files (key, target, bytes) in the background.
     pub fn write_file(&mut self, file: usize, files: Vec<(u64, std::path::PathBuf, Vec<u8>)>) {
         #[cfg(unix)]
         if let Split::Child(child) = self {
@@ -147,8 +148,8 @@ impl Split {
         let _ = (file, files);
     }
 
-    /// Barnet: filer andre eier, og filer som alt er skitne. Forelderen: filer et barn
-    /// har kompilert rent (venter på svaret).
+    /// The child skips files owned by others or already dirty. The parent waits for a child's
+    /// result and skips files it compiled cleanly.
     pub fn skips(&mut self, file: usize) -> bool {
         match self {
             Split::Serial => {
@@ -162,7 +163,7 @@ impl Split {
         }
     }
 
-    /// Om et barn skriver filens klasser.
+    /// Whether a child writes the file's classes.
     pub fn done(&self, file: usize) -> bool {
         #[cfg(unix)]
         if let Split::Parent(parent) = self {
@@ -172,7 +173,7 @@ impl Split {
         false
     }
 
-    /// Barnet: lintvarsler filen fikk, som forelderen legger til i stedet for å kompilere.
+    /// In the child, lint warnings for the parent to add without recompilation.
     pub fn carry(&mut self, file: usize, events: Vec<u8>) {
         #[cfg(unix)]
         if let Split::Child(child) = self {
@@ -181,7 +182,7 @@ impl Split {
         let _ = (file, events);
     }
 
-    /// Forelderen: varslene et barn sendte for en ren fil, første gang den hoppes over.
+    /// In the parent, warnings sent by a child for a clean file the first time it is skipped.
     pub fn take_carried(&mut self, file: usize) -> Option<Vec<u8>> {
         #[cfg(unix)]
         if let Split::Parent(parent) = self {
@@ -208,7 +209,7 @@ impl Split {
         false
     }
 
-    /// Filene barnet eier og fortsatt regner som rene.
+    /// Files owned by the child that it still considers clean.
     pub fn clean_files(&self) -> Vec<usize> {
         #[cfg(unix)]
         if let Split::Child(child) = self {
@@ -219,8 +220,8 @@ impl Split {
         Vec::new()
     }
 
-    /// Forelderen venter på at barna har skrevet sine filer, og får filene som likevel ikke
-    /// ble skrevet. De regnes deretter som ikke ferdige.
+    /// The parent waits for child writes and collects files they could not write. These are marked
+    /// unfinished.
     pub fn lost(&mut self) -> Vec<usize> {
         #[cfg(unix)]
         if let Split::Parent(parent) = self {
@@ -229,13 +230,13 @@ impl Split {
         Vec::new()
     }
 
-    /// Avbryter barna; de sletter det de har skrevet.
+    /// Aborts the children, which remove their output.
     pub fn abort(&mut self) {
         *self = Split::Serial;
     }
 
-    /// Bygget lyktes: barna beholder filene sine, og forelderen skriver `files` (nøkkel, mål,
-    /// byter, sortert). Feilen med lavest nøkkel meldes, som ved seriell skriving.
+    /// On build success, children keep their files and the parent writes sorted `files` (key,
+    /// target, bytes). Report the lowest-key error as in serial writes.
     pub fn write(&mut self, files: &[(u64, &Path, &[u8])]) -> crate::syntax::Result<()> {
         #[cfg(unix)]
         if let Split::Parent(parent) = self {
@@ -245,7 +246,7 @@ impl Split {
             .map_err(|(_, message)| message)
     }
 
-    /// Melder sene feil til forelderen og venter på svaret om bygget. Returnerer aldri.
+    /// Reports late errors to the parent and waits for its build decision. Never returns.
     pub fn finish_child(self) -> ! {
         match self {
             #[cfg(unix)]
@@ -265,7 +266,7 @@ impl Drop for ExitGuard {
         #[cfg(unix)]
         {
             drop(unix::stop_writer());
-            // SAFETY: barnet har fjernet det det skrev; forelderen regner filene som skitne.
+            // SAFETY: the child removed its output and the parent treats the files as dirty.
             unsafe { libc::_exit(70) };
         }
     }
@@ -295,8 +296,8 @@ mod unix {
 
     type Files = Vec<(u64, PathBuf, Vec<u8>)>;
 
-    /// Barnets skrivetråd: skriver rene filer mens kompileringen fortsetter, og gir utkastet
-    /// og filene som ikke kunne skrives.
+    /// The child's writer thread writes clean files while compilation continues, returning the
+    /// draft and files it could not write.
     struct Writer {
         sender: mpsc::Sender<(usize, Files)>,
         thread: std::thread::JoinHandle<(Draft, Vec<usize>)>,
@@ -327,7 +328,7 @@ mod unix {
         Some(Writer { sender, thread })
     }
 
-    /// Venter på skrivetråden. `None` om den aldri startet eller døde.
+    /// Waits for the writer thread. Returns `None` if it never started or died.
     pub(super) fn stop_writer() -> Option<(Draft, Vec<usize>)> {
         let writer = WRITER.try_lock().ok()?.take()?;
         drop(writer.sender);
@@ -336,26 +337,26 @@ mod unix {
 
     const UNKNOWN: u8 = 0;
     const DIRTY: u8 = 2;
-    /// Meldt ren, men barnet klarte ikke å skrive klassene.
+    /// Reported clean, but the child could not write its classes.
     const LOST: u8 = 3;
     const END: u32 = u32::MAX;
     const MAGIC: u32 = 0x5241_5641;
-    /// Svar på commit: tomt, eller nøkkel og feilmelding.
+    /// Commit response is empty or contains a key and error message.
     const WROTE: u32 = 0x5752_4f54;
 
-    /// Plass i tavlen til katalogene barna lager. Sidene røres først når noe skrives.
+    /// Shared board space for directories created by children. Pages are touched only on write.
     const DIR_LOG: usize = 1 << 20;
 
-    /// Loggen i barnets tavle, for skrivetråden.
+    /// Log in the child's board for its writer thread.
     static LOG: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 
     fn log_cursor(log: *mut u8) -> &'static AtomicU32 {
-        // SAFETY: loggen er sidejustert og starter med telleren; den lever ut prosessen.
+        // SAFETY: the page-aligned log starts with the counter and lives until process exit.
         unsafe { &*log.cast() }
     }
 
-    /// Melder en katalog barnet laget, så forelderen kan fjerne den om bygget feiler etter at
-    /// barnet er borte. Et barn som rydder selv, klarer det ikke mens søsken har filer der.
+    /// Records a directory for parent cleanup if the build fails after the child exits. A child
+    /// cannot remove it while siblings have files there.
     fn log_dir(dir: &Path) {
         let log = LOG.load(Ordering::Relaxed);
         let bytes = dir.as_os_str().as_bytes();
@@ -367,7 +368,7 @@ mod unix {
         if start + size > DIR_LOG {
             return;
         }
-        // SAFETY: området er reservert for denne oppføringen: lengde, ferdigbyte og sti.
+        // SAFETY: this entry has reserved space for the length, ready byte and path.
         unsafe {
             let entry = log.add(start);
             entry
@@ -378,8 +379,8 @@ mod unix {
         }
     }
 
-    /// Én eierbyte per gruppe av kildefiler, delt mellom alle prosessene, og laveste nøkkel
-    /// som ikke kunne skrives. Etter eierbytene ligger loggen over kataloger barna har laget.
+    /// One owner byte per source file group, shared by all processes, and the lowest key that
+    /// failed to write. The child directory log follows the owner bytes.
     struct Board {
         failed: *mut AtomicU64,
         bytes: *mut AtomicU8,
@@ -390,7 +391,7 @@ mod unix {
     impl Board {
         fn new(len: usize) -> io::Result<Self> {
             let len = len.max(1);
-            // SAFETY: anonym delt avbildning; resultatet sjekkes.
+            // SAFETY: the anonymous shared mapping is checked for failure.
             let ptr = unsafe {
                 libc::mmap(
                     std::ptr::null_mut(),
@@ -405,7 +406,7 @@ mod unix {
                 return Err(io::Error::last_os_error());
             }
             let failed: *mut AtomicU64 = ptr.cast();
-            // SAFETY: avbildningen er sidejustert og har plass til tallet før eierbytene.
+            // SAFETY: the mapping is page-aligned with space for the number before the owner bytes.
             unsafe { (*failed).store(u64::MAX, Ordering::Relaxed) };
             Ok(Self {
                 failed,
@@ -419,13 +420,13 @@ mod unix {
             (len + 8).next_multiple_of(8)
         }
 
-        /// Katalogene barna har meldt med `log_dir`.
+        /// Directories children reported via `log_dir`.
         fn logged_dirs(&self) -> Vec<PathBuf> {
             let end = (log_cursor(self.log).load(Ordering::Relaxed) as usize + 4).min(DIR_LOG);
             let mut dirs = Vec::new();
             let mut at = 4;
             while at + 5 <= end {
-                // SAFETY: innenfor loggen; en oppføring leses bare når ferdigbyten er satt.
+                // SAFETY: within the log. Entries are read only after their ready byte is set.
                 unsafe {
                     let entry = self.log.add(at);
                     let len = u32::from_le_bytes(entry.cast::<[u8; 4]>().read()) as usize;
@@ -442,13 +443,13 @@ mod unix {
         }
 
         fn failed(&self) -> &AtomicU64 {
-            // SAFETY: lever like lenge som `self`.
+            // SAFETY: lives as long as `self`.
             unsafe { &*self.failed }
         }
 
         fn slot(&self, batch: usize) -> &AtomicU8 {
             assert!(batch < self.len);
-            // SAFETY: innenfor avbildningen, som er nullstilt og lever like lenge som `self`.
+            // SAFETY: within the zero-initialized mapping that lives as long as `self`.
             unsafe { &*self.bytes.add(batch) }
         }
 
@@ -469,14 +470,14 @@ mod unix {
 
     impl Drop for Board {
         fn drop(&mut self) {
-            // SAFETY: samme avbildning som i `new`.
+            // SAFETY: the same mapping as in `new`.
             unsafe { libc::munmap(self.failed.cast(), Self::log_offset(self.len) + DIR_LOG) };
         }
     }
 
     fn pipe() -> io::Result<(RawFd, RawFd)> {
         let mut fds = [0; 2];
-        // SAFETY: `fds` har plass til to deskriptorer.
+        // SAFETY: `fds` has space for two descriptors.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -484,16 +485,16 @@ mod unix {
     }
 
     fn close(fd: RawFd) {
-        // SAFETY: deskriptoren eies av den som lukker den.
+        // SAFETY: the caller closing the descriptor owns it.
         unsafe { libc::close(fd) };
     }
 
     fn exit(code: i32) -> ! {
-        // SAFETY: avslutter uten å tømme arvede buffere eller kjøre destruktører.
+        // SAFETY: exits without flushing inherited buffers or running destructors.
         unsafe { libc::_exit(code) }
     }
 
-    /// Fil, type og lengden på det som følger.
+    /// File, type and length of the payload.
     fn record(out: &mut Vec<u8>, file: u32, kind: u32, payload: &[u8]) {
         out.extend(file.to_le_bytes());
         out.extend(kind.to_le_bytes());
@@ -507,13 +508,13 @@ mod unix {
         batch: usize,
         claims: Vec<u8>,
         pub(super) dirty: Vec<bool>,
-        /// (siste posisjon, fil), sortert.
+        /// Sorted (last position, file) pairs.
         ends: Vec<(usize, usize)>,
         next_end: usize,
         reported: Vec<usize>,
         draft: Option<Draft>,
         started: Instant,
-        /// Mål eget minne til statistikken.
+        /// Measure this process's memory for statistics.
         private: Option<()>,
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
         report: File,
@@ -537,7 +538,7 @@ mod unix {
             self.claims[file / self.batch] == 1
         }
 
-        /// Forelderen er borte: rydd og avslutt.
+        /// The parent is gone. Clean up and exit.
         fn send(&mut self, bytes: &[u8]) {
             if self.report.write_all(bytes).is_err() {
                 drop(self.draft.take());
@@ -601,7 +602,7 @@ mod unix {
             payload.extend(self.private.map_or(0, |()| private_bytes()).to_le_bytes());
             record(&mut message, END, MAGIC, &payload);
             self.send(&message);
-            // Én byte betyr at bygget lyktes; ellers lukker forelderen røret.
+            // One byte signals build success. Otherwise the parent closes the pipe.
             let mut byte = [0];
             let committed = loop {
                 match self.commit.read(&mut byte) {
@@ -626,8 +627,8 @@ mod unix {
                 draft.keep(u64::MAX);
                 exit(1);
             }
-            // Ved en skrivefeil får barnet laveste feilnøkkel og fjerner nye filer etter den,
-            // som seriell skriving aldri ville skrevet. Ellers lukker forelderen røret.
+            // On a write error, the child receives the lowest failed key and removes new files
+            // after it to match serial output. Otherwise the parent closes the pipe.
             let mut limit = [0; 8];
             let limit = match self.commit.read_exact(&mut limit) {
                 Ok(()) => u64::from_le_bytes(limit),
@@ -638,9 +639,8 @@ mod unix {
         }
     }
 
-    /// Minnet prosessen ikke deler med forelderen: sider den har kopiert ved skriving, og
-    /// sider i avbildninger den har laget selv. `phys_footprint` teller også arvede sider
-    /// som bare er lest.
+    /// Memory private to the process includes pages copied on write and pages in its own mappings.
+    /// `phys_footprint` also counts inherited pages that were only read.
     #[cfg(target_os = "macos")]
     fn private_bytes() -> u64 {
         unsafe extern "C" {
@@ -663,7 +663,7 @@ mod unix {
             // vm_region_submap_info_64
             let mut info = [0i32; 19];
             let mut count = info.len() as u32;
-            // SAFETY: utparametrene har størrelsen kallet forventer.
+            // SAFETY: output parameters have the sizes the call expects.
             #[allow(deprecated)]
             let status = unsafe {
                 mach_vm_region_recurse(
@@ -691,7 +691,7 @@ mod unix {
             }
             address += size;
         }
-        // SAFETY: ingen forutsetninger.
+        // SAFETY: no preconditions.
         pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
     }
 
@@ -734,14 +734,14 @@ mod unix {
         waited: f64,
         wrote: f64,
         children: Vec<f64>,
-        /// Sider hvert barn har kopiert eller laget selv, i MiB.
+        /// Pages copied or allocated by each child, in MiB.
         private: Vec<u64>,
         footprints: Vec<u64>,
     }
 
-    /// Forker `jobs` barn som deler `files` kildefiler. `ends` er siste posisjon i
-    /// kompileringsrekkefølgen for hver fil. Går noe galt før det finnes barn, fortsetter
-    /// prosessen seriell.
+    /// Forks `jobs` children to share `files` source files. `ends` holds each file's final position
+    /// in compilation order. Fall back to serial compilation if setup fails before any child
+    /// exists.
     pub fn start(jobs: usize, files: usize, ends: Vec<usize>) -> Split {
         let start = Instant::now();
         let batch = (files / (jobs * 16)).clamp(1, 8);
@@ -776,7 +776,7 @@ mod unix {
         for (k, &((report_read, report_write), (commit_read, commit_write))) in
             pipes.iter().enumerate()
         {
-            // SAFETY: prosessen er enkelttrådet her.
+            // SAFETY: the process is single-threaded here.
             let pid = unsafe { libc::fork() };
             if pid < 0 {
                 break;
@@ -796,7 +796,7 @@ mod unix {
                 crate::alloc::use_fresh_heap();
                 super::IN_CHILD.store(true, Ordering::Relaxed);
                 LOG.store(board.log, Ordering::Relaxed);
-                // Arvede lister frigjøres ikke: det skriver til delte sider.
+                // Freeing inherited lists would write to shared pages.
                 std::mem::forget(workers);
                 return Split::Child(Child {
                     id: (k + 1) as u8,
@@ -811,17 +811,17 @@ mod unix {
                     started: start,
                     private: std::env::var_os("RAVAC_JOBS_STATS").map(|_| ()),
                     carried: Default::default(),
-                    // SAFETY: barnet eier disse endene alene.
+                    // SAFETY: the child exclusively owns these ends.
                     report: unsafe { File::from_raw_fd(report_write) },
                     commit: unsafe { File::from_raw_fd(commit_read) },
                 });
             }
-            // SAFETY: deskriptoren er gyldig og eies av forelderen.
+            // SAFETY: the descriptor is valid and owned by the parent.
             unsafe { libc::fcntl(report_read, libc::F_SETFL, libc::O_NONBLOCK) };
             workers.push(Worker {
                 id: (k + 1) as u8,
                 pid,
-                // SAFETY: forelderen eier disse endene alene.
+                // SAFETY: the parent exclusively owns these ends.
                 report: Some(unsafe { File::from_raw_fd(report_read) }),
                 commit: Some(unsafe { File::from_raw_fd(commit_write) }),
                 buffer: Vec::new(),
@@ -864,8 +864,8 @@ mod unix {
         })
     }
 
-    /// Barnet skriver ingenting; utskrift telles i stedet som støy (`console::printed`). Det
-    /// holder heller ikke kallerens standardstrømmer åpne.
+    /// Count child output as noise (`console::printed`) instead of printing. Release the caller's
+    /// standard streams in the child.
     fn silence() {
         std::panic::set_hook(Box::new(|_| {
             if !WRITING.get() {
@@ -873,7 +873,7 @@ mod unix {
             }
             exit(101)
         }));
-        // SAFETY: stien er nullterminert; deskriptorene 0–2 erstattes.
+        // SAFETY: the path is NUL-terminated. Descriptors 0–2 are replaced.
         unsafe {
             let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
             if null >= 0 {
@@ -886,8 +886,8 @@ mod unix {
     }
 
     impl Parent {
-        /// Svaret for en fil står fast fra første spørsmål; tapes den etterpå, kompileres den
-        /// på nytt etter løkken (`lost`).
+        /// A file's answer is fixed on the first query. If it is subsequently lost, recompile after
+        /// the loop (`lost`).
         pub(super) fn clean(&mut self, file: usize) -> bool {
             if self.status[file] == UNKNOWN {
                 let start = Instant::now();
@@ -909,7 +909,7 @@ mod unix {
             matches!(self.status[file], CLEAN | LOST)
         }
 
-        /// Venter på og leser meldinger. Usant når ingen barn har mer å si.
+        /// Waits for and reads messages. Returns false when no child has anything left to report.
         fn pump(&mut self) -> bool {
             let mut fds: Vec<_> = self
                 .workers
@@ -925,7 +925,7 @@ mod unix {
             if fds.is_empty() {
                 return false;
             }
-            // SAFETY: `fds` er en gyldig tabell med riktig lengde.
+            // SAFETY: `fds` is a valid array of the specified length.
             let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
             if ready < 0 {
                 return io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
@@ -1001,7 +1001,7 @@ mod unix {
             true
         }
 
-        /// Barnet døde: det som ikke er meldt er skittent, og det som er meldt rent er tapt.
+        /// The child died. Unreported files are dirty and previously reported clean files are lost.
         fn fail(&mut self, k: usize) {
             let worker = &mut self.workers[k];
             worker.ended = true;
@@ -1033,7 +1033,7 @@ mod unix {
                     .map(|w| w.pid)
                     .chain([std::process::id() as _])
                 {
-                    // SAFETY: nullstilt struktur av riktig type til `proc_pid_rusage`.
+                    // SAFETY: zero-initialized structure of the type required by `proc_pid_rusage`.
                     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
                     let ok = unsafe {
                         libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut info).cast())
@@ -1074,7 +1074,7 @@ mod unix {
             for k in committed {
                 let worker = &mut self.workers[k];
                 let report = worker.report.as_mut().unwrap();
-                // SAFETY: deskriptoren er gyldig; svaret leses blokkerende.
+                // SAFETY: the descriptor is valid and the response is read in blocking mode.
                 unsafe { libc::fcntl(report.as_raw_fd(), libc::F_SETFL, 0) };
                 let buffer = &mut worker.buffer;
                 let result = loop {
@@ -1136,10 +1136,10 @@ mod unix {
                 drop(worker.commit);
                 drop(worker.report);
                 let mut status = 0;
-                // SAFETY: nullstilt rusage er gyldig.
+                // SAFETY: a zero-initialized rusage is valid.
                 let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
                 loop {
-                    // SAFETY: venter på eget barn.
+                    // SAFETY: waits for this process's own child.
                     let r = unsafe { libc::wait4(worker.pid, &mut status, 0, &mut usage) };
                     if r >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                         break;
@@ -1159,7 +1159,7 @@ mod unix {
             if let Some(stats) = &self.stats {
                 let clean = self.status.iter().filter(|&&s| s == CLEAN).count();
                 eprintln!(
-                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (barn…, forelder) {:?}, child private MiB {:?} sum {}, abnormal exits {abnormal}",
+                    "ravac-jobs: fork {:.0} ms, children {:.0?} ms, parent waited {:.0} ms, commit {:.0} ms, done {:.0} ms, clean {clean}/{} files, child rss max {} MiB, sum {} MiB, faults {faults}, peak footprint MiB (children…, parent) {:?}, child private MiB {:?} sum {}, abnormal exits {abnormal}",
                     stats.forked * 1e3,
                     stats.children,
                     stats.waited * 1e3,
@@ -1179,11 +1179,12 @@ mod unix {
     impl Drop for Parent {
         fn drop(&mut self) {
             if self.committed && self.stats.is_none() {
-                // Barna har svart og avslutter; å vente på at minnet deres rives ned koster.
+                // The children have responded and are exiting. Waiting for memory teardown takes
+                // time.
                 for worker in self.workers.drain(..) {
                     drop(worker.commit);
                     drop(worker.report);
-                    // SAFETY: høster eget barn hvis det alt er ferdig.
+                    // SAFETY: reaps this process's child if it has already exited.
                     unsafe { libc::waitpid(worker.pid, std::ptr::null_mut(), libc::WNOHANG) };
                 }
                 return;

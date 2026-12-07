@@ -63,7 +63,7 @@ public class Main {
     Object member() { return new Main.@A Plain(); }
 }"#;
 
-/// Typeannotasjoner av gitte slag i alle klassefiler, uten bytekodeposisjon.
+/// Type annotations of the given kinds across all class files, excluding bytecode positions.
 fn instruction_annotations(dir: &std::path::Path, kinds: &[&str]) -> Vec<String> {
     let mut classes: Vec<_> = std::fs::read_dir(dir.join("demo"))
         .unwrap()
@@ -89,7 +89,8 @@ fn instruction_annotations(dir: &std::path::Path, kinds: &[&str]) -> Vec<String>
     lines
 }
 
-/// Kompilerer `source` med javac og ravac og gir annotasjonene av `kinds` fra hver.
+/// Compiles `source` with javac and ravac and returns each compiler's annotations of the requested
+/// `kinds`.
 fn compiled_annotations(name: &str, source: &str, kinds: &[&str]) -> [Vec<String>; 2] {
     let workspace = Workspace::new(name);
     let dir = &workspace.0;

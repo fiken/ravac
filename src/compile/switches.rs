@@ -12,17 +12,17 @@ pub(super) enum YieldContext {
     Argument(Type),
     Applicability(Type),
     ReturnEvidence,
-    /// Boolsk switch i en betingelse: hver `yield` hopper ut når verdien er lik flagget.
+    /// Boolean switch in a condition. Each `yield` branches out when its value matches the flag.
     Condition(bool),
 }
 
 pub(super) struct YieldTarget {
     offset: usize,
     slot: usize,
-    /// Typen til en egen resultatslot; ellers deler resultatet slot med selektoren.
+    /// Type of a dedicated result slot. Otherwise the result shares the selector's slot.
     result: Option<Type>,
-    /// Verdier fra `yield` gjennom en opprydning: lagret type og eventuell int-konstant
-    /// (i betingelseskontekst 1 for tatt gren, 0 for gjennomfall).
+    /// Values yielded across cleanup, with stored type and optional int constant (1 for the taken
+    /// branch and 0 for fallthrough in a condition).
     crossing: Vec<(Type, Option<i32>)>,
     context: YieldContext,
     exits: Vec<YieldExit>,
@@ -45,8 +45,8 @@ struct YieldExit {
     int_constant: Option<i32>,
 }
 
-/// javacs `hasTry`: en unntaksbehandler i kroppen ser selektorslotten med selektortypen, så en
-/// `yield` der kan ikke lagre resultatet i den.
+/// javac's `hasTry`. An exception handler sees the selector slot with its selector type, preventing
+/// a `yield` there from reusing it for the result.
 fn has_handler(body: &[Statement]) -> bool {
     body.iter().any(|statement| match &statement.kind {
         Stmt::Try(..) | Stmt::Finally(..) | Stmt::Resource(..) | Stmt::Synchronized(..) => true,
@@ -137,7 +137,7 @@ struct CaseBinding {
     name: String,
     ty: Type,
     readonly: bool,
-    /// Lesingene i vakten, som feiler om kroppen tilordner bindingen.
+    /// Reads in the guard that fail if the body assigns to the binding.
     guard_reads: CaptureSites,
 }
 
@@ -146,7 +146,7 @@ struct Dispatch {
     unmatched: Option<usize>,
     exhaustive: bool,
     enhanced: bool,
-    /// `pattern.dominated`-posisjoner; javac melder dem etter kroppene og strukturfeilene.
+    /// `pattern.dominated` positions, reported by javac after bodies and structural errors.
     dominated: Vec<usize>,
 }
 
@@ -181,8 +181,8 @@ fn merge_state(join: &mut Option<FinalAssignments>, state: &FinalAssignments) {
 }
 
 impl Context<'_, '_> {
-    /// javacs `CaptureAnalyzer`: en vakt kan bare lese effektivt endelige lokale variabler
-    /// deklarert utenfor den.
+    /// javac's `CaptureAnalyzer` allows a guard to read an external local only if it is effectively
+    /// final.
     pub(super) fn guard_reference(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         if let Some(start) = self.guard_locals
             && self
@@ -196,7 +196,7 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    /// En vakt kan bare tilordne variabler deklarert i vakten selv.
+    /// A guard may assign only to variables declared within it.
     pub(super) fn guard_assignment(&mut self, target: &Expr) -> Result<()> {
         let Some(start) = self.guard_locals else {
             return Ok(());
@@ -262,7 +262,7 @@ impl Context<'_, '_> {
         }
     }
 
-    /// `known` er verdien til en konstant som ikke kan leses fra uttrykket selv.
+    /// `known` supplies a constant value unavailable from the expression itself.
     fn case_key(
         &mut self,
         selector: &Type,
@@ -476,7 +476,8 @@ impl Context<'_, '_> {
         {
             return Ok(None);
         }
-        // Last tabellen før selektoren: initialisering av enumklassene kan ha sideeffekter.
+        // Load the table before the selector because enum class initialization can have side
+        // effects.
         let Ok(Type::Object(owner)) = self.type_probe(&mut Pool::default()).expr(&switch.selector)
         else {
             return Ok(None);
@@ -604,9 +605,9 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    /// javacs gjenoppretting når selektoren har feiltype: er alle konstantetikettene enkle navn
-    /// (kanskje enum-konstanter), attribueres de uten feil; ellers må hver være en konstant, og
-    /// feiltypen regnes som `String`.
+    /// When the selector has an error type, javac attributes simple-name constant labels without
+    /// errors if they could all be enum constants. Otherwise each must be a constant and the error
+    /// type counts as `String`.
     fn erroneous_dispatch(&mut self, switch: &Switch) -> Result<Dispatch> {
         let values = || {
             switch
@@ -618,8 +619,8 @@ impl Context<'_, '_> {
                     _ => None,
                 })
         };
-        // javacs `isErrorEnumSwitch`: bare navn regnes som enumkonstanter og dekker alt. Med
-        // `case null` er switchen utvidet, og etikettene attribueres som uttrykk.
+        // javac's `isErrorEnumSwitch` treats plain names as exhaustive enum constants. With `case
+        // null`, the switch is enhanced and labels are attributed as expressions.
         let null = values().any(|(expr, _)| matches!(expr, Expr::Null));
         let names = !null && values().all(|(expr, _)| matches!(expr, Expr::Name(..)));
         if !names {
@@ -760,8 +761,8 @@ impl Context<'_, '_> {
                     let (shape, mut misses) = match pattern {
                         Pattern::Bind(local, _) => {
                             let target = local.ty.as_ref().ok_or("expected a type pattern")?;
-                            // javacs `checkCastablePattern`; den ukontrollerte testen meldes
-                            // som for instanceof.
+                            // javac's `checkCastablePattern` reports unchecked tests as for
+                            // instanceof.
                             let primitive = self.classes.compiler_level >= 23
                                 && (!target.reference() || !ty.reference());
                             if primitive && !target.reference() {
@@ -793,7 +794,7 @@ impl Context<'_, '_> {
                             } else {
                                 self.pattern_jump(selector, local, PatternSite::Case(*pos))?
                             };
-                            // Som javacs feiltype dekker et feilaktig typemønster alt.
+                            // Like javac's error type, an erroneous type pattern covers everything.
                             let shape = if !local.erroneous_type
                                 && (target.reference() || primitive)
                                 && self.classes.resolved_type(target)?
@@ -834,19 +835,19 @@ impl Context<'_, '_> {
                             _ => false,
                         };
                     }
-                    // Bindinger i flere etiketter er en feil (javac melder den i strukturen);
-                    // vakten ser likevel bindingene til den siste.
+                    // Multiple labels with bindings cause a structural error in javac. The guard
+                    // still sees the final label's bindings.
                     if group.labels.len() > 1 && label_bindings {
                         self.truncate_locals(scope);
                     }
                     self.binding_scope = outer_scope;
                     let erroneous = shape.ty == Type::Null;
-                    // Som javacs `lastPatternErroneous`: bare den siste mønsteretiketten teller.
+                    // Like javac's `lastPatternErroneous`, consider only the last pattern label.
                     covered = erroneous;
                     let total = !erroneous
                         && matches!(pattern, Pattern::Bind(..))
                         && unconditional
-                        // javacs feiltype er en undertype av alle typer.
+                        // javac's error type is a subtype of every type.
                         && (unresolved || primitive_tests::unconditionally_exact(self.classes, &ty.erased(), &shape.ty)?);
                     let conflict = if total && total_pattern {
                         Some("compiler.err.duplicate.unconditional.pattern")
@@ -889,13 +890,13 @@ impl Context<'_, '_> {
                     unreachable!()
                 };
                 let mut known = None;
-                // Som javacs `enumConstant` slås enumetiketter opp blant konstantene først.
+                // Like javac's `enumConstant`, look for enum labels among constants first.
                 if let Expr::Name(name, _) = expr
                     && enum_selector.is_none()
                     && let Some((local, init)) = block_local(switch, index, name)
                 {
-                    // En lokal fra en tidligere case i switch-blokken er i skop, men aldri
-                    // definitivt tilordnet ved etiketten (javacs Flow).
+                    // A local from an earlier case is in scope but never definitely assigned at the
+                    // label (javac's Flow).
                     let constant = match init {
                         Some(init) if local.readonly => self.constant(&init.expr)?,
                         _ => None,
@@ -1054,7 +1055,7 @@ impl Context<'_, '_> {
                 value.offset.map(|p| (p, "switch.expression")),
             )?;
             if crossing {
-                // Hver gren går gjennom opprydningen for seg; 1 markerer den tatte.
+                // Each branch runs cleanup separately. Mark the taken branch with 1.
                 let index = self.yields.len() - 1;
                 let entry = self.yields.last_mut().unwrap();
                 entry.crossing.push((Type::Boolean, Some(0)));
@@ -1189,8 +1190,8 @@ impl Context<'_, '_> {
             SwitchOutcome::Statement(_) => unreachable!(),
         }
     }
-    /// Kontrollerer etikettkombinasjoner og gjennomfall til og fra mønstre slik javac gjør.
-    /// Som i javacs `checkSwitchCaseStructure` meldes etikettene (pass 0) før gjennomfallet (1).
+    /// Checks label combinations and fallthrough to and from patterns as javac does. Like
+    /// `checkSwitchCaseStructure`, report labels (pass 0) before fallthrough (pass 1).
     fn check_case_structure(
         groups: &[SwitchGroup],
         index: usize,
@@ -1264,7 +1265,7 @@ impl Context<'_, '_> {
 
     fn enter_case(&mut self, base: usize, mut arm: Arm, falls: bool, empty: bool) -> Result<()> {
         if falls && empty {
-            // Bindingene i en tom gruppe som forrige gruppe faller inn i, kan ikke brukes.
+            // An empty group reached by fallthrough from the previous group has no usable bindings.
             arm.bindings.clear();
         }
         let shared = self.locals.split_off(base);
@@ -1309,7 +1310,8 @@ impl Context<'_, '_> {
             guard_reads,
         } in arm.bindings
         {
-            // Mønsteret har alt sjekket bindingen mot alt annet enn lokale fra tidligere case.
+            // The pattern already checked the binding against everything except locals from earlier
+            // cases.
             if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
                 return Err(format!("duplicate local '{name}'"));
             }
@@ -1369,7 +1371,7 @@ impl Context<'_, '_> {
                 | YieldContext::Assignment(_)
                 | YieldContext::Argument(_)),
             ) if !self.probing_types && switch.groups.iter().any(|g| has_handler(&g.body)) => {
-                // Feiler proben, melder den egentlige kompileringen feilen.
+                // If the probe fails, actual compilation reports the error.
                 let ty = match context {
                     YieldContext::Assignment(ty) | YieldContext::Argument(ty) => Some(ty.clone()),
                     _ => self
@@ -1392,7 +1394,8 @@ impl Context<'_, '_> {
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
         let erroneous = ty == Type::Null && self.failed_value_site != failed;
-        // En uløst selektortype er meldt; som javacs feiltype dekker switchen alt.
+        // The unresolved selector type was already reported. Like javac's error type, the switch
+        // covers everything.
         let unresolved = !self.classes.resolved_type(&ty)?;
         if unresolved {
             ty = Type::Object("java/lang/Object".into());
@@ -1487,7 +1490,7 @@ impl Context<'_, '_> {
             } else {
                 self.finals = direct.clone();
             }
-            // Som javacs Attr: blandede case-former meldes én gang, ved første avvik.
+            // Like javac's Attr, report mixed case forms once at the first mismatch.
             if !mixed && group.arrow != switch.groups[0].arrow {
                 mixed = true;
                 self.case_error(
@@ -1559,7 +1562,7 @@ impl Context<'_, '_> {
             }
             merge_state(&mut joined, &self.finals);
         }
-        // Som javacs Attr: strukturen og dominansen sjekkes etter kroppene.
+        // Like javac's Attr, check structure and dominance after the bodies.
         let dominated = dispatch
             .dominated
             .iter()
@@ -1701,7 +1704,7 @@ impl Context<'_, '_> {
     }
 }
 
-/// Den siste lokale `name` som er deklarert direkte i en case før gruppe `group`.
+/// Last local named `name` declared directly in a case before `group`.
 fn block_local<'s>(
     switch: &'s Switch,
     group: usize,

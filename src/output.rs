@@ -54,7 +54,7 @@ impl Drop for PendingFile {
     }
 }
 
-/// Skriver en ny fil rett på plass. `Ok(false)`: filen fantes, ingenting er skrevet.
+/// Writes a new file in place. Returns `Ok(false)` without writing if the file already exists.
 fn create(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     let mut file = match File::create_new(path) {
         Ok(file) => file,
@@ -69,7 +69,7 @@ fn create(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     result.map(|()| true)
 }
 
-/// Lager `dir` med foreldre og legger til de som ble laget her, øverst først.
+/// Creates `dir` and its parents, recording newly created directories from the top down.
 fn create_dirs(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
     let missing: Vec<_> = dir
         .ancestors()
@@ -85,14 +85,14 @@ fn create_dirs(dir: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-/// Klassefiler et fork-barn skriver før forelderen vet om bygget lykkes. Nye filer skrives rett
-/// på plass; finnes målet, skrives en midlertidig fil som flyttes ved `commit`. Uten `keep`
-/// fjernes alt igjen.
+/// Class files written by a forked child before the parent knows the build result. Write new files
+/// in place and existing targets to temporary files renamed at `commit`. Without `keep`, remove the
+/// draft.
 #[derive(Default)]
 pub struct Draft {
     known: HashSet<PathBuf>,
     pub dirs: Vec<PathBuf>,
-    /// Kalles for hver katalog utkastet lager.
+    /// Called for each directory created by the draft.
     pub on_dir: Option<fn(&Path)>,
     created: Vec<(u64, PathBuf)>,
     pending: Vec<(u64, PendingFile)>,
@@ -100,7 +100,7 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Skriver én kildefils klassefiler (nøkkel, mål, byter). Ved feil fjernes de igjen.
+    /// Writes one source file's class files (key, target, bytes). Removes them on failure.
     pub fn write(&mut self, files: &[(u64, PathBuf, Vec<u8>)]) -> bool {
         let (created, pending) = (self.created.len(), self.pending.len());
         for (key, path, bytes) in files {
@@ -143,9 +143,9 @@ impl Draft {
         self.pending.truncate(pending);
     }
 
-    /// Flytter de midlertidige filene på plass i nøkkelrekkefølge, men ingen etter den laveste
-    /// feilen hos noen skriver (`failed`). Gir egen feil med lavest nøkkel. Mange filer fordeles
-    /// på inntil `writers` tråder.
+    /// Renames temporary files into place in key order up to the lowest error from any writer
+    /// (`failed`). Returns this writer's lowest-key error. Large batches use up to `writers`
+    /// threads.
     pub fn commit(&mut self, failed: &AtomicU64, writers: usize) -> Option<(u64, String)> {
         let mut pending = std::mem::take(&mut self.pending);
         pending.sort_by_key(|(key, _)| *key);
@@ -166,7 +166,7 @@ impl Draft {
         if writers < 2 {
             return work(&mut pending);
         }
-        // Hver tråd tar hver `writers`-te fil, så alle går i nøkkelrekkefølge.
+        // Each thread takes every `writers`th file so all threads proceed in key order.
         let mut lanes: Vec<Vec<(u64, PendingFile)>> = (0..writers).map(|_| vec![]).collect();
         for (i, file) in pending.into_iter().enumerate() {
             lanes[i % writers].push(file);
@@ -185,7 +185,7 @@ impl Draft {
         errors.into_iter().min_by_key(|(key, _)| *key)
     }
 
-    /// Beholder filene til og med nøkkelen `limit` og fjerner resten.
+    /// Keeps files through key `limit` and removes the rest.
     pub fn keep(mut self, limit: u64) {
         self.pending.clear();
         self.created.retain(|(key, _)| *key > limit);
@@ -207,8 +207,8 @@ impl Drop for Draft {
 
 pub type Batch = Vec<(u64, PathBuf, Vec<u8>)>;
 
-/// Seriell kjøring: en egen tråd skriver klassefilene til rene kildefiler mens kompileringen
-/// fortsetter, som i fork-barna. Uten `finish` fjernes alt igjen.
+/// During serial compilation a writer thread emits clean source files' classes while compilation
+/// continues, as in forked children. Without `finish`, remove the draft.
 pub struct Stream {
     sender: Option<mpsc::Sender<Batch>>,
     thread: Option<thread::JoinHandle<(Draft, Vec<Batch>)>>,
@@ -235,7 +235,7 @@ impl Stream {
         })
     }
 
-    /// Gir filene tilbake om tråden er borte.
+    /// Returns the files if the thread is gone.
     pub fn send(&mut self, files: Batch) -> std::result::Result<(), Batch> {
         match &self.sender {
             Some(sender) => sender.send(files).map_err(|error| error.0),
@@ -243,7 +243,7 @@ impl Stream {
         }
     }
 
-    /// Venter på tråden: utkastet, og filene den ikke fikk skrevet.
+    /// Waits for the thread and returns its draft and any files it could not write.
     pub fn finish(mut self) -> Option<(Draft, Vec<Batch>)> {
         self.sender = None;
         self.thread.take()?.join().ok()
@@ -259,9 +259,9 @@ impl Drop for Stream {
     }
 }
 
-/// Skriver resten av et bygg der `draft` alt har skrevet noe: `files` (nøkkel, mål, byter,
-/// sortert) skrives, og utkastets midlertidige filer flyttes på plass. Ved feil meldes den med
-/// lavest nøkkel, og nye filer etter den fjernes, som seriell skriving aldri ville skrevet.
+/// Finishes a build partially written by `draft`. Writes sorted `files` (key, target, bytes) and
+/// installs temporary files. Reports the lowest-key error and removes later new files to match
+/// serial output.
 pub fn write_rest(mut draft: Draft, files: &[(u64, &Path, &[u8])]) -> Result<()> {
     let failed = AtomicU64::new(u64::MAX);
     let mut errors: Vec<_> = write_keyed(files, &failed).err().into_iter().collect();
@@ -278,7 +278,7 @@ pub fn write_rest(mut draft: Draft, files: &[(u64, &Path, &[u8])]) -> Result<()>
     }
 }
 
-/// Fjerner kataloger som er tomme, dypeste først.
+/// Removes empty directories, deepest first.
 pub fn remove_empty_dirs(dirs: &[PathBuf]) {
     let mut dirs: Vec<_> = dirs.iter().collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
@@ -300,9 +300,9 @@ pub fn write_files(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
     write_keyed(&files, &AtomicU64::new(u64::MAX)).map_err(|(_, message)| message)
 }
 
-/// Skriver filene i nøkkelrekkefølge: nye rett på plass, eksisterende via midlertidig fil og
-/// rename. Filer med høyere nøkkel enn den laveste feilen hos noen skriver (`failed`) skrives
-/// ikke; gir egen feil med lavest nøkkel.
+/// Writes files in key order, directly for new paths or by temporary file and rename for existing
+/// paths. Stops above the lowest error key from any writer (`failed`) and returns this writer's
+/// lowest-key error.
 pub fn write_keyed(
     files: &[(u64, &Path, &[u8])],
     failed: &AtomicU64,
@@ -365,8 +365,8 @@ pub fn write_keyed(
     }
 }
 
-/// Som javacs `--debug=dumpmodifiers=cfim`: flaggene klassen, feltene, metodene og
-/// InnerClasses-oppføringene har i den skrevne klassefilen.
+/// Like javac's `--debug=dumpmodifiers=cfim`, reports flags of classes, fields, methods and
+/// InnerClasses entries in the emitted class file.
 pub fn dump_modifiers(kinds: &str, name: &str, bytes: &[u8]) -> Result<String> {
     let mut r = Reader { bytes, pos: 8 };
     let mut utf = vec![None; usize::from(r.u2()?)];

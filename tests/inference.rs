@@ -541,7 +541,7 @@ fn generic_lambda_nested_in_a_generic_lambda_with_a_conditional_argument() {
 #[test]
 fn conditionals_in_arguments_of_calls_nested_in_generic_calls() {
     compare_program(
-        "conditionals-in-arguments-of-calls-neste",
+        "conditionals-in-arguments-of-calls-nested",
         r#"package demo;
         import java.util.HashMap;
         import java.util.LinkedHashMap;
@@ -798,8 +798,8 @@ fn nested_collector_lambdas_wait_for_the_enclosing_call() {
         import java.util.stream.Stream;
         class Main {
             static class Base { Long getId() { return 1L; } }
-            static class Konto extends Base { List<String> files() { return List.of("f"); } }
-            static Map<Long, List<String>> inherited(List<Konto> l) {
+            static class Account extends Base { List<String> files() { return List.of("f"); } }
+            static Map<Long, List<String>> inherited(List<Account> l) {
                 return l.stream()
                     .collect(groupingBy(Base::getId, flatMapping(b -> b.files().stream(), toList())))
                     .entrySet().stream()
@@ -831,7 +831,7 @@ fn nested_collector_lambdas_wait_for_the_enclosing_call() {
                 return concat(words, Stream.empty()).sorted(Comparator.comparing(String::length)).toList();
             }
             public static void main(String[] args) {
-                System.out.println(inherited(List.of(new Konto())));
+                System.out.println(inherited(List.of(new Account())));
                 System.out.println(identityKey(List.of("a")));
                 System.out.println(asArgument(Map.of(1, 2L)));
                 System.out.println(byValue(Map.of(1, " v ")));

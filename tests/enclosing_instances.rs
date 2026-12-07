@@ -1,5 +1,5 @@
-//! Diagnoser for `this`, `C.this`, `C.super` og `q.new` som javac: i konstruktørprologen, med
-//! klasser som ikke omslutter koden, og når et brukerfelt kolliderer med `this$0`.
+//! Match javac diagnostics for `this`, `C.this`, `C.super` and `q.new` in constructor prologues,
+//! with non-enclosing classes and when a user field clashes with `this$0`.
 mod common;
 
 use common::{Workspace, compare_diagnostics, execute, jdk, ravac, success};

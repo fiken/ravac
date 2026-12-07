@@ -4,7 +4,7 @@ use crate::diagnostics::{TypePrinter, bounds::TypeArity};
 
 pub(super) enum Location {
     Enclosing(Option<Type>),
-    /// En typevariabel i en omsluttende klasse, skjult av en statisk kontekst.
+    /// Type variable in an enclosing class hidden by a static context.
     StaticVariable,
     BadSource {
         binary: String,
@@ -24,18 +24,18 @@ pub(super) enum Location {
 pub enum Phase {
     Enter,
     Declaration,
-    /// Navnet på en annotasjon i javacs `Annotate`-kø (medlemmer og typeparametre);
-    /// meldes når annotasjonen attribueres.
+    /// Annotation name in javac's `Annotate` queue (members and type parameters), reported during
+    /// annotation attribution.
     Annotation,
     Body,
 }
 
-/// Feil javac melder i Enter og MemberEnter, i den rekkefølgen den møter dem.
+/// Errors reported by javac in Enter and MemberEnter in encounter order.
 pub struct EnterIssue {
     pub offset: usize,
     pub phase: Phase,
     class: usize,
-    /// Navnet på en annotasjon, ikke en type i deklarasjonen.
+    /// Name of an annotation rather than a type in the declaration.
     annotation: bool,
     recoverable: bool,
     invalid_qualifier: bool,
@@ -49,8 +49,8 @@ enum Problem {
     SupertypeKind(crate::diagnostics::bounds::SupertypeKind),
     Ambiguous(String, [String; 2]),
     BadClass(String),
-    /// `context` er de leksikalt omsluttende klassene for et enkelt navn, der javac kan
-    /// finne en arvet medlemstype som ikke er tilgjengelig.
+    /// For a simple name, `context` holds the lexically enclosing classes where javac can find an
+    /// inaccessible inherited member type.
     Missing {
         name: String,
         location: Location,
@@ -67,22 +67,22 @@ enum Problem {
         method: bool,
     },
     Receiver(Receiver),
-    /// Klassene i et kvalifisert typenavn, med posisjonen til `.` foran hver; javac melder
-    /// den første som ikke er tilgjengelig fra `context` (de leksikalt omsluttende klassene).
+    /// Classes in a qualified type name and their preceding dot positions. javac reports the first
+    /// class inaccessible from the lexically enclosing classes in `context`.
     Access {
         classes: Vec<(usize, String)>,
         context: Vec<String>,
         package: String,
     },
-    /// `unresolved`: typen ble ikke funnet i Enter, bare som arvet medlem etterpå.
+    /// `unresolved` means Enter missed the type and a later lookup found it as an inherited member.
     Inaccessible {
         class: String,
         unresolved: bool,
     },
-    /// Pakkedeklarasjonen; javacs `checkClassPackageClash` melder om pakken eller en ytre
-    /// pakke også er en klasse.
+    /// Package declaration. javac's `checkClassPackageClash` reports if this package or an
+    /// enclosing package is also a class.
     PackageClash(String),
-    /// En klasse som heter et begrenset typenavn (`var`, `yield`); javac gir den feiltypen.
+    /// A class with a restricted type name (`var`, `yield`) receives javac's error type.
     RestrictedReference {
         name: String,
         missing_type: bool,
@@ -124,8 +124,8 @@ pub(crate) fn package_message(
     })
 }
 
-/// Avgjør tilgangen til kvalifiserte typenavn nå som alle klasser er kjent, som javacs
-/// `Resolve.isAccessible`; tilgjengelige navn fjernes.
+/// Resolves qualified type access now that all classes are known, like javac's
+/// `Resolve.isAccessible`. Removes accessible names.
 pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result<()> {
     let mut resolved = Vec::with_capacity(issues.len());
     for mut issue in issues.drain(..) {
@@ -200,8 +200,8 @@ fn package_of(binary: &str) -> &str {
     binary.rsplit_once('/').map_or("", |p| p.0)
 }
 
-/// En medlemstype `name` i en supertype av `owner`, uansett tilgang (javacs
-/// `findInheritedMemberType` gir da en tilgangsfeil).
+/// Member type `name` in a supertype of `owner`, regardless of access. javac's
+/// `findInheritedMemberType` reports an access error for an inaccessible member.
 fn inherited_member(classes: &Classes, owner: &str, name: &str) -> Result<Option<String>> {
     fn search(
         classes: &Classes,
@@ -247,7 +247,7 @@ fn accessible(
         && (class.flags & PUBLIC != 0 || package_of(&class.name) == package))
 }
 
-/// Feilene i `phase` i den rekkefølgen javac melder dem: en klasses medlemmer før nøstede klassers.
+/// Errors from `phase` in javac order. A class's members precede members of nested classes.
 pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
     let mut ordered: Vec<_> = issues.iter().filter(|i| i.phase == phase).collect();
     if phase == Phase::Declaration {
@@ -356,7 +356,7 @@ impl EnterIssue {
         false
     }
 
-    /// En type i deklarasjonen mangler, ikke bare en annotasjon på den.
+    /// A type in the declaration itself is missing, beyond any missing annotation.
     pub(super) fn erroneous_type(&self) -> bool {
         !self.annotation
             && (self.unresolved()
@@ -364,7 +364,8 @@ impl EnterIssue {
                 || matches!(self.problem, Problem::NonReferenceArgument(_)))
     }
 
-    /// javac slår opp deklarasjonsannotasjoner i `Annotate`, typeannotasjoner i signaturer med typen.
+    /// javac looks up declaration annotations in `Annotate` and signature type annotations with
+    /// their type.
     pub(super) fn mark_annotation(&mut self, declaration: bool) {
         self.annotation = true;
         if declaration && self.phase == Phase::Declaration {
@@ -372,7 +373,7 @@ impl EnterIssue {
         }
     }
 
-    /// Klassens egne annotasjoner slås opp i klassens header.
+    /// Look up a class's own annotations in its header.
     pub(super) fn enter_header(&mut self, class: usize) {
         if self.phase == Phase::Annotation {
             self.phase = Phase::Declaration;
@@ -547,7 +548,7 @@ impl EnterIssue {
                     format!("package {name} clashes with class of same name")
                 }));
             }
-            Problem::Access { .. } => unreachable!("tilgang avgjøres i resolve_access"),
+            Problem::Access { .. } => unreachable!("access is checked in resolve_access"),
         };
         Self::missing_message(absent, location, context, classes, raw).map(Some)
     }
@@ -728,7 +729,7 @@ impl Parser<'_> {
         Ok(binary)
     }
 
-    /// Husker klassene i et kvalifisert typenavn for tilgangssjekken (`resolve_access`).
+    /// Records classes in a qualified type name for the access check (`resolve_access`).
     pub(super) fn qualified_access(
         &mut self,
         start: usize,
@@ -803,7 +804,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Som `qualified_access`, for en medlemstype valgt etter typeargumenter (`G<T>.Inner`).
+    /// Like `qualified_access`, for a member type selected after type arguments (`G<T>.Inner`).
     pub(super) fn member_access(&mut self, dot: usize, binary: &str) -> Result<()> {
         if (self.lookup.flags)(binary)?.is_some_and(|f| f & PUBLIC == 0) {
             self.record_access(dot, vec![(dot, binary.to_owned())]);

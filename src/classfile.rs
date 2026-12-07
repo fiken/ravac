@@ -18,10 +18,10 @@ use std::collections::BTreeMap;
 use crate::syntax::{Class, Literal, Result, Type};
 
 pub(crate) const MAX_CODE: usize = 65535;
-/// Lengste strengkonstant javac godtar, målt i UTF-16-enheter.
+/// Longest string constant javac accepts, in UTF-16 code units.
 pub const MAX_STRING_LENGTH: usize = 65535;
 
-/// Klassefilgrensen en mislykket koding brøt, med javacs diagnosenøkkel.
+/// Class file limit exceeded during encoding, with javac's diagnostic key.
 pub enum Limit {
     Pool,
     Utf8(String),
@@ -79,8 +79,8 @@ enum Constant {
     Package(u16),
 }
 
-/// `LambdaMetafactory.altMetafactory`: serialiserbar, markørgrensesnitt og broer med annen
-/// erasure enn den funksjonelle metoden.
+/// `LambdaMetafactory.altMetafactory` supports serialization, marker interfaces and bridges whose
+/// erasure differs from the functional method's.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct AlternateFactory {
     pub serializable: bool,
@@ -88,7 +88,7 @@ pub struct AlternateFactory {
     pub bridges: Vec<String>,
 }
 
-/// Ett `if` i `$deserializeLambda$` (javacs `addDeserializationCase`).
+/// One `if` in `$deserializeLambda$` (javac's `addDeserializationCase`).
 #[derive(PartialEq)]
 pub struct DeserializeCase {
     pub implementation: (u8, String, String, String),
@@ -105,7 +105,7 @@ pub struct PoolCheckpoint {
     dependents: usize,
 }
 
-/// Mengde av konstantindekser som bitkart.
+/// Bitmap of constant pool indices.
 #[derive(Default)]
 struct IndexBits(Vec<u64>);
 
@@ -151,9 +151,9 @@ pub struct Pool {
     bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
     indices: HashMap<Constant, u16>,
     utf_indices: HashMap<std::rc::Rc<str>, u16>,
-    /// Utf8-oppføringer brukt som deskriptor eller signatur.
+    /// Utf8 entries used as descriptors or signatures.
     descriptors: IndexBits,
-    /// Oppføringer bare brukt av bootstrap-metoder, som javac skriver sist.
+    /// Entries used only by bootstrap methods. javac writes these last.
     bootstrap_entries: HashSet<u16>,
     bootstrap_phase: bool,
 }
@@ -175,7 +175,7 @@ impl Pool {
     }
 
     pub fn discard_unused(&mut self, from: PoolCheckpoint) {
-        // En syntetisk metode kan referere til konstanter fra den døde koden.
+        // A synthetic method can reference constants from dead code.
         if self.dependent_count() != from.dependents {
             return;
         }
@@ -258,7 +258,7 @@ impl Pool {
             return Some(Limit::Pool);
         }
         self.items.iter().find_map(|item| match item {
-            // CESU-8 er høyst dobbelt så langt som UTF-8.
+            // CESU-8 takes at most twice as many bytes as UTF-8.
             Constant::Utf8(s)
                 if s.len() > usize::from(u16::MAX) / 2
                     && cesu8::to_java_cesu8(s).len() > usize::from(u16::MAX) =>
@@ -271,15 +271,15 @@ impl Pool {
     pub fn add_synthetic(&mut self, method: crate::syntax::Method, code: Code) {
         self.synthetic_methods.push((method, Some(code)));
     }
-    /// Aksessmetoder lages i javacs `Lower`, etter lambdaene.
+    /// javac's `Lower` creates access methods after the lambdas.
     pub fn add_access_method(&mut self, method: crate::syntax::Method, code: Code) {
         self.access_methods.push((method, Some(code)));
     }
     pub fn add_lambda_method(&mut self, method: crate::syntax::Method, code: Code) {
         self.lambda_methods.push((method, Some(code)));
     }
-    /// Lambdametodene i javacs rekkefølge (`LambdaToMethod` legger dem først i listen), med
-    /// `$deserializeLambda$` foran.
+    /// Lambda methods in javac order (`LambdaToMethod` prepends them), with `$deserializeLambda$`
+    /// first.
     pub fn finish_lambda_methods(&mut self, deserialize: Option<(crate::syntax::Method, Code)>) {
         let lambdas = std::mem::take(&mut self.lambda_methods);
         self.synthetic_methods
@@ -327,7 +327,7 @@ impl Pool {
         };
     }
     fn utf(&mut self, value: &str) -> u16 {
-        // Vanligste oppslag: unngå å allokere en nøkkel for tekst som alt finnes.
+        // Avoid allocating a key for existing text on the most common lookup path.
         if let Some(&index) = self.utf_indices.get(value) {
             self.used_outside_bootstrap(index);
             return index;
@@ -347,7 +347,7 @@ impl Pool {
             self.bootstrap_entries.remove(&index);
         }
     }
-    /// En vanlig klasse har rundt hundre konstanter; slipper de første utvidelsene.
+    /// A typical class has about a hundred constants. Reserve space to avoid early reallocations.
     fn reserve_first(&mut self) {
         if self.items.is_empty() {
             self.items.reserve(128);
@@ -355,8 +355,8 @@ impl Pool {
             self.indices.reserve(48);
         }
     }
-    /// Klasser nevnt av klasseoppføringer og deskriptorer i `range`; `bootstrap` velger
-    /// oppføringene bare bootstrap-metodene bruker.
+    /// Classes referenced by class entries and descriptors in `range`. `bootstrap` selects entries
+    /// used only by bootstrap methods.
     fn referenced_classes(
         &self,
         range: std::ops::Range<usize>,
@@ -414,7 +414,7 @@ impl Pool {
         desc: &str,
         kind: fn(u16, u16) -> Constant,
     ) -> u16 {
-        // Medlemsreferansen kommer før de nye konstantene den viser til.
+        // The member reference precedes the new constants it references.
         let slot = self.items.len();
         self.items.push(Constant::Reserved);
         let (class, ty) = self.member(owner, name, desc);
@@ -605,7 +605,7 @@ impl Pool {
             match item {
                 Constant::Utf8(s) => {
                     out.push(1);
-                    // ASCII uten NUL er alt gyldig; sparer den bytevise sjekken.
+                    // ASCII without NUL is already valid. Skip the bytewise check.
                     let encoded = if s.is_ascii() && !s.as_bytes().contains(&0) {
                         std::borrow::Cow::Borrowed(s.as_bytes())
                     } else {
@@ -688,8 +688,8 @@ enum StackItem {
     Object(String),
 }
 
-/// Gi utsatt putfield den første medlemsplassen etter lagringsstedet. Andre konstanttyper
-/// beholder indeksene slik at ldc-bredder og bytekodeposisjoner er uendret.
+/// Give the deferred putfield the first member slot after the store. Keep other constant indices to
+/// preserve ldc widths and bytecode positions.
 #[derive(Default)]
 struct MemberOrder(Vec<u16>);
 
@@ -774,8 +774,8 @@ pub struct Code {
     frames: BTreeMap<usize, Frame>,
     handlers: Vec<Handler>,
     pub(crate) record_accessors: Option<Vec<(usize, usize)>>,
-    /// Konstruktørens `this.this$N = this$N` med stakkdybden den trenger. Fjernes om feltet
-    /// ikke skrives. Ellers fylles feltindeksen inn ved serialisering.
+    /// The constructor's `this.this$N = this$N` and its required stack depth. Remove it if the
+    /// field is omitted. Otherwise fill in the field index during serialization.
     outer_this_store: Option<OuterStore>,
 }
 
@@ -853,7 +853,7 @@ impl Code {
             self.indexed(0x13, index, 1);
         }
     }
-    /// Fjerner død kode og forkorter hopp. Gir `false` når koden fortsatt er for stor.
+    /// Removes dead code and shortens branches. Returns `false` if the code is still too large.
     fn compact(&mut self) -> Result<bool> {
         if self.labeled_goto || !self.folded.is_empty() || !self.blanks.is_empty() {
             if !self.compact_branches()? {
@@ -955,7 +955,7 @@ impl Code {
             .strip_prefix('[')
             .ok_or("expected varargs array")?;
         if element == "V" {
-            // Attribuering av kall til en allerede diagnostisert void-vararg.
+            // Attributes calls to a void vararg that already produced a diagnostic.
             pool.invalid_parameters = true;
             return Ok(());
         } else if let Some(name) = element.strip_prefix('L').and_then(|s| s.strip_suffix(';')) {
@@ -1376,8 +1376,8 @@ fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
     Ok(())
 }
 
-/// Flagg tillatt i InnerClasses: synlighet, `static`, `final`, grensesnitt, `abstract`,
-/// `synthetic`, annotasjon og enum.
+/// Flags allowed in InnerClasses include visibility, static, final, interface, abstract, synthetic,
+/// annotation and enum.
 const INNER_CLASS_FLAGS: u16 = 0x761F;
 
 fn inner_class_entry(entries: &mut Vec<u8>, pool: &mut Pool, inner: &Class) {
@@ -1401,9 +1401,9 @@ fn inner_class_entry(entries: &mut Vec<u8>, pool: &mut Pool, inner: &Class) {
     }
 }
 
-/// Nestede klasser i InnerClasses, i javacs rekkefølge (`PoolWriter.enterInner`, ytre
-/// først): det koden nevner, medlemsklasser og lokale klasser baklengs, resten av poolen
-/// og til slutt det bare bootstrap-metodene nevner.
+/// Nested classes in javac's InnerClasses order (`PoolWriter.enterInner`, outer first). Start with
+/// classes referenced by code, then member and local classes in reverse, the remaining pool and
+/// finally bootstrap-only references.
 fn inner_class_list<'c>(
     class: &Class,
     pool: &Pool,
@@ -1435,7 +1435,8 @@ fn inner_class_list<'c>(
     (nested, helper_index)
 }
 
-/// Klasser nestet direkte i `class`, baklengs som javacs medlemsscope og `trans_local`.
+/// Classes nested directly in `class`, in reverse order like javac's member scope and
+/// `trans_local`.
 fn directly_nested<'c>(class: &Class, classes: &'c Classes<'_>) -> Vec<&'c Class> {
     let Ok(host) = classes.nest_host(class) else {
         return vec![];
@@ -1448,8 +1449,8 @@ fn directly_nested<'c>(class: &Class, classes: &'c Classes<'_>) -> Vec<&'c Class
         .collect()
 }
 
-/// NestMembers i javacs rekkefølge (`ClassWriter.listNested`): hver klasse fulgt av sine
-/// medlemsklasser og deretter sine lokale klasser.
+/// NestMembers in javac's `ClassWriter.listNested` order. Each class precedes its member classes,
+/// then its local classes.
 fn list_nested<'c>(class: &Class, classes: &'c Classes<'_>, out: &mut Vec<&'c Class>) {
     let nested = directly_nested(class, classes);
     for member in [true, false] {
@@ -1508,8 +1509,8 @@ fn enter_inner<'c>(
     }
 }
 
-/// Klassene en deskriptor eller signatur nevner, i rekkefølgen javacs signaturgenerator
-/// melder dem.
+/// Classes referenced by a descriptor or signature, in the order javac's signature generator
+/// reports them.
 fn signature_classes(sig: &str, out: &mut Vec<String>) {
     let b = sig.as_bytes();
     let mut i = 0;
@@ -1782,8 +1783,8 @@ pub fn encode(
                 .iter()
                 .all(|s| matches!(s.kind, crate::syntax::Stmt::InitStatic(..)))
     });
-    // javacs rekkefølge: kildemetoder, broer og lambdaer, så `Lower` (`$values`, aksessmetoder)
-    // og til sist `<clinit>` fra `Gen`.
+    // javac emits source methods, bridges and lambdas, followed by methods from `Lower` (`$values`,
+    // access methods) and finally `<clinit>` from `Gen`.
     let late = |m: &crate::syntax::Method| {
         m.name == "<clinit>" || (m.flags & 0x1000 != 0 && m.name.starts_with("$values"))
     };
@@ -1903,7 +1904,8 @@ pub fn encode(
             || classes.emit_parameters
                 && (method.flags & 0x1000 == 0 || bridge)
                 && !method.name.starts_with("lambda$");
-        // javac skriver flaggene uten navn når ytre instans eller enumparametre er syntetiske/mandated.
+        // javac writes flags without names for synthetic or mandated enclosing-instance and enum
+        // parameters.
         let flagged = classes.target_level >= 8
             && !(method.name == "<init>" && method.flags & crate::syntax::SYNTHETIC != 0)
             && (bridge
@@ -1951,7 +1953,8 @@ pub fn encode(
             n += 1;
         }
         n += deprecated_attribute(&mut data, pool, method.deprecated)?;
-        // javacs `ANONCONSTR` (konstruktør avledet fra superklassens) får aldri Signature.
+        // javac's `ANONCONSTR` (a constructor derived from the superclass constructor) never gets a
+        // Signature attribute.
         let derived_constructor =
             method.name == "<init>" && class.anonymous.is_some() && class.interfaces.is_empty();
         if method.flags & 0x1000 == 0 && !derived_constructor {
@@ -2094,8 +2097,8 @@ pub fn encode(
                     };
                     if let Some(m) = constructor {
                         let desc = if desc.is_empty() {
-                            // javac bruker kildesignaturen med ytre instans, uten fangster,
-                            // navn og ordinal.
+                            // javac uses the source signature with the enclosing instance,
+                            // excluding captures, name and ordinal.
                             let mut desc = m.descriptor();
                             if parent.flags & crate::syntax::ENUM != 0 {
                                 desc = desc.replacen("(Ljava/lang/String;I", "(", 1);

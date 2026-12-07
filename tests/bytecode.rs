@@ -1,10 +1,10 @@
-//! Bytekodeform som skal være lik javacs, metode for metode.
+//! Bytecode shape should match javac method by method.
 mod common;
 
 use common::{Workspace, execute, jdk, ravac, success};
 use std::{fs, path::Path};
 
-/// `javap -c -p` per metode, med konstantpoolindekser fjernet.
+/// Per-method `javap -c -p` output without constant pool indices.
 fn methods(classes: &Path, class: &str) -> Vec<(String, String)> {
     let output = success(
         jdk("javap")
@@ -33,7 +33,7 @@ fn methods(classes: &Path, class: &str) -> Vec<(String, String)> {
     methods
 }
 
-/// Kompilerer `demo.Main` med begge og krever lik bytekode i de navngitte metodene.
+/// Compiles `demo.Main` with both compilers and compares bytecode for the named methods.
 fn compare_methods(name: &str, source: &str, names: &[&str]) {
     let workspace = Workspace::new(name);
     let file = workspace.0.join("Main.java");
@@ -56,7 +56,7 @@ fn compare_methods(name: &str, source: &str, names: &[&str]) {
             methods
                 .iter()
                 .find(|(header, _)| header.contains(&format!(" {name}(")))
-                .unwrap_or_else(|| panic!("mangler {name}"))
+                .unwrap_or_else(|| panic!("missing {name}"))
                 .clone()
         };
         assert_eq!(find(&ours), find(&reference), "{name}");

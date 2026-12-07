@@ -1,4 +1,4 @@
-"""Kjør commons-asic-testene med alle produksjonsklasser bygget av ravac."""
+"""Run the commons-asic tests with all production classes compiled by ravac."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -20,21 +20,21 @@ def verify(repo, ravac):
                         "-DincludeScope=compile", "-Dmdep.outputFile=classpath.txt"], cwd=work, check=True)
         classes = work / "target/classes"
         if any(classes.rglob("*.class")):
-            raise RuntimeError("Produksjonsmappen inneholder klassefiler før kompilering")
+            raise RuntimeError("Production output directory contains class files before compilation")
         main_root = work / "src/main/java"
         generated_root = work / "target/generated-sources/jaxb"
         sources = sorted(main_root.rglob("*.java"))
         generated = sorted(generated_root.rglob("*.java"))
         if not sources or not generated:
-            raise RuntimeError("Mangler håndskrevne eller genererte Java-kilder")
+            raise RuntimeError("Missing handwritten or generated Java sources")
         dependencies = (work / "classpath.txt").read_text().strip()
         subprocess.run([ravac, "-cp", dependencies, "-d", classes, *sources, *generated], check=True)
         for root, files in [(main_root, sources), (generated_root, generated)]:
             for source in files:
                 expected = classes / source.relative_to(root).with_suffix(".class")
                 if not expected.is_file():
-                    raise RuntimeError(f"Mangler ravac-utdata for {source}")
-        print(f"{len(sources)} håndskrevne og {len(generated)} genererte filer kompilert med ravac", flush=True)
+                    raise RuntimeError(f"Missing ravac output for {source}")
+        print(f"ravac compiled {len(sources)} handwritten and {len(generated)} generated files", flush=True)
         subprocess.run([*mvn, "resources:testResources", "compiler:testCompile", "surefire:test",
                         "-DfailIfNoTests=true", "-DargLine=-Xverify:all"], cwd=work, check=True)
 

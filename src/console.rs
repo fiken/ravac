@@ -18,8 +18,8 @@ pub fn raw() -> bool {
     RAW.load(Ordering::Relaxed)
 }
 
-/// En feil fra ravac uten kildeposisjon. Uten rå diagnostikk starter den med javacs
-/// `error: `, så byggeverktøy som Maven tar den med.
+/// Ravac error without a source position. In normal diagnostic mode javac's `error: ` prefix lets
+/// build tools such as Maven recognize it.
 pub fn ravac_error(message: &str) -> String {
     if raw() {
         format!("ravac: {message}")
@@ -28,7 +28,7 @@ pub fn ravac_error(message: &str) -> String {
     }
 }
 
-/// Antall diagnoser skrevet så langt; fork-barn regner utskrift som støy.
+/// Number of diagnostics written so far. Forked children count output as noise.
 pub fn printed() -> usize {
     PRINTED.load(Ordering::Relaxed)
 }
@@ -71,13 +71,12 @@ pub fn usage() {
 
 static HELD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 
-/// Holder diagnosene tilbake til `release`, så en kompilering som må startes på nytt ikke
-/// har skrevet noe.
+/// Holds diagnostics until `release`, allowing compilation to restart before anything is printed.
 pub fn hold() {
     *HELD.lock().unwrap() = Some(Vec::new());
 }
 
-/// Skriver det som ble holdt tilbake, eller forkaster det.
+/// Prints or discards held output.
 pub fn release(print: bool) {
     let held = HELD.lock().unwrap().take();
     for line in held.into_iter().flatten() {
@@ -109,7 +108,7 @@ fn emit(args: fmt::Arguments<'_>) {
 static CLOCK: OnceLock<Option<std::sync::Mutex<(std::time::Instant, std::time::Instant)>>> =
     OnceLock::new();
 
-/// Med `RAVAC_JOBS_STATS`: skriver tiden siden forrige merke og siden det første.
+/// With `RAVAC_JOBS_STATS`, prints time since the previous and first marks.
 pub fn phase(label: &str) {
     let clock = CLOCK.get_or_init(|| {
         let now = std::time::Instant::now();

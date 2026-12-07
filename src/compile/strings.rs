@@ -84,7 +84,7 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
             let mut pool = Pool::default();
             let mut context = Context::new(class, classes, init, &mut pool);
             context.initializing_field = Some(field);
-            // Ugyldige initialiserere rapporteres når feltet kompileres.
+            // Report invalid initializers when compiling the field.
             let Some(value) = context.constant(expr).ok().flatten() else {
                 unresolved.push((class, init, field, expr));
                 continue;
@@ -102,8 +102,8 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
     Ok(())
 }
 
-/// javac avviser strengkonstanter på 65 535 UTF-16-enheter eller mer, men bare før første
-/// grensefeil i kompileringen.
+/// javac rejects string constants of 65,535 UTF-16 code units or more only before the first limit
+/// error in the compilation.
 pub(super) fn check_string_constant(
     classes: &Classes<'_>,
     pool: &mut Pool,
@@ -191,7 +191,7 @@ impl Context<'_, '_> {
         fragments: &[String],
         values: &[Expr],
     ) -> Result<Type> {
-        // Bare maler med mer enn 100 uttrykk kan overskride grensen på 200 JVM-slots.
+        // Only templates with more than 100 expressions can exceed the 200 JVM slot limit.
         let large = if values.len() > MAX_CONCAT_SLOTS as usize {
             true
         } else if values.len() > MAX_CONCAT_SLOTS as usize / 2 {
@@ -265,7 +265,7 @@ impl Context<'_, '_> {
         Ok(Type::Object("java/lang/StringTemplate".into()))
     }
 
-    /// Javac beholder klassene fra det foldede uttrykket og fra betingelser fjernet av `Lower`.
+    /// javac retains classes from the folded expression and from conditions removed by `Lower`.
     pub(super) fn record_constant_classes(&mut self, expr: &Expr, retained: bool) -> Result<()> {
         let class = match expr {
             Expr::Field(receiver, ..) if retained => self.class_qualifier(receiver)?,
@@ -487,8 +487,8 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Rapporterer en `void`-operand i en strengsammenslåing og bruker `null` i stedet.
-    /// Ved sammensatt tilordning er feilen operatoren, med venstre side og operatorposisjonen gitt.
+    /// Reports a `void` operand in string concatenation and substitutes `null`. For compound
+    /// assignment, report the operator error with the given left operand and operator position.
     fn concat_operand(
         &mut self,
         ty: Type,
@@ -643,8 +643,8 @@ impl Context<'_, '_> {
         self.add_terms(left, right, site, &mut std::iter::empty(), compound)
     }
 
-    /// Legger `right` til verdien på stakken. Blir det strengkonkatenering, inngår resten av
-    /// kjeden i samme konkatenering, som hos javac. Ved sammensatt tilordning er `left` variabelen.
+    /// Adds `right` to the value on the stack. If this starts string concatenation, include the
+    /// rest of the chain as javac does. For compound assignment, `left` is the variable.
     fn add_terms<'e>(
         &mut self,
         left: Type,

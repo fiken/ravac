@@ -4,8 +4,8 @@ use common::{Workspace, jdk, ravac, success};
 use std::{fs, io::Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-/// Arkivene åpnes uten at katalogen beholdes; oppslagene skal gi det samme som før, også når
-/// fork-barn leser katalogene selv (`RAVAC_JOBS`).
+/// Archive lookups must give the same results without retaining the directory at open time,
+/// including when forked children read it themselves (`RAVAC_JOBS`).
 #[test]
 fn archives_on_the_class_path_resolve_in_order_and_report_broken_files() {
     let w = Workspace::new("classpath-archives");
@@ -61,12 +61,12 @@ fn archives_on_the_class_path_resolve_in_order_and_report_broken_files() {
         b"",
         &[(
             "src/FromSource.java",
-            b"package src; public class FromSource { public static final String ID = \"kilde\"; }"
+            b"package src; public class FromSource { public static final String ID = \"source\"; }"
                 .to_vec(),
         )],
     );
     fs::write(w.0.join("empty.jar"), b"").unwrap();
-    fs::write(w.0.join("garbage.jar"), b"ikke et arkiv\n".repeat(200)).unwrap();
+    fs::write(w.0.join("garbage.jar"), b"not an archive\n".repeat(200)).unwrap();
     fs::write(
         w.0.join("Main.java"),
         "import lib.*; import only.*; class Main { public static void main(String[] a) { System.out.println(Choice.ID + Extra.ID); } }",
@@ -85,7 +85,7 @@ fn archives_on_the_class_path_resolve_in_order_and_report_broken_files() {
             ("second.jar:first", "Main", "second!"),
             ("prefixed.jar:first.jar", "Main", "second!"),
             ("first.jar:prefixed.jar", "Main", "first!"),
-            ("first.jar:sources.jar", "Source", "kildefirst"),
+            ("first.jar:sources.jar", "Source", "sourcefirst"),
         ] {
             let out = format!("out-{jobs}-{}", cp.replace(':', "-"));
             success(

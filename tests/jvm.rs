@@ -442,11 +442,11 @@ class Main {
         System.out.println(calls + ":" + (first != second) + ":" + (first[0] == source[0]));
         System.out.println(copy(source).getClass() == source.getClass());
         System.out.println(count(nullList()));
-        Function<int[], Class<? extends int[]>> klass = int[]::getClass;
+        Function<int[], Class<? extends int[]>> arrayClass = int[]::getClass;
         ToIntFunction<int[]> hash = int[]::hashCode;
         int[] ints = {1};
         IntSupplier boundHash = ints::hashCode;
-        System.out.println((klass.apply(ints) == int[].class) + ":" + (hash.applyAsInt(ints) == boundHash.getAsInt()));
+        System.out.println((arrayClass.apply(ints) == int[].class) + ":" + (hash.applyAsInt(ints) == boundHash.getAsInt()));
         try { int[] none = null; Runnable discarded = none::clone; throw new AssertionError(); }
         catch (NullPointerException ok) { System.out.println("bound null"); }
         Consumer<int[]> discard = int[]::clone;
@@ -776,13 +776,13 @@ fn string_literals_use_jvm_modified_utf8() {
         class Main {
             static String echo(String value) { return value; }
             public static void main(String[] args) {
-                String text = echo("Blå 🌱\n\"ok\"");
+                String text = echo("Café 🌱\n\"ok\"");
                 System.out.println(text);
             }
         }"#;
     assert_eq!(
         compare_program("strings", source),
-        "Blå 🌱\n\"ok\"\n".as_bytes()
+        "Café 🌱\n\"ok\"\n".as_bytes()
     );
 }
 
@@ -812,7 +812,7 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
         &api,
         r#"package lib;
         public interface Api {
-            String TEXT = "Blå 🌱";
+            String TEXT = "Café 🌱";
             int score(int n);
             static Api instance() { return n -> 2*n; }
             static int count(String... values) { return values.length; }
@@ -865,7 +865,7 @@ fn read_class_signatures_from_a_directory_and_a_jar() {
                 .arg(runtime)
                 .arg("demo.Main"),
         );
-        assert_eq!(result.stdout, "Blå 🌱\n8\n3\n0\n0\n".as_bytes());
+        assert_eq!(result.stdout, "Café 🌱\n8\n3\n0\n0\n".as_bytes());
     }
 }
 
@@ -3637,7 +3637,7 @@ fn character_and_numeric_casts_match_javac() {
     let src = r#"package demo; public class Main {
         public static void main(String[] args) {
             char c = 'ø';
-            System.out.println("verdi=" + c);
+            System.out.println("value=" + c);
             long n = 65_537L;
             System.out.println((int)(char)n);
             System.out.println((short)(n + 32_767));
@@ -3646,7 +3646,7 @@ fn character_and_numeric_casts_match_javac() {
     }"#;
     assert_eq!(
         compare_program("numeric-casts", src),
-        "verdi=ø\n1\n-32768\n12\n".as_bytes()
+        "value=ø\n1\n-32768\n12\n".as_bytes()
     );
 }
 
@@ -4482,17 +4482,17 @@ fn static_and_unbound_references_work_with_unicode_names_and_arrays() {
     let src = r#"package demo;
         import java.util.Arrays; import java.util.Objects; import java.util.List;
         public class Main {
-            static String lengst(String a, String b) { return a.length() > b.length() ? a : b; }
+            static String longest(String a, String b) { return a.length() > b.length() ? a : b; }
             public static void main(String[] args) {
-                String[] søk = new String[] { null, "små", "\u00d8re!", };
-                List<String> ord = Arrays.asList(søk);
-                System.out.println(ord.stream().filter(Objects::nonNull).reduce("", Main::lengst));
-                System.out.println(ord.stream().filter(Objects::nonNull).map(String::trim).count());
+                String[] cafés = new String[] { null, "tea", "caf\u00e9!", };
+                List<String> words = Arrays.asList(cafés);
+                System.out.println(words.stream().filter(Objects::nonNull).reduce("", Main::longest));
+                System.out.println(words.stream().filter(Objects::nonNull).map(String::trim).count());
             }
         }"#;
     assert_eq!(
         compare_program("unicode-references", src),
-        "Øre!\n2\n".as_bytes()
+        "café!\n2\n".as_bytes()
     );
 }
 
@@ -5191,7 +5191,7 @@ fn switch_expressions_match_javac_on_the_verified_jvm() {
         static long day(DayOfWeek day) {
             return switch (day) {
                 case SATURDAY, SUNDAY -> 5000000000L;
-                case MONDAY -> throw new IllegalArgumentException("mandag");
+                case MONDAY -> throw new IllegalArgumentException("Monday");
                 case TUESDAY, WEDNESDAY, THURSDAY, FRIDAY -> 1;
             };
         }
@@ -5199,7 +5199,7 @@ fn switch_expressions_match_javac_on_the_verified_jvm() {
             return switch(o) {
                 case String s -> s.trim();
                 case Integer n -> n.toString();
-                case null, default -> "andre";
+                case null, default -> "other";
             };
         }
         static int number(int i) {
@@ -5220,7 +5220,7 @@ fn switch_expressions_match_javac_on_the_verified_jvm() {
     }"#;
     assert_eq!(
         compare_program("switch-expr", source),
-        b"27\n5\n5000000000\nnull\nmandag\nhi8andre\n52\n"
+        b"27\n5\n5000000000\nnull\nMonday\nhi8other\n52\n"
     );
 }
 

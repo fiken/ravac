@@ -72,8 +72,7 @@ fn source_name(name: &str) -> bool {
 }
 
 impl Code {
-    /// Lukker det som er åpent ved metodeslutt og legger til parametrene; som i javac sortert på
-    /// slot.
+    /// Closes open ranges at method end and adds parameters in slot order, as in javac.
     pub(super) fn close_method_locals(
         &mut self,
         class: &Class,
@@ -104,7 +103,7 @@ impl Code {
         if method.name == "<init>"
             && let Some(owner) = class.outer_instance()
         {
-            // javac utelater den syntetiske parameteren i private klasser.
+            // javac omits the synthetic parameter in private classes.
             if method.flags & crate::syntax::SYNTHETIC != 0 {
                 self.local_range(0, slot, "x0", &Type::Object(owner.into()));
             } else if class.flags & crate::syntax::PRIVATE == 0 {
@@ -132,7 +131,7 @@ impl Code {
 
     pub fn mark_line(&mut self, line: Option<u16>) {
         let Some(line) = line else { return };
-        // Som javacs `Code.addLineNumber`.
+        // Matches javac's `Code.addLineNumber`.
         let pc = self.position();
         add_line(&mut self.debug.lines, pc, line);
     }
@@ -160,7 +159,7 @@ impl Code {
         self.close_local_range(scope, usize::MAX);
     }
 
-    /// Lukker variablene med indeks i `from..to`.
+    /// Closes variables with indices in `from..to`.
     pub fn close_local_range(&mut self, from: usize, to: usize) {
         let end = self.position();
         for (_, mut var) in self

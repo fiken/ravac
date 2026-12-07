@@ -26,7 +26,7 @@ pub(crate) struct SourceInfo {
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub file: Option<String>,
     pub starts: Vec<u32>,
-    /// Posisjonene i kroppene som ble parset etter resten av filen.
+    /// Positions in bodies parsed after the rest of the file.
     pub bodies: crate::late::Late<BodySites>,
 }
 

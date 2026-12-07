@@ -40,7 +40,7 @@ pub(crate) struct Lint {
     pub warn_serial_access: bool,
     pub analyzers: crate::compile::Analyzers,
     pub force_preview: bool,
-    /// `-Xdiags:compact` (`Some(true)`) eller `-Xdiags:verbose`.
+    /// `-Xdiags:compact` (`Some(true)`) or `-Xdiags:verbose`.
     pub compact_diagnostics: Option<bool>,
     pub werror: bool,
     pub preview: preview::Diagnostics,
@@ -241,7 +241,8 @@ pub(crate) enum WarningKind {
     Varargs(Type),
     Array(Type, usize),
     UnsafeVarargsUse(String),
-    /// Statisk medlem valgt gjennom et uttrykk: `kindname` og eieren, `None` for en anonym klasse.
+    /// Static member selected through an expression, with its `kindname` and owner (`None` for an
+    /// anonymous class).
     StaticByExpression(&'static str, Option<String>),
     RedundantSafeVarargs(Type),
     RawField {
@@ -267,14 +268,14 @@ pub(crate) enum WarningKind {
     PotentialLambda,
     RedundantDiamond,
     RedundantLocalType,
-    /// Et unchecked-varsel som bare kan gi notatet, sendt fra et fork-barn: omfanget det
-    /// undertrykkes fra.
+    /// Unchecked warning sent by a forked child when only a note can be emitted. Records its
+    /// suppression scope.
     UncheckedNote(usize),
 }
 
-/// Typebruk javac melder samlet når deklarasjonen attribueres, som `deferredLintHandler`:
-/// signaturtypene, så annotasjonene, og parametrene etter metoden. Ordnes etter
-/// (`anchor`, `group`, posisjon).
+/// Type uses javac reports together during declaration attribution, like `deferredLintHandler`.
+/// Signature types precede annotations and parameters follow the method. Order by (`anchor`,
+/// `group`, position).
 pub(crate) struct Deferral {
     start: u32,
     end: u32,
@@ -284,7 +285,7 @@ pub(crate) struct Deferral {
 
 impl Deferral {
     pub fn new(span: Range<usize>, anchor: usize, group: usize) -> Self {
-        // Posisjoner over 4 GiB mettes; de styrer bare rekkefølgen på varsler.
+        // Positions above 4 GiB saturate. They only order warnings.
         let short = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Self {
             start: short(span.start),
@@ -327,7 +328,7 @@ pub(crate) struct SourceWarnings {
 }
 
 impl SourceWarnings {
-    /// Alt unntatt `events`, som et fork-barn kan sende videre.
+    /// Everything except `events`, which a forked child can forward.
     pub fn noise(&self, out: &mut Vec<usize>) {
         out.extend([
             self.identity_types.len(),
@@ -344,7 +345,7 @@ impl SourceWarnings {
         ]);
     }
 
-    /// Om parsingen av utsatte kropper bare ga typebruk, som meldes med `body_type_events`.
+    /// Whether parsing deferred bodies produced only type uses, reported via `body_type_events`.
     pub fn only_type_uses(&self) -> bool {
         [
             self.serial_fields.len(),
@@ -503,7 +504,7 @@ pub(crate) enum Category {
     Classfile,
 }
 
-/// Lint-nøkler i javac 21 som ravac ikke har varsler for.
+/// Lint keys recognized by javac 21 for which ravac has no warnings.
 const UNIMPLEMENTED: &[&str] = &[
     "exports",
     "missing-explicit-ctor",
@@ -1045,7 +1046,7 @@ impl Lint {
         }
     }
 
-    /// Advarsel fra javacs Enter (ikke lint). Den skrives før feilene, som preview-advarslene.
+    /// Warning from javac's Enter phase, outside lint. Like preview warnings, it precedes errors.
     pub fn enter_warning(&mut self, message: String) {
         if !self.quiet && self.warning_count < self.warning_limit.0 {
             self.preview.warnings.push(message);
@@ -1063,7 +1064,7 @@ impl Lint {
             .report_truncation(self.warning_count, "warning", "-Xmaxwarns");
     }
 
-    /// Om ingen kategori er slått på utover standard.
+    /// Whether only default categories are enabled.
     pub fn default_categories(&self) -> bool {
         self.enabled == 0 && !self.all
     }
@@ -1098,8 +1099,8 @@ impl Lint {
                 _ => {
                     let name = option.strip_prefix('-').unwrap_or(option);
                     let Some(category) = Category::named(name, compiler_release) else {
-                        // javac kjenner flere kategorier enn ravac varsler om. De godtas,
-                        // men gir ingen varsler.
+                        // Accept javac's additional categories even when ravac implements no
+                        // warnings for them.
                         if UNIMPLEMENTED.contains(&name) {
                             continue;
                         }

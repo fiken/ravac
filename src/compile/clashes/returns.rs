@@ -515,7 +515,7 @@ impl Inheritance<'_> {
     }
 }
 
-/// Klassenavnet javac bruker i diagnostikk; anonyme klasser er egne fragmenter i råformat.
+/// Class name used by javac diagnostics. Anonymous classes have their own fragments in raw format.
 pub(in crate::compile) fn class_label(classes: &Classes<'_>, class: &Class, raw: bool) -> String {
     if raw && class.anonymous.is_some() {
         format!(
@@ -527,8 +527,8 @@ pub(in crate::compile) fn class_label(classes: &Classes<'_>, class: &Class, raw:
     }
 }
 
-/// `method` skrevet som medlem av `class` (javacs `memberType`): slettet, uten typeparametre,
-/// gjennom en rå supertype.
+/// `method` as a member of `class` (javac's `memberType`). A raw supertype erases the signature and
+/// strips type parameters.
 fn member_symbol(
     classes: &Classes<'_>,
     class: &Class,

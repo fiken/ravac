@@ -419,7 +419,7 @@ impl Parser<'_> {
         Ok(items)
     }
 
-    /// Mottakerparameteren sjekkes som i javacs `MemberEnter.checkReceiver`.
+    /// Checks the receiver parameter like javac's `MemberEnter.checkReceiver`.
     pub(super) fn check_receiver(
         &mut self,
         class: &Class,
@@ -483,7 +483,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Posisjonen javac melder for et typetre: siste `.` eller `<` på øverste nivå, ellers navnet.
+    /// javac's reported position for a type tree is the last top-level `.` or `<`, or the name.
     pub(super) fn type_position(&self, start: usize, end: usize) -> usize {
         self.type_tree_position(start, end, false)
     }
@@ -1131,8 +1131,8 @@ impl Parser<'_> {
                 let depth = self.inner_type_depth(&member.class_name().unwrap())?;
                 prepend(&mut annotations[before..], [1, 0], depth);
             }
-            // javac kontrollerer ikke statisk medlem av parameterisert type når medlemmet er
-            // annotert og har typeargumenter.
+            // javac skips checks on a static member of a parameterized type when the member has
+            // annotations and type arguments.
             let annotated = before != annotations.len();
             let selection = (!annotated || application.is_none()).then_some(dot);
             value = if invalid_qualifier || erroneous {
@@ -1386,7 +1386,7 @@ impl Parser<'_> {
             && self.peek() == "var"
             && self.release >= 10
         {
-            // javac peker på typetreet: `[` når typen er en tabell.
+            // javac points to the type tree, at `[` for an array type.
             let tree = if self.words[start + 1].1 == "[" {
                 start + 1
             } else {
@@ -1631,7 +1631,7 @@ impl Parser<'_> {
     ) -> Result<Vec<Type>> {
         let mut args = vec![];
         if self.peek() == ">" {
-            // Som javac: `T<>` i en type gir feilen ved `>`, og typen brukes rå videre.
+            // Like javac, report `T<>` in a type at `>` and continue with the raw type.
             self.declaration_errors
                 .push((self.words[self.pos].0, DeclarationError::EmptyTypeArguments));
             self.pos += 1;
@@ -1692,7 +1692,7 @@ impl Parser<'_> {
         }
     }
 
-    // Javacs skann besøker dimensjonene før elementtypen og deretter eventuelle lengdeuttrykk.
+    // javac scans dimensions before the element type and then any length expressions.
     fn order_array_groups(
         &mut self,
         leaf: &[Annotation],

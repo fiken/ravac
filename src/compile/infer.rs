@@ -140,7 +140,7 @@ impl Var {
 pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
     vars: Vec<Var>,
-    /// Kjente deler av en ufullstendig grense brukes når argumentene ikke bestemmer typen.
+    /// Use known parts of an incomplete bound when the arguments do not determine the type.
     incomplete_bounds: Option<Box<Vec<(usize, Type)>>>,
     steps: usize,
     // On a failed nested invocation, retain the full bounds in incorporation order.
@@ -2351,7 +2351,7 @@ pub(super) fn functional_bound_error<'e>(
                     if !lifted && let Some(target) = target {
                         ordered.return_compatible(&result, target).ok()?;
                     }
-                    // javac inkorporerer grensene samlet, i argumentenes kilderekkefølge.
+                    // javac incorporates bounds together in argument source order.
                     for (_, arg, param, _) in
                         arguments.iter().filter(|(_, _, _, later)| phase || !*later)
                     {
@@ -2379,7 +2379,7 @@ pub(super) fn functional_bound_error<'e>(
         }
         None
     };
-    // En konflikt uavhengig av kallmålet meldes med argumentenes egne grenser.
+    // Report conflicts independent of the invocation target using the arguments' own bounds.
     bounds_error(None).or_else(|| bounds_error(Some(method.inference_target.as_ref()?)))
 }
 
@@ -2468,7 +2468,8 @@ pub(super) fn applicability_error(
     }
     let mut failed = false;
     for (i, (&(a, expr), p)) in actual.iter().zip(&params).enumerate() {
-        // En polyinvokasjon gir en parameterisert nedre grense før de indre variablene er løst.
+        // A poly invocation supplies a parameterized lower bound before the inner variables are
+        // resolved.
         let lower = expr
             .filter(|expr| {
                 ivar(p).is_some()
@@ -2538,8 +2539,8 @@ pub(super) fn from_arguments(
     generics::from_arguments(classes, owner, receiver, method, actual, context)
 }
 
-/// javacs `isBooleanOrNumeric`: a conditional whose operands are both boolean,
-/// numeric or `null` is typed standalone (JLS 15.25).
+/// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,
+/// numeric or `null` (JLS 15.25).
 pub(super) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Expr, no: &Expr) -> bool {
     let operand = |e: &Expr| {
         match e {
@@ -2955,7 +2956,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
-/// Beholder konstruktørens typebegrensninger til det omsluttende kallet har fått alle argumentene.
+/// Retains constructor constraints until all arguments of the enclosing call are available.
 #[derive(Clone)]
 pub(super) struct ReturnedDiamond {
     owner: String,
@@ -2996,7 +2997,7 @@ impl ReturnedDiamond {
             && signature.starts_with('<')
             && crate::signature::declaration_parameters(signature).is_none()
         {
-            // Klasseavhengige konstruktørgrenser sjekkes i den anonyme klassens superkall.
+            // The anonymous class's super call checks class-dependent constructor bounds.
             return None;
         }
         Some(Self {

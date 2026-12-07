@@ -607,8 +607,8 @@ pub(crate) fn as_super_in_header(
     {
         return Ok(Some(actual.clone()));
     }
-    // Svaret avhenger bare av typen og et fast hierarki. Variabler og fangster sammenlignes
-    // ikke på alt de bærer, og lokale klasser får foreldrene sine underveis.
+    // The result depends only on the type and a fixed hierarchy. Equality ignores some variable and
+    // capture data, and local classes acquire parents during compilation.
     let cacheable = entering.is_none() && classes.hierarchy_bound() && fixed_type(actual);
     if cacheable
         && let Some(known) = classes
@@ -619,7 +619,7 @@ pub(crate) fn as_super_in_header(
     }
     let mut stable = true;
     let result = as_super_uncached(classes, actual, target, entering, &mut stable)?;
-    // Et svar med typevariabler deler deklarasjonen sin med kopiene; det bufres ikke.
+    // Results containing type variables share their declarations with copies and cannot be cached.
     if cacheable && stable && result.as_ref().is_none_or(fixed_type) {
         classes.super_cache.update(target, |types| {
             types.insert(actual.clone(), result.clone());
@@ -883,7 +883,7 @@ pub(crate) fn field_type(
     Ok((field.ty.clone(), false))
 }
 
-/// Medlemssignaturen med mottakerens typeargumenter og metodens egne typevariabler.
+/// Member signature with the receiver's type arguments and the method's own type variables.
 pub(super) fn member_signature(
     classes: &Classes<'_>,
     owner: &Class,
@@ -3293,8 +3293,8 @@ pub(super) fn from_arguments(
             .collect();
         default_bounds(classes, &scoped, unconstrained, result, &mut vars);
     }
-    // En uløst grense U extends T trenger de inkorporerte grensene fra begge variablene.
-    // Behold ferske variabler i mottakertypen. En var-lokal trenger oppoverprojeksjonen.
+    // An unresolved U extends T bound needs incorporated bounds from both variables. Keep fresh
+    // variables in the receiver type. A var local needs the upward projection.
     let mut pending = formals
         .iter()
         .filter(|(name, _)| !vars.contains_key(name))

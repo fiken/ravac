@@ -167,7 +167,7 @@ pub enum DeclarationError {
     TypeVariableDereference,
     ArrayTypeArguments,
     ArrayDiamond,
-    /// En typeparameter der javac krever en klasse.
+    /// Type parameter where javac requires a class.
     ClassRequired(String),
     InvalidSupertype(String),
     ReferenceTypeRequired(String),
@@ -188,14 +188,14 @@ pub enum DeclarationError {
     BadFileName(String),
     MissingExpression,
     MissingAnnotationElementValue,
-    /// Manglende uttrykk som parseren erstatter med et feiltre, så attribueringen kan fortsette.
+    /// Missing expression replaced with an error tree so attribution can continue.
     ErroneousExpression,
     InvalidYield,
-    /// `T<>` i en type; typen brukes rå videre.
+    /// `T<>` in a type. Continue with its raw type.
     EmptyTypeArguments,
     MissingPatternType,
     MissingBindingName,
-    /// Manglende `:` eller `->` etter case-etikettene; gruppen parses videre.
+    /// Missing `:` or `->` after case labels. Continue parsing the group.
     CaseLabelEnd,
     ResourceVariableExpected,
     PlainTry,
@@ -209,7 +209,7 @@ pub enum DeclarationError {
     MissingArrayDimension,
     ConflictingModifiers(&'static str, &'static str),
     IllegalModifier(String),
-    /// javacs `checkNoMods` i parseren.
+    /// javac's parser-side `checkNoMods`.
     ModifierNotAllowed(String),
     RepeatedModifier,
     RecordPatternAnnotation,
@@ -240,7 +240,7 @@ pub enum DeclarationError {
     BoundAfterVariable,
     InterfaceExpected,
     VariableAsInterface(String),
-    /// Token javac forventet, slik `JavacParser.accept` melder dem.
+    /// Tokens expected by javac as reported by `JavacParser.accept`.
     Expected(Vec<String>),
     PrematureEof,
     StatementNotExpected,
@@ -254,9 +254,9 @@ pub enum DeclarationError {
     EnumConstantNotExpected,
     FinallyWithoutTry,
     CatchWithoutTry,
-    /// En variabeldeklarasjon der javac krever en setning, som i `if (b) int x;`.
+    /// Variable declaration where javac requires a statement, as in `if (b) int x;`.
     VariableNotAllowed,
-    /// Metoden eller lambdaen hvis parametere sjekkes før resten av deklarasjonen.
+    /// Method or lambda whose parameters are checked before the rest of the declaration.
     VoidParameter(usize),
     RestrictedType(String, RestrictedUse),
     LambdaParameters(&'static str),
@@ -268,7 +268,7 @@ pub enum DeclarationError {
     KeywordAsIdentifier(&'static str),
 }
 
-/// Et token slik javacs `TokenKind.toString` viser det i diagnoser.
+/// Token as rendered in diagnostics by javac's `TokenKind.toString`.
 fn token_name(token: &str, raw: bool) -> String {
     match token {
         "<identifier>" if raw => "token.identifier".into(),
@@ -277,10 +277,10 @@ fn token_name(token: &str, raw: bool) -> String {
     }
 }
 
-/// Hvor javac avviser et begrenset typenavn som `var`.
+/// Where javac rejects a restricted type name such as `var`.
 #[derive(Clone, Copy)]
 pub enum RestrictedUse {
-    /// Navnet til en type eller typeparameter; tallet er utgaven navnet ble begrenset i.
+    /// Type or type parameter name, with the release in which it became restricted.
     Declaration(u8),
     Here,
     Array,
@@ -288,7 +288,7 @@ pub enum RestrictedUse {
 }
 
 impl DeclarationError {
-    /// Feil javac kan attribuere videre etter når stoppolicyen tillater det.
+    /// Errors after which javac can continue attribution if the stop policy permits.
     pub fn recoverable(&self) -> bool {
         matches!(
             self,
@@ -318,7 +318,8 @@ impl DeclarationError {
             || self.semantic()
     }
 
-    /// Feil javacs parser melder. Da stopper javac før `Check`, så [`Self::semantic`] faller bort.
+    /// Errors reported by javac's parser. javac then stops before `Check`, suppressing
+    /// [`Self::semantic`].
     pub fn syntax(&self) -> bool {
         matches!(
             self,
@@ -379,7 +380,7 @@ impl DeclarationError {
         )
     }
 
-    /// Feil javac gir ved semantisk kontroll.
+    /// Errors from javac's semantic checks.
     pub fn semantic(&self) -> bool {
         matches!(
             self,
@@ -850,7 +851,7 @@ pub enum CaptureKind {
     InnerClass,
     Resource,
     Guard,
-    /// Tilordning i en vakt til en variabel deklarert utenfor den.
+    /// Assignment in a guard to a variable declared outside it.
     GuardAssignment,
 }
 
@@ -1155,7 +1156,7 @@ pub enum BodyError {
     FunctionalTarget(String),
     IncompatibleLambdaParameters(usize),
     IncompatibleLambdaBlock,
-    /// Typeavvik i en gren av et poly-uttrykk: `conditional` eller `switch.expression`.
+    /// Type mismatch in a poly expression branch (`conditional` or `switch.expression`).
     ArmMismatch(&'static str, Type, Type),
     Incomparable(Type, Type),
     EnumStaticReference,
@@ -1163,18 +1164,19 @@ pub enum BodyError {
     Operator(&'static str, Vec<Type>),
     VoidNotAllowed,
     Dereference(Type),
-    /// Superklassen er en indre klasse uten omsluttende instans (javacs `encl.class.required`).
+    /// Superclass is an inner class without an enclosing instance (javac's `encl.class.required`).
     EnclosingInstanceRequired(String),
     NoEnclosingInstance(String),
-    /// `this`, `super` eller et medlem brukt før superkonstruktøren er kalt (`cant.ref.before.ctor.called`).
+    /// `this`, `super` or a member used before the superclass constructor call
+    /// (`cant.ref.before.ctor.called`).
     BeforeConstructor(String),
     InitializedBeforeConstructor(String),
     FlexibleConstructorsDisabled,
     ConstructorPlacement(ConstructorPlacement, usize),
     NonCanonicalConstructor(String),
-    /// `C.this` eller `C.super` der `C` ikke er en omsluttende klasse (binært navn).
+    /// `C.this` or `C.super` where `C` is not an enclosing class (binary name).
     NotEnclosingClass(String),
-    /// `q.new C()` der `C` er statisk (binært navn).
+    /// `q.new C()` where `C` is static (binary name).
     QualifiedNewOfStatic(String),
     IllegalQualifiedSuper(String),
     StaticMemberOfParameterizedType,
@@ -1182,7 +1184,7 @@ pub enum BodyError {
     AnonymousInterfaceArgs,
     AnonymousInterfaceTypeArgs,
     NonDenotableEnclosing(Type),
-    /// Feltnavn og de binære navnene til klassene som deklarerer de to kandidatene.
+    /// Field name and binary names of the two candidate declaring classes.
     AmbiguousField(String, [String; 2]),
     InaccessibleMember(String, String, u16),
     InaccessibleEnclosingType(String, String),
@@ -1721,8 +1723,8 @@ pub fn display_method_symbol(
     format_method_symbol(classes, method, name, &prefix, &params, qualified)
 }
 
-/// Klassens typeparametre foran konstruktørens egne, som i konstruktøren javac
-/// syntetiserer for diamant.
+/// Class type parameters precede constructor type parameters, as in javac's synthetic diamond
+/// constructor.
 pub fn diamond_constructor_symbol(
     classes: &Classes<'_>,
     owner: &crate::syntax::Class,
@@ -1932,7 +1934,8 @@ impl<'a> TypePrinter<'a> {
                 )
             }
             Type::Intersection(bounds) => {
-                // javacs `makeIntersectionType` legger Object først når første del er et grensesnitt.
+                // javac's `makeIntersectionType` places Object first when the first component is an
+                // interface.
                 let interface = bounds
                     .first()
                     .and_then(Type::class_name)

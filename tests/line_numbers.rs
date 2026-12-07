@@ -1,5 +1,5 @@
-//! Linjenummertabeller som javacs: `return` i `<clinit>` og konstruktører uten kildekropp,
-//! blokklambdaer og lambdaer javac lager for metodereferanser.
+//! Match javac line number tables for `return` in `<clinit>` and constructors without a source
+//! body, block lambdas and lambdas generated for method references.
 mod common;
 
 use common::compare_class_files;

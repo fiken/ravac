@@ -1,4 +1,4 @@
-"""Kjør OpenJDKs javac-tester med ravac som jtregs eksterne kompilator."""
+"""Run OpenJDK's javac tests with ravac as jtreg's external compiler."""
 import argparse
 from collections import Counter
 import hashlib
@@ -129,6 +129,6 @@ if __name__ == "__main__":
     parser.add_argument("--jtreg", type=Path, required=True, help="jtreg.jar")
     parser.add_argument("--ravac", type=Path, default=Path(__file__).resolve().parents[1] / "target/release/ravac")
     parser.add_argument("--jobs", type=int, default=6)
-    parser.add_argument("--run-ignored", action="store_true", help="kjør også tester merket @ignore")
-    parser.add_argument("--tests", nargs="+", help="stier under tools/javac")
+    parser.add_argument("--run-ignored", action="store_true", help="also run tests marked @ignore")
+    parser.add_argument("--tests", nargs="+", help="paths under tools/javac")
     sys.exit(run(parser.parse_args()))

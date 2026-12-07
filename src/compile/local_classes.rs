@@ -1,6 +1,6 @@
 use super::*;
 
-/// Skriver bare ved endring: klassen er arvet i fork-barn.
+/// Write only on change because forked children inherit the class.
 pub(super) fn set_has_outer(cell: &std::cell::Cell<bool>, value: bool) {
     if cell.get() != value {
         cell.set(value);
@@ -142,8 +142,8 @@ impl<'a> Context<'a, '_> {
     }
 }
 
-/// Lokale variabler klassen bruker, i javacs `FreeVarCollector`-rekkefølge: superklassens
-/// fangster baklengs, så første forekomst i kroppen. Returnerer også antall arvede.
+/// Captured locals in javac's `FreeVarCollector` order. Inherited captures in reverse, then first
+/// occurrence in the body. Also returns the number inherited.
 pub(super) fn free_variables<'a>(
     classes: &'a Classes<'a>,
     class: &'a Class,
@@ -202,7 +202,7 @@ impl FreeNames<'_, '_> {
                 self.hidden.push(name.into());
             }
         }
-        // Medlemmene i kildeorden, som javacs tre før `Gen` flytter initialisererne.
+        // Members in source order, as in javac's tree before `Gen` moves initializers.
         enum Member<'c> {
             Field(&'c Expr),
             Block(&'c [Statement]),

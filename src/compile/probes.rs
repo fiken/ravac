@@ -109,7 +109,7 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn recovery_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = self.type_probe(pool);
-        // Gjenopprettede kall kan få andre typer enn i en vanlig anvendelighetsprøve.
+        // Recovered calls can have different types from those in a normal applicability probe.
         let ordinary = self.probes.get().unwrap().borrow();
         ordinary.recovery.get_or_init(Default::default);
         probe.probes = ordinary.recovery.clone();

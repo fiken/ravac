@@ -1,4 +1,4 @@
-//! javacs `-XDfind=`-analysatorer: foreslår lambda, diamant og `var` der det gir samme typer.
+//! javac's `-XDfind=` analyzers suggest a lambda, diamond or `var` when it preserves the types.
 #[derive(Clone, Copy, Default)]
 pub struct Analyzers {
     pub lambda: bool,
@@ -33,8 +33,8 @@ use super::*;
 use crate::lint::{Warning, WarningKind};
 use crate::syntax::{Field, InvocationArgs, Lambda, LambdaBody, Stmt};
 
-/// Besøker uttrykkene som hører direkte til setningen. Som javacs analysator går vi ikke inn
-/// i nøstede blokker; setningene der analyseres hver for seg når de kompileres.
+/// Visits expressions belonging directly to the statement. Like javac's analyzer, visits nested
+/// block statements separately when they compile.
 fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
     let mut each = |e: &mut Expr| visit(e, f);
     match &mut stmt.kind {
@@ -72,8 +72,8 @@ fn statement_exprs(stmt: &mut Statement, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// Besøker `expr` og alle deluttrykk, men som javac ikke lambdaer eller grenene i
-/// switch-uttrykk.
+/// Visits `expr` and its subexpressions, skipping lambdas and switch expression branches as javac
+/// does.
 fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(expr);
     let args = |a: &mut InvocationArgs, f: &mut dyn FnMut(&mut Expr)| {
@@ -139,7 +139,7 @@ fn visit(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// Samler de anonyme klassene i `statements`. Gir `None` hvis en lokal klasse deklareres der.
+/// Collects anonymous classes in `statements`. Returns `None` if they declare a local class.
 fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<()> {
     for stmt in statements {
         if matches!(stmt.kind, Stmt::LocalClass(_)) {
@@ -226,8 +226,8 @@ fn used_names(statements: &[Statement], names: &mut HashSet<String>) {
     }
 }
 
-/// Tilstanden før en setning, slik at analysen kan sjekke setningen på nytt etter at den
-/// er kompilert. Da er anonyme klasser i setningen alt ferdige, og proben kan ikke endre dem.
+/// State before a statement, used to recheck it after compilation. Its anonymous classes are then
+/// complete and the probe cannot change them.
 pub(super) struct Snapshot<'a> {
     locals: super::SharedVec<(String, Type)>,
     local_constants: HashMap<String, Literal>,
@@ -269,8 +269,8 @@ impl<'a> Context<'a, '_> {
 
     fn analysis_probe<'b>(&'b self, before: &Snapshot<'a>, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = self.type_probe(pool);
-        // Probebufferne er nøklet på uttrykkets adresse, og omskrevne kopier frigjøres
-        // mellom analysene.
+        // Probe caches use expression addresses as keys. Rewritten copies are released between
+        // analyses.
         probe.probes = Default::default();
         probe.locals.clone_from(&before.locals);
         probe.local_constants.clone_from(&before.local_constants);
@@ -281,7 +281,7 @@ impl<'a> Context<'a, '_> {
         probe
     }
 
-    /// Kjøres etter at `stmt` er kompilert uten feil, med tilstanden fra før setningen.
+    /// Runs after `stmt` compiles without errors, using the state from before the statement.
     pub(super) fn analyze(&self, stmt: &Statement, before: &Snapshot<'a>) {
         let analyzers = self.classes.analyzers;
         let level = self.classes.source_level;
@@ -302,7 +302,7 @@ impl<'a> Context<'a, '_> {
                     });
                 }
             }
-            // Som i javac vinner diamantanalysen når den anonyme klassen har typeargumenter.
+            // Like javac, prefer diamond analysis when the anonymous class has type arguments.
             Expr::Anonymous(class, args) if analyzers.diamond && args.type_arguments.is_some() => {
                 rewrites.push(Rewrite::Anonymous {
                     args: args.offset,
@@ -343,8 +343,8 @@ impl<'a> Context<'a, '_> {
                     }
                 }
                 Rewrite::Anonymous { args, angle, class } => {
-                    // Diamant med anonym klasse krever Java 9. Kroppen er uendret når de
-                    // utledede argumentene er like de eksplisitte, så det holder å utlede dem.
+                    // Diamond with an anonymous class requires Java 9. Inferring its arguments
+                    // suffices because the body stays the same when they match the explicit ones.
                     let explicit = self
                         .classes
                         .get(&class)
@@ -390,8 +390,8 @@ impl<'a> Context<'a, '_> {
         );
     }
 
-    /// Ravacs diamantinferens lar ubegrensede typeargumenter stå som `?`. Etter JLS 18.4
-    /// får de sin deklarerte grense når den er en enkel klassetype.
+    /// Ravac leaves unconstrained diamond arguments as `?`. Under JLS 18.4 they take their declared
+    /// bound when it is a simple class type.
     fn resolve_unconstrained(&self, ty: Type) -> Option<Type> {
         let Type::Parameterized(name, mut args) = ty else {
             return Some(ty);
@@ -431,8 +431,7 @@ impl<'a> Context<'a, '_> {
         before: &Snapshot<'a>,
         found: &mut Vec<(usize, WarningKind)>,
     ) {
-        // Lokale variabler i feltinitialiserere tilhører feltet, ikke en metode, og javac
-        // foreslår ikke `var` for dem.
+        // Locals in field initializers belong to the field. javac does not suggest `var` for them.
         if before.initializing_field.is_some()
             && !matches!(self.capture_context, CaptureKind::Lambda)
         {
@@ -495,8 +494,8 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Lager lambdaen javac ville prøvd i stedet for den anonyme klassen, hvis klassen bare
-    /// implementerer ett funksjonelt grensesnitt med én ikke-generisk metode.
+    /// Builds the lambda javac would try for an anonymous class implementing a single functional
+    /// interface with one non-generic method.
     fn lambda_rewrite(&self, class: &str, stmt: &Statement) -> Option<(usize, Lambda)> {
         let anonymous = self.classes.get(class).ok()?;
         let body = anonymous.hierarchy_sites.as_ref()?.declaration;
@@ -524,8 +523,8 @@ impl<'a> Context<'a, '_> {
         }
         let interface = self.classes.get(&anonymous.interfaces[0]).ok()?;
         self.functional_method(interface, None).ok()?;
-        // Medlemstyper arvet fra grensesnittet er i skop i den anonyme klassen, men ikke i en
-        // lambda. Typenavn er alt oppløst, så proben ville ikke oppdaget at de forsvinner.
+        // Member types inherited from the interface are in scope only inside the anonymous class.
+        // Type names are already resolved, so the probe would miss their disappearance in a lambda.
         let mut nested = vec![];
         nested_classes(&method.body, &mut nested)?;
         let inherited = hierarchy::interfaces(interface, &[], self.classes).ok()?;
@@ -539,8 +538,8 @@ impl<'a> Context<'a, '_> {
                 return None;
             }
         }
-        // En lokal variabel er synlig i sin egen initialisering, så lambdaen kan ikke
-        // deklarere en variabel med samme navn.
+        // A local variable is visible in its initializer, preventing a lambda from declaring
+        // another variable of the same name.
         if let Stmt::Local(local, _) = &stmt.kind {
             let mut declared: HashSet<String> =
                 method.params.iter().map(|(n, _)| n.clone()).collect();

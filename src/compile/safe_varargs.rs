@@ -1,5 +1,5 @@
-//! `@SafeVarargs`: javacs `Check.checkVarargsMethodDecl` og advarselen for usikker bruk av
-//! varargsparameteren (`Types.checkUnsafeVarargsConversion`).
+//! `@SafeVarargs` declaration checks (javac's `Check.checkVarargsMethodDecl`) and unsafe varargs
+//! parameter use warnings (`Types.checkUnsafeVarargsConversion`).
 
 use super::*;
 use crate::lint::{Warning, WarningKind};
@@ -11,7 +11,7 @@ fn annotated(method: &Method) -> bool {
         .any(|a| a.name == "java/lang/SafeVarargs")
 }
 
-/// javacs `isTrustMeAllowedOnMethod` for en annotert metode.
+/// javac's `isTrustMeAllowedOnMethod` for an annotated method.
 pub(super) fn trusted(classes: &Classes<'_>, method: &Method) -> bool {
     let private = if classes.source_level >= 9 {
         PRIVATE
@@ -30,8 +30,8 @@ fn element(method: &Method) -> Option<&Type> {
     }
 }
 
-/// Feilen for en annotasjon på feil sted. En gyldig annotasjon på en reifiserbar
-/// parametertype gir advarselen `varargs.redundant.trustme.anno` ved `offset`.
+/// Error for a misplaced annotation. A valid annotation on a reifiable parameter type produces
+/// `varargs.redundant.trustme.anno` at `offset`.
 pub(super) fn check_declaration(
     classes: &Classes<'_>,
     class: &Class,
@@ -89,8 +89,8 @@ fn mentions_variable(ty: &Type) -> bool {
 }
 
 impl Context<'_, '_> {
-    /// Navnet på varargsparameteren når metoden som attribueres, har en gyldig `@SafeVarargs`
-    /// og en ikke-reifiserbar parametertype (javacs `Check.method`).
+    /// Varargs parameter name when the method being attributed has a valid `@SafeVarargs` and a
+    /// non-reifiable parameter type (javac's `Check.method`).
     pub(super) fn trusted_parameter(&self) -> Option<&(String, Type)> {
         let method = self.lexical_method;
         if !self.pool.emitting || self.probing_types || !trusted(self.classes, method) {
@@ -101,8 +101,8 @@ impl Context<'_, '_> {
             .and(method.params.last())
     }
 
-    /// `varargs.unsafe.use.varargs.param` når varargsparameteren selv konverteres til `to`
-    /// på `offset`. `varargs_target` er sant når målet er en uendret varargsparametertype.
+    /// Report `varargs.unsafe.use.varargs.param` when converting the varargs parameter itself to
+    /// `to` at `offset`. `varargs_target` indicates an unchanged varargs parameter type.
     pub(super) fn warn_unsafe_varargs_use(
         &self,
         expr: &Expr,
@@ -133,9 +133,9 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Argumentene i et valgt kall, som javac sjekker mot de instansierte parametertypene.
-    /// Om en substituert parametertype fortsatt er varargstypen, avhenger av om javacs
-    /// substitusjon lager en ny type; ravac advarer derfor bare mot parametre uten typevariabler.
+    /// javac checks selected call arguments against instantiated parameter types. Whether
+    /// substitution preserves the original varargs type depends on whether javac creates a new
+    /// type. Ravac warns only for parameters without type variables.
     pub(super) fn warn_unsafe_varargs_arguments(
         &self,
         varargs: bool,

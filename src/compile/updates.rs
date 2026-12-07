@@ -162,9 +162,9 @@ impl<'a> Context<'a, '_> {
         )))
     }
 
-    /// Javacs `LocalItem.incr`: lokale heltall oppdatert med en konstant blir `iinc` når typen
-    /// er `int` og verdien får plass, ellers `iadd`/`isub` med absoluttverdien. `load` laster
-    /// verdien før (`Some(false)`) eller etter (`Some(true)`) oppdateringen.
+    /// javac's `LocalItem.incr` uses `iinc` for constant updates to an `int` local when the value
+    /// fits. Otherwise use `iadd`/`isub` with the absolute value. `load` reads before
+    /// (`Some(false)`) or after (`Some(true)`) the update.
     fn local_increment(
         &mut self,
         target: &UpdateTarget<'_>,
@@ -197,7 +197,7 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
-    /// Konstant `int`-verdi for `+=`/`-=` på en lokal, som javac gjør om til `incr`.
+    /// Constant `int` value for `+=`/`-=` on a local that javac converts to `incr`.
     fn increment_constant(&mut self, op: BinaryOp, rhs: &Expr) -> Result<Option<i32>> {
         if !matches!(op, BinaryOp::Add | BinaryOp::Sub) {
             return Ok(None);
@@ -210,7 +210,7 @@ impl<'a> Context<'a, '_> {
             _ => return Ok(None),
         };
         if !matches!(rhs, Expr::Int(_) | Expr::Char(_)) {
-            // Kompilerer uttrykket for kontrollene og advarslene, men forkaster koden.
+            // Compiles the expression for checks and warnings, then discards the code.
             let outer = std::mem::take(&mut self.code);
             let checked = self.expr(rhs);
             self.code = outer;
@@ -223,7 +223,7 @@ impl<'a> Context<'a, '_> {
         }))
     }
 
-    /// javacs `checkLossOfPrecision` for sammensatt tilordning (`-Xlint:lossy-conversions`).
+    /// javac's `checkLossOfPrecision` for compound assignment (`-Xlint:lossy-conversions`).
     fn warn_lossy_compound(&self, target: &Type, rhs: &Expr, offset: usize) -> Result<()> {
         if !self.classes.lint_lossy_conversions || !self.pool.emitting || !target.numeric() {
             return Ok(());
@@ -248,7 +248,7 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    /// `discard` betyr at resultatet ikke brukes; da returneres `Type::Void`.
+    /// With `discard` the result is unused, so return `Type::Void`.
     pub(super) fn compound(
         &mut self,
         place: &Expr,

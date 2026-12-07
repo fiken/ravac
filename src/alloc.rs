@@ -1,5 +1,5 @@
-//! Global allokator. Et fork-barn allokerer fra et eget mimalloc-heap, så nye objekter ikke
-//! fyller hull i arvede sider og tvinger frem kopier av dem.
+//! Global allocator. A forked child uses a separate mimalloc heap so new objects do not fill gaps
+//! in inherited pages and trigger copy-on-write.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::ffi::c_void;
@@ -14,19 +14,19 @@ unsafe extern "C" {
     -> *mut u8;
 }
 
-/// Heapet nye allokeringer går til; null er mimallocs standardheap.
+/// Heap for new allocations. Null selects mimalloc's default heap.
 static HEAP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
-/// Kalles i barnet rett etter fork. Heapene i mimalloc v3 kan brukes fra alle tråder.
+/// Called in the child immediately after fork. Any thread can use a mimalloc v3 heap.
 #[cfg(unix)]
 pub fn use_fresh_heap() {
-    // SAFETY: mimalloc er initialisert; heapet lever ut prosessen.
+    // SAFETY: mimalloc is initialized and the heap lives until the process exits.
     HEAP.store(unsafe { mi_heap_new() }, Ordering::Relaxed);
 }
 
 pub struct Allocator;
 
-// SAFETY: videresender til mimalloc; blokker fra alle heap frigjøres med `mi_free`.
+// SAFETY: delegates to mimalloc. Blocks from any heap can be freed with `mi_free`.
 unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

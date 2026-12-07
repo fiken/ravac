@@ -198,7 +198,7 @@ impl Walk<'_> {
     }
     fn class(&mut self, i: usize, cause: Option<(usize, usize)>) {
         let node = &self.nodes[i];
-        // Attr besøker først superklassen og eieren. Begge kan selv utløse attribuering av denne klassen.
+        // Attr visits the superclass and owner first. Either can trigger attribution of this class.
         if self.state[i] == 0 {
             self.state[i] = 1;
             for name in [

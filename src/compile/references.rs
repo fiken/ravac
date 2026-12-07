@@ -4,7 +4,8 @@ use super::*;
 use crate::classfile::LambdaMember;
 use std::borrow::Cow;
 
-/// Mottakere der én klasse gir alle medlemmene; typevariabler og krysninger kan ha flere grenser.
+/// Receivers where one class supplies all members. Type variables and intersections can have
+/// multiple bounds.
 fn single_class_receiver(ty: &Type) -> bool {
     matches!(
         ty,
@@ -25,8 +26,8 @@ struct AdapterShape<'a> {
     expand: bool,
     bridge: Option<u16>,
     serial: Option<String>,
-    /// Adapteren er en instansmetode som henter konstruktørens ytre instans eller
-    /// `super`-mottakeren fra `this`.
+    /// The instance adapter gets the constructor's enclosing instance or the `super` receiver from
+    /// `this`.
     from_this: bool,
     super_target: Option<SuperReceiver<'a>>,
     offset: usize,
@@ -80,7 +81,7 @@ impl From<String> for ReceiverError {
 
 pub(super) enum ReferenceError {
     Invalid(String),
-    /// En hel javac-feil ved referansen.
+    /// A complete javac error at the reference.
     Diagnostic(String),
     Plain(String),
     PrivateMethod(Box<BodyError>),
@@ -93,7 +94,7 @@ impl From<String> for ReferenceError {
     }
 }
 
-/// Statiskheten til alle anvendelige metoder i et oppslag, som javacs `StaticKind`.
+/// Static or instance status of all applicable methods in a lookup, like javac's `StaticKind`.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum StaticKind {
     Static,
@@ -103,9 +104,9 @@ pub(super) enum StaticKind {
 
 pub(super) enum ReferenceSearch<'a> {
     Found(calls::Candidate<'a>, bool, StaticKind),
-    /// To like spesifikke metoder, i deklarasjonsrekkefølge.
+    /// Two equally specific methods in declaration order.
     Ambiguous((calls::Candidate<'a>, calls::Candidate<'a>), StaticKind),
-    /// En passende metode som ikke er tilgjengelig herfra, med javacs årsak.
+    /// An applicable method inaccessible from here, with javac's reason.
     Inaccessible(String),
     Failed(Vec<calls::Candidate<'a>>),
 }
@@ -125,8 +126,8 @@ struct ReferenceCandidates<'a> {
 }
 
 impl ReferenceSearch<'_> {
-    /// Om den valgte metoden er statisk, og statiskheten til alle som passet, når søket
-    /// fant noe (også når valget er tvetydig).
+    /// Whether the selected method is static and the static status of all matches for a successful
+    /// or ambiguous lookup.
     fn outcome(&self) -> Option<(bool, StaticKind)> {
         match self {
             Self::Found(m, _, kind) => Some((m.flags & STATIC != 0, *kind)),
@@ -135,7 +136,7 @@ impl ReferenceSearch<'_> {
         }
     }
 
-    /// javacs `canIgnore`: ukjent navn, eller bare kandidater med feil antall parametre.
+    /// javac's `canIgnore` covers an unknown name or candidates that all have the wrong arity.
     fn ignorable(&self) -> bool {
         matches!(self, Self::Failed(candidates) if candidates.is_empty())
     }
@@ -148,13 +149,12 @@ pub(super) enum AbstractMethods<'a> {
     Conflicting(Vec<(&'a Class, &'a Method)>),
 }
 
-/// Parametre og returtype sett fra målet.
+/// Parameters and return type as seen from the target.
 type Signature = (Vec<Type>, Type);
-/// Abstrakt metode som kan være funksjonsmetoden: eier, metode og signatur.
+/// Abstract functional method candidate with owner, method and signature.
 type SamCandidate<'a> = (&'a Class, &'a Method, Signature);
 
-/// Den felles abstrakte metoden for grensesnittene sammen (krysninger som javacs notional
-/// interface).
+/// Shared abstract method of the interfaces (intersections behave like javac's notional interface).
 pub(super) fn joint_abstract_methods<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
@@ -164,8 +164,9 @@ pub(super) fn joint_abstract_methods<'a>(
     else {
         return Ok(AbstractMethods::Multiple);
     };
-    // javacs `findDescriptorInternal`: en metode faller bort når en tidligere funnet er
-    // fra et undergrensesnitt; så `mergeAbstracts`: første med returtype som passer for alle.
+    // javac's `findDescriptorInternal` skips a method when a previously found one comes from a
+    // subinterface. `mergeAbstracts` then selects the first return type compatible with all
+    // candidates.
     let mut open: Vec<(&'a Class, &'a Method, &Signature)> = vec![];
     for (owner, method, ret) in &candidates {
         let mut hidden = false;
@@ -179,7 +180,8 @@ pub(super) fn joint_abstract_methods<'a>(
             open.push((owner, method, ret));
         }
     }
-    // Subsignatur: like parametre, eller rå der den andre er parametrisert (JLS 9.9).
+    // A subsignature has identical parameters, or raw parameters where the other signature is
+    // parameterized (JLS 9.9).
     let subsignature =
         |a: &[Type], b: &[Type]| a.iter().zip(b).all(|(x, y)| x == y || *x == y.erased());
     for &(owner, method, (params, ret)) in &open {
@@ -218,7 +220,8 @@ fn functional_closure<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
 ) -> Result<Vec<(&'a Class, Type)>> {
-    // javacs `membersClosure`: egne medlemmer, så supergrensesnittene baklengs, rekursivt.
+    // javac's `membersClosure` visits own members, then superinterfaces recursively in reverse
+    // order.
     fn visit<'c>(
         class: &'c Class,
         receiver: &Type,
@@ -250,15 +253,15 @@ fn functional_closure<'a>(
     Ok(closure)
 }
 
-/// Abstrakte metoder som sammen er funksjonsmetoden, mest avledet først.
+/// Abstract methods that together form the functional method, most derived first.
 fn functional_candidates<'a>(
     classes: &'a Classes<'a>,
     closure: &[(&'a Class, Type)],
     raw: bool,
 ) -> Result<Option<Vec<SamCandidate<'a>>>> {
     let inherited = |method: &Method| method.flags & (STATIC | PRIVATE | 0x0040) == 0;
-    // Parametrene sett fra grensesnittet: metoder med annen erasure kan likevel overstyre
-    // hverandre eller være samme funksjonsmetode (javac lager broer).
+    // Parameters as seen from the interface. Methods with different erasures can still override
+    // each other or share a functional method. javac generates bridges.
     let member_types = |owner: &Class, receiver: &Type, method: &Method| {
         let declared = || {
             (
@@ -362,7 +365,7 @@ impl RawConstructor {
     }
 }
 
-/// Om `target` er den rå formen av det generiske `interface`.
+/// Whether `target` is the raw form of the generic `interface`.
 pub(super) fn raw_use(target: &Type, interface: &Class) -> bool {
     matches!(target, Type::Object(_))
         && interface
@@ -376,7 +379,7 @@ fn has_raw_descriptor(classes: &Classes<'_>, interface: &Class) -> Result<bool> 
     Ok(functional_candidates(classes, &closure, true)?.is_some())
 }
 
-/// javacs `findDescriptorSymbol`-feil for `interface`, som `compiler.misc`-tekst.
+/// javac's `findDescriptorSymbol` error for `interface`, as `compiler.misc` text.
 pub(super) fn functional_problem(
     classes: &Classes<'_>,
     interface: &Class,
@@ -474,7 +477,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Rå javac-diagnostikk når `target` ikke er et funksjonelt grensesnitt.
+    /// Raw javac diagnostic when `target` is not a functional interface.
     pub(super) fn invalid_functional_component(&self, bounds: &[Type]) -> Result<Option<String>> {
         if self.classes.compiler_level >= 23 {
             for bound in bounds {
@@ -545,8 +548,8 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Rapporterer et ugyldig funksjonelt mål som posisjonert diagnostikk og
-    /// legger måltypens standardverdi på stakken.
+    /// Reports an invalid functional target at its source position and pushes the target type's
+    /// default value.
     pub(super) fn report_functional_target(
         &mut self,
         target: &Type,
@@ -570,7 +573,8 @@ impl<'a> Context<'a, '_> {
         Ok(true)
     }
 
-    /// Sjekk den syntetiske implementasjonsklassen og finn broene lambdafabrikken må lage.
+    /// Check the synthetic implementation class and find the bridges the lambda factory must
+    /// generate.
     pub(super) fn implementation_bridges(
         &mut self,
         interfaces: &[&'a Class],
@@ -1067,7 +1071,8 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
-    /// Om et ukvalifisert kall kan treffe en instansmetode (da trenger lambdaen `this`).
+    /// Whether an unqualified call can resolve to an instance method, requiring the lambda to
+    /// capture `this`.
     fn instance_method_in_scope(&self, name: &str) -> Result<bool> {
         let Some(scope) = self.lexical_method_owner(name)? else {
             return Ok(false);
@@ -1256,7 +1261,7 @@ impl<'a> Context<'a, '_> {
         if !is_static {
             captures.push(self.load_this()?);
         }
-        // Fangster i javacs rekkefølge: første forekomst i kroppen, lokale klassers ved `new`.
+        // Captures in javac order, by first body occurrence and at `new` for local class captures.
         let mut used: Vec<&str> = vec![];
         for name in &lambda.names {
             if let Some(binary) = name.strip_prefix("<new>") {
@@ -1274,8 +1279,8 @@ impl<'a> Context<'a, '_> {
                 continue;
             }
             let Some((slot, ty)) = self.slot(name) else {
-                // Lokal variabel fanget av en omsluttende lokal klasse: javac fanger den
-                // som lambdaparameter (lest fra `val$x` her), ikke via `this`.
+                // javac captures a local from an enclosing local class as a lambda parameter, read
+                // here from `val$x`.
                 if self.lexical_method.flags & STATIC == 0
                     && let Some(field) = self.lexical_field(name)?
                     && let Some(capture) = field.capture
@@ -1398,7 +1403,7 @@ impl<'a> Context<'a, '_> {
                 &method.params[..captured_locals],
             )
         });
-        // Javac 24 tildeler navnet før den oversetter den nøstede lambdakroppen.
+        // javac 24 assigns the name before translating the nested lambda body.
         let early_body = (self.classes.compiler_level >= 24)
             .then(|| self.prepare_synthetic(LambdaOrigin::Expression, key, &method, serial.take()));
         let mut uncaught = vec![];
@@ -1565,7 +1570,8 @@ impl<'a> Context<'a, '_> {
         let writes = inner.reassigned;
         let write_sites = inner.lambda_input_writes;
         for (name, sites) in inner.lambda_inputs {
-            // Fangst fra en omsluttende lokal klasse: sjekkes der, som en feltlesing i lambdaen.
+            // A capture from an enclosing local class is checked there and read as a field in the
+            // lambda.
             if let Some(capture) = field_captures.get(&name) {
                 let context = self.capture_context;
                 for (offset, kind) in sites {
@@ -1654,7 +1660,8 @@ impl<'a> Context<'a, '_> {
         )
     }
 
-    /// `invokedynamic` mot (alt)metafabrikken, og tilfelle i `$deserializeLambda$`.
+    /// `invokedynamic` for the (alt)metafactory and the corresponding case in
+    /// `$deserializeLambda$`.
     fn functional_factory(
         &mut self,
         functional: &serialization::FunctionalTarget,
@@ -1800,8 +1807,8 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        // javacs `ReferenceChooser`: det bundne søket skal gi en statisk metode, det ubundne
-        // en instansmetode.
+        // javac's `ReferenceChooser` expects the bound search to yield a static method and the
+        // unbound search an instance method.
         let (b, u) = (bound.outcome(), unbound.outcome());
         let chosen = if constructor {
             bound
@@ -1869,7 +1876,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Ett av javacs to oppslag for en metodereferanse (JLS 15.13.1), uavhengig av statiskhet.
+    /// One of javac's two method reference lookups (JLS 15.13.1), independent of static status.
     fn reference_search(
         &self,
         base: &Expr,
@@ -2018,7 +2025,7 @@ impl<'a> Context<'a, '_> {
         Ok(ReferenceSearch::Failed(candidates))
     }
 
-    /// javacs tilgangsfeil når en metode som passer finnes, men ikke er tilgjengelig herfra.
+    /// javac's access error for an applicable method that is inaccessible from here.
     fn inaccessible_reference(
         &self,
         owner: &'a Class,
@@ -2092,7 +2099,7 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
-    /// javacs feil for et mislykket oppslag: ukjent navn er en egen feil, de andre gjelder målet.
+    /// javac reports an unknown name separately. Other lookup errors concern the target.
     fn reference_failure(
         &self,
         search: ReferenceSearch<'a>,
@@ -2107,7 +2114,7 @@ impl<'a> Context<'a, '_> {
             ReferenceSearch::Inaccessible(reason) => return ReferenceError::Invalid(reason),
             ReferenceSearch::Failed(candidates) => candidates,
         };
-        // Diagnosen bygges bare der den kan meldes, ikke i prober.
+        // Build diagnostics only where they can be reported. Skip probes.
         if self.diagnostics.is_none()
             && (explicit.is_none() || self.probing_types || !self.pool.emitting)
         {
@@ -2124,7 +2131,7 @@ impl<'a> Context<'a, '_> {
             true
         };
         if !named {
-            // En anonym klasse har ikke noe navn å vise som sted.
+            // An anonymous class has no name to display as its location.
             let reason = if owner.anonymous.is_some() && !matches!(owner_type, Type::Array(_)) {
                 format!("cant.resolve.args: kindname.method, {name}, , {printed}")
             } else {
@@ -2161,8 +2168,8 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Metodene en referanse kan nå uansett antall parametre, med mottakertypen og om
-    /// mottakeren er en type.
+    /// Methods reachable by a reference regardless of arity, with the receiver type and whether the
+    /// receiver is a type.
     fn reference_candidates(&self, base: &Expr, name: &str) -> Option<ReferenceCandidates<'a>> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
@@ -2255,7 +2262,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// En indre klasse kan bare konstrueres der en omsluttende instans finnes.
+    /// Constructing an inner class requires an enclosing instance.
     fn missing_enclosing_instance(
         &self,
         owner: &Class,
@@ -2305,9 +2312,8 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
-    /// javacs feil ved selve referansen, uavhengig av målet: en type som ikke kan konstrueres,
-    /// eller et navn typen ikke har (uten argumenttyper, slik javac melder det når målet ikke
-    /// kan velges).
+    /// Target-independent error at the reference itself. The type cannot be constructed or lacks
+    /// the named member. Omit argument types as javac does when it cannot select a target.
     fn erroneous_reference(
         &self,
         base: &Expr,
@@ -2449,7 +2455,8 @@ impl<'a> Context<'a, '_> {
         ))
     }
 
-    /// Om referansen er ueksakt (JLS 15.13.1), så javac bare sjekker formen ved valg av metode.
+    /// Whether the reference is inexact (JLS 15.13.1), so javac checks only its shape during method
+    /// selection.
     pub(super) fn inexact_reference(&self, base: &Expr, name: &str) -> bool {
         let Some(ReferenceCandidates {
             methods,
@@ -2470,8 +2477,8 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Om referansen kan passe funksjonstypen etter antall parametre og statiskhet
-    /// (JLS 15.12.2.1).
+    /// Whether arity and static status allow the reference to match the function type (JLS
+    /// 15.12.2.1).
     pub(super) fn potentially_compatible(&self, base: &Expr, name: &str, target: &Type) -> bool {
         self.reference_shape(base, name, target) == ReferenceShape::Compatible
     }
@@ -2516,8 +2523,8 @@ impl<'a> Context<'a, '_> {
         shape
     }
 
-    /// javacs strukturelle sjekk av en ueksakt referanse mot funksjonstypen (JLS 15.12.2.1):
-    /// bare antall parametre og statiskhet. Gir årsaken når den feiler.
+    /// javac's structural check of an inexact reference against a function type considers arity and
+    /// static status (JLS 15.12.2.1). Returns the reason for failure.
     pub(super) fn reference_shape_error(
         &self,
         base: &Expr,
@@ -2571,7 +2578,7 @@ impl<'a> Context<'a, '_> {
         Some(format!("(compiler.misc.{key}: kindname.method, {symbol})"))
     }
 
-    /// Om typen har en metode med navnet, uansett tilgang og antall parametre.
+    /// Whether the type has a method with the name, regardless of access and arity.
     fn reference_named(&self, owner: &'a Class, owner_type: &Type, name: &str) -> Result<bool> {
         let owner = if matches!(owner_type, Type::Array(_)) {
             self.classes.get("java/lang/Object")?
@@ -2581,7 +2588,7 @@ impl<'a> Context<'a, '_> {
         let parents = self.classes.superclasses(&owner.name)?;
         let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
         let object = self.classes.find("java/lang/Object")?;
-        // Private metoder i supertyper arves ikke.
+        // Private supertype methods are never inherited.
         Ok(owner.methods.iter().any(|m| m.name == name)
             || parents
                 .into_iter()
@@ -3287,8 +3294,7 @@ impl<'a> Context<'a, '_> {
         Ok(member)
     }
 
-    /// Metodereferanse javac gjør om til lambda. `inputs` er fangster og deretter
-    /// SAM-parametrene.
+    /// Method reference javac converts to a lambda. Captures precede SAM parameters in `inputs`.
     fn reference_adapter(
         &mut self,
         key: usize,
@@ -3357,7 +3363,7 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .map(|t| t.width() as usize)
                 .sum::<usize>();
-        // Som javacs `convertArgs`: hvert argument tilpasses den slettede parametertypen.
+        // Like javac's `convertArgs`, adapt each argument to the erased parameter type.
         let declared: &Method = target;
         let params: Vec<Type> = declared.params.iter().map(|(_, t)| t.erased()).collect();
         let fixed = params.len() - usize::from(expand);
@@ -3369,7 +3375,7 @@ impl<'a> Context<'a, '_> {
             slot += arg.width() as usize;
         }
         if expand {
-            // Som javacs `varargsElement`: arrayen får den instansierte elementtypen.
+            // Like javac's `varargsElement`, give the array its instantiated element type.
             let array = target.params.last().map(Type::erased);
             let Some(array @ Type::Array(element)) = &array else {
                 return Err("invalid varargs descriptor".into());
@@ -3443,7 +3449,7 @@ impl<'a> Context<'a, '_> {
         } else if constructor {
             inner.coerce(&Type::Object(owner.clone()), result)?;
         } else if !result.reference() && target.ret.reference() {
-            // Utpakking: javac kaster først til den instansierte typen.
+            // For unboxing, javac first casts to the instantiated type.
             let boxed = target.result.erased();
             inner.coerce(&target.ret.erased(), &boxed)?;
             inner.convert(&boxed, result)?;
@@ -3456,9 +3462,9 @@ impl<'a> Context<'a, '_> {
         self.shared_synthetic(body, adapter, code, None)
     }
 
-    /// Parametrene javacs `addParametersReturnReceiver` gir lambdaen: fangster, en ubundet
-    /// mottaker med SAM-ens slettede type, så implementasjonens parametertyper (SAM-ens ved
-    /// krysningstyper) og variabelt antall argumenter utflatet.
+    /// Parameters from javac's `addParametersReturnReceiver`: captures, an unbound receiver of the
+    /// erased SAM type, then implementation parameter types (SAM types for intersections), with
+    /// varargs flattened.
     fn adapter_inputs(
         &self,
         captures: &[Type],
@@ -3494,7 +3500,7 @@ impl<'a> Context<'a, '_> {
         inputs
     }
 
-    /// Som javac: `::new` på indre eller (indirekte) lokale klasser blir lambda.
+    /// javac converts `::new` on inner and directly or indirectly local classes to a lambda.
     fn inner_or_local(&self, class: &Class) -> Result<bool> {
         if class.outer_instance().is_some() {
             return Ok(true);
@@ -3745,7 +3751,7 @@ impl<'a> Context<'a, '_> {
         if !argument && self.report_functional_target(target, offset, Some(base))? {
             return Ok(());
         }
-        // javac plasserer typeannotasjonene der uttrykket starter, før mottakeren.
+        // javac positions type annotations at the start of the expression, before the receiver.
         let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
         let functional = match self.functional_target(target, offset) {
@@ -3871,7 +3877,7 @@ impl<'a> Context<'a, '_> {
                         self.code.op(0x01, 1);
                         return Ok(());
                     }
-                    // En feil ved selve referansen, ikke ved målet, meldes også i argumenter.
+                    // Report errors in the reference itself even when the reference is an argument.
                     ReferenceError::Diagnostic(message) if report => {
                         return self.reference_diagnostic(
                             offset,
@@ -3990,8 +3996,8 @@ impl<'a> Context<'a, '_> {
             }
         }
         let actual = &params[usize::from(unbound)..];
-        // Signaturpolymorf metode: javac bruker funksjonsdeskriptoren som metodetype, med
-        // deklarert returtype når den ikke er Object.
+        // For a signature-polymorphic method javac uses the functional descriptor as the method
+        // type, retaining a declared return type other than Object.
         let polymorphic = matches!(
             method.owner.name.as_str(),
             "java/lang/invoke/MethodHandle" | "java/lang/invoke/VarHandle"
@@ -4082,8 +4088,8 @@ impl<'a> Context<'a, '_> {
             }
         }
         let mut captures = vec![];
-        // Som javacs lambda for `Indre::new`: en instansmetode som henter den ytre
-        // instansen selv.
+        // Like javac's lambda for `Inner::new`, an instance method obtains its own enclosing
+        // instance.
         let outer_from_this = name == "<init>"
             && receiver.outer_instance().is_some()
             && !self.before_super
@@ -4100,7 +4106,7 @@ impl<'a> Context<'a, '_> {
                     base.member_offset().or(Some(offset)),
                 )?
                 .unwrap_or(owner_type);
-            // Som javacs `makeNullCheck`: `this`, `X.this` og `new` er aldri null.
+            // Like javac's `makeNullCheck`, treat `this`, `X.this` and `new` as non-null.
             if !matches!(
                 base,
                 Expr::This(_)
@@ -4152,7 +4158,7 @@ impl<'a> Context<'a, '_> {
             && matches!(method.result, Type::Array(_))
             && method.owner.name == "java/lang/Object"
         {
-            // Som javac: mottakeren har SAM-ens slettede parametertype.
+            // Give the receiver the SAM's erased parameter type, like javac.
             let array = &method.result;
             let receiver = sam
                 .params
@@ -4257,7 +4263,7 @@ impl<'a> Context<'a, '_> {
                 LambdaMember::new(&method.binary_owner().name, name, descriptor, interface);
             (kind, member)
         };
-        // javac: en Object-metode arvet av et grensesnitt deserialiseres som Object-metode.
+        // javac deserializes an Object method inherited by an interface as an Object method.
         let object_method = implementation.0 == 9 && method.owner.name == "java/lang/Object";
         if let Some(types) = types {
             self.code.annotate_instruction_at(

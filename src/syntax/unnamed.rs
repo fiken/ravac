@@ -101,7 +101,7 @@ impl<'a> Source<'a> {
         self.words.iter().find(|w| w.1 == "package").map(|w| w.0)
     }
 
-    /// Pakkenavnet med javacs posisjon for det: siste punktum, ellers navnet.
+    /// Package name with javac's position (the last dot or the name itself).
     pub fn package_name(&self) -> Option<(String, usize)> {
         let start = self.words.iter().position(|w| w.1 == "package")?;
         let mut offset = self.words.get(start + 1)?.0;

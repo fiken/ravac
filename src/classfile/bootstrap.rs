@@ -126,7 +126,7 @@ impl Pool {
             self.method_type(instantiated),
         ];
         if let Some(alternate) = alternate {
-            // javacs bromengde inneholder alltid selve metoden, så FLAG_BRIDGES er alltid satt.
+            // javac's bridge set always includes the method itself, so it always sets FLAG_BRIDGES.
             let flags = i32::from(alternate.serializable)
                 | if alternate.markers.is_empty() { 0 } else { 2 }
                 | 4;
@@ -182,7 +182,7 @@ impl Pool {
                 u2(&mut table, value);
             }
         }
-        // Javac tildeler alle bootstrapargumentene før fabrikkhåndtakene.
+        // javac assigns all bootstrap arguments before the factory handles.
         let mut handles = [None; 2];
         for (offset, alternate) in pending {
             let handle = handles[usize::from(alternate)]

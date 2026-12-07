@@ -38,7 +38,7 @@ impl<'a> Context<'a, '_> {
                 vec![],
             ));
         }
-        // javac slår sammen throws ved deklarasjonen før funksjonstypen instansieres.
+        // javac merges throws clauses at declaration time before instantiating the function type.
         let receiver = if let [interface] = interfaces.as_slice() {
             let declared = generics::instance_type(self.classes, interface).ok()?;
             let caller = crate::diagnostics::where_clauses::Declaration(

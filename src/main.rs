@@ -43,7 +43,7 @@ const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-version] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
 
-/// Navnerundene svarer ikke på projeksjoner i headere, men noterer hvilke typer som ble spurt.
+/// Name resolution rounds record types queried by header projections without answering them.
 fn note_projection(
     projections: &std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>>,
     decl: &str,
@@ -59,7 +59,7 @@ fn note_projection(
     None
 }
 
-/// `None` når filen ikke finnes, og utenfor unix.
+/// Returns `None` for missing files and on non-Unix platforms.
 fn inode(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -73,8 +73,8 @@ fn inode(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
-/// Kildefilene som er med, etter kanonisk sti. Like kanoniske stier har samme inode, så
-/// kanoniseringen utsettes til en inode kommer igjen.
+/// Included source files by canonical path. Equal canonical paths have the same inode, so
+/// canonicalize only on a repeated inode.
 #[derive(Default)]
 struct KnownSources {
     paths: crate::hash::HashSet<PathBuf>,
@@ -112,7 +112,7 @@ fn map_source_files<T: Send>(
     if !parallel_reads(count) {
         return collect(0, count);
     }
-    // Trådene henter små bolker fra en felles teller, så raske kjerner tar mer enn trege.
+    // Threads take small batches from a shared counter so faster cores take more work.
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     let chunk = (count / (workers * 8)).clamp(8, 64);
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -434,7 +434,7 @@ fn run() -> Result<ExitCode> {
             console::usage();
             return Ok(ExitCode::SUCCESS);
         } else if arg == "-version" || arg == "--version" {
-            // Byggeverktøy som Maven leser javac-versjonen fra første ord etter `javac`.
+            // Build tools such as Maven read the javac version from the first word after `javac`.
             let full = platform
                 .as_deref()
                 .and_then(classpath::platform_full_version)
@@ -499,7 +499,7 @@ fn run() -> Result<ExitCode> {
         } else if arg.to_str().is_some_and(|s| {
             s == "-Xdoclint" || s.starts_with("-Xdoclint:") || s.starts_with("-Xdoclint/package:")
         }) {
-            // ravac kjører ikke doclint, så valget har ingen virkning.
+            // ravac accepts this option but does not run doclint.
         } else if let Some(kinds) = arg
             .to_str()
             .and_then(|s| s.strip_prefix("--debug=dumpmodifiers="))
@@ -524,8 +524,8 @@ fn run() -> Result<ExitCode> {
             .to_str()
             .is_some_and(|s| s.starts_with("-XD") || s.starts_with("--debug=") || s == "-doe")
         {
-            // Som javac godtar ravac vilkårlige -XD-nøkler og skjulte feilsøkingsflagg.
-            // Nøkler ravac ikke kjenner, har ingen virkning.
+            // Like javac, accept arbitrary -XD keys and hidden debugging flags. Unrecognized keys
+            // have no effect.
         } else if arg.as_encoded_bytes().starts_with(b"-J")
             || arg.as_encoded_bytes().starts_with(b"-Xlint:")
             || arg == "--disable-line-doc-comments"
@@ -589,7 +589,7 @@ fn run() -> Result<ExitCode> {
         }
     };
     if !patches.is_empty() {
-        // En lapp kan inneholde både kildefiler og klassefiler, og går foran resten.
+        // A patch can contain both source and class files and takes precedence over the rest.
         if let Some(roots) = &mut source_roots {
             roots.splice(0..0, patches.iter().cloned());
         }
@@ -862,8 +862,8 @@ fn run() -> Result<ExitCode> {
             return Ok(lint.expected.finish(status));
         }
     }
-    // Kjernen leser kildefilene én om gangen uansett trådantall, så lesingen starter her og
-    // går mens søkestien settes opp.
+    // The kernel reads sources one at a time regardless of thread count. Start reading while
+    // setting up the search path.
     let early_sources = (selection.is_none() && parallel_reads(inputs.len())).then(|| {
         let paths = inputs.clone();
         thread::spawn(move || {
@@ -994,7 +994,7 @@ fn run() -> Result<ExitCode> {
             .report(Some("compiler.err.warnings.and.werror"));
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
-    // Varsler fra moduldeklarasjonen stopper ikke kompileringen før resten av den er sjekket.
+    // Finish checking the module declaration before its warnings can stop compilation.
     if module
         .as_ref()
         .is_some_and(|m| !m.unit.declaration.annotated)
@@ -1091,7 +1091,7 @@ fn run() -> Result<ExitCode> {
         });
         console::phase("returned");
         if DEFER_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            // Noe ble meldt eller avvek mens kropper var utsatt: start på nytt uten utsettelse.
+            // A diagnostic or mismatch occurred with deferred bodies. Restart without deferral.
             console::release(false);
             DEFER_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
             if env::var_os("RAVAC_JOBS_STATS").is_some() {
@@ -1107,7 +1107,8 @@ fn run() -> Result<ExitCode> {
             lint.preview.flush_warnings();
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
             lint.print_counts();
-            // Prosessen avsluttes like etter; frigjøring av klassetabell og kildetekst tar målbar tid.
+            // The process exits shortly. Releasing the class table and source text takes measurable
+            // time.
             std::mem::forget(libraries);
             std::mem::forget(texts);
             return result.map(|code| lint.expected.finish(code));
@@ -1154,11 +1155,11 @@ fn print_diagnostics(
     ExitCode::FAILURE
 }
 
-/// Kompileringen har utsatte kropper som ikke er fylt inn; returnerer den nå, kjøres den på nytt.
+/// Deferred bodies remain unfilled. Returning now causes compilation to restart.
 static DEFER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DEFER_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Det som trengs for å parse en fil på nytt etter at klassetabellen er bundet.
+/// Inputs needed to reparse a file after binding the class table.
 struct Reparse<'a> {
     texts: &'a [syntax::unicode::Translated],
     names: &'a elsa::sync::FrozenVec<Box<str>>,
@@ -1174,8 +1175,8 @@ struct Reparse<'a> {
 }
 
 impl Reparse<'_> {
-    /// Parser de utsatte kroppene i filen og fyller dem inn i `group`. Gir varslene for
-    /// typebruk i kroppene, eller `None` om kroppene ga noe forelderen skulle ha visst om.
+    /// Parses deferred bodies in the file and fills them in `group`. Returns body type-use
+    /// warnings, or `None` if the parent needed to see another result.
     fn fill_bodies(
         &self,
         file: usize,
@@ -1262,7 +1263,7 @@ impl Reparse<'_> {
         ) else {
             return Ok(None);
         };
-        // Tilgangssjekker for typenavn; alt annet er en feil forelderen må melde.
+        // Access checks for type names. Anything else is an error for the parent to report.
         syntax::missing::resolve_access(&mut checks.enter_issues, classes)?;
         let Some(info) = group.first().and_then(|c| c.source.as_ref()) else {
             return Ok(None);
@@ -1328,7 +1329,7 @@ fn compile_sources(
     libraries.lint_serial = lint.enabled(lint::Category::Serial, false);
     libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
     libraries.analyzers = lint.analyzers;
-    // Som javacs `compactMethodDiags`: standard uten rå diagnoser.
+    // Like javac's `compactMethodDiags`, enabled by default outside raw diagnostics.
     if draw_diagnostics || lint.formatter.is_some() {
         let default = diagnostics::names::FormatterOptions::default();
         let formatter = lint.formatter.as_ref().unwrap_or(&default);
@@ -1352,7 +1353,7 @@ fn compile_sources(
     let mut declarations = Vec::with_capacity(inputs.len());
     let mut line_starts = Vec::with_capacity(inputs.len());
     let prefetch = inputs.len() >= 16;
-    // Kropper utsettes bare når bygget ventelig forkes; ellers starter kompileringen på nytt.
+    // Defer bodies only when a fork is expected. Otherwise restart compilation.
     let defer = duplicates.is_empty()
         && module.is_none()
         && !draw_diagnostics
@@ -1506,8 +1507,8 @@ fn compile_sources(
             classes.package_type_flags(n, mode)
         }
     };
-    // Det direkte passet er første navnerunde for filene der alle svarene som kan bli
-    // annerledes med arvede medlemstyper og kildeheaderne på plass, holder.
+    // The direct pass counts as the first name resolution round for files whose answers still hold
+    // after inherited member types and source headers become available.
     enum HeaderFact {
         Member(String, String, Option<String>),
         StaticTypes(String, String, String, Vec<String>),
@@ -1521,8 +1522,8 @@ fn compile_sources(
     let note = |fact| facts.borrow_mut().push(fact);
     let direct_projections = Default::default();
     let bad_classes = libraries.bad_class_count();
-    // Lever til `bind`. Frigjøres ikke: prosessen avslutter like etter, og frigjøringen tar
-    // målbar tid.
+    // Lives until `bind`. The process exits shortly afterward, and releasing it takes measurable
+    // time.
     let import_roots = std::mem::ManuallyDrop::new(syntax::ImportRoots::default());
     let direct = syntax::Lookup {
         import_roots: &import_roots,
@@ -1598,7 +1599,7 @@ fn compile_sources(
             Ok(member)
         },
     };
-    // Store tabeller får plassen sin med en gang. Blokkene de vokser ut av, brukes ikke om igjen.
+    // Reserve space for large tables up front. Blocks they outgrow are never reused.
     let class_count = declarations.iter().map(Vec::len).sum();
     let mut headers =
         crate::hash::HashMap::with_capacity_and_hasher(class_count, Default::default());
@@ -1611,8 +1612,8 @@ fn compile_sources(
         file_facts.push(facts.take());
     }
     libraries.index_sources(&declarations, headers);
-    // I navnerundene tar en ny runde bare filene som leste en header forrige runde byttet ut.
-    // Feilsøking: `RAVAC_CHECK_INCREMENTAL=1` kjører de andre filene også og stopper ved avvik.
+    // Each new name resolution round visits readers of headers replaced in the last round. For
+    // debugging, `RAVAC_CHECK_INCREMENTAL=1` also checks the other files and stops on a mismatch.
     let mut stale: Option<Vec<usize>> = None;
     let mut projected = direct_projections.into_inner();
     if !duplicate_names && libraries.bad_class_count() == bad_classes {
@@ -1640,7 +1641,7 @@ fn compile_sources(
                 HeaderFact::Failed => false,
             });
             if !holds {
-                // Importene må slås opp på nytt, også om ingen navnerunde tar filen.
+                // Resolve imports again even if no name resolution round visits this file.
                 preludes[i] = None;
                 differing.push(i);
             }
@@ -1711,7 +1712,7 @@ fn compile_sources(
                 break;
             }
             let mut refined = crate::hash::HashMap::default();
-            // En ny ugyldig klassefil kan endre svar uten at en header er byttet.
+            // A new invalid class file can change answers without replacing a header.
             let tracked = pass == HeaderPass::Names
                 && !duplicate_names
                 && libraries.bad_class_count() == bad_classes;
@@ -1818,17 +1819,17 @@ fn compile_sources(
     let mut origins = Vec::with_capacity(class_count);
     let mut errors = Vec::new();
     let mut diagnostics = Vec::new();
-    // Tidlige feil sperrer nye meldinger på samme posisjon.
+    // Early errors suppress subsequent diagnostics at the same position.
     let mut reported_positions = crate::hash::HashSet::default();
     let attribute_after_error = binary.stop.allows(Phase::Attr, true);
     let mut recoverable = attribute_after_error;
     let mut semantic_errors = 0;
-    // Feil fra javacs `Check` faller bort når en fil har syntaksfeil.
+    // Suppress javac's `Check` errors when a file has syntax errors.
     let mut checked = vec![];
     let mut attr_checks = crate::hash::HashSet::default();
     let mut void_parameters = crate::hash::HashMap::default();
     let mut syntax_errors = false;
-    // Feil fra javacs Enter; de meldes bare når ingen fil har syntaksfeil.
+    // Report javac Enter errors only when all files are free of syntax errors.
     let mut enter_errors = vec![];
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
     let mut recover_lexical = recoverable;
@@ -1838,7 +1839,7 @@ fn compile_sources(
     let mut syntax_failed = false;
     let mut syntax_positions = crate::hash::HashSet::default();
     let mut grouped_names = vec![];
-    // Pakker med `package-info.java`, og om den har annotasjoner.
+    // Packages with a `package-info.java` file and whether it contains annotations.
     let mut printable = Vec::new();
     let mut package_infos = crate::hash::HashMap::default();
     let package_info_always = libraries.package_info_always;
@@ -1890,7 +1891,7 @@ fn compile_sources(
                 &mut warnings[i],
                 preludes[i].take(),
                 |offset, anchor, issue, member_enter| {
-                    // Som javacs `Log.shouldReport`: én feil per posisjon.
+                    // Like javac's `Log.shouldReport`, emit one error per position.
                     if lexical.contains(&offset) || !reported.insert(offset) {
                         return;
                     }
@@ -1929,7 +1930,7 @@ fn compile_sources(
                             format!("warning: a package-info.java file has already been seen for package {name}")
                         };
                         enter_warnings.push(located(i, offset, message).2.text);
-                        // Som javacs `Annotate`: pakken har bare ett sett annotasjoner.
+                        // Like javac's `Annotate`, allow only one set of annotations per package.
                         if let Some(index) = info
                             && std::mem::replace(annotated, true)
                         {
@@ -1958,7 +1959,8 @@ fn compile_sources(
                     enter_errors.push(located(i, offset, message.into()));
                     group.remove(index);
                 }
-                // Som javac med `-Xpkginfo:always`: package-info.class også uten annotasjoner.
+                // Like javac's `-Xpkginfo:always`, emit package-info.class even without
+                // annotations.
                 if package_info_always
                     && info.is_none()
                     && let Some((name, _)) = &package
@@ -2080,7 +2082,7 @@ fn compile_sources(
                 }) {
                     class.auxiliary = Some(path.display().to_string());
                 }
-                // -XDforcePreview merker klassefilene som om kilden brukte en forhåndsfunksjon.
+                // -XDforcePreview marks class files as if the source used a preview feature.
                 let uses_preview = uses_preview || lint.force_preview && binary.preview;
                 if uses_preview
                     || binary.debug.coverage
@@ -2159,7 +2161,8 @@ fn compile_sources(
     } else {
         Vec::new()
     };
-    // Medlemstypen i q.new I() {} bestemmes av q. Finn den før parseren binder navn i klassekroppen.
+    // The qualifier q determines the member type in q.new I() {}. Resolve it before binding names
+    // in the class body.
     let unresolved: Vec<_> = units
         .iter()
         .filter(|c| {
@@ -2292,7 +2295,7 @@ fn compile_sources(
     } else {
         0
     };
-    // javac attribuerer etter feil som ikke er syntaksfeil, men hopper over flytanalysen.
+    // javac continues attribution after non-syntax errors but skips flow analysis.
     recoverable |= semantic_errors > 0
         && semantic_errors == diagnostics.len()
         && binary.stop.attributes_after_error();
@@ -2302,7 +2305,7 @@ fn compile_sources(
         && source_checks
             .iter()
             .any(|c| c.enter_issues.iter().any(|i| i.unresolved()));
-    // Som javac stopper før Enter etter syntaksfeil, med mindre stoppolicyen sier noe annet.
+    // Like javac, stop before Enter after syntax errors unless the stop policy overrides this.
     if (!errors.is_empty() || syntax_failed || syntax_errors && !recoverable) && !missing_types {
         if !diagnostics.is_empty() && !binary.discovering() {
             return Ok(print_diagnostics(&diagnostics, &errors, &[], lint));
@@ -2346,7 +2349,8 @@ fn compile_sources(
         }
     }
     if !rejected.is_empty() {
-        // Parsefeil er allerede meldt. Enter ser bare den første deklarasjonen av hvert navn.
+        // Parsing errors have already been reported. Enter sees only the first declaration of each
+        // name.
         (lint.preview, lint.warning_count) = initial_lint;
         return compile_sources(
             inputs,
@@ -2406,7 +2410,7 @@ fn compile_sources(
             }
         }
     }
-    // Javac fullfører medlemmer når Enter lager diagnosen for en navnekollisjon.
+    // javac completes members when Enter constructs the diagnostic for a name clash.
     let first_name_error = name_errors.iter().map(|(file, pos, _)| (*file, *pos)).min();
     let mut type_errors = Vec::new();
     for (file, checks) in source_checks.iter_mut().enumerate() {
@@ -2534,7 +2538,8 @@ fn compile_sources(
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
         import_errors.push(located(f, p, m))
     })?;
-    // javac melder Enter- og MemberEnter-feil, så Annotate (med manglende annotasjonsnavn), så Attr.
+    // javac reports Enter and MemberEnter errors first, then Annotate (including missing annotation
+    // names), then Attr.
     let mut annotated = vec![crate::hash::HashSet::default(); source_checks.len()];
     let mut annotations_checked = false;
     let mut annotation_validation = annotation::Validation::default();
@@ -2592,7 +2597,8 @@ fn compile_sources(
             let before_declarations = diagnostics.len();
             phases(&mut diagnostics, Phase::Declaration)?;
             let declaration_errors = diagnostics.len() - before_declarations;
-            // Feil mottakertype stopper ikke attribueringen, som andre semantiske feil.
+            // An incorrect receiver type allows attribution to continue, as with other semantic
+            // errors.
             if !missing_types {
                 recoverable |= binary.stop.attributes_after_error();
             }
@@ -2666,7 +2672,8 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             annotations_checked = true;
-            // Som når annotasjonene attribueres etter Enter: feil i verdiene stopper før kroppene.
+            // As with annotation attribution after Enter, value errors stop compilation before the
+            // bodies.
             recoverable &= annotation_errors == 0 && !annotation_validation.stops;
         }
         if missing_types {
@@ -2706,7 +2713,7 @@ fn compile_sources(
         recoverable = true;
     }
     diagnostics.append(&mut import_errors);
-    // Med utsatte kropper valideres deklarasjonsannotasjonene mens barna kompilerer.
+    // With deferred bodies, validate declaration annotations while the children compile.
     let late_annotations = defer && !annotations_checked;
     if !annotations_checked {
         if !module_constants {
@@ -2738,7 +2745,7 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
         }
-        // Valideringsfeil i signaturer (javacs `Check`) stopper ikke attribueringen.
+        // Signature validation errors (javac's `Check`) allow attribution to continue.
         if before == 0 && diagnostics.len() > before {
             recoverable = binary.stop.attributes_after_error();
         }
@@ -2825,7 +2832,7 @@ fn compile_sources(
             );
         }
     }
-    // Lokale og anonyme klasser attribueres sammen med vertsklassen.
+    // Attribute local and anonymous classes together with their host class.
     let mut pending = Vec::new();
     let mut kept = Vec::new();
     let mut deferred: Vec<_> = diagnostics.drain(body_issues.clone()).collect();
@@ -3024,7 +3031,8 @@ fn compile_sources(
         && classes.bad_sources.is_empty()
         && std::env::var_os("RAVAC_INFER_DEBUG").is_none()
         && parallel_safe(&units, &origins, emit_count);
-    // Som javacs `Log.shouldReport`: én feil per posisjon, slik at følgefeil i samme uttrykk forsvinner.
+    // Like javac's `Log.shouldReport`, keep one error per position to suppress cascading errors in
+    // an expression.
     let mut flush = |diagnostics: &mut Vec<_>,
                      reported_positions: &mut crate::hash::HashSet<_>,
                      i: usize,
@@ -3043,7 +3051,7 @@ fn compile_sources(
     console::phase("checks");
     let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
     let jobs = parallel::jobs(files);
-    // Bygges før fork, så barna deler tabellene i stedet for å lage hver sin.
+    // Build before fork so children share the tables.
     let mut prepared = (parallel && jobs > 1)
         .then(|| ChildOutputs::new(&units, &origins, &sequence, &classes, dest));
     let mut ends = vec![usize::MAX; if parallel { files } else { 0 }];
@@ -3056,7 +3064,7 @@ fn compile_sources(
         jobs if prepared.is_some() => parallel::start(jobs, files, ends.clone()),
         _ => parallel::Split::Serial,
     };
-    // Seriell kjøring koder klassene i en fil når filen er ferdig og ren, slik barna gjør.
+    // Like the children, serial compilation encodes classes once their file is complete and clean.
     let mut early = (parallel && matches!(split, parallel::Split::Serial)).then(|| {
         let mut ending = vec![vec![]; sequence.len()];
         for (file, &end) in ends.iter().enumerate() {
@@ -3064,7 +3072,7 @@ fn compile_sources(
                 ending.push(file);
             }
         }
-        // Med utsatte kropper kan bygget startes på nytt om noe krever alle klassene samlet.
+        // With deferred bodies, restart the build if a step needs all classes together.
         let stream = defer
             .then(|| Streaming::start(&units, &origins, &sequence, &classes))
             .flatten();
@@ -3080,7 +3088,7 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     if late_annotations && (split.is_parent() || early.is_some()) {
-        // Alt valideringen melder eller etterlater, hører hjemme før kroppene: start på nytt.
+        // Any diagnostic or state from validation belongs before the bodies. Restart the build.
         let reported = std::cell::Cell::new(false);
         let mut before = vec![];
         classes.noise(&mut before);
@@ -3117,7 +3125,7 @@ fn compile_sources(
         }
     }
     if matches!(split, parallel::Split::Serial) {
-        // Uten barn å dele sidene med er minnet bedre brukt på kroppene.
+        // Without children sharing the pages, reuse the memory for bodies.
         source_checks = vec![];
     }
     console::phase("fork");
@@ -3136,7 +3144,7 @@ fn compile_sources(
     };
     let _exit = split.exit_guard();
     let mut child_outputs = prepared.take_if(|_| split.is_child());
-    // Det et barn må la være uendret for at filen skal være ren: alt som meldes senere.
+    // State a child must preserve for a file to count as clean, including anything reported later.
     macro_rules! noise {
         ($file:expr) => {{
             let mut out = vec![
@@ -3170,9 +3178,8 @@ fn compile_sources(
         }};
     }
     let unchecked_notes = !lint.enabled(lint::Category::Unchecked, false);
-    // Barnet: filen er skitten om noe annet enn filens egne lintvarsler endret seg, eller om
-    // varslene ikke kan sendes. Forelderen kompilerer den da på nytt, så barnet glemmer det
-    // som ble meldt.
+    // Mark the file dirty if anything besides its lint warnings changed, or if its warnings cannot
+    // be sent. The parent recompiles it, so the child discards the diagnostics.
     macro_rules! settle {
         ($file:expr, $before:expr) => {
             if let Some((events, before)) = $before {
@@ -3204,23 +3211,24 @@ fn compile_sources(
         };
     }
     let lookups = compile::SharedLookups::default();
-    // Filen er kodet, og ingenting leser kroppene dens senere.
+    // The file has been encoded. Its bodies will no longer be read.
     macro_rules! release_bodies {
         ($file:expr) => {
             if defer {
                 let group = &units[file_units[$file].clone()];
                 for method in group.iter().flat_map(|class| &class.methods) {
-                    // SAFETY: bare kompileringen av en klasse låner setningene, og ingen pågår.
+                    // SAFETY: only class compilation borrows the statements and none is in
+                    // progress.
                     unsafe { method.body.release() };
                 }
                 if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
-                    // SAFETY: som over; posisjonene gjelder kroppene som nettopp ble frigjort.
+                    // SAFETY: as above, the positions belong to the bodies just released.
                     unsafe { info.bodies.clear() };
                 }
             }
         };
     }
-    // Oppslagsbufrene tømmes for hver så mange filer som er ferdige, i fork-barn og serielt.
+    // Clear lookup caches after this many completed files in forked children and serial builds.
     const TRIM_FILES: usize = 8;
     let mut emitted = 0;
     macro_rules! trim_caches {
@@ -3253,14 +3261,15 @@ fn compile_sources(
         for file in split.advance(position) {
             if let Some(outputs) = &mut child_outputs {
                 outputs.emit(file, &mut split, &classes);
-                // Barnet er ferdig med filen og frigjør kroppene det fylte inn.
+                // The child has finished the file and releases the bodies it filled.
                 let group = &units[file_units[file].clone()];
                 for method in group.iter().flat_map(|class| &class.methods) {
-                    // SAFETY: bare kompileringen av en klasse låner setningene, og ingen pågår.
+                    // SAFETY: only class compilation borrows the statements and none is in
+                    // progress.
                     unsafe { method.body.release() };
                 }
                 if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
-                    // SAFETY: som over; posisjonene gjelder kroppene som nettopp ble frigjort.
+                    // SAFETY: as above, the positions belong to the bodies just released.
                     unsafe { info.bodies.clear() };
                 }
                 trim_caches!();
@@ -3281,8 +3290,8 @@ fn compile_sources(
         let mut body_events = vec![];
         if defer && !bodies_filled[file] && !deferred_bodies[file].is_empty() {
             bodies_filled[file] = true;
-            // Et fork-barn arvet kroppene; å ta dem ut eller frigjøre dem skriver til delte
-            // sider. Seriell kjøring frigjør dem.
+            // A forked child inherits the bodies. Moving or freeing them writes to shared pages.
+            // Serial builds free them.
             let taken = early
                 .is_some()
                 .then(|| std::mem::take(&mut deferred_bodies[file]));
@@ -3412,7 +3421,8 @@ fn compile_sources(
             }
             Err(err) => errors.push(format!("{}: {err}", path.display())),
         }
-        // Tom liste røres ikke: skriving til `warnings` skitner arvede sider i fork-barn.
+        // Leave an empty list untouched because writing to `warnings` dirties inherited pages in
+        // forked children.
         if !classes.warnings.borrow().is_empty() {
             warnings[file]
                 .events
@@ -3619,12 +3629,12 @@ fn compile_sources(
         }
         stream = early.stream;
     }
-    // En faseplan skriver klasser selv om bygget feiler, og trenger dem samlet.
+    // A phase schedule emits classes even on failure and needs them together.
     if schedule.is_some() && stream.as_ref().is_some_and(|stream| stream.sent) {
         return Ok(ExitCode::SUCCESS);
     }
-    // Filer et barn ikke fikk skrevet, kompileres her. Lower-feil gir faseplan, og den skriver
-    // klasser fra filene før feilen: da kompileres også de rene.
+    // Compile files the child could not write. A Lower error triggers a phase schedule that emits
+    // classes preceding the error, so recompile clean files too.
     if split.is_parent() {
         let mut redo = vec![false; files];
         for file in split.lost() {
@@ -3669,7 +3679,7 @@ fn compile_sources(
             classes.warnings.take();
         }
         if redo.contains(&true) {
-            // Samme skriverekkefølge som seriell, så første skrivefeil blir den samme.
+            // Preserve serial write order to report the same first write error.
             let position: crate::hash::HashMap<_, _> = sequence
                 .iter()
                 .enumerate()
@@ -3688,7 +3698,7 @@ fn compile_sources(
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
     }
-    // javac finner konflikter med syntetiske felt i Lower, som bare kjører uten tidligere feil.
+    // javac detects synthetic field conflicts in Lower, which runs only without earlier errors.
     if schedule.is_none()
         && binary.stop.allows(Phase::Lower, false)
         && diagnostics.is_empty()
@@ -3816,7 +3826,7 @@ fn compile_sources(
         schedule.is_some(),
         attribution,
     );
-    // Ved fortsatt attribuering etter -Werror kommer Enter-varslene før de posisjonerte kroppsvarslene.
+    // When attribution continues after -Werror, Enter warnings precede positioned body warnings.
     report.warnings.splice(
         ..0,
         after_parse_werror
@@ -3968,7 +3978,7 @@ fn compile_sources(
             .sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
     }
     lint.preview.flush_warnings();
-    // javac sjekker moduldeklarasjonen etter klassehodene og før kroppene.
+    // javac checks the module declaration after class headers and before bodies.
     let module_position = entered_issues.min(diagnostics.len());
     if !resolution_notes.is_empty() {
         lint.expected.report(Some(compile::resolution::KEY));
@@ -4067,7 +4077,7 @@ fn compile_sources(
     if let Some(kinds) = &classes.dump_modifiers {
         for index in javac_write_order(&written) {
             let class = &written[index];
-            // javacs `getQualifiedName()` er tom for anonyme klasser.
+            // javac's `getQualifiedName()` is empty for anonymous classes.
             let name = if class.anonymous.is_some() {
                 String::new()
             } else {
@@ -4114,7 +4124,7 @@ fn compile_sources(
     console::phase("write");
     drop(split);
     console::phase("wait");
-    // Prosessen avsluttes like etter. Å frigjøre syntakstrær og klassetabell tar målbar tid.
+    // The process exits shortly. Releasing syntax trees and the class table takes measurable time.
     std::mem::forget(files);
     std::mem::forget(deferred_bodies);
     std::mem::forget(source_checks);
@@ -4127,9 +4137,9 @@ fn compile_sources(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Vilkår for fork som ikke følger av flaggene: klassefilnavn som skiller seg bare i store og små
-/// bokstaver gir rekkefølgeavhengig utdata, og felt som heter som `this$N` gjør
-/// `synthetic_conflict` avhengig av at alle klasser er kompilert i samme prosess.
+/// Fork conditions independent of flags. Class file names differing only in case make output
+/// order-dependent. User fields named like `this$N` require all classes in one process for
+/// `synthetic_conflict`.
 fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool {
     let mut names = crate::hash::HashSet::default();
     units.iter().zip(origins).all(|(class, &file)| {
@@ -4142,21 +4152,20 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
     })
 }
 
-/// Seriell kjøring: hvilke utdata som hører til hver fil, og om filen har meldt noe.
+/// Serial compilation tracks each file's outputs and whether it reported diagnostics.
 struct EarlyOutputs<'u> {
-    /// Filene som er ferdige etter hver posisjon i rekkefølgen.
+    /// Files completed at each position in compilation order.
     ending: Vec<Vec<usize>>,
-    /// Indekser i `compiled` per fil.
+    /// Indices into `compiled` by file.
     outputs: Vec<Vec<usize>>,
     noisy: Vec<bool>,
-    /// Filen til forrige enhet og støyen før den.
+    /// Previous unit's file and the noise count before it.
     last: Option<(usize, Vec<usize>)>,
     stream: Option<Streaming<'u>>,
 }
 
 impl<'u> EarlyOutputs<'u> {
-    /// Koder de rene filene som er ferdige etter `position`, og gir dem tilbake. Med `stream`
-    /// skrives de også.
+    /// Encodes and returns clean files completed after `position`. With `stream`, also writes them.
     fn encode(
         &mut self,
         position: usize,
@@ -4180,14 +4189,14 @@ impl<'u> EarlyOutputs<'u> {
     }
 }
 
-/// Seriell kjøring med utsatte kropper: klassefilene til en ren kildefil skrives når filen er
-/// ferdig, så bytene ikke holdes til byggets slutt. Feiler bygget, fjerner utkastet dem igjen.
+/// In serial builds with deferred bodies, write a clean file's classes as soon as it finishes to
+/// release the bytes. The draft removes them on build failure.
 struct Streaming<'u> {
     writer: output::Stream,
     order: WriteOrder<'u>,
     file_of: crate::hash::HashMap<&'u str, usize>,
     anonymous: crate::hash::HashMap<usize, Vec<&'u Class>>,
-    /// Filene som er sendt til skriving.
+    /// Files sent to the writer.
     written: Vec<bool>,
     sent: bool,
 }
@@ -4219,8 +4228,8 @@ impl<'u> Streaming<'u> {
         })
     }
 
-    /// Sender alle klassefilene til `file`, eller ingen: mangler noe eller feiler kodingen,
-    /// blir alt liggende til den vanlige skrivingen, som melder feilen.
+    /// Sends all class files for `file` together. If any are missing or encoding fails, leave
+    /// everything for the normal writer to report the error.
     fn write(
         &mut self,
         file: usize,
@@ -4306,13 +4315,13 @@ impl<'u> Streaming<'u> {
         }
         self.written[file] = true;
         self.sent = true;
-        // Uten skrivetråd feiler bygget når utkastet hentes.
+        // If the writer thread is unavailable, the build fails when collecting the draft.
         let _ = self.writer.send(list);
     }
 }
 
-/// Et fork-barns klassefiler. En fil skrives når alle enhetene i den er kompilert og den er
-/// meldt ren; utdataene til en fil avhenger bare av klasser i samme fil.
+/// A forked child's class files. Write a clean file once all its units have compiled. Its outputs
+/// depend only on classes in that file.
 struct ChildOutputs<'u, 'd> {
     file_of: crate::hash::HashMap<&'u str, usize>,
     anonymous: crate::hash::HashMap<usize, Vec<&'u Class>>,
@@ -4410,18 +4419,18 @@ impl<'u, 'd> ChildOutputs<'u, 'd> {
         split.write_file(file, list);
     }
 
-    /// Skriver de rene filene som ikke ble meldt underveis.
+    /// Writes clean files that were not reported during compilation.
     fn finish(mut self, split: &mut parallel::Split, classes: &'u classpath::Classes<'_>) {
         for file in split.clean_files() {
             self.emit(file, split, classes);
         }
-        // Tabellene er arvet; å frigjøre dem skriver til delte sider.
+        // Freeing inherited tables would write to shared pages.
         std::mem::forget(self);
     }
 }
 
-/// Rekkefølgen seriell kjøring skriver klassefilene i: navngitte klasser etter
-/// kompileringsrekkefølgen, så lokale, så anonyme etter enhetsrekkefølgen, så modulen.
+/// Serial class file write order. Named classes follow compilation order, then local classes,
+/// anonymous classes in unit order and finally the module.
 struct WriteOrder<'u> {
     position: crate::hash::HashMap<&'u str, u64>,
     index: crate::hash::HashMap<&'u str, u64>,
@@ -4454,7 +4463,7 @@ impl<'u> WriteOrder<'u> {
         if class.anonymous.is_some() {
             (2, self.index.get(name).copied().unwrap_or(u64::MAX), sub)
         } else if self.local.contains(name) {
-            // Seriell rekkefølge kommer fra en hashtabell; stabil sortering beholder den.
+            // Serial order comes from a hash table. Stable sorting preserves it.
             (1, 0, 0)
         } else {
             (0, self.position.get(name).copied().unwrap_or(u64::MAX), sub)
@@ -4462,8 +4471,9 @@ impl<'u> WriteOrder<'u> {
     }
 }
 
-/// Klasser inne i anonyme eller lokale klasser kompileres rett etter klassen som har dem i en
-/// metode: først da er det kjent om de omsluttende anonyme/lokale klassene har en ytre instans.
+/// Compile classes nested inside anonymous or local classes immediately after the class whose
+/// method contains them. Only then is it known whether their enclosing classes have an enclosing
+/// instance.
 fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
     let index: crate::hash::HashMap<_, _> = units
         .iter()
@@ -4506,8 +4516,8 @@ fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
     sequence
 }
 
-/// Rekkefølgen javac skriver klassene i: per toppnivåklasse, nøstede klasser før den
-/// omsluttende (javacs `Lower` legger dem til mens den oversetter klassekroppen).
+/// javac writes each top-level class after its nested classes. `Lower` adds them while translating
+/// the class body.
 fn javac_write_order(classes: &[&Class]) -> Vec<usize> {
     fn visit(index: usize, classes: &[&Class], done: &mut [bool], order: &mut Vec<usize>) {
         done[index] = true;
@@ -4555,7 +4565,7 @@ fn main() -> ExitCode {
         }
     };
     console::phase("end");
-    // Opprydding i allokatoren ved normal avslutning tar målbar tid for store bygg.
+    // Allocator cleanup on normal exit takes measurable time for large builds.
     #[cfg(unix)]
     if let Some(status) = [ExitCode::SUCCESS, ExitCode::FAILURE]
         .iter()

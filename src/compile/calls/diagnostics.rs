@@ -61,15 +61,15 @@ fn argument_types<'a>(printer: &mut TypePrinter<'a>, arguments: &'a [Argument]) 
         .join(",")
 }
 
-/// Hvorfor en kandidat ikke passer, slik javacs `MethodCheckDiag` skiller dem.
+/// Reason a candidate is inapplicable, following javac's `MethodCheckDiag` categories.
 #[derive(Clone)]
 struct Inapplicable {
     reason: String,
     arity: bool,
-    /// Argumentet passer strukturelt, men feiler ved sjekken etter metodevalget.
+    /// The argument fits structurally but fails the check after method selection.
     deferred: bool,
-    /// Argumentet og årsaken når javacs `-Xdiags:compact` kan skrive feilen om til
-    /// `prob.found.req` ved argumentet.
+    /// Argument and reason when javac's `-Xdiags:compact` can rewrite the error as `prob.found.req`
+    /// at the argument.
     mismatch: Option<(MismatchSite, String)>,
 }
 
@@ -100,8 +100,8 @@ impl From<String> for Inapplicable {
     }
 }
 
-/// Hvor javac melder et argument som ikke passer: argumentet, en gren i et betinget
-/// argument eller selve kallet.
+/// Where javac reports an incompatible argument (the argument, a conditional branch or the call
+/// itself).
 #[derive(Clone, Copy)]
 enum MismatchSite {
     Argument(usize),
@@ -111,7 +111,7 @@ enum MismatchSite {
         wrong_arity: bool,
     },
     Call,
-    /// `(` i kallet.
+    /// Opening `(` of the call.
     Parens,
 }
 
@@ -138,7 +138,7 @@ impl std::fmt::Display for InvocationDiagnostic {
     }
 }
 
-/// En feil ved et kall, eventuelt flyttet til et argument.
+/// Error at a call, possibly relocated to an argument.
 pub(in crate::compile) struct InapplicableMessage {
     pub(in crate::compile) text: InvocationDiagnostic,
     pub(in crate::compile) plain: Option<String>,
@@ -156,7 +156,7 @@ impl InapplicableMessage {
         }
     }
 
-    /// `cant.apply.symbol`, eller i kompakt form `prob.found.req` ved argumentet som ikke passer.
+    /// `cant.apply.symbol`, or compact `prob.found.req` at the incompatible argument.
     fn single(text: String, reason: &Inapplicable, compact: bool) -> Self {
         match &reason.mismatch {
             Some((site, why)) if compact => Self {
@@ -216,7 +216,7 @@ impl Context<'_, '_> {
                         .and_then(|types| types.get(i))
                         .cloned()
                         .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok());
-                    // En poly-betinget er utsatt hos javac og vises med posisjonen sin.
+                    // javac defers a poly conditional and displays its position.
                     let display = match expr {
                         Expr::Switch(_) => {
                             Some(ArgumentDisplay::Text("compiler.misc.type.none".into()))
@@ -266,7 +266,7 @@ impl Context<'_, '_> {
             .collect()
     }
 
-    /// En betinget kan utsettes når bare de funksjonelle grenene mangler måltype.
+    /// A conditional can be deferred when only its functional branches lack a target type.
     fn deferred_functional_arm(&self, expr: &Expr) -> Option<bool> {
         match expr {
             Expr::Lambda(_) => Some(true),
@@ -303,8 +303,8 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Hvorfor `T[]::new` ikke tar parametrene til funksjonstypen; javac ser den som en
-    /// konstruktør med én `int`.
+    /// Why `T[]::new` cannot accept the function type's parameters. javac treats it as a
+    /// constructor taking one `int`.
     pub(in crate::compile) fn array_constructor_mismatch(
         &self,
         params: &[Type],
@@ -414,8 +414,8 @@ impl Context<'_, '_> {
         Ok(why)
     }
 
-    /// Den første grenen i en poly-betinget som ikke passer målet, med javacs posisjon
-    /// for grenen og årsaken. Nøstede betingede meldes ved den innerste grenen.
+    /// First branch of a poly conditional that fails to match the target, with javac's position and
+    /// reason. Nested conditionals report the innermost branch.
     fn conditional_mismatch(
         &self,
         expr: &Expr,
@@ -907,7 +907,7 @@ impl Context<'_, '_> {
                 } else {
                     format!("(compiler.misc.infer.arg.length.mismatch: {shown_vars})")
                 },
-                // javacs `filterCandidates` fjerner bare `arg.length.mismatch` uten argumenter.
+                // javac's `filterCandidates` removes only `arg.length.mismatch` with no arguments.
                 arity: vars.is_empty(),
                 deferred: false,
                 mismatch: None,
@@ -1085,7 +1085,8 @@ impl Context<'_, '_> {
                 } else {
                     "no.conforming.assignment.exists"
                 };
-                // javacs `inferArgMismatchTemplate` krever at årsaken ikke nevner inferensvariablene.
+                // javac's `inferArgMismatchTemplate` requires the reason to be free of inference
+                // variables.
                 let mentions_variable = vars.split(',').any(|v| {
                     why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                         .any(|word| word == v)
@@ -2169,8 +2170,8 @@ impl<'a> Context<'a, '_> {
         message
     }
 
-    /// En kompakt feil inni en metodereferanse gir javacs merknad om forenklede meldinger
-    /// når feilen faktisk meldes.
+    /// A compact error inside a method reference triggers javac's simplified diagnostics note when
+    /// the error is reported.
     pub(in crate::compile) fn note_compressed_reference(&self, text: &str) {
         if text.contains(
             "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.prob.found.req:",
@@ -2179,8 +2180,8 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Hvorfor ingen metode passer en metodereferanse; javac viser alle parametrene til
-    /// funksjonstypen, også mottakeren ved ubundet oppslag.
+    /// Why no method fits a method reference. javac lists all functional parameters, including the
+    /// receiver for an unbound lookup.
     pub(in crate::compile) fn reference_inapplicable(
         &self,
         (owner, receiver): (&'a Class, &Type),
@@ -2901,7 +2902,7 @@ impl<'a> Context<'a, '_> {
         if details.is_empty() {
             return Ok(None);
         }
-        // javac velger den eneste kandidaten som passer strukturelt, og melder feilen for den.
+        // javac selects the sole structurally applicable candidate and reports its error.
         if let [(_, single, reason)] = details
             .iter()
             .filter(|(.., r)| r.deferred)
@@ -2915,7 +2916,8 @@ impl<'a> Context<'a, '_> {
             let n = details.len();
             details.swap(n - 1, n - 2);
         }
-        // Som javacs `filterCandidates`: kompakte diagnoser utelater kandidater med feil antall argumenter.
+        // Like javac's `filterCandidates`, compact diagnostics omit candidates with the wrong
+        // arity.
         let total = details.len();
         if compact && details.iter().any(|(_, _, r)| !r.arity) {
             details.retain(|(_, _, r)| !r.arity);

@@ -1,6 +1,6 @@
 use super::*;
 
-/// JVM-typen på stakken før den faktiske brukskonteksten avgjør om et kast trengs.
+/// JVM type on the stack before the use context determines whether to cast.
 pub(super) struct ErasedRead {
     offset: usize,
     pub(super) descriptor: Type,

@@ -221,8 +221,8 @@ impl Classes<'_> {
             return Ok(count);
         }
 
-        // ClassReader dekoder først annotasjonene på klassefilen og senere @Target
-        // ved bruk i kildekode. Begge varsler med navnet på filen som da er ferdiglest.
+        // ClassReader decodes class file annotations first and @Target later when processing a
+        // source use. Both warnings name the file whose read just finished.
         let mut completion = Completion::enter(self, units, origins, checks)?;
         let entered = completion.order.len();
         let mut used = HashSet::default();
@@ -251,7 +251,8 @@ impl Classes<'_> {
             .order
             .get(target_type)
             .is_some_and(|pos| *pos < entered);
-        // @Deprecated på blant annet Object.finalize kan ha fullført Target og ElementType før medlemsannotasjonene.
+        // @Deprecated on Object.finalize and other declarations may complete Target and ElementType
+        // before the member annotations.
         let mut queue = names;
         queue.sort_by_key(|n| completion.order.get(*n).copied().unwrap_or(usize::MAX));
         let mut warnings = Vec::new();

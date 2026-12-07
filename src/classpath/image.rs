@@ -256,7 +256,7 @@ impl Image {
             if parent.is_empty() && self.string(location.base)? == b"module-info" {
                 modules.insert(text(self.string(location.module)?));
             }
-            // De fleste klassene deler modul og pakke med en tidligere.
+            // Most classes share a module and package with an earlier class.
             if seen.insert((location.module, location.parent)) {
                 contents
                     .entry(text(self.string(location.module)?))

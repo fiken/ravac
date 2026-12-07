@@ -478,7 +478,7 @@ fn reference_cast_in(
     Ok(false)
 }
 
-/// Et navn eller kall som ikke kunne løses, får typen `null` i stedet for javacs feiltype.
+/// An unresolved name or call gets the `null` type in place of javac's error type.
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
     *ty == Type::Null
         && (matches!(
@@ -552,9 +552,9 @@ fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
 pub enum ClassOutput {
     Encoded(Vec<u8>),
     Deferred(Box<Pool>, Vec<Option<Code>>),
-    /// Kodingen feilet; feilen meldes der klassen ellers ville blitt kodet.
+    /// Encoding failed. Report the error where the class would normally be encoded.
     Failed(String),
-    /// Klassefilen er alt sendt til skriving.
+    /// The class file has already been sent to the writer.
     Written,
 }
 
@@ -578,7 +578,7 @@ impl ClassOutput {
         Ok(bytes)
     }
 
-    /// Koder klassen nå, så pool og kode ikke holdes til byggets slutt.
+    /// Encodes the class now to release the pool and code before the build ends.
     pub fn encode_early(&mut self, class: &Class, classes: &Classes<'_>) {
         if matches!(self, Self::Deferred(..)) {
             let output = std::mem::replace(self, Self::Encoded(Vec::new()));
@@ -605,8 +605,8 @@ fn declaration_error(
     Ok(())
 }
 
-/// javac attribuerer medlemmene i kildeorden, med feltinitialiserere der feltet står.
-/// Feilene fra metodene sorteres derfor stabilt etter medlemmet som inneholder posisjonen.
+/// javac attributes members in source order, visiting field initializers at their declarations.
+/// Stable-sort method errors by the member containing their position.
 fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
     if errors.len() < 2 {
         return;
@@ -676,7 +676,7 @@ pub fn compile(
     compile_shared(class, classes, diagnostics, &SharedLookups::default())
 }
 
-/// `compile` med oppslag delt med andre klasser fra samme `classes`.
+/// Like `compile`, with lookups shared across classes from the same `classes`.
 pub fn compile_shared<'a>(
     class: &'a Class,
     classes: &'a Classes<'_>,
@@ -1073,7 +1073,7 @@ pub fn compile_shared<'a>(
         return Ok(None);
     }
     pool.retain_helper_uses(&mut methods, class, classes)?;
-    // Over grensen allerede: meld feilen med posisjon nå, ikke ved utsatt skriving.
+    // Already over the limit. Report the error with its position before deferred writing.
     if pool.exceeded_limit().is_none()
         && (classes.policy.is_some()
             || !class.nested.is_empty() && class.enclosing.is_none()
@@ -1203,12 +1203,12 @@ impl CallContext<'_> {
     }
 }
 
-/// Hva et kall gjorde med kastet rundt seg.
+/// How a call handled the enclosing cast.
 #[derive(Default)]
 struct CastOperand {
     polymorphic: std::cell::Cell<bool>,
-    /// Erasure av verdien på stakken når kallet overlater kastet til kastuttrykket,
-    /// som javacs `TransTypes`.
+    /// Erasure of the value on the stack when the enclosing cast handles conversion, as in javac's
+    /// `TransTypes`.
     erased: std::cell::Cell<Option<Type>>,
 }
 
@@ -1276,7 +1276,7 @@ enum BranchTarget {
     Break(usize),
     Continue(usize),
     Label(usize),
-    /// `yield` gjennom en opprydning: switch-uttrykket og indeksen til verdien i `crossing`.
+    /// A `yield` crossing a cleanup, with its switch expression and value index in `crossing`.
     Yield(usize, usize),
 }
 
@@ -1291,9 +1291,9 @@ struct HiddenBinding {
 
 struct JumpTarget {
     exits: Vec<usize>,
-    /// Om en nåbar `break` går hit (JLS 6.3.2.3).
+    /// Whether a reachable `break` targets this point (JLS 6.3.2.3).
     reachable_break: bool,
-    /// Om målet er en `switch`-setning og ikke en løkke.
+    /// Whether the target is a `switch` statement rather than a loop.
     switch: bool,
     finals: Option<FinalAssignments>,
     resources: usize,
@@ -1325,7 +1325,7 @@ struct ScopedLocal {
     blank_default: Option<usize>,
 }
 
-/// Liste som deles med prober og øyeblikksbilder til en av dem endrer den.
+/// List shared with probes and snapshots until one of them modifies it.
 #[derive(PartialEq, Eq)]
 struct SharedVec<T>(std::rc::Rc<Vec<T>>);
 
@@ -1367,7 +1367,7 @@ struct Context<'a, 'p> {
     scoped_locals: Vec<ScopedLocal>,
     initializing: Option<String>,
     inferring: Option<inferred_locals::InferredLocal>,
-    /// Lokal variabel hvis initialiserer kompileres (javacs `assignedTo` for lambdanavn).
+    /// Local variable whose initializer is being compiled (javac's `assignedTo` for lambda names).
     declaring: Option<String>,
     initializing_field: Option<&'a Field>,
     attribution_site: Option<usize>,
@@ -1405,14 +1405,15 @@ struct Context<'a, 'p> {
     probing_types: bool,
     trace_resolution: bool,
     recover_ambiguous_calls: bool,
-    /// javacs posisjoner for argumentene i kallene som løses, etter hverandre; `argument_frames`
-    /// har starten for hvert kall, innerst sist.
+    /// javac argument positions for calls being resolved, stored consecutively. `argument_frames`
+    /// holds each call's start, innermost last.
     argument_positions: Vec<usize>,
     argument_frames: Vec<usize>,
-    /// Klassene der metodene i en klasse slås opp, etter klassens adresse. Delt mellom
-    /// kontekstene for samme klasse og med prøvene deres.
+    /// Method lookup classes keyed by class address, shared across contexts for the same class and
+    /// their probes.
     method_owners: calls::MethodOwners<'a>,
-    /// `(` i kallet som løses, der javac melder feil som først oppdages ved sjekken etter valget.
+    /// Opening `(` of the call being resolved, where javac reports errors found during the
+    /// post-selection check.
     call_parens: Vec<Option<usize>>,
     branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
@@ -1424,27 +1425,29 @@ struct Context<'a, 'p> {
     serial_access: Option<crate::lint::serial::AccessScope>,
     capture_context: CaptureKind,
     lambda_inputs: HashMap<String, CaptureSites>,
-    /// Skrivesteder blant `lambda_inputs`.
+    /// Write sites among `lambda_inputs`.
     lambda_input_writes: HashSet<usize>,
     capture_uses: HashMap<String, CaptureSites>,
     initializer_static: Option<bool>,
     reassigned: HashSet<String>,
     forbidden_locals: HashSet<String>,
-    /// Indeksene i `locals` som er mønstervariabler innenfor uttrykket eller setningen som innførte dem.
+    /// Indices in `locals` of pattern variables within the expression or statement that introduced
+    /// them.
     match_bindings: HashSet<usize>,
-    /// Hvor javacs innerste skop starter i `locals`: blokk, bindingsmiljø, `for`, `case` eller recordmønster.
+    /// Start of javac's innermost scope in `locals` (block, binding environment, `for`, `case` or
+    /// record pattern).
     binding_scope: usize,
-    /// Indeksene i `locals` til `var`-lokaler med javacs feiltype.
+    /// Indices in `locals` of `var` locals with javac's error type.
     erroneous_locals: HashSet<usize>,
-    /// Navneposisjonene til bindinger som har gitt `match.binding.exists` (javacs `CLASH`).
+    /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
     clashed_bindings: HashSet<usize>,
     conditional: bool,
-    /// Om setningen som kompileres nå, er unåelig.
+    /// Whether the current statement is unreachable.
     dead_code: bool,
     discarded_catch: bool,
-    /// Antall lokale variabler foran vakten (`when`) som kompileres nå.
+    /// Number of locals preceding the current `when` guard.
     guard_locals: Option<usize>,
-    /// Konstruktørkallet (argumentposisjon) som en analysatorprobe vil vite typen til.
+    /// Constructor call (argument position) whose type an analyzer probe requested.
     observe: Option<usize>,
     observed: Option<Type>,
     pool: &'p mut Pool,
@@ -1658,7 +1661,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             if self.class.name == "java/lang/Object" && !delegating {
-                // Rotklassen har ingen superklasse, så konstruktøren kaller ingen.
+                // The root class has no superclass, so its constructor calls none.
                 if let Some(Statement {
                     kind: Stmt::Super(..),
                     offset: Some(offset),
@@ -1813,8 +1816,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     ("()V".into(), 0)
                 } else {
                     let owner = self.classes.get(owner_name)?;
-                    // En utilgjengelig superklasse er meldt i Enter og er feilaktig hos
-                    // javac, så konstruktøren slås ikke opp.
+                    // Enter reported an inaccessible superclass. javac treats it as erroneous and
+                    // skips constructor lookup.
                     if !self.type_accessible(owner)? {
                         if self.diagnostics.is_none() && !self.classes.entered_with_errors {
                             return Err(format!("inaccessible superclass '{owner_name}'"));
@@ -2018,7 +2021,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     if let Some(init) = &field.initializer {
                         let before = self.analyzing().then(|| self.snapshot());
-                        // javac plasserer tilordningen ved feltnavnet.
+                        // javac positions the assignment at the field name.
                         self.source_line(field.offset.or(init.offset));
                         self.attribution_at(field.offset, |ctx| {
                             ctx.initialize_field_value(field, init)
@@ -2086,8 +2089,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(Some(self.code))
     }
-    /// javacs `TreeInfo.endPos` for siste setning i `<clinit>` og konstruktører uten
-    /// kildekropp: slutten av en initialiseringsblokk, ellers feltets posisjon.
+    /// javac's `TreeInfo.endPos` for the final statement in `<clinit>` and constructors without a
+    /// source body. Use the end of an initializer block or the field position.
     fn initializer_end(&self, method: &Method) -> Option<usize> {
         if method.name == "<clinit>" {
             let last = method.body.last()?;
@@ -2125,7 +2128,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 errors.push(BodyDiagnostic { offset, kind });
                 return Ok(());
             }
-            // Rå diagnostikk uten innsamler (som i metodereferanseadaptere) feiler som før.
+            // Raw diagnostics without a collector (as in method reference adapters) still fail
+            // directly.
             if !crate::console::raw()
                 || self.classes.entered_with_errors
                 || !self.erroneous_locals.is_empty()
@@ -2272,8 +2276,8 @@ impl<'a, 'p> Context<'a, 'p> {
         self.check_unique_local(name, offset, false)?;
         Ok(self.push_local(name, ty))
     }
-    /// Som javacs `Check.checkUnique`: en mønstervariabel som skygger en annen gir
-    /// `match.binding.exists`, alt annet `already.defined`.
+    /// Like javac's `Check.checkUnique`, a pattern variable shadowing another produces
+    /// `match.binding.exists`. Other duplicates produce `already.defined`.
     fn check_unique_local(
         &mut self,
         name: &str,
@@ -2281,7 +2285,8 @@ impl<'a, 'p> Context<'a, 'p> {
         binding: bool,
     ) -> Result<()> {
         let existing = self.locals.iter().rposition(|(n, _)| n == name);
-        // Som javacs `duplicateError`: en eksisterende variabel med feiltype gir ingen feil.
+        // Like javac's `duplicateError`, an existing variable with an error type suppresses the
+        // duplicate error.
         let erroneous = match existing {
             Some(index) => {
                 self.erroneous_locals.contains(&index)
@@ -2388,7 +2393,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn constructor_placement(&mut self, offset: usize, error: ConstructorPlacement) {
-        // Fra JDK 22 sjekker javac plasseringen etter attribusjon av hele klassen.
+        // From JDK 22, javac checks placement after attributing the whole class.
         let end = if matches!(error, ConstructorPlacement::First(_)) {
             offset
         } else {
@@ -2504,8 +2509,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(source) = self.class.source.as_deref() else {
             return Ok(());
         };
-        // En tom tabell lånes ikke: lånetelleren ligger i en side fork-barn har arvet.
-        // SAFETY: ingen muterer tabellen mens lengden leses.
+        // Skip borrowing an empty table. Its borrow counter is on a page inherited by forked
+        // children. SAFETY: nothing mutates the table while reading its length.
         if unsafe { (*source.local_annotation_values.as_ptr()).is_empty() } {
             return Ok(());
         }
@@ -3133,7 +3138,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 BodyError::StaticTypeVariable(name.clone()),
             ));
         }
-        // Selvreferansen i en `var`-initialisering rapporteres når navnet kompileres som verdi.
+        // Report a self-reference in a `var` initializer when compiling the name as a value.
         if mode != QualifierMode::Constructor
             && components.is_empty()
             && self.slot(first).is_none()
@@ -3746,7 +3751,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
-    /// javacs `static.not.qualified.by.type` ved punktumet foran medlemmet.
+    /// javac's `static.not.qualified.by.type` at the dot preceding the member.
     fn warn_static_by_expression(&self, owner: &Class, kind: &'static str, offset: Option<usize>) {
         if self.pool.emitting
             && let Some(offset) = offset
@@ -3925,7 +3930,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         Ok((!self.type_accessible(class)?).then_some(class))
     }
-    /// Klassen som deklarerer feltet valgt gjennom en utilgjengelig mottakertype.
+    /// Class declaring the field selected through an inaccessible receiver type.
     fn inaccessible_site(&self, site: &Type, name: &str) -> Result<Option<String>> {
         let Some(class) = self.inaccessible_receiver_class(site)? else {
             return Ok(None);
@@ -3938,7 +3943,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => None,
         })
     }
-    /// javacs `AccessError` for en metode valgt gjennom en type som ikke er tilgjengelig herfra.
+    /// javac's `AccessError` for a method selected through a type inaccessible from here.
     fn inaccessible_method(
         &mut self,
         method: &Method,
@@ -3991,7 +3996,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .search_field_from(owner, name, self.class)?
             .unique(name)
     }
-    /// Velger feltet fra et oppslag. Et tvetydig oppslag rapporteres, og den første kandidaten brukes videre.
+    /// Selects the field from a lookup. Report ambiguity and continue with the first candidate.
     fn unique_field(
         &mut self,
         search: FieldSearch<'a>,
@@ -4408,7 +4413,7 @@ impl<'a, 'p> Context<'a, 'p> {
             })
         })
     }
-    /// Gjør argumentposisjonene kjent for diagnoser mens et kall løses.
+    /// Makes argument positions available for diagnostics during call resolution.
     fn with_argument_positions<T>(
         &mut self,
         (positions, paren): (Option<&[usize]>, Option<usize>),
@@ -4425,7 +4430,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.call_parens.pop();
         result
     }
-    /// Argumentposisjonene for kallet som løses nå.
+    /// Argument positions for the call currently being resolved.
     fn call_positions(&self) -> &[usize] {
         let start = self.argument_frames.last().copied();
         &self.argument_positions[start.unwrap_or(self.argument_positions.len())..]
@@ -4644,7 +4649,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         if inaccessible && candidates.is_empty() {
-            // Private metoder er ikke kandidater, men javac melder typen før metoden.
+            // Private methods are ineligible, but javac reports the type before the method.
             let mut declared = owner.methods.iter().filter(|m| m.name == name);
             if let (Some(site), Some(method), None) = (site, declared.next(), declared.next())
                 && method.params.len() == args.len()
@@ -4875,7 +4880,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.recover_access_error(site.selector, self.method_access_diagnostic(&call.method))?;
         }
         if inaccessible {
-            // javacs `AccessError`: metoden passer, men mottakertypen er ikke tilgjengelig herfra.
+            // javac's `AccessError` when the method matches but the receiver type is inaccessible
+            // here.
             let overloads =
                 self.lookup_class_methods_from(None, owner, receiver_type.as_ref(), name, None)?;
             let Some(site) = site.filter(|_| overloads.len() == 1) else {
@@ -5076,7 +5082,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.classes,
             )?;
         }
-        // Som javacs `visitApply`: kallet får linjen til `(` rett før invoke.
+        // Like javac's `visitApply`, assign the line of the opening `(` immediately before invoke.
         self.source_line(site.map(|s| s.arguments));
         let delta = method.ret.width() - method.parameter_slots() - i32::from(!is_static);
         let special = super_call || self.classes.target_level < 11 && method.flags & PRIVATE != 0;
@@ -5127,8 +5133,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(result)
     }
-    /// Som javacs `TransTypes.coerce` mellom slettede typer: kast bare når `from` ikke er en
-    /// subtype; ellers vanlig konvertering.
+    /// Like javac's `TransTypes.coerce` between erased types, cast only if `from` is not a subtype.
+    /// Otherwise use normal conversion.
     fn coerce(&mut self, from: &Type, to: &Type) -> Result<()> {
         if from.reference() && to.reference() {
             if !self.needless_checkcast(from, to)? {
@@ -5139,7 +5145,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.convert(from, to)
         }
     }
-    /// Som javac: ingen checkcast når den statiske typen allerede er en subtype.
+    /// Like javac, skip checkcast when the static type is already a subtype.
     fn needless_checkcast(&self, from: &Type, to: &Type) -> Result<bool> {
         let (from, to) = (from.erased(), to.erased());
         Ok(from == to
@@ -5150,8 +5156,8 @@ impl<'a, 'p> Context<'a, 'p> {
             })
     }
 
-    /// Krysningskast som javacs `TransTypes`: hver komponent utenom den første som indre
-    /// kast, så kastet til den første (erasure av krysningen).
+    /// Intersection cast as in javac's `TransTypes`. Cast to each component after the first as an
+    /// inner cast, then to the first (the intersection's erasure).
     fn intersection_casts(&mut self, from: &Type, bounds: &[Type]) -> Result<()> {
         let head = bounds[0].erased();
         let mut current = from.erased();
@@ -5347,7 +5353,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Some((method, actual)))
     }
 
-    /// Som javacs `genNullCheck`: `offset` er linjen kallet får.
+    /// Like javac's `genNullCheck`, `offset` gives the call's line.
     fn check_not_null(&mut self, offset: Option<usize>) {
         self.code.op(0x59, 1);
         self.source_line(offset);
@@ -6127,7 +6133,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Err(format!("cannot instantiate {}", owner.name));
         }
-        // javacs `resolveImplicitThis`: den ytre instansen er objektet som ennå ikke er konstruert.
+        // javac's `resolveImplicitThis` when the enclosing instance is the object still under
+        // construction.
         if outer_slot.is_none() && self.uninitialized_enclosing_instance(owner)? {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
             self.code.op(0x01, 1);
@@ -6844,7 +6851,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.check_unique_local(&local.name, Some(local.name_offset), true)
     }
-    /// Lagrer en mønstervariabel som `check_binding` har godkjent.
+    /// Stores a pattern variable approved by `check_binding`.
     fn store_binding(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
         let slot = self.push_declared_local(local, ty, true);
         self.match_bindings.insert(self.locals.len() - 1);
@@ -7363,7 +7370,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.record_accessors = enclosing;
         Ok(falls_through)
     }
-    /// Kjører `f` i et nytt javac-skop som starter ved `start` i `locals`.
+    /// Runs `f` in a new javac scope starting at `start` in `locals`.
     fn scoped<T>(&mut self, start: usize, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outer = std::mem::replace(&mut self.binding_scope, start);
         let result = f(self);
@@ -7378,7 +7385,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    /// Bindinger fra løkka lever videre etter den, så da skjules init-variablene i stedet.
+    /// Loop bindings remain visible after the loop, so hide the initializer variables instead.
     fn for_with_init(&mut self, statements: &[Statement]) -> Result<bool> {
         let (lp, init) = statements.split_last().expect("for has a loop");
         let scope = self.locals.len();
@@ -7480,8 +7487,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
-    /// Løkke der betingelsen innfører bindinger når den er usann. Bindingene gjelder etter løkka
-    /// når ingen `break` går ut av den.
+    /// Loop whose condition introduces bindings when false. They remain visible after the loop if
+    /// no `break` exits it.
     fn exit_binding_loop(
         &mut self,
         test: &Expr,
@@ -7515,7 +7522,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.land(exit)?;
         self.finish_break_target(true)
     }
-    /// Om løkka som avsluttes nå, har en `break` til seg selv, med eller uten etikett.
+    /// Whether a labeled or unlabeled `break` targets the loop now ending.
     fn loop_breaks(&self) -> bool {
         let loop_index = self.loops.len();
         self.breaks.last().unwrap().reachable_break
@@ -7525,7 +7532,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 .filter(|l| l.loop_index == Some(loop_index))
                 .is_some_and(|l| l.exit.reachable_break)
     }
-    /// Gjør bindingene fra en betingelse som ikke kan fullføres normalt, synlige etter setningen.
+    /// Exposes condition bindings after the statement when the relevant path cannot complete
+    /// normally.
     fn restore_bindings(&mut self, scope: usize, bindings: Vec<HiddenBinding>) {
         for (i, binding) in bindings.into_iter().enumerate() {
             let slot = self.push_local(&binding.name, &binding.ty);
@@ -7548,7 +7556,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
-    /// Tar bindingene fra en betingelse ut av skopet mens grenene som ikke ser dem, kompileres.
+    /// Removes condition bindings from scope while compiling branches where they are invisible.
     fn hide_bindings(&mut self, scope: usize) -> Vec<HiddenBinding> {
         self.match_bindings.retain(|&i| i < scope);
         self.locals
@@ -7565,7 +7573,7 @@ impl<'a, 'p> Context<'a, 'p> {
             })
             .collect()
     }
-    /// javac attribuerer oppdateringene i en `for`-løkke før kroppen, men flytanalyserer dem etter.
+    /// javac attributes `for` loop updates before the body and analyzes their flow afterward.
     fn loop_body_and_updates(&mut self, body: &[Statement], updates: &[Statement]) -> Result<bool> {
         let start = self.diagnostics.as_ref().map_or(0, |d| d.len());
         if !self.loop_body(body)? {
@@ -7594,7 +7602,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let failed = self.failed_value_site;
         let mut array = self.materialized_expr(iterable)?;
         let erroneous = array == Type::Null && self.failed_value_site != failed;
-        // Et uttrykk som alt har gitt feil, har javacs feiltype og godtas som samling.
+        // An expression that already produced an error has javac's error type and is accepted as a
+        // collection.
         if erroneous {
             let element = match &local.ty {
                 Some(ty) => match conversions::wrapper(ty) {
@@ -9017,8 +9026,8 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 }
 
-/// javacs `Lower.checkConflicts`: et brukerdeklarert felt med samme navn og type som et
-/// syntetisk felt i en superklasse fra kilde, som `this$0`. Gir posisjon og melding.
+/// javac's `Lower.checkConflicts` for a user field matching the name and type of a synthetic field
+/// in a source superclass, such as `this$0`. Returns position and message.
 pub fn synthetic_conflict(
     class: &Class,
     classes: &Classes<'_>,
@@ -9027,7 +9036,7 @@ pub fn synthetic_conflict(
     if class.fields.iter().all(|f| f.offset.is_none()) {
         return Ok(None);
     }
-    // javac legger ikke syntetiske medlemmer fra klassefiler inn i medlemstabellen.
+    // javac excludes synthetic class file members from the member table.
     let mut synthetic = vec![];
     let mut parent = class.parent.as_deref();
     while let Some(name) = parent {
@@ -9079,7 +9088,7 @@ pub fn synthetic_conflict(
     Ok(None)
 }
 
-/// Klassen slik javac navngir den i `compiler.misc.location`.
+/// Class name as rendered in javac's `compiler.misc.location`.
 pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -> String {
     if let Some(local) = &owner.local {
         local.name.clone()
@@ -9103,10 +9112,10 @@ struct SavedCallArguments {
     errors: calls::ArgumentErrors,
 }
 
-/// Ytre instans som sendes til en konstruktør ved `new`.
+/// Enclosing instance passed to a constructor at `new`.
 #[derive(Clone, Copy)]
 pub(crate) enum AllocationOuter {
-    /// Den omsluttende instansen klassen krever, om noen.
+    /// Enclosing instance required by the class, if any.
     Enclosing,
     Slot(usize),
     Anonymous {

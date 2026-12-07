@@ -14,7 +14,7 @@ class VerifyClasses {
                 c.getDeclaredConstructors();
                 c.getDeclaredFields();
             }
-            System.out.println("JVM-verifiserte " + files.size() + " klassefiler");
+            System.out.println("JVM verified " + files.size() + " class files");
         }
     }
 }

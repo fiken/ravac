@@ -39,7 +39,8 @@ pub(super) enum Site<'a> {
     Component(&'a Type),
     Field(&'a Type),
     Method(&'a Method),
-    /// Indeks, type og om deklarasjonsannotasjoner skrives (ikke for lambdaparametre, som i javac).
+    /// Index, type and whether to write declaration annotations. javac omits them for lambda
+    /// parameters.
     Parameter(u8, &'a Type, bool),
 }
 
@@ -213,8 +214,8 @@ fn collect(
             .ok_or_else(|| format!("{} is not an annotation", a.name))?;
         let retention = def.retention;
         let targets = def.targets.as_ref();
-        // Deklarasjonsannotasjoner på lokale variabler havner ikke i klassefilen, og verdiene
-        // kan vise til lokale konstanter som bare attribueringen ser.
+        // Local variable declaration annotations are absent from class files. Their values can
+        // reference local constants visible only during attribution.
         if a.type_use.is_none()
             && matches!(site, Site::Local(..))
             && !targets.is_some_and(|set| set.contains("TYPE_USE"))
@@ -400,7 +401,7 @@ impl super::Code {
     ) -> Result<()> {
         self.annotate_instruction_at(self.position(), annotations, pool, scope, classes)
     }
-    /// Som [`Self::annotate_instruction`], for uttrykket som startet ved `position`.
+    /// Like [`Self::annotate_instruction`], for the expression starting at `position`.
     pub fn annotate_instruction_at(
         &mut self,
         position: usize,
@@ -481,7 +482,7 @@ impl super::Code {
         classes: &Classes<'_>,
     ) -> Result<()> {
         let mut groups = [Group::default(), Group::default()];
-        // Kodeannotasjonenes konstanter får endelige indekser når Code-attributtet skrives.
+        // Constants for code annotations get their final indices when writing the Code attribute.
         let constants = pool
             .code_annotation_pool
             .get_or_insert_with(Default::default);

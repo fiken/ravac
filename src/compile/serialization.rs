@@ -1,5 +1,5 @@
-//! Serialiserbare lambdaer og metodereferanser som i javacs `LambdaToMethod`: mål fra
-//! krysningskast, `altMetafactory`, stabile metodenavn og `$deserializeLambda$`.
+//! Serializable lambdas and method references as in javac's `LambdaToMethod`, including
+//! intersection cast targets, `altMetafactory`, stable method names and `$deserializeLambda$`.
 
 use super::*;
 use crate::classfile::{AlternateFactory, DeserializeCase};
@@ -15,13 +15,14 @@ pub(super) enum LambdaOrigin {
 pub(super) struct FunctionalDescriptor<'a, 't> {
     pub owner: &'a Class,
     pub method: &'a Method,
-    /// Komponenten som instansierer funksjonsmetoden.
+    /// Component that instantiates the functional method.
     pub component: &'t Type,
 }
 
 pub(super) struct FunctionalTarget<'a, 't> {
     pub descriptor: FunctionalDescriptor<'a, 't>,
-    /// Klassen fabrikken lager: komponenten, eller eieren av funksjonsmetoden for krysninger.
+    /// Class created by the factory (the component, or the functional method's owner for
+    /// intersections).
     pub class: String,
     pub alternate: Option<AlternateFactory>,
     pub invalid_implementation: bool,
@@ -33,13 +34,13 @@ impl FunctionalTarget<'_, '_> {
     }
 }
 
-/// Javas `String.hashCode`.
+/// Java's `String.hashCode`.
 fn java_hash(text: &str) -> i32 {
     text.encode_utf16()
         .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)))
 }
 
-/// Metodetypen javac bruker i navnet: generisk signatur uten syntetiske parametre.
+/// Method type used by javac in the name (generic signature without synthetic parameters).
 fn method_type_signature(method: &Method) -> String {
     method.binary_signature.clone().map_or_else(
         || {
@@ -170,7 +171,7 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    /// Før javac 24 kunne en lokal klasse eie lambdaen i en feltinitialiserer.
+    /// Before javac 24, a local class could own a lambda in a field initializer.
     fn local_field_owner(&self) -> Option<&'a Class> {
         if self.classes.compiler_level >= 24 {
             return None;
@@ -211,7 +212,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// `lambda$<metode>$<hash>$` for serialiserbare lambdaer (javacs `serializedLambdaName`).
+    /// `lambda$<method>$<hash>$` for serializable lambdas (javac's `serializedLambdaName`).
     pub(super) fn serial_lambda_prefix(
         &self,
         origin: LambdaOrigin,
@@ -220,7 +221,7 @@ impl<'a> Context<'a, '_> {
     ) -> String {
         let enclosing = &self.lexical_method.name;
         let in_initializer = self.initializing_field.is_some() || self.in_initializer_block;
-        // Initialisererne eies av «første» konstruktør i javacs scope, altså den siste.
+        // Initializers belong to the first constructor in javac's scope, the last one declared.
         let owner = if enclosing == "<init>" && in_initializer {
             self.class
                 .methods
@@ -266,7 +267,7 @@ impl<'a> Context<'a, '_> {
         )
     }
 
-    /// Registrerer et tilfelle i `$deserializeLambda$` for en serialiserbar fabrikk.
+    /// Registers a case in `$deserializeLambda$` for a serializable factory.
     pub(super) fn deserialization_case(
         &mut self,
         sam: &Method,
@@ -297,7 +298,7 @@ impl<'a> Context<'a, '_> {
     }
 }
 
-/// Rekkefølgen javacs `HashMap<String, …>` gir nøklene: bøtte etter spredt hash, så innsetting.
+/// Key order in javac's `HashMap<String, …>`, by bucket after hash spreading, then insertion order.
 fn hash_map_order(keys: &[&str]) -> Vec<usize> {
     let mut capacity = 16;
     while keys.len() * 4 > capacity * 3 {
@@ -311,7 +312,7 @@ fn hash_map_order(keys: &[&str]) -> Vec<usize> {
     order
 }
 
-/// `$deserializeLambda$` for klassens serialiserbare lambdaer, eller `None` uten noen.
+/// `$deserializeLambda$` for the class's serializable lambdas, or `None` if there are none.
 pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code)>> {
     let cases = std::mem::take(&mut pool.deserialize_cases);
     if cases.is_empty() {

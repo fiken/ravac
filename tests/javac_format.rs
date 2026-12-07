@@ -1,4 +1,4 @@
-//! Vanlig utdata i javacs format, slik byggeverktøy som Maven tolker det.
+//! Ordinary javac-format output as parsed by build tools such as Maven.
 mod common;
 
 use common::{Workspace, jdk, ravac};

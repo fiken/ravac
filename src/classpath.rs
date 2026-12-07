@@ -130,21 +130,21 @@ struct Entry {
     archive: Option<Archive>,
     directories: HashMap<String, HashSet<String>>,
     prefetched: HashMap<usize, Vec<u8>>,
-    /// Det samme for en katalog, etter filnavn under katalogen.
+    /// The equivalent for a directory, keyed by relative file name.
     prefetched_files: HashMap<String, Vec<u8>>,
-    /// Klasser `prefetch` alt har dekodet, etter binært navn.
+    /// Classes already decoded by `prefetch`, keyed by binary name.
     decoded: RefCell<HashMap<String, Decoded>>,
 }
 
-/// En klasse dekodet på en arbeidstråd, og de første bytene i klassefilen. Resten av bytene
-/// er frigjort.
+/// A class decoded on a worker thread and the first bytes of its class file. The remaining bytes
+/// have been released.
 struct Decoded {
     class: Box<(Class, Option<BadMember>)>,
     header: [u8; 8],
 }
 
-// SAFETY: `decode` bygger klassen fra bytene alene, så `Rc`-ene i den deles ikke med noe
-// utenfor, og hele klassen flyttes samlet til tråden som bruker den.
+// SAFETY: `decode` builds the class solely from the bytes, so all its `Rc`s are private. The whole
+// class moves to the thread that uses it.
 unsafe impl Send for Decoded {}
 
 enum EntryKind {
@@ -272,12 +272,11 @@ impl Entry {
     }
 }
 
-/// Flere tråder enn dette åpner ikke arkivene raskere, men bruker mer CPU og minne. Hver tråd
-/// gjør lite annet enn `open`; åtte tråder sparer under et millisekund og bruker en tidel mer
-/// CPU-tid.
+/// Additional threads use more CPU and memory for little gain. Each thread mostly calls `open`.
+/// Eight threads save under a millisecond and use 10% more CPU time.
 const OPENERS: usize = 6;
 
-/// Fordeler jobbene på trådene, tyngste først.
+/// Distributes jobs among threads, heaviest first.
 fn spread_over<T>(mut jobs: Vec<T>, weight: impl Fn(&T) -> usize, limit: usize) -> Vec<Vec<T>> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
@@ -317,7 +316,7 @@ fn in_parallel<T: Send, R: Send>(buckets: Vec<Vec<T>>, f: impl Fn(T) -> R + Sync
     })
 }
 
-/// JAR-er som åpnes mens resten av søkestien settes opp.
+/// JARs opened while the rest of the search path is being set up.
 pub struct Preopened {
     target: u8,
     thread: std::thread::JoinHandle<Vec<(PathBuf, Archive)>>,
@@ -443,8 +442,8 @@ impl SearchPath {
         Ok(None)
     }
 
-    /// Med `decoded` får `read` bare de første bytene når klassen ligger ferdig dekodet i
-    /// `Entry::decoded`.
+    /// With `decoded`, `read` receives only the first bytes if `Entry::decoded` already holds the
+    /// decoded class.
     fn read_class<T>(
         &mut self,
         name: &str,
@@ -500,15 +499,16 @@ struct SourceHeader {
     id: u32,
 }
 
-/// Hvilke kildefiler som har lest hvilke headere, så en ny navnerunde bare tar filene som leste
-/// en header forrige runde byttet ut.
+/// Tracks which files read each header so the next name resolution round revisits only readers of
+/// replaced headers.
 #[derive(Default)]
 struct HeaderReads {
-    /// Filen som leser nå; `None` utenfor navnerundene.
+    /// File currently reading, or `None` outside name resolution rounds.
     reader: std::cell::Cell<Option<u32>>,
-    /// Leserne per header-id. En fil leser samlet, så siste element holder som duplikatsjekk.
+    /// Readers per header ID. Reads for a file are contiguous, so checking the last entry avoids
+    /// duplicates.
     readers: RefCell<Vec<Vec<u32>>>,
-    /// Headerne lest under `logged`.
+    /// Headers read during `logged`.
     log: RefCell<Option<Vec<u32>>>,
 }
 
@@ -526,7 +526,7 @@ impl HeaderReads {
         }
     }
 
-    /// Kjører `f` og gir headerne den leste, så et bufret svar kan føres på senere lesere.
+    /// Runs `f` and returns the headers it read so subsequent readers can register cached results.
     fn logged<T>(&self, f: impl FnOnce() -> T) -> (T, Box<[u32]>) {
         if self.reader.get().is_none() {
             return (f(), Box::default());
@@ -543,10 +543,10 @@ impl HeaderReads {
     }
 }
 
-/// Medlemstypen og headerne som ga svaret.
+/// Member type and the headers used to find it.
 type CachedMemberType = (Option<String>, Box<[u32]>);
 
-/// Navnene på medlemstypene i en klasse og supertypene, og headerne som ga dem.
+/// Names of member types in a class and its supertypes, with the headers used to find them.
 struct MemberNames {
     names: HashSet<String>,
     read: Box<[u32]>,
@@ -574,7 +574,7 @@ pub struct Libraries {
     /// Null-check the enclosing instance in inner class constructors, as
     /// javac does by default from target 25.
     pub null_check_outer_this: bool,
-    /// javac ≥ 18: `this$N` som aldri leses, skrives ikke.
+    /// From javac 18, omit `this$N` if it is never read.
     pub optimize_outer_this: bool,
     modules: OnceCell<SystemModules>,
     system_count: usize,
@@ -582,7 +582,7 @@ pub struct Libraries {
     missing: Layered<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
     loaded: FxFrozenMap<String, Box<Class>>,
-    /// Det et fork-barn laster selv, så den arvede tabellen ikke skrives.
+    /// Classes loaded by a forked child. Keeping them here avoids writes to the inherited table.
     loaded_late: FxFrozenMap<String, Box<Class>>,
     unknown_target_classes: RefCell<Vec<String>>,
     pub lint_classfile: bool,
@@ -672,7 +672,7 @@ impl Libraries {
         } else {
             OnceCell::new()
         };
-        // Bare modulene i modulgrafen bidrar med klasser.
+        // Only modules in the module graph contribute classes.
         if let Some(modules) = modules.get() {
             let mut seen = HashSet::default();
             entries.extend(
@@ -728,7 +728,7 @@ impl Libraries {
         })
     }
 
-    /// Tar imot arkivene fra `preopen` og åpner resten.
+    /// Collects archives from `preopen` and opens the rest.
     pub fn adopt(&self, preopened: Option<Preopened>) -> bool {
         if let Some(Preopened { target, thread }) = preopened {
             let mut opened: HashMap<PathBuf, Vec<Archive>> = HashMap::default();
@@ -749,8 +749,8 @@ impl Libraries {
         self.open_archives()
     }
 
-    /// Åpner arkivene parallelt og bygger pakkeindeksen. Usant om et arkiv ikke lot seg åpne;
-    /// feilen meldes ved første oppslag som før.
+    /// Opens archives in parallel and builds the package index. Returns false if an archive failed
+    /// to open. The first lookup reports the error.
     pub fn open_archives(&self) -> bool {
         let mut path = self.path.borrow_mut();
         let SearchPath {
@@ -785,8 +785,8 @@ impl Libraries {
         !failed
     }
 
-    /// Åpner arkivene og leser klassefilene for de importerte navnene parallelt. Bare en cache
-    /// under `Entry::read`; søkerekkefølgen avgjøres fortsatt av `SearchPath::read_class`.
+    /// Opens archives and reads class files for imported names in parallel. This caches
+    /// `Entry::read` results. `SearchPath::read_class` still determines search order.
     pub fn prefetch(&self, imports: &[String]) {
         if !self.open_archives() {
             return;
@@ -802,9 +802,9 @@ impl Libraries {
         let Some(index) = index else { return };
         enum Place<'a> {
             Archive(&'a Archive, &'static str),
-            /// Katalogen og plassen dens blant katalogene.
+            /// Directory and its position among the directories.
             Directory(&'a Path, usize),
-            /// Søket stopper her (bilder).
+            /// Search stops here for images.
             Other,
         }
         enum Loaded {
@@ -829,7 +829,7 @@ impl Libraries {
             })
             .collect();
         let places = &places;
-        // Uten `-Xlint:classfile` og `-Xlint:restricted` avhenger dekodingen bare av bytene.
+        // Without `-Xlint:classfile` and `-Xlint:restricted`, decoding depends only on the bytes.
         let decoding = (!self.lint_classfile && !self.lint_restricted).then_some(Decoding {
             historical_signature: false,
             restricted_visible: false,
@@ -838,7 +838,7 @@ impl Libraries {
             compiler_level: self.compiler_level,
             platform_level: self.platform_level,
         });
-        // Dekoder på arbeidstråden og slipper bytene med en gang; ellers beholdes bytene.
+        // Decode on the worker and release the bytes immediately, or retain the bytes for later.
         let load = |bytes: Vec<u8>, name: &str| {
             let class = decoding.and_then(|decoding| decode(&bytes, name, decoding, None).ok());
             match class.zip(bytes.first_chunk()) {
@@ -850,7 +850,7 @@ impl Libraries {
             }
         };
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-        // Flere tråder enn dette som åpner filer i samme katalogtre, står i kø i kjernen.
+        // Additional threads opening files in the same directory tree queue in the kernel.
         let finders = if directories > 0 {
             workers.min(6)
         } else {
@@ -865,7 +865,7 @@ impl Libraries {
             let mut seen = HashSet::default();
             let mut binary = String::new();
             let mut member = String::new();
-            // Katalogene som har pakken, per pakke.
+            // Directories containing each package.
             let mut holders: HashMap<&str, Vec<bool>> = HashMap::default();
             for name in names {
                 let ends = name.char_indices().filter(|c| c.1 == '/').map(|c| c.0);
@@ -909,7 +909,8 @@ impl Libraries {
                                         break;
                                     }
                                 }
-                                // Om filen hører til søket, avgjør `Entry::contains_class`.
+                                // `Entry::contains_class` determines whether the file belongs in
+                                // the search.
                                 Place::Directory(_, slot) if !holders[slot] => {}
                                 Place::Directory(path, _) => {
                                     member.push_str(&binary);
@@ -954,7 +955,7 @@ impl Libraries {
                 work.push((i, archive, part.to_vec()));
             }
         }
-        // Hver tråd får sitt eget heap, så få klasser fordeles på få tråder.
+        // Each thread gets its own heap, so use fewer threads for small batches of classes.
         let readers = (total / 64).max(1);
         let done = in_parallel(
             spread_over(work, |w| w.2.len(), readers),
@@ -1049,12 +1050,12 @@ impl Libraries {
         !self.path.borrow().sources.pending.is_empty()
     }
 
-    /// Vokser når en innlest klassefil er ugyldig, og endrer da svaret fra `is_bad_class`.
+    /// Grows when a loaded class file is invalid and changes the result of `is_bad_class`.
     pub fn bad_class_count(&self) -> usize {
         self.bad_classes.len()
     }
 
-    /// Tilstand som meldes senere eller avgjør om noe meldes; rene cacher er utelatt.
+    /// State that produces or controls later diagnostics. Excludes pure caches.
     pub fn noise(&self, out: &mut Vec<usize>) {
         let path = self.path.borrow();
         out.extend([
@@ -1072,7 +1073,7 @@ pub enum FieldSearch<'b> {
     Missing,
     Inaccessible(&'b Class, &'b Field),
     Found(&'b Class, &'b Field),
-    /// De to første feltene i javacs rekkefølge, med klassen som deklarerer dem.
+    /// First two fields in javac order, with their declaring classes.
     Ambiguous([(&'b Class, &'b Field); 2]),
 }
 
@@ -1122,7 +1123,8 @@ pub struct Classes<'a> {
     pub entered_with_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
     pub primitive_pattern_classes: RefCell<crate::hash::HashSet<String>>,
-    /// Som `nerrs` i javacs `Gen`: etter første grensefeil meldes ikke strenggrensen igjen.
+    /// Like `nerrs` in javac's `Gen`, suppress further string limit diagnostics after the first
+    /// limit error.
     pub generate_failed: std::cell::Cell<bool>,
     pub synthetic_helpers: RefCell<HashMap<String, crate::classfile::synthetic::Helper>>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
@@ -1151,9 +1153,9 @@ pub struct Classes<'a> {
     pub lint_lossy_conversions: bool,
     pub lint_auxiliary_class: bool,
     pub free_headers: bool,
-    /// javacs `-Xdiags:compact`: argumentfeil i kall meldes som `prob.found.req` ved argumentet.
+    /// javac's `-Xdiags:compact` reports call argument errors as `prob.found.req` at the argument.
     pub compact_method_diagnostics: bool,
-    /// Om en diagnose er forenklet, så javac legger til `compiler.note.compressed.diags`.
+    /// Whether a diagnostic was simplified, triggering javac's `compiler.note.compressed.diags`.
     pub compressed_diagnostics: std::cell::Cell<bool>,
     pub warn_forward_reference: bool,
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
@@ -1163,14 +1165,13 @@ pub struct Classes<'a> {
     local_members: FrozenMap<String, Box<(String, u16)>>,
     missing_member_types: Layered<HashMap<String, HashSet<String>>>,
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
-    /// `is_subtype` etter mål og kilde. Bare brukt når kildeklassene er bundet (`bind`), for da
-    /// er arvehierarkiet fast.
+    /// `is_subtype` by target and source. Used only after `bind` fixes the source class hierarchy.
     subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
-    /// `generics::as_super` etter mål og faktisk type, på samme vilkår.
+    /// `generics::as_super` by target and actual type, under the same conditions.
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
-    /// Funksjonsmetoden etter grensesnitt: (grensesnittets adresse, eier, metodeindeks).
+    /// Functional method by interface (interface address, owner, method index).
     pub(crate) functional_cache: Layered<HashMap<String, (usize, String, usize)>>,
-    /// Broene lambdafabrikken lager for et grensesnitt: ([grensesnitt, metode], deskriptorer).
+    /// Bridges the lambda factory creates for an interface: ([interface, method], descriptors).
     pub(crate) bridge_cache: Layered<HashMap<String, KnownBridges>>,
     header_reads: HeaderReads,
     member_names: RefCell<HashMap<String, Option<Rc<MemberNames>>>>,
@@ -1220,7 +1221,7 @@ impl<'a> Classes<'a> {
         }
     }
 
-    /// Som `Libraries::noise`, for kildetilstanden.
+    /// Like `Libraries::noise` for source state.
     pub fn noise(&self, out: &mut Vec<usize>) {
         self.libraries.noise(out);
         out.extend([
@@ -1347,13 +1348,13 @@ impl<'a> Classes<'a> {
         *self.header_reads.readers.get_mut() = vec![vec![]; self.headers.len()];
     }
 
-    /// Lesinger av kildeheadere føres på `file` til neste kall.
+    /// Records source header reads against `file` until the next call.
     pub fn track_header_reads(&self, file: Option<usize>) {
         self.header_reads.reader.set(file.map(|f| f as u32));
     }
 
-    /// Erstatter headere der supertypene ble løst annerledes; sier om noe endret seg. `stale`
-    /// får filene som leste en header som ble byttet ut.
+    /// Replaces headers whose supertypes resolved differently and reports whether any changed. Adds
+    /// readers of replaced headers to `stale`.
     pub fn refine_headers(
         &mut self,
         classes: HashMap<String, Box<Class>>,
@@ -1382,7 +1383,7 @@ impl<'a> Classes<'a> {
         changed
     }
 
-    /// Feilsøking: headerne `refine_headers` ville byttet ut.
+    /// Debugging aid showing the headers `refine_headers` would replace.
     pub fn differing_headers<'c>(&self, classes: &'c HashMap<String, Box<Class>>) -> Vec<&'c str> {
         let mut names: Vec<_> = classes
             .iter()
@@ -1460,8 +1461,8 @@ impl<'a> Classes<'a> {
         Ok(ClassParameters::None)
     }
 
-    /// Tømmer oppslagsbufrene, så de ikke vokser gjennom hele kroppsfasen. Et fork-barn tømmer
-    /// bare sitt eget lag. Oppslagene treffer mest innenfor filene som hører sammen.
+    /// Clears lookup caches to limit growth during the body phase. A forked child clears only its
+    /// own layer. Most hits occur within related files.
     pub fn trim_caches(&self) {
         self.member_type_cache.trim();
         self.subtype_cache.trim();
@@ -1477,7 +1478,7 @@ impl<'a> Classes<'a> {
                 return Ok(hit.clone());
             }
         }
-        // De fleste oppslagene gjelder navn som verken eieren eller supertypene har.
+        // Most lookups concern names absent from both the owner and its supertypes.
         if self.source.is_empty()
             && self.local_members.is_empty()
             && let Some(names) = self.member_names(owner)
@@ -1498,7 +1499,7 @@ impl<'a> Classes<'a> {
             return Err(format!("ambiguous inherited member type {name}"));
         }
         let result = matches.pop().map(|(binary, _)| binary.to_owned());
-        // Lokale klasser kommer til underveis; bare faste eiere bufres.
+        // Local classes appear during compilation. Cache only fixed owners.
         if !local && (self.headers.contains_key(owner) || self.loaded(owner).is_some()) {
             self.member_type_cache
                 .write()
@@ -1509,8 +1510,8 @@ impl<'a> Classes<'a> {
         Ok(result)
     }
 
-    /// Navnene `collect_members` kan finne fra `owner`. `None` når en lokal eller ukjent klasse
-    /// er med.
+    /// Names `collect_members` can find from `owner`, or `None` if a local or unknown class is
+    /// involved.
     fn member_names(&self, owner: &str) -> Option<Rc<MemberNames>> {
         if let Some(known) = self.member_names.borrow().get(owner) {
             return known.clone();
@@ -1571,7 +1572,7 @@ impl<'a> Classes<'a> {
         name: &str,
         local: &mut bool,
     ) -> Result<Vec<(&'b str, u16)>> {
-        // Etter bind er kildeklassene og arverekkefølgen faste.
+        // Binding fixes the source classes and their inheritance order.
         let bound = !self.source.is_empty();
         if bound
             && self
@@ -1725,7 +1726,7 @@ impl<'a> Classes<'a> {
         Ok(())
     }
 
-    /// javac kan laste en medlemstype direkte fra klassefil ved oppslag på enkelt navn.
+    /// javac can load a member type directly from a class file during simple name lookup.
     pub fn package_type_flags(&self, name: &str, mode: PackageLookup) -> Result<Option<u16>> {
         Ok(self
             .find(name)?
@@ -1833,8 +1834,8 @@ impl<'a> Classes<'a> {
             }
         }
         for h in self.headers.values_mut() {
-            // Frigjøring av alle headerne tar målbar tid i store bygg. Seriell kjøring bruker
-            // plassen om igjen til kroppene.
+            // Releasing all headers takes measurable time in large builds. Serial builds reuse the
+            // space for bodies.
             let class = h.class.take();
             if !self.free_headers {
                 std::mem::forget(class);
@@ -1851,7 +1852,7 @@ impl<'a> Classes<'a> {
         Ok(self)
     }
 
-    /// Om hierarkiet er fast, så svar som bare avhenger av det kan bufres.
+    /// Whether the hierarchy is fixed, allowing results that depend only on it to be cached.
     pub(crate) fn hierarchy_bound(&self) -> bool {
         !self.source.is_empty()
     }
@@ -1997,7 +1998,7 @@ impl<'a> Classes<'a> {
                 members.push(member.as_str());
                 name = parent;
             } else {
-                // Som javac: en lokal klasse heter bare det enkle navnet.
+                // javac uses only the simple name for a local class.
                 local = class.local.as_ref().map(|l| l.name.clone());
                 break;
             }
@@ -2036,7 +2037,7 @@ impl<'a> Classes<'a> {
         )
     }
 
-    /// javacs `Resolve.isAccessible` for en type, sett fra `from` eller en klasse rundt den.
+    /// javac's `Resolve.isAccessible` for a type viewed from `from` or an enclosing class.
     pub fn type_accessible(&self, class: &Class, from: &Class) -> Result<bool> {
         if class.flags & PUBLIC != 0 {
             return Ok(true);
@@ -2116,8 +2117,8 @@ impl<'a> Classes<'a> {
         self.search_field(owner, name)?.unique(name)
     }
 
-    /// Søker etter et felt slik javac gjør: først i klassen, så i superklassen og grensesnittene i
-    /// deklarasjonsrekkefølge. To felt fra ulike eiere gjør oppslaget tvetydig.
+    /// Looks up a field in the class, then its superclass and interfaces in declaration order.
+    /// Fields from two different owners make the lookup ambiguous.
     pub fn search_field<'b>(&'b self, owner: &'b Class, name: &str) -> Result<FieldSearch<'b>> {
         self.search_field_from(owner, name, owner)
     }
@@ -2310,9 +2311,9 @@ impl<'a> Classes<'a> {
         self.search_imported_field(caller, name)?.unique(name)
     }
 
-    /// Søker etter et statisk importert felt. Enkeltimporter søkes i deklarasjonsrekkefølge og
-    /// stjerneimporter baklengs, slik javacs importskop gjør. Eieren som returneres er typen i den
-    /// sist deklarerte importen som finner feltet.
+    /// Looks up a statically imported field. javac searches single imports in declaration order and
+    /// wildcard imports in reverse. Returns the type from the last declared import that finds the
+    /// field.
     pub fn search_imported_field<'b>(
         &'b self,
         caller: &Class,
@@ -2406,8 +2407,8 @@ impl<'a> Classes<'a> {
         Ok(result)
     }
 
-    /// javacs `outerThisName`: `this$N`, der N er antall ytre instanser den ytre klassen selv
-    /// har, med `$` lagt til ved navnekonflikt.
+    /// javac's `outerThisName` is `this$N`, where N counts the outer class's own enclosing
+    /// instances. Append `$` on name conflicts.
     pub fn outer_field(&self, class: &Class) -> Result<String> {
         if let Some(name) = class.outer_this.name.get() {
             return Ok(name.clone());
@@ -2427,19 +2428,19 @@ impl<'a> Classes<'a> {
         Ok(class.outer_this.name.get_or_init(|| name).clone())
     }
 
-    /// Om `this$N` kan utelates hvis ingen leser det (javacs `shouldEmitOuterThis`).
+    /// Whether an unread `this$N` can be omitted (javac's `shouldEmitOuterThis`).
     pub fn may_omit_outer_this(&self, class: &Class) -> Result<bool> {
         Ok(self.optimize_outer_this
             && class.outer_instance().is_some()
             && !self.is_subtype(&class.name, "java/io/Serializable")?)
     }
 
-    /// Om `this$N`-feltet skrives. Endelig først når alle klasser er kompilert.
+    /// Whether to emit the `this$N` field. Final once all classes have compiled.
     pub fn emits_outer_this(&self, class: &Class) -> Result<bool> {
         Ok(class.outer_instance().is_some()
             && (class.outer_this.used.get() || !self.may_omit_outer_this(class)?))
     }
-    /// Lokal eller anonym, eller nøstet i en slik (javacs `isDirectlyOrIndirectlyLocal`).
+    /// Local, anonymous or nested in either (javac's `isDirectlyOrIndirectlyLocal`).
     pub fn is_lexically_local<'c>(&'c self, mut class: &'c Class) -> Result<bool> {
         loop {
             if class.local.is_some() || class.anonymous.is_some() {
@@ -2489,9 +2490,8 @@ impl<'a> Classes<'a> {
                 let mut references = self
                     .lint_classfile
                     .then(annotation_members::References::default);
-                // Tabellen lånes bare muterbart ved treff: lånetelleren ligger i en side
-                // fork-barn har arvet.
-                // SAFETY: ingen muterer tabellen mens den leses her.
+                // Borrow mutably only on a hit. The borrow counter resides on a page inherited by
+                // forked children. SAFETY: nothing mutates the table during this read.
                 let ready = entry
                     .filter(|_| references.is_none())
                     .filter(|entry| unsafe { (*entry.decoded.as_ptr()).contains_key(name) })
@@ -2578,11 +2578,11 @@ impl<'a> Classes<'a> {
     }
 }
 
-/// Adressene til grensesnittet og funksjonsmetoden, og broenes deskriptorer.
+/// Addresses of the interface and functional method, and the bridge descriptors.
 pub(crate) type KnownBridges = ([usize; 2], Vec<String>);
 
-/// Tabell i to lag: et fork-barn legger nye oppføringer i sitt eget lag, så de arvede
-/// tabellene ikke skrives.
+/// Two-layer table. A forked child adds entries to its own layer to avoid writing to inherited
+/// tables.
 #[derive(Default)]
 pub(crate) struct Layered<T> {
     base: RefCell<T>,
@@ -2607,7 +2607,7 @@ impl<T: Default> Layered<T> {
         *self.child.get_mut() = T::default();
     }
 
-    /// Tømmer laget det skrives til nå.
+    /// Clears the current writable layer.
     fn trim(&self) {
         *self.write() = T::default();
     }
@@ -2775,7 +2775,7 @@ pub fn value_type(desc: &mut &str) -> Option<Type> {
 
 fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
     let mut rest = desc.strip_prefix('(')?;
-    // Antall parametre: ett `L…;` eller én primitiv bokstav hver, `[` hører til neste.
+    // Count one parameter per `L…;` or primitive letter. Each `[` prefixes the next type.
     let (mut arity, mut in_class) = (0, false);
     for b in rest.bytes() {
         match b {
@@ -2932,7 +2932,7 @@ fn pool_class<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     text(pool, *name)
 }
 
-/// Det `decode` trenger utenom bytene.
+/// Inputs to `decode` besides the bytes.
 #[derive(Clone, Copy)]
 struct Decoding {
     historical_signature: bool,
@@ -3406,7 +3406,7 @@ fn decode(
         }
     }
     if let Some(members) = annotation_members {
-        // Javac fullfører klasseannotasjonene før felt- og metodeannotasjonene.
+        // javac completes class annotations before field and method annotations.
         members.members.rotate_left(member_count);
         if let Some(data) = inner_classes
             && members.members.iter().any(|(ty, _)| ty.contains('$'))
@@ -3469,7 +3469,7 @@ fn decode(
     Ok((class, bad))
 }
 
-/// Om en toppklasse fra `file` er en hjelpeklasse: kildefilen er ikke navngitt etter klassen.
+/// Whether a top-level class in `file` is auxiliary (the source file has a different name).
 pub(crate) fn auxiliary_source(class: &str, file: &str) -> bool {
     let simple = class.rsplit_once('/').map_or(class, |(_, s)| s);
     file.strip_suffix(".java")

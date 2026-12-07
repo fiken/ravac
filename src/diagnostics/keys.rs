@@ -17,7 +17,7 @@ impl ExpectedKeys {
                 keys.pop();
             }
         }
-        // javac skriver gjenværende nøkler i iterasjonsrekkefølgen til Java HashSet.
+        // javac writes remaining keys in Java HashSet iteration order.
         let capacity = ((keys.len() * 4).div_ceil(3)).max(16).next_power_of_two();
         keys.sort_by_key(|key| {
             let hash = key

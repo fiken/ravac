@@ -85,7 +85,7 @@ pub(crate) fn encode_module(
     u2(&mut data, pool.module(&module.name));
     u2(&mut data, if module.open { ACC_OPEN } else { 0 });
     u2(&mut data, output.version.map_or(0, |v| pool.utf(v)));
-    // Som javac noterer ravac versjonen av hver modul den ble kompilert mot.
+    // Like javac, ravac records the version of each module it compiled against.
     let version_index = |pool: &mut Pool, name: &str| {
         let version = modules.module(name).and_then(|m| m.version.as_deref());
         version.map_or(0, |v| pool.utf(v))
@@ -144,7 +144,7 @@ pub(crate) fn encode_module(
     pool.write(&mut result)?;
     u2(&mut result, ACC_MODULE);
     u2(&mut result, this);
-    // Ingen superklasse, grensesnitt, felt eller metoder.
+    // No superclass, interfaces, fields or methods.
     result.extend([0; 8]);
     u2(&mut result, attribute_count);
     result.extend(attributes);

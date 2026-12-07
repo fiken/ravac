@@ -5,7 +5,7 @@ pub(super) struct ScopedField<'a> {
     pub owner: &'a Class,
     pub field: &'a Field,
     pub capture: Option<&'a Capture>,
-    /// Klassen som deklarerer et annet arvet felt med samme navn, når oppslaget er tvetydig.
+    /// Class declaring another inherited field of the same name when lookup is ambiguous.
     pub ambiguous_with: Option<&'a Class>,
 }
 
@@ -57,8 +57,8 @@ impl Anonymous {
             .collect())
     }
 
-    /// javacs anonyme konstruktør: superkonstruktørens parametre med navn og modifikatorer.
-    /// Ytre instans og fangster legges til som for andre indre klasser.
+    /// javac's anonymous constructor takes the superclass constructor's parameter names and
+    /// modifiers. Add the enclosing instance and captures as for other inner classes.
     pub(super) fn make_constructor(&self, flags: u16) -> Method {
         let super_init = self.super_constructor.get();
         let mut params = super_init.map(|s| s.params.clone()).unwrap_or_default();
@@ -217,7 +217,7 @@ impl<'a> Context<'a, '_> {
         if anon.bindings.get().is_none() {
             super::local_classes::set_has_outer(&anon.has_outer, self.local_class_has_outer(class));
         }
-        // javac mister disse annotasjonene når klassen opprettes i en lambdakropp.
+        // javac drops these annotations when the class is created inside a lambda body.
         if !self.method.name.starts_with("lambda$") {
             self.code.annotate_instruction(
                 &anon.new_annotations,
@@ -294,7 +294,7 @@ impl<'a> Context<'a, '_> {
         if !class.interfaces.is_empty()
             || parent.name == "java/lang/Object" && args.values.is_empty()
         {
-            // En probe kan mangle målet den endelige kompileringen får; da venter vi på målet.
+            // A probe may lack the target available during final compilation. Wait for that target.
             if anon.diamond && inferred.is_none() && !self.probing_types {
                 inferred = generics::diamond_from_bounds(parent);
             }
@@ -443,7 +443,7 @@ impl<'a> Context<'a, '_> {
                 {
                     method.report_raw_call(self.classes, site);
                 }
-                // Den syntetiserte konstruktøren kaller superkonstruktøren fra klassekroppen.
+                // The synthesized constructor calls the superclass constructor from the class body.
                 crate::lint::api::method(
                     self.classes,
                     class,
@@ -465,7 +465,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         if self.observe == Some(args.offset) && !anon.diamond {
-            // Analysatoren spør hva diamant ville utledet for den eksplisitte supertypen.
+            // The analyzer asks what diamond would infer for the explicit supertype.
             self.observed = target
                 .map(|t| generics::constructed_type(self.classes, parent, t))
                 .transpose()?
@@ -660,7 +660,7 @@ impl<'a> Context<'a, '_> {
                 .set(std::cell::RefCell::new(bytes))
                 .map_err(|_| "duplicate anonymous class")?;
         }
-        // Det superkonstruktøren kaster, er alt meldt ved kallet.
+        // The call site already reported exceptions thrown by the superclass constructor.
         let thrown = anon.initializer_thrown.borrow();
         let declared = anon
             .super_constructor
@@ -741,9 +741,9 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
-    /// Lokale variabler en anonym klasse kan fange, i javacs rekkefølge (`FreeVarCollector`):
-    /// superklassens fangster, så navnene i klassekroppen etter første forekomst. I en konstruktør
-    /// for en klasse med ytre instans fanger javac også konstruktørens `this$N`-parameter.
+    /// Locals an anonymous class can capture, in javac's `FreeVarCollector` order. Start with
+    /// superclass captures, then names in the class body by first occurrence. In a constructor with
+    /// an enclosing instance, javac also captures its `this$N` parameter.
     fn anonymous_bindings(&self, class: &Class, parent: &Class) -> Result<Vec<Capture>> {
         let mut candidates: Vec<(String, Type, String)> = self
             .locals
@@ -805,7 +805,7 @@ impl<'a> Context<'a, '_> {
         Ok(bindings)
     }
 
-    /// Spor for en fanget variabel ved opprettelsen av en lokal eller anonym klasse.
+    /// Slot for a captured variable when creating a local or anonymous class.
     pub(super) fn capture_slot(&self, name: &str) -> Option<(usize, Type)> {
         self.slot(name).or_else(|| {
             self.before_super
@@ -1077,8 +1077,8 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Laster ytre instans for `class`. Som javacs `makeThis`/`makeOwnerThis`: lokale klasser
-    /// krever eksakt leksikalsk klasse, nøstede klasser godtar subtyper.
+    /// Loads the enclosing instance for `class`. Like javac's `makeThis`/`makeOwnerThis`, local
+    /// classes require the exact lexical class and nested classes accept subtypes.
     pub(super) fn load_enclosing_instance(&mut self, class: &Class) -> Result<()> {
         self.load_enclosing_instance_at(class, None)
     }
@@ -1113,7 +1113,7 @@ impl<'a> Context<'a, '_> {
         Ok(self.classes.compiler_level >= 24 && self.uninitialized_receiver(scope)?)
     }
 
-    /// Den leksikalt omsluttende klassen som gir `class` sin ytre instans, som javacs
+    /// Lexically enclosing class that supplies the enclosing instance of `class`, like javac's
     /// `resolveSelfContaining`.
     pub(super) fn enclosing_instance(&self, class: &Class) -> Result<Option<&'a Class>> {
         Ok(self
@@ -1121,8 +1121,8 @@ impl<'a> Context<'a, '_> {
             .map(|(provider, _)| provider))
     }
 
-    /// Med `skip_self` søker javac fra klassen utenfor, som for den implisitte ytre instansen
-    /// i et superkonstruktørkall.
+    /// With `skip_self`, javac searches from the enclosing class, as for the implicit enclosing
+    /// instance in a superclass constructor call.
     pub(super) fn enclosing_instance_from(
         &self,
         class: &Class,
@@ -1144,8 +1144,8 @@ impl<'a> Context<'a, '_> {
             {
                 return Ok(Some((scope, static_only)));
             }
-            // En anonym klasse uten ytre instans (i this()/super()-argumenter) når bare
-            // konstruktørens ytre instans, via `val$this$N`.
+            // An anonymous class without an enclosing instance (in this()/super() arguments) can
+            // reach only the constructor's enclosing instance via `val$this$N`.
             let captured = scope
                 .anonymous
                 .as_ref()

@@ -13,7 +13,7 @@ pub(super) struct SuperReceiver<'a> {
     pub host: &'a Class,
     pub owner: &'a Class,
     pub state: SuperState,
-    /// Punktumet i `C.super`.
+    /// Dot in `C.super`.
     pub site: Option<usize>,
 }
 

@@ -1,11 +1,11 @@
-//! Serialiserbare lambdaer og metodereferanser: `altMetafactory`, javacs metodenavn,
-//! `$deserializeLambda$`, krysningskast og funksjonelle grensesnitt med brometoder.
+//! Serializable lambdas and method references, including `altMetafactory`, javac method names,
+//! `$deserializeLambda$`, intersection casts and functional interfaces with bridges.
 mod common;
 
 use common::compare_program;
 
-/// Skriver ut sorterte metodenavn (javacs hash av eier, grensesnitt, variabel og fangster)
-/// og kjører lambdaene etter en serialiseringsrunde.
+/// Prints sorted method names (javac hashes the owner, interface, variable and captures) and runs
+/// the lambdas after a serialization round trip.
 #[test]
 fn serializable_lambdas_round_trip_with_javac_names() {
     compare_program(
@@ -21,8 +21,8 @@ public class Main implements Serializable {
     interface ArrayFactory extends IntFunction<int[]>, Serializable {}
 
     static Supplier<ArrayFactory> factories = (Supplier<ArrayFactory> & Serializable) () -> int[]::new;
-    S field = () -> "felt";
-    static S staticField = () -> "statisk";
+    S field = () -> "field";
+    static S staticField = () -> "static";
 
     static Object roundTrip(Object value) {
         try {
@@ -36,17 +36,17 @@ public class Main implements Serializable {
         }
     }
 
-    String name() { return "navn"; }
+    String name() { return "name"; }
 
     void run(int a, String s, long l) throws Exception {
         class Local implements Serializable {
             String text() { return s + a; }
-            F field = i -> "felt" + a + i;
-            F method() { return i -> "metode" + s + i; }
+            F field = i -> "field" + a + i;
+            F method() { return i -> "method" + s + i; }
         }
         System.out.println(((F) roundTrip(new Local().field)).apply(3));
         System.out.println(((F) roundTrip(new Local().method())).apply(4));
-        Object anonymous = new Object() { F field = i -> "anonym" + i; }.field;
+        Object anonymous = new Object() { F field = i -> "anonymous" + i; }.field;
         System.out.println(((F) roundTrip(anonymous)).apply(5));
         F f = i -> s + l + a + i;
         F local = i -> new Local().text() + i;
@@ -61,7 +61,7 @@ public class Main implements Serializable {
         Function<String, Integer> length = (Function<String, Integer> & Serializable) String::length;
         Supplier<Object> object = (Supplier<Object> & Serializable) Object::new;
         IntFunction<int[]> array = (IntFunction<int[]> & Serializable) int[]::new;
-        Runnable plain = (Runnable & Serializable & Cloneable) () -> System.out.println("kjørt");
+        Runnable plain = (Runnable & Serializable & Cloneable) () -> System.out.println("ran");
         System.out.println(((F) roundTrip(f)).apply(1));
         System.out.println(((F) roundTrip(local)).apply(2));
         System.out.println(((S) roundTrip(nested)).get());
@@ -87,7 +87,8 @@ public class Main implements Serializable {
     );
 }
 
-/// Krysningskast gir `checkcast` per komponent, og lambdaen får det siste funksjonelle.
+/// An intersection cast emits a `checkcast` for each component. The last functional component
+/// supplies the lambda target.
 #[test]
 fn intersection_casts_choose_functional_component() {
     let output = compare_program(
@@ -99,11 +100,11 @@ import java.util.function.Supplier;
 public class Main {
     interface Marker {}
     public static void main(String[] args) {
-        Object value = (Supplier<String> & Marker) () -> "verdi";
+        Object value = (Supplier<String> & Marker) () -> "value";
         System.out.println(value instanceof Marker);
         System.out.println(value instanceof Serializable);
         System.out.println(((Supplier<?>) value).get());
-        Object text = "tekst";
+        Object text = "text";
         try {
             Object cast = (CharSequence & Serializable & Comparable<String>) text;
             System.out.println(cast);
@@ -123,8 +124,8 @@ public class Main {
     );
 }
 
-/// Et grensesnitt som overstyrer en generisk metode med annen erasure har én abstrakt metode;
-/// uten egen brometode i grensesnittet bygger `altMetafactory` broen.
+/// An interface overriding a generic method with a different erasure has one abstract method. When
+/// the interface lacks its own bridge, `altMetafactory` generates it.
 #[test]
 fn functional_interface_overriding_generic_method() {
     compare_program(
@@ -162,8 +163,8 @@ public class Main {
     );
 }
 
-/// Lambdaen er statisk når kroppen bare kaller statiske metoder eller oppretter klasser uten
-/// ytre instans, som hos javac.
+/// Like javac, emit a static lambda when its body only calls static methods or creates classes
+/// without an enclosing instance.
 #[test]
 fn lambda_receiver_follows_javac() {
     compare_program(

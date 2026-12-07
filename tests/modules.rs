@@ -1,4 +1,4 @@
-//! Kompilering av `module-info.java` og oppslag mot modulstien, sammenlignet med javac.
+//! Compare module-info.java compilation and module path lookup against javac.
 mod common;
 
 use common::{Workspace, jdk, ravac, success};
@@ -12,7 +12,7 @@ fn write(root: &Path, file: &str, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-/// Fjerner indeksene i konstanttabellen fra javap-utdata, siden rekkefølgen der er fri.
+/// Removes constant pool indices from javap output because pool order is unspecified.
 fn without_pool_indices(text: &str) -> String {
     let mut result = String::new();
     let mut chars = text.chars().peekable();
@@ -31,7 +31,7 @@ fn without_pool_indices(text: &str) -> String {
     result
 }
 
-/// Modulbeskrivelsen i `out` slik javap viser den, og klassefilene som ble skrevet.
+/// Module descriptor in `out` as shown by javap, and the class files written.
 fn described(out: &Path) -> String {
     let mut files: Vec<_> = walk(out);
     files.sort();
@@ -43,7 +43,7 @@ fn described(out: &Path) -> String {
         let keep = |line: &&str| line.starts_with("module ") || line.contains("major version");
         text.extend(listing.lines().filter(keep).map(|l| format!("\n{l}")));
         let attributes = listing.find("\nSourceFile:").or(listing.find("\nModule:"));
-        // Kolonnene i javap-utdata følger bredden på indeksene.
+        // Column widths in javap output depend on index widths.
         for line in without_pool_indices(&listing[attributes.unwrap()..]).lines() {
             text.push('\n');
             text.push_str(&line.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -66,7 +66,7 @@ fn walk(directory: &Path) -> Vec<String> {
     files
 }
 
-/// Kompilerer med javac og ravac i `w` og krever samme status, diagnostikk og utdata.
+/// Compiles with javac and ravac in `w` and compares status, diagnostics and output.
 fn compare(w: &Workspace, name: &str, arguments: &[&str]) -> (bool, String) {
     let mut results = vec![];
     for tool in ["javac", "ravac"] {
@@ -102,7 +102,7 @@ fn rejected(w: &Workspace, name: &str, arguments: &[&str]) -> String {
     output
 }
 
-/// Pakker som ikke er synlige, melder ravac ennå som fritekst. Begge kompilatorene skal avvise.
+/// Ravac still reports invisible packages as plain text. Both compilers must reject them.
 fn invisible(w: &Workspace, arguments: &[&str], reason: &str) {
     let run = |mut command: Command| {
         command
@@ -124,7 +124,7 @@ fn invisible(w: &Workspace, arguments: &[&str], reason: &str) {
     );
 }
 
-/// Bygger modulstien `mp` med javac: den eksplisitte modulen `lib.mod` og to automatiske moduler.
+/// Builds module path `mp` with javac using explicit module `lib.mod` and two automatic modules.
 fn module_path(w: &Workspace) {
     let root = &w.0;
     write(
@@ -207,7 +207,7 @@ fn module_descriptor_matches_javac_and_runs() {
         "src/module-info.java",
         "import java.sql.Driver;
 import java.util.spi.*;
-/** Dokumentert. */
+/** Documented. */
 open module my.mod {
     requires transitive java.sql;
     requires static java.compiler;
@@ -273,11 +273,11 @@ public class Main implements Service {
     assert_eq!(run("ravac"), "main1\nnested\nmy.mod@3.4-beta\n");
     assert_eq!(run("ravac"), run("javac"));
 
-    // Uten feilsøkingsinformasjon og for en eldre utgave.
+    // Disable debug information and target an older release.
     let mut arguments = vec!["-p", "mp", "-g:none", "--release", "17"];
     arguments.extend(sources);
     accepted(&w, "release", &arguments);
-    // Bare moduldeklarasjonen: klassene finnes fra før i utkatalogen.
+    // Compile only the module declaration against existing classes in the output directory.
     for tool in ["javac", "ravac"] {
         let out = w.0.join(format!("alone-{tool}"));
         fs::create_dir_all(out.join("app/spi")).unwrap();
@@ -524,7 +524,7 @@ fn module_readability_matches_javac() {
         arguments
     };
 
-    // Avhengigheter, transitive avhengigheter, kvalifisert eksport og automatiske moduler.
+    // Dependencies, transitive dependencies, qualified exports and automatic modules.
     module("module my.mod { requires lib.mod; requires auto.lib; }");
     user(
         "int a = lib.api.Api.f(); java.util.logging.Logger l; lib.friend.Friend f;
@@ -557,7 +557,7 @@ fn module_readability_matches_javac() {
         ]),
     );
 
-    // En modul i grafen leses ikke uten requires eller --add-reads.
+    // Reading another module in the graph requires a requires directive or --add-reads.
     module("module my.mod { requires lib.mod; }");
     user("auto.pkg.Auto a;");
     let added = ["-p", "mp", "--add-modules", "auto.lib"];
@@ -566,7 +566,7 @@ fn module_readability_matches_javac() {
     reads.extend(["--add-reads", "my.mod=auto.lib"]);
     accepted(&w, "add-reads", &with(&reads));
 
-    // Klassestien er den unavngitte modulen, som en navngitt modul ikke leser.
+    // The classpath forms the unnamed module, which a named module cannot read by default.
     fs::create_dir(w.0.join("cp")).unwrap();
     fs::copy(w.0.join("mp/auto-lib-1.2.3.jar"), w.0.join("cp/plain.jar")).unwrap();
     let on_class_path = with(&["-p", "mp/lib-mod.jar", "-cp", "cp/plain.jar"]);
@@ -705,7 +705,7 @@ fn module_descriptors_are_found_as_javac_finds_them() {
         "src/p/R.java",
         "package p; public class R { java.sql.Connection c; }",
     );
-    // Moduldeklarasjonen på en eksplisitt kildesti kompileres med.
+    // Compile the module declaration from the explicit source path as well.
     accepted(&w, "implicit", &["--source-path", "src", "src/p/P.java"]);
     assert!(w.0.join("implicit-ravac/module-info.class").is_file());
     invisible(
@@ -713,12 +713,12 @@ fn module_descriptors_are_found_as_javac_finds_them() {
         &["--source-path", "src", "src/p/R.java"],
         "does not read it",
     );
-    // En ferdig kompilert moduldeklarasjon i utkatalogen gjelder for senere kompileringer.
+    // Later compilations use the module descriptor already compiled into the output directory.
     let compiled = w.0.join("implicit-javac/module-info.class");
     fs::create_dir(w.0.join("invisible")).unwrap();
     fs::copy(&compiled, w.0.join("invisible/module-info.class")).unwrap();
     invisible(&w, &["src/p/R.java"], "does not read it");
-    // Uten kildesti ses bare kildene på kommandolinjen.
+    // Without a source path, only sources on the command line are visible.
     rejected(
         &w,
         "no-source-path",
@@ -768,7 +768,7 @@ fn module_descriptors_are_found_as_javac_finds_them() {
         &["--source-path", "service", "service/module-info.java"],
     );
 
-    // Modulbeskrivelsen i en flerversjons-JAR ligger under META-INF/versions.
+    // A multi-release JAR's module descriptor is under META-INF/versions.
     let root = &w.0;
     success(jdk("javac").current_dir(root).args([
         "--release",
@@ -815,7 +815,7 @@ fn module_descriptors_are_found_as_javac_finds_them() {
     accepted(&w, "multi-release", &with(&["-p", "mr"]));
     accepted(&w, "older", &with(&["--release", "11", "-p", "mr"]));
 
-    // En utpakket modul i en modulkatalog må ligge i en katalog med modulens navn.
+    // An exploded module in a directory of modules must be in a directory named after the module.
     let copy = |target: &str| {
         for file in walk(&root.join("lib-out")) {
             let to = root.join(target).join(&file);

@@ -5,21 +5,21 @@ use abstracts::{AbstractArity, MethodGroups};
 
 pub type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
 
-/// Oppslag som gjentas, delt mellom klassene som kompileres.
+/// Repeated lookups shared across classes being compiled.
 #[derive(Default)]
 pub struct ClassLookups<'a> {
-    /// Klassene der metodene i et hierarki slås opp, etter klassens adresse.
+    /// Method lookup classes in a hierarchy, keyed by class address.
     pub(super) owners: HashMap<usize, std::rc::Rc<[&'a Class]>>,
-    /// Klassen med adressen i `scope` har slått opp disse typenavnene.
+    /// Type names looked up by the class at address `scope`.
     pub(super) scope: usize,
-    /// Typenavn i kvalifikatorer.
+    /// Type names in qualifiers.
     pub(super) qualifiers: HashMap<String, Option<&'a Class>>,
-    /// Klasser i `new`-uttrykk.
+    /// Classes in `new` expressions.
     pub(super) constructed: HashMap<String, &'a Class>,
 }
 
 impl ClassLookups<'_> {
-    /// Gjør tabellene for typenavn gyldige for klassen med adressen `scope`.
+    /// Prepares the type name tables for the class at address `scope`.
     pub(super) fn enter(&mut self, scope: usize) -> &mut Self {
         if self.scope != scope {
             self.scope = scope;
@@ -187,7 +187,7 @@ impl ArgumentErrors {
     }
 
     fn finish(&self, errors: &mut Vec<BodyDiagnostic>, order: ArgumentOrder) {
-        // javac gjenattributterer utsatte argumenter baklengs etter mislykket overload-oppslag.
+        // javac reattributes deferred arguments in reverse order after overload lookup fails.
         let mut deferred = Vec::new();
         for range in self.deferred.iter().rev() {
             let drained = errors.drain(range.clone());
@@ -316,7 +316,7 @@ impl SelectedCall<'_, '_> {
             );
         }
     }
-    /// `varargs.unsafe.use.varargs.param` for argumentene, mot de instansierte parametrene.
+    /// `varargs.unsafe.use.varargs.param` for arguments against the instantiated parameters.
     pub(super) fn warn_unsafe_varargs(
         &self,
         ctx: &Context<'_, '_>,
@@ -1020,7 +1020,8 @@ impl<'a> Context<'a, '_> {
                 }
             }
             if found_name {
-                // Første import i javacs søkeorden eier symbolet. Løseren velger blant de siste kandidatene.
+                // The first import in javac's search order owns the symbol. The resolver selects
+                // among the last candidates.
                 methods.reverse();
                 return Ok(methods);
             }
@@ -1286,13 +1287,14 @@ impl<'a> Context<'a, '_> {
                 if !hierarchy::method_in_scope(method, declaring, owner, owners) {
                     continue;
                 }
-                // Deskriptorene er prefiksfrie, så sammenstillingen skiller signaturene.
+                // Descriptors are prefix-free, so their concatenation distinguishes signatures.
                 let mut signature = String::with_capacity(48);
                 for (_, ty) in &method.params {
                     ty.push_descriptor(&mut signature);
                 }
                 let (first_owner, concrete) = seen.entry(signature).or_insert((declaring, false));
-                // Binærmetoder i samme klasse kan ha like parametere og ulike returtyper.
+                // Binary methods in one class can have identical parameters and different return
+                // types.
                 let fresh = std::ptr::eq(*first_owner, declaring)
                     || !*concrete && method.flags & ABSTRACT == 0;
                 *concrete |= method.flags & ABSTRACT == 0;
@@ -2254,8 +2256,9 @@ impl<'a> Context<'a, '_> {
                             })
                     });
                 }
-                // javac velger ikke mål for en referanse til et ukjent navn når målet er usikkert,
-                // og melder den uten argumenttyper. Konstruktørfeil meldes alltid slik.
+                // With an uncertain target, javac reports a reference to an unknown name without
+                // choosing a target or listing argument types. Constructor errors always use this
+                // form.
                 if (targets.len() > 1
                     || methods.iter().any(|m| m.inferred_parameter(index))
                     || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>")
@@ -2873,7 +2876,7 @@ impl<'a> Context<'a, '_> {
                 self.expr(arg)?
             };
             if matches!(context, CallContext::Evidence) && arg.branches() {
-                // Typeprøven trenger bare en verdi av grenens type på stakken.
+                // The type probe needs only a value of the branch's type on the stack.
                 self.code = Code::default();
                 self.code.default_value(&ty);
             }
@@ -3194,7 +3197,7 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        // Som javacs feiltype passer et argument som alt har gitt feil, til alle parametre.
+        // Like javac's error type, an argument that already produced an error fits any parameter.
         let erroneous: Vec<bool> = args
             .iter()
             .zip(&actual)
@@ -3522,8 +3525,8 @@ impl<'a> Context<'a, '_> {
             owner.name, methods[0].name
         ))
     }
-    /// JLS 15.12.2.5: blant overstyringsekvivalente metoder vinner den ene konkrete, ellers
-    /// den abstrakte eller default-metoden med mest spesifikk returtype.
+    /// JLS 15.12.2.5 selects the sole concrete override-equivalent method, or the abstract or
+    /// default method with the most specific return type.
     pub(super) fn override_equivalent_choice(
         &self,
         applicable: &[(&Candidate<'_>, std::borrow::Cow<'_, [Type]>)],

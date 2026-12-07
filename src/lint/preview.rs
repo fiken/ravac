@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// Markøren i javacs historiske plattformsignaturer (ct.sym).
+/// Marker in javac's historical platform signatures (ct.sym).
 pub(crate) const SIGNATURE_ANNOTATION: &str = "jdk/internal/PreviewFeature+Annotation";
 
 pub(crate) fn reflective(

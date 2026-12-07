@@ -16,7 +16,7 @@ impl OperatorKind {
         }
     }
 
-    /// Sjekker operandene etter unboxing.
+    /// Checks operands after unboxing.
     pub(super) fn accepts(&self, left: &Type, right: &Type) -> bool {
         match self {
             Self::Arithmetic | Self::Relational => left.numeric() && right.numeric(),
@@ -29,9 +29,9 @@ impl OperatorKind {
     }
 }
 
-/// Typen et ugyldig operatoruttrykk får videre. En referanseoperand beholder typen sin, så
-/// `!n instanceof Integer` ikke gir en ny feil. Følgefeil i samme uttrykk har samme posisjon og
-/// filtreres bort slik javac gjør.
+/// Recovery type for an invalid operator expression. Keep a reference operand's type so `!n
+/// instanceof Integer` produces no further error. Filter cascading errors at the same position like
+/// javac.
 fn recovery_type(operand: Option<&Type>, natural: Type) -> Type {
     match operand {
         Some(ty) if ty.reference() => ty.clone(),
@@ -39,7 +39,7 @@ fn recovery_type(operand: Option<&Type>, natural: Type) -> Type {
     }
 }
 
-/// Om en operand til `!`, `&&` eller `||` er boolsk etter unboxing.
+/// Whether an operand of `!`, `&&` or `||` is boolean after unboxing.
 pub(super) fn boolean(ty: &Type) -> bool {
     conversions::unboxed(ty).as_ref().unwrap_or(ty) == &Type::Boolean
 }
@@ -48,7 +48,7 @@ fn integral(ty: &Type) -> bool {
     ty.numeric() && ty.numeric_kind() <= 1
 }
 
-/// En binær operand slik javac viser den i diagnoser, og typen verdien har på stakken.
+/// Binary operand as javac displays it in diagnostics, with its stack type.
 pub(super) struct Operand<'t> {
     pub declared: &'t Type,
     pub stacked: &'t Type,
@@ -65,9 +65,8 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Rapporterer en ugyldig binær operasjon og fjerner operandene fra stakken.
-    /// Returnerer typen uttrykket får videre, se [`recovery_type`]. Ved sammensatt tilordning er det
-    /// variabelens type.
+    /// Reports an invalid binary operation and removes its operands from the stack. Returns the
+    /// expression's [`recovery_type`], or the variable's type for a compound assignment.
     pub(super) fn reject_binary(
         &mut self,
         op: &'static str,
@@ -108,8 +107,8 @@ impl Context<'_, '_> {
         Ok(recovery_type(first, Type::Int))
     }
 
-    /// Rapporterer `&&` eller `||` med en ikke-boolsk operand. Venstre operand er enten på stakken
-    /// eller allerede kompilert til hopp (`Void`).
+    /// Reports a non-boolean operand of `&&` or `||`. The left operand is on the stack or already
+    /// compiled to branches (`Void`).
     pub(super) fn reject_logical(
         &mut self,
         op: &'static str,
@@ -134,13 +133,13 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    /// Hoppet en avvist betingelse kompileres til, slik at stakken og kontrollflyten forblir gyldige.
+    /// Branch emitted for a rejected condition to keep the stack and control flow valid.
     pub(super) fn rejected_condition_jump(&mut self, when_true: bool) -> usize {
         self.code.integer(0, self.pool);
         self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)
     }
 
-    /// Rapporterer en ugyldig unær operasjon og erstatter operanden med en standardverdi.
+    /// Reports an invalid unary operation and replaces the operand with a default value.
     pub(super) fn reject_unary(
         &mut self,
         op: UnaryOp,
@@ -169,8 +168,8 @@ impl Context<'_, '_> {
         Ok(recovery)
     }
 
-    /// Den deklarerte typen til en operand av `!`, `&&` eller `||`, når diagnosene skal posisjoneres.
-    /// Da avvises en ikke-boolsk operand med javacs operatorfeil i stedet for å avbryte.
+    /// Declared type of an operand of `!`, `&&` or `||` for positioned diagnostics. Report javac's
+    /// operator error for a non-boolean operand and continue.
     pub(super) fn condition_operand(&self, value: &Expr) -> Option<Type> {
         self.diagnostics.as_ref()?;
         self.probe_value_type(value)

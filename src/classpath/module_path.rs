@@ -22,7 +22,8 @@ pub(super) fn locate(paths: &[PathBuf], release: u8) -> Result<Vec<(Descriptor, 
                 .collect::<Result<Vec<_>>>()?;
             children.sort();
             for child in children {
-                // En utpakket modul i en modulkatalog må ligge i en katalog med modulens navn.
+                // An exploded module in a directory of modules must be in a directory named after
+                // the module.
                 let exploded = child.is_dir();
                 modules.extend(module(&child, release)?.filter(|(descriptor, _)| {
                     !exploded || child.file_name().is_some_and(|n| *n == *descriptor.name)
@@ -112,7 +113,7 @@ fn directory_packages(
 /// The `Automatic-Module-Name` attribute of the JAR manifest.
 fn manifest_name(entry: &mut Entry) -> Result<Option<String>> {
     let archive = entry.archive()?;
-    // Som `by_name`: et manifest som ikke kan åpnes, gir ikke noe navn, men lesefeil meldes.
+    // Like `by_name`, a manifest that cannot be opened supplies no name. Read errors are reported.
     let Some(index) = archive
         .index_for_name("META-INF/MANIFEST.MF")
         .filter(|&index| archive.readable(index))
@@ -121,7 +122,7 @@ fn manifest_name(entry: &mut Entry) -> Result<Option<String>> {
     };
     let manifest = String::from_utf8(archive.read(index)?)
         .map_err(|_| "stream did not contain valid UTF-8")?;
-    // Bare hoveddelen av manifestet gjelder, og den slutter ved første tomme linje.
+    // Only the main manifest section applies. It ends at the first blank line.
     Ok(manifest
         .lines()
         .take_while(|line| !line.is_empty())

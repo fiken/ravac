@@ -74,8 +74,8 @@ pub(crate) fn check_inheritance(
             cyclic.insert(root.name.as_str());
             continue;
         }
-        // Alle typer arver fra java.lang.Object, så en supertype på rotklassen er en sykel.
-        // javac melder den ved supertypen i deklarasjonen.
+        // All types inherit from java.lang.Object, so a supertype on the root class creates a
+        // cycle. javac reports it at the declared supertype.
         if root.name == "java/lang/Object"
             && let Some((site, name)) = sites
                 .parent
@@ -641,7 +641,7 @@ pub(super) fn method_interfaces<'a>(
     classes: &'a Classes<'_>,
 ) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
     let (mut interfaces, default_only) = interface_closure(class, supers, classes)?;
-    // Javac søker bare i grensesnitt med egne default-metoder etter første konkrete klasse.
+    // After the first concrete class, javac searches only interfaces declaring default methods.
     if let Some(start) = default_only {
         interfaces
             .extract_if(start.., |i| {
@@ -801,7 +801,7 @@ pub(super) fn check_implementations<'a>(
             let declared = std::iter::once(class)
                 .chain(supers.iter().copied())
                 .chain(object)
-                // En pakkeprivat metode overstyres bare fra samme pakke.
+                // Only a method in the same package can override a package-private method.
                 .filter(|c| {
                     required.flags & (PUBLIC | PROTECTED) != 0
                         || package(&c.name) == package(&owner.name)
@@ -813,8 +813,8 @@ pub(super) fn check_implementations<'a>(
                         .map(|m| (c, m))
                 });
             let implemented = match declared {
-                // Som javacs `firstUnimplementedAbstract`: en abstrakt overstyring i en subklasse
-                // sjekkes som eget krav.
+                // Like javac's `firstUnimplementedAbstract`, check an abstract override in a
+                // subclass as a separate requirement.
                 Some((declaring, m))
                     if m.flags & ABSTRACT != 0
                         && owner.flags & INTERFACE == 0
@@ -1027,7 +1027,7 @@ fn inherited_implementation<'a>(
     let mut same_package = true;
     for &parent in supers {
         same_package &= package(&class.name) == package(&parent.name);
-        // En konkret overlasting kan implementere kravet i samme klasse etter spesialisering.
+        // After specialization a concrete overload can satisfy the requirement in the same class.
         let mut abstract_here = false;
         for candidate in &parent.methods {
             if candidate.name != required.name

@@ -1,5 +1,5 @@
-//! Lintvarsler som et fork-barn sender til forelderen. Bare varianter uten typer kan sendes;
-//! andre gjør filen skitten.
+//! Lint warnings sent from child to parent. Only variants without types can be sent. Others mark
+//! the file dirty.
 
 use super::{Warning, WarningKind};
 
@@ -59,7 +59,7 @@ impl Reader<'_> {
     }
 }
 
-/// `unchecked_notes`: unchecked er av, så slike varsler gir bare notatet og sendes uten typer.
+/// With `unchecked_notes`, unchecked warnings only produce the note and are sent without types.
 pub(crate) fn encode(events: &[Warning], unchecked_notes: bool) -> Option<Vec<u8>> {
     let mut out = Writer::default();
     for event in events {

@@ -1,7 +1,7 @@
 use super::modules::Descriptor;
 use super::{Entry, HashMap, Path, Result, fs};
 
-/// Hele `JAVA_VERSION` fra JDK-ens `release`, for eksempel `25.0.4`.
+/// Full `JAVA_VERSION` from the JDK's `release` file, such as `25.0.4`.
 pub(super) fn full_version(home: &Path) -> Option<String> {
     fs::read_to_string(home.join("release"))
         .ok()?

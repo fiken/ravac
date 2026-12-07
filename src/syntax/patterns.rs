@@ -1,6 +1,6 @@
 use super::*;
 
-/// Modifikatorene javac leser foran et mønster, i rekkefølgen til flaggbitene.
+/// Modifiers javac reads before a pattern, in flag bit order.
 const MODIFIERS: [(&str, u16); 11] = [
     ("public", PUBLIC),
     ("private", PRIVATE),
@@ -18,12 +18,12 @@ const MODIFIERS: [(&str, u16); 11] = [
 pub(super) struct PatternModifiers {
     annotations: Vec<Annotation>,
     flags: u16,
-    /// Der mønsteret begynner, med modifikatorer og annotasjoner (javacs posisjon).
+    /// Start of the pattern including modifiers and annotations (javac's position).
     start: usize,
 }
 
 impl Parser<'_> {
-    /// Om en `case`-etikett begynner med et mønster og ikke et uttrykk.
+    /// Whether a `case` label starts with a pattern.
     pub(super) fn pattern_start(&self) -> bool {
         if self.peek() == "@" && !self.annotation_declaration()
             || MODIFIERS.iter().any(|(m, _)| *m == self.peek())
@@ -102,7 +102,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Rapporterer det laveste ulovlige flagget ved neste token, slik javac gjør.
+    /// Reports the lowest illegal flag at the next token, like javac.
     pub(super) fn reject_modifiers(&mut self, flags: u16) {
         if flags == 0 {
             return;
@@ -168,7 +168,7 @@ impl Parser<'_> {
         matches!(self.words[pos].1, "(" | "_") || identifier(self.words[pos].1)
     }
 
-    /// Avgjør uten å lese videre om `instanceof` følges av et mønster og ikke bare en type.
+    /// Determines without advancing whether `instanceof` is followed by a pattern.
     fn instanceof_pattern_follows(&self) -> bool {
         let mut pos = self.pos;
         loop {
@@ -230,7 +230,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Mønster etter `instanceof` eller i en `case`-etikett.
+    /// Pattern after `instanceof` or in a `case` label.
     pub(super) fn pattern(&mut self) -> Result<Pattern> {
         let modifiers = self.pattern_modifiers()?;
         self.pattern_after_modifiers(modifiers, false)
@@ -265,8 +265,8 @@ impl Parser<'_> {
         } else if inferred {
             None
         } else if var_record {
-            // Nestet gir `var(..)` ingen dekonstruktør (Attr melder feilen); ellers er `var`
-            // en ugyldig type her.
+            // A nested `var(..)` has no deconstructor (Attr reports the error). Elsewhere `var` is
+            // invalid here.
             if !nested {
                 self.var_type_error(self.pos, RestrictedUse::Here);
             }

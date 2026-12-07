@@ -109,7 +109,8 @@ impl Classes<'_> {
         if projections.is_empty() {
             return false;
         }
-        // En projeksjon er rekursiv når klassen og mottakeren er i samme sterke komponent.
+        // A projection is recursive when the class and receiver share a strongly connected
+        // component.
         let mut seen = HashSet::default();
         let mut reverse: HashMap<&str, Vec<&str>> = HashMap::default();
         let mut order = Vec::new();
@@ -184,13 +185,14 @@ impl Classes<'_> {
             NextRecord,
             NextMembers,
         }
-        // Også ufullstendig parsede kildefiler trenger en publiseringsrekkefølge.
+        // Partially parsed source files also need a publication order.
         for decl in files.iter().flatten() {
             if !uses.contains_key(&decl.name) {
                 uses.insert(decl.name.clone(), HeaderUses::default());
             }
         }
-        // javac fullfører en gruppe råhierarkier før generiske headere, så medlemssignaturene.
+        // javac completes a group of raw hierarchies before generic headers, followed by member
+        // signatures.
         let mut imports = Vec::new();
         let mut active_imports = 0;
         let mut hierarchy = Vec::new();

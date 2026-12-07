@@ -147,7 +147,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Kollisjonene javac finner for `c ? y : z` (JLS 6.3.1.4).
+    /// Clashes javac finds in `c ? y : z` (JLS 6.3.1.4).
     pub(super) fn conditional_binding_clashes(
         &mut self,
         condition: &Expr,
@@ -166,9 +166,9 @@ impl<'a> Context<'a, '_> {
         self.binding_clashes(offset, &[condition, yes, no], &pairs)
     }
 
-    /// javacs `MatchBindingsComputer`: et navn som innføres av begge sidene i et par
-    /// `(side, utfall, side, utfall)`, gir `match.binding.exists` ved operatoren, med mindre en
-    /// av bindingene alt har gitt feilen.
+    /// javac's `MatchBindingsComputer` reports `match.binding.exists` at the operator when both
+    /// sides of a (side, outcome, side, outcome) pair introduce the same name, unless either
+    /// binding already triggered the error.
     pub(super) fn binding_clashes(
         &mut self,
         offset: usize,
@@ -191,8 +191,8 @@ impl<'a> Context<'a, '_> {
         Ok(found)
     }
 
-    /// Gjør bindingene uttrykket innfører når det er `outcome`, synlige uten å kompilere det:
-    /// etter en `match.binding.exists`-feil (som javac) eller når uttrykket er unåelig.
+    /// Exposes bindings introduced when the expression evaluates to `outcome` without compiling it,
+    /// after `match.binding.exists` (as in javac) or for an unreachable expression.
     pub(super) fn recover_bindings(
         &mut self,
         expr: &Expr,
@@ -219,7 +219,7 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// Kollisjonen påvirker ikke typene, så typeprober hopper over den.
+    /// A clash leaves types intact, so type probes skip it.
     pub(super) fn match_binding_exists(&mut self, offset: usize) -> Result<()> {
         if self.probing_types {
             return Ok(());
@@ -368,8 +368,8 @@ impl<'a> Context<'a, '_> {
         self.checkcast(target)
     }
 
-    /// Hvert recordmønster er et eget javac-skop for bindingene sine. `outer` er der javac melder
-    /// at verdien ikke kan matche mønsteret.
+    /// Each record pattern has a separate javac scope for its bindings. `outer` is where javac
+    /// reports a value incompatible with the pattern.
     fn deconstruct<'p>(
         &mut self,
         source: &Type,
@@ -385,8 +385,8 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    /// Recordtypen et mønster dekonstruerer, eller `None` etter javacs feil for `var(..)` og
-    /// typer som ikke er recorder.
+    /// Record type deconstructed by the pattern, or `None` after javac's error for `var(..)` or a
+    /// non-record type.
     fn record_type<'t>(
         &mut self,
         declared: &'t RecordPatternType,
@@ -436,8 +436,8 @@ impl<'a> Context<'a, '_> {
         Ok(None)
     }
 
-    /// Bindingene i et feilaktig recordmønster. javac gir `var`-bindinger typen none, så bruk
-    /// gir `cant.deref`; den sjekken mangler, så her gir de ingen følgefeil.
+    /// Bindings in an erroneous record pattern. javac gives `var` bindings type none and reports
+    /// `cant.deref` on use. Until that check is implemented, suppress cascading errors.
     fn erroneous_bindings<'p>(
         &mut self,
         patterns: &'p [Pattern],
@@ -483,7 +483,7 @@ impl<'a> Context<'a, '_> {
         let owner = self.object(declared.clone())?;
         let mut inferred = Type::Object(owner.name.clone());
         for bound in source_bounds(source) {
-            // Typeargumentene til et rått mønster må passe grensene (javacs `infer`).
+            // A raw pattern's type arguments must satisfy the bounds (javac's `infer`).
             let Ok(ty) = generics::constructed_type(self.classes, owner, &bound) else {
                 if !matches!(declared, Type::Object(_)) {
                     continue;
@@ -503,8 +503,8 @@ impl<'a> Context<'a, '_> {
         } else {
             declared
         };
-        // Som javac melder vi en uforenlig verdi først etter feilene i komponentene.
-        // Et rått mønster får typen fra verdien, så javac finner ingen ukontrollert test.
+        // Like javac, report an incompatible value after component errors. A raw pattern takes its
+        // type from the value, so javac finds no unchecked test.
         let raw = matches!(declared, Type::Object(_));
         let mismatch = self.pattern_cast_error(source, target, !raw)?;
         let slot = pattern.temporary(target);
@@ -590,7 +590,7 @@ impl<'a> Context<'a, '_> {
                     let binding = local.binding_type();
                     let target = binding.as_deref().unwrap_or(ty);
                     if local.erroneous_type || !self.classes.resolved_type(target)? {
-                        // javac har meldt typen; som feiltype matcher den alt.
+                        // javac already reported the type. Its error type matches anything.
                         self.discard(ty);
                         self.code.default_value(target);
                     } else if target != ty
@@ -702,15 +702,16 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    /// javacs `checkCastablePattern`: feilen når en verdi av typen `from` ikke kan testes mot et
-    /// mønster av typen `to`.
+    /// javac's `checkCastablePattern` error when a value of type `from` cannot be tested against a
+    /// pattern of type `to`.
     pub(super) fn pattern_cast_error(
         &self,
         from: &Type,
         to: &Type,
         unchecked: bool,
     ) -> Result<Option<String>> {
-        // En uløst type har javac alt meldt; feiltypen kan testes mot alt.
+        // javac already reported the unresolved type. The error type can be tested against
+        // anything.
         if !self.classes.resolved_type(from)? || !self.classes.resolved_type(to)? {
             return Ok(None);
         }
@@ -752,8 +753,8 @@ impl<'a> Context<'a, '_> {
         })
     }
 
-    /// Et typemønster javac gir feiltypen: en primitiv type (`type.found.req`, før Java 23) eller
-    /// en uløst type (alt meldt). Verdien beregnes, men testes ikke.
+    /// javac gives this type pattern an error type for a primitive (`type.found.req` before Java
+    /// 23) or an already reported unresolved type. Evaluate the value and skip the test.
     pub(super) fn erroneous_type_pattern(
         &mut self,
         value: &Expr,
@@ -775,7 +776,7 @@ impl<'a> Context<'a, '_> {
             self.primitive_pattern_error(site.value, BodyError::TypeTestOperand(source.clone()))?;
         }
         self.discard(&source);
-        // javac attribuerer bindingen før typen sjekkes.
+        // javac attributes the binding before checking the type.
         self.check_binding(local)?;
         if primitive {
             self.primitive_pattern_error(
@@ -928,13 +929,13 @@ fn covers_rows(
     Ok(exhaustive)
 }
 
-/// Typene en mønsterkilde avgrenses av: typevariabler og fangster gir sine øvre grenser.
+/// Bounds on a pattern's source type. Variables and captures contribute their upper bounds.
 fn source_bounds(source: &Type) -> Vec<Type> {
     match source {
         Type::Variable(_, bound) => source_bounds(&bound.resolved()),
         Type::Capture(c) => source_bounds(&c.upper),
         Type::Intersection(bounds) => bounds.iter().flat_map(source_bounds).collect(),
-        // Et `? super`-argument gir ingen øvre grense for komponenten.
+        // A `? super` argument contributes no upper bound for the component.
         Type::Parameterized(name, args) => vec![Type::Parameterized(
             name.clone(),
             args.iter()

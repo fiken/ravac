@@ -3,13 +3,12 @@ use crate::hash::HashSet;
 use std::sync::OnceLock;
 use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, io::Read, path::Path};
 
-// Leseren følger zip-craten (4.6) i hva den godtar, hvordan navn dekodes og hvilke feiltekster
-// den gir, men holder bare en kompakt katalog: navnene i én streng og en åpen hashtabell.
-// All lesing er posisjonert, så arkivet kan deles mellom tråder og fork-barn.
+// Matches the zip crate (4.6) in accepted input, name decoding and error text. The compact
+// directory stores names in one string and uses an open-addressed hash table. Positioned reads
+// allow sharing across threads and forked children.
 //
-// Åpningen leser hele katalogen, men beholder bare pakkene med klasser. Navn og oppføringer
-// bygges første gang noe slås opp i arkivet: de fleste arkivene på en lang klassesti blir
-// aldri slått opp i.
+// Opening an archive scans the directory and retains only class packages. The first lookup builds
+// names and entries. Most archives on a long classpath never receive a lookup.
 
 const ENCRYPTED: u8 = 1;
 const AES: u8 = 2;
@@ -19,13 +18,13 @@ const CHUNK: usize = 1 << 16;
 const IO: &str = "i/o error";
 
 struct Member {
-    /// Start i `names`; navnet slutter der neste medlems navn starter.
+    /// Offset in `names`. The name ends at the next member's offset.
     name: u32,
     crc: u32,
     header: u64,
     compressed: u64,
     central: u64,
-    /// Ukomprimert størrelse, bare som kapasitet.
+    /// Uncompressed size, used only for capacity.
     size: u32,
     method: u16,
     flags: u8,
@@ -35,11 +34,11 @@ pub(super) struct Archive {
     file: File,
     length: u64,
     target: u8,
-    /// Katalogen åpningen godtok.
+    /// Directory accepted when opening the archive.
     end: End,
-    /// Katalogene med klassefiler, og pakkene fra versjonerte oppføringer som gjelder.
+    /// Directories containing class files and applicable packages from versioned entries.
     packages: HashSet<Box<str>>,
-    /// Arkivet har kildefiler.
+    /// Whether the archive contains source files.
     sources: bool,
     multi_release: bool,
     directory: OnceLock<Directory>,
@@ -53,7 +52,7 @@ fn unsupported(detail: &str) -> String {
     format!("unsupported Zip archive: {detail}")
 }
 
-/// Leser til `bytes` er fylt eller filen slutter.
+/// Reads until `bytes` is full or the file ends.
 fn read_at(file: &File, bytes: &mut [u8], mut offset: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < bytes.len() {
@@ -106,7 +105,7 @@ const CP437: &str = concat!(
     "αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}",
 );
 
-/// Navn og kommentarer er UTF-8 med flagg 11, ellers kodetabell 437.
+/// Flag 11 marks UTF-8 names and comments. Otherwise use code page 437.
 fn decode(raw: &[u8], utf8: bool) -> Cow<'_, str> {
     if utf8 {
         match std::str::from_utf8(raw) {
@@ -128,8 +127,8 @@ fn decode(raw: &[u8], utf8: bool) -> Cow<'_, str> {
     }
 }
 
-/// Bakoversøk etter en signatur foran `start`. Første vindu er lite, for sluttposten ligger
-/// som regel helt sist.
+/// Searches backwards for a signature before `start`. Start with a small window because the end
+/// record is usually at EOF.
 struct Backward<'a> {
     file: &'a File,
     buffer: Vec<u8>,
@@ -169,7 +168,7 @@ impl<'a> Backward<'a> {
     }
 }
 
-/// Første signatur i `[from, to)`.
+/// First signature in `[from, to)`.
 fn forward(file: &File, mut from: u64, to: u64, magic: &[u8; 4]) -> io::Result<Option<u64>> {
     let mut buffer = vec![];
     while from < to {
@@ -195,17 +194,17 @@ fn magic_at(file: &File, at: u64, end: u64, magic: &[u8; 4]) -> io::Result<bool>
     })
 }
 
-/// Sluttposten og det den sier om den sentrale katalogen.
+/// End record and its central directory information.
 struct End {
     position: u64,
-    /// `None` når posten er selvmotsigende.
+    /// Returns `None` for an inconsistent record.
     directory: Option<u64>,
     shift: u64,
     count: u64,
     disks: (u32, u32),
 }
 
-/// Første brukbare sluttpost bakover fra `end`, som `spec::find_central_directory`.
+/// First usable end record searching backwards from `end`, like `spec::find_central_directory`.
 fn find_end(file: &File, length: u64, end: u64) -> Result<End> {
     let mut candidates = Backward::new(file, end);
     let mut error: Option<String> = None;
@@ -328,7 +327,7 @@ fn take<'a>(bytes: &'a [u8], at: &mut usize, n: usize) -> Option<&'a [u8]> {
     Some(taken)
 }
 
-/// En post i den sentrale katalogen, tolket som `central_header_to_zip_file_inner`.
+/// Central directory entry interpreted like `central_header_to_zip_file_inner`.
 struct Entry<'a> {
     name: Cow<'a, str>,
     encrypted: bool,
@@ -343,7 +342,7 @@ struct Entry<'a> {
 }
 
 impl<'a> Entry<'a> {
-    /// `None` når zip-craten avviser posten.
+    /// Returns `None` when the zip crate rejects the entry.
     fn parse(bytes: &'a [u8], at: usize) -> Option<Self> {
         let fixed = bytes.get(at..at + CENTRAL)?;
         if fixed[..4] != *b"PK\x01\x02" {
@@ -368,8 +367,8 @@ impl<'a> Entry<'a> {
             aes: false,
             end,
         };
-        // Som `parse_extra_field`: en markør over hele ekstrafeltet, der lesing forbi slutten
-        // avbryter tolkningen uten feil.
+        // Like `parse_extra_field`, use a cursor over the entire extra field. Reading past its end
+        // stops parsing without an error.
         let mut at = 0;
         'fields: while at < extra.len() {
             let Some(head) = take(extra, &mut at, 4) else {
@@ -480,7 +479,8 @@ impl<'a> Entry<'a> {
                 break;
             }
         }
-        // Metode 99 er AES, og uten AES-feltet avviser zip-craten hele katalogen.
+        // Method 99 denotes AES. The zip crate rejects the whole directory if the AES field is
+        // missing.
         if entry.method == 99 && !entry.aes {
             return None;
         }
@@ -492,20 +492,19 @@ impl<'a> Entry<'a> {
 struct Directory {
     names: String,
     members: Vec<Member>,
-    /// Indeks + 1 i `members`, 0 for ledig plass.
+    /// Index in `members` plus one, or zero for an empty slot.
     table: Box<[u32]>,
     versions: HashMap<Box<str>, (i32, usize)>,
 }
 
-/// Det åpningen trenger fra katalogen.
+/// Directory data needed when opening the archive.
 #[derive(Default)]
 struct Summary {
     packages: HashSet<Box<str>>,
-    /// Pakkene med klasser under `META-INF/versions/`, som bare gjelder i et
-    /// flerversjonsarkiv.
+    /// Packages with classes under `META-INF/versions/`, applicable only in multi-release archives.
     versioned: HashSet<Box<str>>,
     sources: bool,
-    /// Arkivet har oppføringer under `META-INF/versions/`.
+    /// Whether the archive contains entries under `META-INF/versions/`.
     any_versioned: bool,
     manifest: Option<(Member, usize)>,
 }
@@ -531,7 +530,7 @@ impl Summary {
         } else if name.ends_with(".java") {
             self.sources = true;
         } else if name == "META-INF/MANIFEST.MF" {
-            // Som i tabellen: et gjentatt navn får de siste dataene.
+            // Duplicate names take the last entry's data, as in the table.
             self.manifest = Some((Member { ..*member }, name.len()));
         }
         if name.starts_with("META-INF/versions/") {
@@ -546,11 +545,11 @@ impl Summary {
     }
 }
 
-/// Den sentrale katalogen, lest samlet eller i biter.
+/// Central directory, read in one go or in chunks.
 struct Central<'a> {
     file: &'a File,
     buffer: Vec<u8>,
-    /// Hvor i filen `buffer` starter, og hvor neste lesing starter.
+    /// File offsets of the start of `buffer` and the next read.
     base: u64,
     next: u64,
     length: u64,
@@ -573,8 +572,7 @@ impl<'a> Central<'a> {
         Some(central)
     }
 
-    /// Sørger for at posten på `at` ligger samlet i `buffer` når filen rekker; gir postens nye
-    /// plass.
+    /// Buffers the entire record at `at` if the file is long enough. Returns its new position.
     fn fill(&mut self, mut at: usize) -> Option<usize> {
         loop {
             let have = self.buffer.len() - at;
@@ -607,8 +605,8 @@ impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|_| IO)?.len();
-        // Som `ZipArchive::get_metadata`: en sluttpost med ugyldig katalog gjør at søket
-        // fortsetter foran den.
+        // Like `ZipArchive::get_metadata`, resume searching before an end record if its directory
+        // is invalid.
         let mut end = length;
         let (found, summary) = loop {
             let found = find_end(&file, length, end)?;
@@ -634,7 +632,7 @@ impl Archive {
             multi_release: false,
             directory: OnceLock::new(),
         };
-        // Manifestet avgjør bare noe når arkivet har versjonerte oppføringer.
+        // The manifest matters only if the archive contains versioned entries.
         if target != 0
             && any_versioned
             && let Some((member, name)) = manifest
@@ -666,8 +664,8 @@ impl Archive {
         directory.versions = versions;
     }
 
-    /// Navn og oppføringer, lest på nytt fra katalogen åpningen godtok. Et arkiv som er endret
-    /// siden da, blir tomt.
+    /// Names and entries reread from the directory accepted at open time. An archive that has since
+    /// changed appears empty.
     fn directory(&self) -> &Directory {
         self.directory.get_or_init(|| {
             let scanned = Self::scan(&self.file, self.length, &self.end, 0, true);
@@ -680,7 +678,7 @@ impl Archive {
         })
     }
 
-    /// Går gjennom den sentrale katalogen. `None` når zip-craten avviser den.
+    /// Scans the central directory. Returns `None` if the zip crate would reject it.
     fn scan(
         file: &File,
         length: u64,
@@ -740,7 +738,8 @@ impl Archive {
             };
             let mask = table.len() - 1;
             let mut i = slot(name, mask);
-            // Som `IndexMap::insert`: et gjentatt navn beholder plassen og får de siste dataene.
+            // Like `IndexMap::insert`, a duplicate name keeps its position and takes the latest
+            // data.
             loop {
                 match table[i] {
                     0 => {
@@ -763,7 +762,7 @@ impl Archive {
         }
         match &directory {
             Some(directory) => drop(u32::try_from(directory.names.len()).ok()?),
-            // Navnene må få plass i `u32`; gjentatte navn teller ikke, så la tabellen avgjøre.
+            // Names must fit in `u32`. Let the table count only distinct names.
             None if u32::try_from(name_bytes).is_err() => {
                 return Self::scan(file, length, end, target, true);
             }
@@ -772,7 +771,7 @@ impl Archive {
         Some((summary, directory))
     }
 
-    /// Navnelengdene i katalogen, så navnene får plassen sin med en gang.
+    /// Name lengths from the directory, used to allocate space up front.
     fn name_bytes(central: &[u8], count: usize) -> usize {
         let (mut at, mut total) = (0, 0);
         for _ in 0..count {
@@ -842,8 +841,8 @@ impl Archive {
             .chain(versions.keys().map(AsRef::as_ref))
     }
 
-    /// Katalogene med klassefiler, og for et flerversjonsarkiv også pakkene til de versjonerte
-    /// klassene som gjelder.
+    /// Directories containing class files, including applicable versioned class packages for
+    /// multi-release archives.
     pub(super) fn packages(&self) -> impl Iterator<Item = &str> {
         self.packages.iter().map(AsRef::as_ref)
     }
@@ -852,8 +851,8 @@ impl Archive {
         self.sources
     }
 
-    /// Kontrollene `by_index` gjør før innholdet leses. `bytes` fylles fra den lokale headeren
-    /// og så langt filen rekker; gir medlemmet og hvor i `bytes` dataene starter.
+    /// Checks performed by `by_index` before reading content. Fills `bytes` from the local header
+    /// up to EOF and returns the member and its data offset in `bytes`.
     fn locate(&self, index: usize, bytes: &mut Vec<u8>) -> Result<(&Member, usize)> {
         let member = self
             .directory()
@@ -889,7 +888,7 @@ impl Archive {
         self.locate(index, &mut vec![0; LOCAL]).is_ok()
     }
 
-    /// Innholdet i en oppføring, kontrollert mot CRC-32 fra katalogen.
+    /// Entry contents verified against the central directory CRC-32.
     pub(super) fn read(&self, index: usize) -> Result<Vec<u8>> {
         let member = self
             .directory()
@@ -900,7 +899,7 @@ impl Archive {
     }
 
     fn read_member(&self, member: &Member, name: usize) -> Result<Vec<u8>> {
-        // Lokal header og data i én lesing når det lokale ekstrafeltet er lite.
+        // Read the local header and data together when the local extra field is small.
         let local = LOCAL + name + 64;
         let available = self.length.saturating_sub(member.header);
         let guess = usize::try_from(
@@ -944,8 +943,8 @@ impl Archive {
         Ok(bytes)
     }
 
-    /// Endringstiden fra katalogen: Unix-sekunder fra det utvidede tidsstempelet, og DOS-dato
-    /// og -tid.
+    /// Directory modification time in Unix seconds from the extended timestamp, plus DOS date and
+    /// time.
     pub(super) fn modified(&self, index: usize) -> Result<(Option<u32>, u16, u16)> {
         let (member, _) = self.locate(index, &mut vec![0; LOCAL])?;
         let mut header = vec![0; CENTRAL];
@@ -1000,7 +999,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 
-    /// Sammenligner med zip-craten: åpning, navneliste, pakker, oppslag, innhold og endringstid.
+    /// Compares opening, names, packages, lookup, contents and modification times with the zip
+    /// crate.
     fn compare(path: &Path) -> usize {
         let at = path.display();
         let theirs = std::fs::File::open(path)
@@ -1015,7 +1015,7 @@ mod tests {
             }
         };
         let names: Vec<String> = theirs.file_names().map(Into::into).collect();
-        // Pakkene kommer fra åpningen og skal ikke ha lest inn katalogen.
+        // Opening supplies the packages without loading the full directory into memory.
         assert!(ours.directory.get().is_none(), "{at}");
         let packages: BTreeSet<&str> = names
             .iter()
@@ -1078,7 +1078,7 @@ mod tests {
             ("p/A.class", CompressionMethod::Deflated),
             ("p/B.class", CompressionMethod::Stored),
             ("p/", CompressionMethod::Stored),
-            ("p/Ærlig.class", CompressionMethod::Deflated),
+            ("p/Café.class", CompressionMethod::Deflated),
         ]
         .into_iter()
         .enumerate()
@@ -1098,7 +1098,7 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    /// Endrer posten for `name` i den sentrale katalogen.
+    /// Modifies the central directory entry for `name`.
     fn patched(mut bytes: Vec<u8>, name: &[u8], patch: impl Fn(&mut [u8])) -> Vec<u8> {
         let mut at = 0;
         while let Some(i) = bytes[at..].windows(4).position(|w| w == b"PK\x01\x02") {
@@ -1120,14 +1120,14 @@ mod tests {
             ("zip64", written(b"", "", true)),
             (
                 "comment",
-                written(b"", "kommentar PK\x05\x06 med falsk signatur", false),
+                written(b"", "comment PK\x05\x06 with a false signature", false),
             ),
             (
                 "prefix",
                 written(b"#!/bin/sh\nexec java -jar \"$0\"\n", "", false),
             ),
             ("empty", vec![]),
-            ("not-zip", b"ikke et arkiv\n".repeat(40)),
+            ("not-zip", b"not an archive\n".repeat(40)),
             ("truncated", good[..good.len() / 2].to_vec()),
             ("tail", good[..good.len() - 5].to_vec()),
         ];
@@ -1144,10 +1144,10 @@ mod tests {
         cases.push(("crc", patched(good.clone(), a, set(16, 1))));
         cases.push(("size", patched(good.clone(), a, set(24, 7))));
         cases.push(("header", patched(good.clone(), a, set(42, 3))));
-        // Ikke-ASCII-navn uten UTF-8-flagg leses som kodetabell 437.
+        // Decode non-ASCII names without the UTF-8 flag using code page 437.
         cases.push((
             "cp437",
-            patched(good.clone(), "p/Ærlig.class".as_bytes(), set(8, 0)),
+            patched(good.clone(), "p/Café.class".as_bytes(), set(8, 0)),
         ));
         let dir = std::env::temp_dir().join(format!("ravac-archive-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1171,8 +1171,8 @@ mod tests {
         path
     }
 
-    /// Pakkene fra åpningen er de samme som navnelisten gir, også for flerversjonsarkiver og
-    /// kataloger større enn én lesebit.
+    /// Packages found at open time match those derived from names, including multi-release archives
+    /// and directories larger than one read chunk.
     #[test]
     fn summary_matches_directory() {
         let dir = std::env::temp_dir().join(format!("ravac-summary-{}", std::process::id()));
@@ -1204,7 +1204,7 @@ mod tests {
                 .filter(|p| !p.starts_with("META-INF"))
                 .collect();
             assert_eq!(found, packages.into_iter().collect(), "{target}");
-            // Slik pakkeindeksen før ble bygget fra navnelisten.
+            // How the package index used to be built from names.
             let derived: BTreeSet<&str> = ours
                 .names()
                 .filter_map(|name| name.strip_suffix(".class"))
@@ -1221,11 +1221,11 @@ mod tests {
         let ours = Archive::open(&plain, 17).unwrap();
         assert!(ours.index("q/New.class").is_none());
         assert!(!ours.packages().any(|p| p == "q"));
-        // Mange nok oppføringer til at katalogen leses i flere biter.
+        // Enough entries to require multiple directory reads.
         let mut zip = ZipWriter::new(Cursor::new(vec![]));
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         for i in 0..4000 {
-            let name = format!("pakke{}/en/ganske/lang/sti/Klasse{i}.class", i % 37);
+            let name = format!("package{}/a/rather/long/path/Class{i}.class", i % 37);
             zip.start_file(name, options).unwrap();
             zip.write_all(i.to_string().as_bytes()).unwrap();
         }
@@ -1235,19 +1235,19 @@ mod tests {
         let lazy = Archive::open(&big, 0).unwrap();
         assert_eq!(lazy.packages().count(), 37);
         let index = lazy
-            .index("pakke3/en/ganske/lang/sti/Klasse3999.class")
+            .index("package3/a/rather/long/path/Class3999.class")
             .unwrap();
         assert_eq!(lazy.read(index).unwrap(), b"3999");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// `RAVAC_ZIP_COMPARE` er en stiliste, som en classpath.
+    /// `RAVAC_ZIP_COMPARE` is a path list like a classpath.
     #[test]
     #[ignore]
     fn matches_zip_crate_on_listed_archives() {
         let list = std::env::var_os("RAVAC_ZIP_COMPARE").expect("RAVAC_ZIP_COMPARE");
         let paths: Vec<PathBuf> = std::env::split_paths(&list).collect();
         let entries: usize = paths.iter().map(|path| compare(path)).sum();
-        eprintln!("{} arkiver, {entries} oppføringer", paths.len());
+        eprintln!("{} archives, {entries} entries", paths.len());
     }
 }

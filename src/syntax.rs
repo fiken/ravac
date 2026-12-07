@@ -253,7 +253,7 @@ impl Type {
             _ => 0,
         }
     }
-    /// `byte`, `short`, `char` eller `int`.
+    /// `byte`, `short`, `char` or `int`.
     pub fn int_subrange(&self) -> bool {
         matches!(self, Self::Char | Self::Byte | Self::Short | Self::Int)
     }
@@ -611,7 +611,7 @@ impl Type {
             _ => self.push_descriptor(out),
         }
     }
-    /// Om `signature` er lik `descriptor`.
+    /// Whether `signature` equals `descriptor`.
     pub fn signature_is_descriptor(&self) -> bool {
         match self {
             Self::Array(element) => element.signature_is_descriptor(),
@@ -678,28 +678,29 @@ pub struct Anonymous {
     pub diamond_outer: Option<Box<Type>>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
-    /// Annotasjonene på superklassens bladtype; javac legger dem på `new`-instruksjonen i den
-    /// omsluttende metoden, med stien til den anonyme klassen som indre type.
+    /// Annotations on the superclass's leaf type. javac places them on the enclosing method's `new`
+    /// instruction with the anonymous class's inner-type path.
     pub new_annotations: Vec<Annotation>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
-    /// Opprettet i en ikke-statisk kontekst utenfor `this(...)`/`super(...)`; da tar
-    /// konstruktøren den ytre instansen som første parameter, som for indre klasser.
+    /// Created in a non-static context outside `this(...)`/`super(...)`, so the constructor takes
+    /// the enclosing instance as its first parameter, as for inner classes.
     pub has_outer: std::cell::Cell<bool>,
     pub created_before_super: std::cell::Cell<bool>,
     pub constructor: std::cell::OnceCell<Method>,
-    /// Finale felt i klassen som oppretter den anonyme klassen, som ennå ikke er tilordnet der;
-    /// javac melder lesing av dem i den anonyme klassens initialiserere.
+    /// Final fields of the class creating the anonymous class that remain unassigned at that point.
+    /// javac reports reads in the anonymous class's initializers.
     pub unassigned_fields: std::cell::OnceCell<(String, std::cell::RefCell<HashSet<String>>)>,
     pub enclosing_handlers: std::cell::OnceCell<Vec<Type>>,
     pub(crate) initializer_thrown: std::cell::RefCell<Vec<crate::compile::Thrown>>,
-    /// Konstruktørens `throws`, som javacs `Flow` setter: initialisatorenes unntak, så
-    /// superkonstruktørens, hvert lagt foran listen.
+    /// Constructor `throws` as set by javac's `Flow`. Prepend initializer exceptions, then
+    /// superclass constructor exceptions.
     pub exceptions: std::cell::OnceCell<Vec<String>>,
     pub bytecode: std::cell::OnceCell<std::cell::RefCell<Option<crate::compile::ClassOutput>>>,
 }
 
-/// Superkonstruktøren en anonym klasse kaller. Den anonyme konstruktøren arver parameternavn
-/// og -modifikatorer, og henter superklassens ytre instans og fangster fra sine egne.
+/// Superclass constructor invoked by an anonymous class. The anonymous constructor inherits
+/// parameter names and modifiers and supplies the superclass's enclosing instance and captures from
+/// its own.
 pub struct SuperConstructor {
     pub qualifier: Option<Type>,
     pub bridge: Option<(String, usize)>,
@@ -766,8 +767,8 @@ impl LocalClass {
     }
 }
 
-/// Opprettes ved første bro, så en tom liste kan leses uten å skrive til klassen (som et
-/// fork-barn har arvet).
+/// Allocate on the first bridge so reading an empty list avoids writing to the class inherited by a
+/// forked child.
 #[derive(Default)]
 pub struct ProtectedCalls(std::cell::OnceCell<std::cell::RefCell<Vec<ProtectedCall>>>);
 
@@ -814,7 +815,7 @@ pub struct HierarchySites {
     pub parameterized: bool,
     strict_context: bool,
     pub declaration: usize,
-    /// Typeparameterne med grensene.
+    /// Type parameters with their bounds.
     pub formals: Range<usize>,
     pub end: usize,
     pub parent: Option<SupertypeSite>,
@@ -825,17 +826,17 @@ pub struct HierarchySites {
 pub struct InitializerBlock {
     pub before_field: usize,
     pub offset: usize,
-    /// Avsluttende `}`.
+    /// Closing `}`.
     pub end: usize,
     pub body: Vec<Statement>,
 }
 
-/// Feltet for den ytre instansen (`this$N`), navngitt som i javacs Lower.
+/// Enclosing instance field (`this$N`) named as in javac's Lower.
 #[derive(Default)]
 pub struct OuterThis {
     pub early_enclosing: std::cell::OnceCell<Option<String>>,
     pub name: std::cell::OnceCell<String>,
-    /// Feltet leses utenfor konstruktørparameteren (javacs `NOOUTERTHIS` er fjernet).
+    /// Field is read outside the constructor parameter (javac's `NOOUTERTHIS` cleared).
     pub used: std::cell::Cell<bool>,
 }
 
@@ -844,7 +845,7 @@ pub struct Class {
     pub source: Option<std::rc::Rc<unicode::SourceInfo>>,
     pub outer_this: OuterThis,
     pub deprecated: bool,
-    /// Kildefilen til en toppklasse som ikke er navngitt etter filen (javacs `AUXILIARY`).
+    /// Source file of a top-level class with a different name from the file (javac's `AUXILIARY`).
     pub auxiliary: Option<String>,
     pub hierarchy_sites: Option<Box<HierarchySites>>,
     pub initializer_blocks: Vec<InitializerBlock>,
@@ -925,7 +926,7 @@ impl Class {
             })
     }
 
-    /// Metoden klassen er deklarert i, uten initialisererne `enclosing_method` peker på.
+    /// Method declaring the class, excluding initializers referenced by `enclosing_method`.
     pub fn declaring_method(&self) -> Option<&(String, String)> {
         self.enclosing_method()
             .filter(|(name, desc)| name != "<clinit>" && !desc.is_empty())
@@ -957,7 +958,7 @@ impl Class {
         }
     }
 
-    /// Typen javac oppgir for klassen i `compiler.misc.location`.
+    /// Type javac displays for the class in `compiler.misc.location`.
     pub fn location_kind(&self) -> &'static str {
         if self.flags & INTERFACE != 0 {
             self.diagnostic_kind()
@@ -1078,7 +1079,7 @@ impl Class {
         desc
     }
 
-    /// Fangede variabler som blir `val$x`-felt og ekstra konstruktørparametre.
+    /// Captured variables that become `val$x` fields and extra constructor parameters.
     pub fn local_captures(&self) -> impl DoubleEndedIterator<Item = &Capture> {
         self.local
             .as_ref()
@@ -1096,7 +1097,7 @@ impl Class {
             )
     }
 
-    /// `package` slutter med `/` (tom for den unavngitte pakken).
+    /// `package` ends in `/` and is empty for the unnamed package.
     pub fn package_info(package: &str, annotations: Vec<Annotation>, imports: Imports) -> Self {
         Self::descriptor(
             format!("{package}package-info"),
@@ -1179,8 +1180,8 @@ pub enum HeaderPart {
     Bounds,
 }
 
-/// Pakkeroten til et importnavn, per `on_demand`. Bare svar som ikke avhenger av pakken det
-/// spørres fra eller av kildenes pakker, huskes.
+/// Package root of an imported name, keyed by `on_demand`. Cache only answers independent of the
+/// requesting package and the source packages.
 pub type ImportRoots = std::cell::RefCell<HashMap<String, [Option<Option<u32>>; 2]>>;
 
 pub struct Lookup<'a> {
@@ -1213,7 +1214,7 @@ impl Lookup<'_> {
         self.qualified_type_flags_from(from, name, path, on_demand, &Default::default())
     }
 
-    /// `varies` settes når svaret kan avhenge av `from` eller av kildenes pakker.
+    /// Set `varies` if the answer may depend on `from` or the source packages.
     fn qualified_type_flags_from(
         &self,
         from: &str,
@@ -1229,7 +1230,7 @@ impl Lookup<'_> {
         if flags & PUBLIC == 0 || access.is_err() {
             varies.set(true);
         }
-        // En utilgjengelig klasse skygger ikke en synlig pakke med samme navn.
+        // An inaccessible class does not shadow a visible package of the same name.
         if (name != path || on_demand) && (access.is_err() || !import_accessible(flags, name, from))
         {
             if (self.has_package)(name)? {
@@ -1279,7 +1280,7 @@ impl TypeVariable {
 #[derive(Default, PartialEq)]
 struct FileImports {
     base_imports: Option<std::sync::Arc<[String]>>,
-    /// Sortert på hashen av navnet og navnet.
+    /// Sorted by name hash, then name.
     singles: Vec<imports::Single>,
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
@@ -1461,7 +1462,8 @@ impl Imports {
                 }
                 OnDemand::Static(owner) => {
                     let mut members = (lookup.static_import_types)(owner, name, package)?;
-                    // Javac reverserer gruppens oppslagsrekkefølge når importskopet forsegles etter Enter.
+                    // javac reverses the group's lookup order when sealing the import scope after
+                    // Enter.
                     if phase == ImportPhase::Enter {
                         members.reverse();
                     }
@@ -1544,7 +1546,7 @@ impl Imports {
             .skip(1)
     }
 
-    /// `package_root` for importnavnet `path`, husket i `lookup.import_roots` når det går.
+    /// `package_root` for the imported `path`, cached in `lookup.import_roots` when possible.
     fn import_root<'p>(
         path: &'p str,
         from: &str,
@@ -1623,7 +1625,7 @@ pub struct MethodSpan {
     pub name: usize,
     pub body: usize,
     pub end: usize,
-    /// `default`-verdi utenfor annotasjonsgrensesnitt; javac avviser den i Attr.
+    /// `default` value outside an annotation interface, rejected by javac in Attr.
     pub default_value: bool,
 }
 
@@ -1634,7 +1636,7 @@ pub struct Method {
     pub source_span: Option<Box<MethodSpan>>,
     pub parameter_annotations: Sparse<Vec<Annotation>>,
     pub annotations: Sparse<Annotation>,
-    /// Posisjonen til `@Override`, pluss én.
+    /// Position of `@Override` plus one.
     pub override_site: Option<std::num::NonZeroU32>,
     pub binary_signature: Option<Box<str>>,
     pub exceptions: Sparse<String>,
@@ -1646,7 +1648,7 @@ pub struct Method {
     pub body: Body,
 }
 
-/// En navnemengde som nesten alltid er tom, og da ikke tar mer plass enn en peker.
+/// A name set that is usually empty and then occupies just one pointer.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Names(Option<Box<HashSet<String>>>);
 
@@ -1664,8 +1666,8 @@ thread_local! {
     static NAMES: std::cell::RefCell<HashSet<Rc<str>>> = Default::default();
 }
 
-/// Én delt kopi av et klassenavn som gjentar seg fra fil til fil. Et fork-barn ville skrevet
-/// til tellerne i sidene det har arvet, og får sin egen kopi.
+/// Shared copy of a class name repeated across files. A forked child gets its own copy to avoid
+/// writing reference counts on inherited pages.
 pub fn shared_name(name: &str) -> Rc<str> {
     if crate::parallel::in_child() {
         return name.into();
@@ -1680,7 +1682,7 @@ pub fn shared_name(name: &str) -> Rc<str> {
     })
 }
 
-/// En liste som nesten alltid er tom, og da ikke tar mer plass enn en peker.
+/// A list that is usually empty and then occupies just one pointer.
 #[allow(clippy::box_collection)]
 pub struct Sparse<T>(Option<Box<Vec<T>>>);
 
@@ -1741,12 +1743,12 @@ impl<'a, T> IntoIterator for &'a Sparse<T> {
     }
 }
 
-/// Setningene i en metode. En utsatt kropp er hoppet over av parseren og fylles inn fra en
-/// ny parsing av filen rett før klassen kompileres; å lese den før det er en feil.
+/// Statements in a method. The parser skips a deferred body and fills it by reparsing the file
+/// immediately before compiling the class. Reading it earlier is an error.
 pub enum Body {
     Parsed(Vec<Statement>),
     Deferred(crate::late::Late<Vec<Statement>>),
-    /// Kroppen til et syntetisk medlem i en record. Setningene lages når de først leses.
+    /// Body of a synthetic record member. Generate the statements on first access.
     Record(crate::late::Late<RecordBody>),
 }
 
@@ -1757,11 +1759,11 @@ pub struct RecordBody {
 
 #[derive(Clone)]
 pub enum RecordMember {
-    /// Aksessoren til komponenten med dette navnet.
+    /// Accessor for the component with this name.
     Accessor(String),
-    /// Den kanoniske konstruktøren, med komponentnavnene.
+    /// Canonical constructor with component names.
     Constructor(Vec<String>),
-    /// `equals`, `hashCode` eller `toString`.
+    /// `equals`, `hashCode` or `toString`.
     ObjectMethod,
 }
 
@@ -1807,16 +1809,16 @@ impl Body {
         matches!(self, Self::Deferred(late) if late.get().is_none())
     }
 
-    /// Gjør en utfylt kropp utsatt igjen og frigjør setningene.
+    /// Defers a filled body again and releases its statements.
     ///
     /// # Safety
-    /// Ingen lån av setningene lever.
+    /// No borrows of the statements may remain.
     pub unsafe fn release(&self) {
         match self {
             Self::Parsed(_) => {}
-            // SAFETY: se over.
+            // SAFETY: see above.
             Self::Deferred(late) => unsafe { late.clear() },
-            // SAFETY: se over.
+            // SAFETY: see above.
             Self::Record(late) => unsafe { late.update(|body| body.statements.clear()) },
         }
     }
@@ -1852,8 +1854,7 @@ impl From<Vec<Statement>> for Body {
     }
 }
 
-/// Panikken når en utsatt kropp leses før den er fylt inn; kompileringen startes da på nytt
-/// uten utsettelse.
+/// Panic raised when reading an unfilled deferred body. Restart compilation without deferral.
 pub struct UnfilledBody;
 
 impl std::ops::Deref for Body {
@@ -1996,7 +1997,7 @@ pub struct SwitchGroup {
     pub guard: Option<(Expr, usize)>,
     pub body: Vec<Statement>,
     pub arrow: bool,
-    /// Pilkroppen var en blokk.
+    /// The arrow body was a block.
     pub block: bool,
 }
 
@@ -2096,7 +2097,7 @@ pub enum Stmt {
     Assign(Expr, LocatedExpr),
     Eval(Expr),
     InitStatic(usize, LocatedExpr),
-    /// Start, avsluttende `}` og kropp.
+    /// Start, closing `}` and body.
     StaticBlock(usize, usize, Vec<Statement>),
     Return {
         value: Option<LocatedExpr>,
@@ -2107,7 +2108,8 @@ pub enum Stmt {
     Locals(Vec<Statement>),
     If(Expr, Vec<Statement>, Vec<Statement>, bool),
     Block(Vec<Statement>),
-    /// `for` med init: init-setningene, så løkka.
+    /// A `for` loop with initialization, represented by the initializer statements followed by the
+    /// loop.
     For(Vec<Statement>),
 }
 
@@ -2124,12 +2126,13 @@ pub struct Lambda {
     pub offset: usize,
     pub statement_error: Option<usize>,
     pub body_offset: usize,
-    /// Slutten av kroppen: `}` for en blokk.
+    /// End of the body (the closing `}` for a block).
     pub body_end: usize,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
     pub params: Vec<String>,
-    /// Navn brukt i kroppen i kildeorden; `<new>X` for `new X` og `<call>m` for ukvalifisert kall.
+    /// Names used in the body in source order, with `<new>X` for `new X` and `<call>m` for an
+    /// unqualified call.
     pub names: indexmap::IndexSet<String>,
     pub body: LambdaBody,
 }
@@ -2143,15 +2146,15 @@ struct CreationSite {
 #[derive(Clone)]
 pub struct InvocationArgs {
     pub diamond: Option<usize>,
-    /// Posisjonen til `<` når konstruktørkallet har eksplisitte typeargumenter.
+    /// Position of `<` for a constructor call with explicit type arguments.
     pub type_arguments: Option<usize>,
-    /// Eksplisitte typeargumenter til en generisk konstruktør, som i `new <T>C()`.
+    /// Explicit type arguments to a generic constructor, as in `new <T>C()`.
     pub constructor_types: Option<Box<InvocationTypes>>,
-    /// Starten på et eksplisitt konstruktørkall, eller punktumet i et kvalifisert superkall.
+    /// Start of an explicit constructor call or the dot in a qualified super call.
     pub explicit_selector: Option<usize>,
     pub end: usize,
     pub last: usize,
-    /// javacs posisjon for hvert argument, som i diagnoser om argumentet.
+    /// javac's position for each argument, as used in argument diagnostics.
     pub positions: std::rc::Rc<[usize]>,
     pub offset: usize,
     pub values: Vec<Expr>,
@@ -2179,7 +2182,7 @@ pub struct InvocationTypes {
 }
 
 impl InvocationTypes {
-    /// De eksplisitte typeargumentene; en metodereferanse kan ha bare annotasjoner.
+    /// Explicit type arguments. A method reference can have only annotations.
     pub fn explicit(&self) -> Option<&[Type]> {
         (!self.args.is_empty()).then_some(self.args.as_slice())
     }
@@ -2259,7 +2262,7 @@ impl UnaryOp {
     }
 }
 
-/// Posisjonene javac bruker i diagnoser: operatoren og operandenes foretrukne posisjon.
+/// Diagnostic positions used by javac for the operator and each operand's preferred position.
 #[derive(Clone, Copy, Default)]
 pub struct OperatorSite {
     pub operator: usize,
@@ -2269,7 +2272,7 @@ pub struct OperatorSite {
 
 #[derive(Clone)]
 pub enum Pattern {
-    /// Bindingen og posisjonen til typen (navnet for `_`).
+    /// Binding and type position (name for `_`).
     Bind(Box<LocalDecl>, usize),
     Record(Box<RecordPattern>),
 }
@@ -2340,7 +2343,7 @@ pub struct TypeTestSite {
 #[derive(Clone)]
 pub struct QualifiedNew {
     pub anonymous: Option<String>,
-    /// javacs posisjon for kvalifikatoren foran `.new`.
+    /// javac's position for the qualifier before `.new`.
     pub base_site: usize,
     pub member: String,
     pub name_site: usize,
@@ -2363,18 +2366,18 @@ pub enum Expr {
     Double(f64),
     Char(u16),
     Lambda(Box<Lambda>),
-    /// Siste felt er sant for `new T[] {...}` og usant for en ren `{...}`-initialiserer.
+    /// The last field is true for `new T[] {...}` and false for a plain `{...}` initializer.
     ArrayInit(Type, Vec<Expr>, Vec<Annotation>, usize, bool),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, Box<InvocationArgs>),
-    /// `C.this`, med posisjonen til punktumet.
+    /// `C.this` with the dot position.
     EnclosingThis(String, usize),
     Index(Box<Expr>, Box<Expr>, usize),
     MemberNew(Box<Expr>, Box<QualifiedNew>),
-    /// Siste felt: eksplisitte typeargumenter og typeannotasjoner (`@A T::<@B U>m`).
+    /// The last field holds explicit type arguments and type annotations (`@A T::<@B U>m`).
     MethodReference(Box<Expr>, String, usize, Option<Box<InvocationTypes>>),
     ArrayConstructor(Type, usize, Box<[Annotation]>),
-    /// Posisjoner: start, grenstarter, `?` og javacs posisjon for hver gren.
+    /// Start, branch starts, `?` and javac's preferred position for each branch.
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>, ConditionalSite),
     InstanceOf(Box<Expr>, Type, Box<[Annotation]>, TypeTestSite),
     Matches(Box<Expr>, Pattern, TypeTestSite),
@@ -2401,11 +2404,12 @@ pub enum Expr {
     },
     Name(String, Option<usize>),
     This(usize),
-    /// Kvalifisert `T.super` har med posisjonen til punktumet.
+    /// Qualified `T.super` includes the dot position.
     Super(Option<String>, usize),
     ConstructorInvocation(ConstructorReceiver, Box<InvocationArgs>),
     Null,
-    /// javacs `JCErroneous` ved posisjonen: parseren har meldt feil; typen er feiltypen.
+    /// javac's `JCErroneous` at this position. The parser reported an error and the expression has
+    /// the error type.
     Erroneous(usize, Box<[Expr]>),
     InvalidWrite(Box<Expr>, Option<Box<Expr>>, OperatorSite),
     New(Type, Box<InvocationArgs>, bool, Vec<Annotation>),
@@ -2546,22 +2550,22 @@ impl Expr {
         }
     }
 
-    /// Om uttrykket innfører en mønstervariabel som passer, når det er `outcome`.
+    /// Whether the expression introduces a matching pattern variable for `outcome`.
     pub fn any_binding(&self, outcome: bool, matches: &impl Fn(&str) -> bool) -> bool {
         let mut bindings = vec![];
         self.collect_bindings(outcome, true, &mut bindings);
         bindings.into_iter().any(|local| matches(&local.name))
     }
 
-    /// Mønstervariablene uttrykket innfører når det er `outcome` (JLS 6.3.1).
+    /// Pattern variables the expression introduces for `outcome` (JLS 6.3.1).
     pub fn bindings(&self, outcome: bool) -> Vec<&LocalDecl> {
         let mut bindings = vec![];
         self.collect_bindings(outcome, false, &mut bindings);
         bindings
     }
 
-    /// Med `recovery` tas også bindingene javac lar være i skop etter en
-    /// `match.binding.exists`-feil med, slik at de ikke gir følgefeil.
+    /// With `recovery`, include bindings javac leaves in scope after a `match.binding.exists` error
+    /// to suppress cascading errors.
     pub fn collect_bindings<'a>(
         &'a self,
         outcome: bool,
@@ -2754,12 +2758,12 @@ fn identifier_token(word: &str) -> bool {
     word == "yield" || identifier(word)
 }
 
-/// Typenavn javac ikke lar en referere til i `release` (`illegal.ref.to.restricted.type`).
+/// Type names javac prohibits referencing in `release` (`illegal.ref.to.restricted.type`).
 pub(crate) fn restricted_reference(word: &str, release: u8) -> bool {
     matches!(word, "var" | "yield") && restricted_type(word, release).is_some()
 }
 
-/// Utgaven javac oppgir når `word` er et begrenset typenavn i `release`.
+/// Release javac reports when `word` is a restricted type name in `release`.
 fn restricted_type(word: &str, release: u8) -> Option<u8> {
     match word {
         "var" if release >= 10 => Some(10),
@@ -2777,7 +2781,7 @@ enum LambdaParameterKind {
     Var,
 }
 
-/// javacs `LambdaClassifier`: lambdaparametre må alle være implisitte, eksplisitte eller `var`.
+/// javac's `LambdaClassifier` requires all lambda parameters to be implicit, explicit or `var`.
 #[derive(Default)]
 struct LambdaParameterKinds {
     first: Option<LambdaParameterKind>,
@@ -2839,7 +2843,8 @@ impl<'a> Source<'a> {
         Ok(())
     }
 
-    /// Tokeniserer `range`, som må begynne utenfor kommentarer og literaler. Gir der den stoppet.
+    /// Tokenizes `range`, which must start outside comments and literals. Returns the stop
+    /// position.
     fn tokenize_range(
         &mut self,
         names: &'a elsa::sync::FrozenVec<Box<str>>,
@@ -3051,7 +3056,7 @@ pub struct SourceChecks {
     pub enter_issues: Vec<missing::EnterIssue>,
     pub parse_warnings: Vec<(usize, crate::lint::ParseWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
-    /// javacs posisjon for hvert argument i metodekall, etter posisjonen til `(`.
+    /// javac's position for each method call argument, keyed by the opening `(` position.
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
@@ -3060,18 +3065,18 @@ pub struct SourceChecks {
     pub scoping_annotations: Vec<crate::annotation::ScopingAnnotations>,
     pub annotation_defaults: Vec<crate::annotation::DefaultSite>,
     pub variables: Vec<AnnotatedVariable>,
-    /// Metodekropper parseren hoppet over (`Source::defer_bodies`).
+    /// Method bodies skipped by the parser (`Source::defer_bodies`).
     pub deferred_bodies: Vec<DeferredBody>,
 }
 
-/// Parserens tilstand ved en metodekropp den hoppet over, så kroppen kan parses senere.
+/// Parser state at a skipped method body, used to parse it later.
 pub struct DeferredBody {
     scope: Rc<BodyScope>,
-    /// Posisjonen til ordet før `{`.
+    /// Position of the word before `{`.
     before: usize,
-    /// Posisjonen til `{`, som `MethodSpan::body`.
+    /// Position of `{`, as in `MethodSpan::body`.
     pub offset: usize,
-    /// Posisjonen etter `}`.
+    /// Position after `}`.
     end: usize,
     tokens: usize,
     type_variables: HashMap<String, TypeVariable>,
@@ -3081,7 +3086,7 @@ pub struct DeferredBody {
     classes_entered: usize,
 }
 
-/// Det metodene i en klasse har felles.
+/// State shared by methods of a class.
 struct BodyScope {
     package: String,
     imports: Imports,
@@ -3091,8 +3096,8 @@ struct BodyScope {
 }
 
 impl SourceChecks {
-    /// Om parsingen av utsatte kropper bare ga posisjoner for kall- og typeargumenter. Alt
-    /// annet er noe kompileringen skulle ha visst før kroppene ble kompilert.
+    /// Whether parsing deferred bodies produced only call and type argument positions. Anything
+    /// else should have been available before body compilation.
     pub fn only_body_sites(&self) -> bool {
         self.header_reads.is_none()
             && self.coverage_sites.is_none()
@@ -3161,7 +3166,7 @@ impl ExpressionMode {
     }
 }
 
-/// Flytter innholdet til en liste med nøyaktig kapasitet; `list` beholder sin til gjenbruk.
+/// Moves the contents to an exactly sized list, retaining `list`'s capacity for reuse.
 fn exact<T>(list: &mut Vec<T>) -> Vec<T> {
     let mut out = Vec::with_capacity(list.len());
     out.append(list);
@@ -3179,15 +3184,16 @@ struct Parser<'a> {
     pending_docs: &'a [doc_comments::Comment],
     unattached_docs: &'a [doc_comments::Comment],
     last_group: Option<(usize, usize)>,
-    /// Starten på uttrykkssetningen som parses nå. javac leser den i `EXPR | TYPE`-modus,
-    /// der typeannotasjoner kan stå i et kvalifisert navn (`a.@A B.m()`).
+    /// Start of the current expression statement. javac reads it in `EXPR | TYPE` mode, allowing
+    /// type annotations in qualified names (`a.@A B.m()`).
     statement_start: Option<usize>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
     raw_validations: Vec<usize>,
     locate_bounds: bool,
     header_context: Option<(String, HeaderPart)>,
-    /// javac godtar typen `var` i et nøstet postmønster og avviser den først i attribueringen.
+    /// javac accepts `var` in a nested record pattern during parsing and rejects it during
+    /// attribution.
     allow_restricted_type: bool,
     allow_yield_statement: bool,
     type_applications: Option<Vec<TypeApplication>>,
@@ -3197,16 +3203,16 @@ struct Parser<'a> {
     checks: SourceChecks,
     header_errors: Vec<(usize, DeclarationError)>,
     declaration_errors: Vec<(usize, DeclarationError)>,
-    /// Syntaksfeilen som stoppet parseren, med posisjon.
+    /// Syntax error that stopped the parser, with its position.
     syntax_error: Option<(usize, usize, DeclarationError)>,
-    /// Posisjonen til sist meldte syntaksfeil, javacs `S.errPos()`.
+    /// Position of the last syntax error reported (javac's `S.errPos()`).
     syntax_error_end: Option<usize>,
-    /// Feil javac først finner når klassen attribueres.
+    /// Errors javac discovers only during class attribution.
     generic_owners: Vec<Type>,
     static_boundary: usize,
-    /// Antall omsluttende klasser med instans for hver klasse i `generic_owners`.
+    /// Number of enclosing classes with an instance for each class in `generic_owners`.
     pub(super) inner_depths: Vec<usize>,
-    /// Klassene i preorden, slik javac fullfører medlemmene deres.
+    /// Classes in preorder, matching javac's member completion order.
     class_order: Vec<usize>,
     classes_entered: usize,
     has_assertion: bool,
@@ -3214,18 +3220,18 @@ struct Parser<'a> {
     enclosing_method: Option<(String, String)>,
     initializer_lambda: Option<InitializerContext>,
     record_constructor: Option<RecordConstructor>,
-    /// Lambdaene utenfor klassekroppen vi står i.
+    /// Lambdas outside the current class body.
     class_lambdas: usize,
-    /// Om klassen vi står i er lokal, anonym eller ligger i en slik.
+    /// Whether the current class is local, anonymous or nested inside either.
     in_local_class: bool,
-    /// Antall omsluttende blokker; lokale variabler kan da være synlige.
+    /// Number of enclosing blocks where local variables may be visible.
     block_depth: usize,
-    /// Arbeidslister som gjenbrukes, så ferdige lister får nøyaktig kapasitet.
+    /// Reusable working lists allow finished lists to have exact capacity.
     statement_pool: Vec<Vec<Statement>>,
     argument_pool: Vec<(Vec<Expr>, Vec<usize>)>,
     no_sites: std::rc::Rc<[usize]>,
     annotation_scan: Option<usize>,
-    /// Feltinitialiserere vi står i; javac attribuerer dem med kroppene.
+    /// Enclosing field initializers. javac attributes them with the bodies.
     initializer_depth: usize,
     annotation_literal_errors: Option<Vec<usize>>,
     type_variables: HashMap<String, TypeVariable>,
@@ -3247,7 +3253,7 @@ pub struct Source<'a> {
     pub implicit_str: bool,
     pub compiler_release: u8,
     pub preview: bool,
-    /// Hopp over metodekropper uten klasser og annotasjoner; de fylles inn fra en ny parsing.
+    /// Skip method bodies without classes or annotations and fill them in by reparsing.
     pub defer_bodies: bool,
     doc_comments: Vec<doc_comments::Comment>,
     deprecated_docs: Vec<usize>,
@@ -3282,7 +3288,7 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
-    /// Kalles når tokenlisten ikke skal endres mer.
+    /// Called when the token list becomes immutable.
     pub fn seal(&mut self) {
         self.words.seal();
         if self.defer_bodies {
@@ -3310,7 +3316,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Bare ordene i de utsatte kroppene, med ordet foran hver, til `parse_bodies`.
+    /// Only the words in deferred bodies plus the word before each, for `parse_bodies`.
     pub fn for_bodies(
         translated: &'a unicode::Translated,
         release: u8,
@@ -3357,13 +3363,13 @@ impl<'a> Source<'a> {
                     | crate::diagnostics::NumberError::BinaryDigit
             )
         {
-            // javac melder feil i hele tallet etter at det har lest sifrene.
+            // javac reports errors in the whole number after reading the digits.
             return offset + numbers::length(&self.text[offset..], self.compiler_release) - 1;
         }
         offset
     }
 
-    /// Navnene i importdeklarasjonene, uten `*` og med `/` som skille.
+    /// Names in import declarations, without `*` and with `/` separators.
     pub fn import_names(&self, names: &mut Vec<String>) {
         let mut i = 0;
         while let Some(&(_, word)) = self.words.get(i) {
@@ -3645,8 +3651,8 @@ impl<'a> Source<'a> {
             .iter()
             .any(|(_, _, e)| !matches!(e, LexicalError::NonasciiDigit | LexicalError::IllegalDot))
         {
-            // javacs `errPos` starter ved den leksikalske feilen, og feiltokenet javac parser
-            // videre fra finnes ikke her. Egne syntaksfeil etter den meldes derfor ikke.
+            // javac's `errPos` starts at the lexical error. Its recovery token is absent here, so
+            // suppress subsequent parser syntax errors.
             parser.syntax_error_end = Some(usize::MAX);
         }
         parser.pending_docs = &self.doc_comments;
@@ -3719,8 +3725,8 @@ impl<'a> Source<'a> {
 }
 
 impl Source<'_> {
-    /// Parser kroppene `parse` hoppet over, i samme rekkefølge, fra `Source::for_bodies`. `None`
-    /// om en kropp gir noe annet enn setninger: en feil, en klasse eller en `assert`.
+    /// Parses the bodies skipped by `parse` in the same order, using `Source::for_bodies`. Returns
+    /// `None` if a body produces more than statements, such as an error, a class or an `assert`.
     pub fn parse_bodies(
         &self,
         lookup: &Lookup<'_>,
@@ -3778,9 +3784,9 @@ impl Source<'_> {
     }
 }
 
-/// Hvorfor en kildefil ikke kunne leses inn.
+/// Why a source file could not be loaded.
 pub enum ParseFailure {
-    /// Syntaksfeilen er meldt med posisjon; kompileringen stopper etter parsingen, som i javac.
+    /// The syntax error was reported with its position. Like javac, stop after parsing.
     Reported,
     Message(String),
 }
@@ -3912,7 +3918,7 @@ impl<'a> Parser<'a> {
     }
     fn name_word(&mut self) -> Result<std::borrow::Cow<'a, str>> {
         let name = self.peek();
-        // javac gjenoppretter overalt; vi gjør det bare der navnet avslutter en deklarator.
+        // javac recovers everywhere. Here recovery is limited to names ending a declarator.
         if let Some(keyword) = ["enum", "assert"].into_iter().find(|k| *k == name)
             && matches!(self.words[self.pos + 1].1, "=" | ";" | "," | ")" | "[")
         {
@@ -3950,12 +3956,12 @@ impl<'a> Parser<'a> {
             true
         }
     }
-    /// Melder at et av `tokens` manglet, ved slutten av forrige token som javac gjør.
-    /// Returnerer meldingen parseren avbryter med.
+    /// Reports a missing token from `tokens` at the previous token's end, like javac. Returns the
+    /// message used to abort parsing.
     fn expected(&mut self, tokens: &[&str]) -> String {
         self.expected_at(self.previous_end(), tokens)
     }
-    /// Som [`Self::expected`], men ved tokenet som står for tur, slik javacs `syntaxError(token.pos, ..)`.
+    /// Like [`Self::expected`], at the upcoming token as in javac's `syntaxError(token.pos, ..)`.
     fn expected_here(&mut self, tokens: &[&str]) -> String {
         self.expected_at(self.words[self.pos].0, tokens)
     }
@@ -3972,7 +3978,7 @@ impl<'a> Parser<'a> {
         self.syntax_error = Some((offset, self.words[self.pos].0, error));
         message
     }
-    /// javacs `illegal()`: tokenet kan ikke starte et uttrykk eller en type.
+    /// javac's `illegal()` when a token cannot start an expression or type.
     fn illegal_start(&mut self, expression: bool) -> String {
         let error = if self.peek().is_empty() {
             DeclarationError::PrematureEof
@@ -4037,8 +4043,8 @@ impl<'a> Parser<'a> {
             });
         }
     }
-    /// Navnet til en type eller typeparameter som deklareres. javac avviser begrensede
-    /// typenavn med feil og parser videre.
+    /// Name of a type or type parameter being declared. javac reports restricted type names and
+    /// continues parsing.
     fn declared_type_name(&mut self) -> Result<String> {
         let (offset, name) = self.words[self.pos];
         let Some(since) = restricted_type(name, self.release) else {
@@ -4051,7 +4057,7 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         Ok(name.into())
     }
-    /// javacs feil for `var` brukt der typen ikke kan utledes, ved ordet på `pos`.
+    /// javac's error for `var` where the type cannot be inferred, at the word at `pos`.
     fn var_type_error(&mut self, pos: usize, usage: RestrictedUse) {
         self.declaration_errors.push((
             self.words[pos].0,
@@ -4114,7 +4120,8 @@ impl<'a> Parser<'a> {
         }
         end
     }
-    /// `(A & B) x`: krysningskast når typen følges av `&` og `)` følges av en operand.
+    /// Parse `(A & B) x` as an intersection cast when `&` follows the type and an operand follows
+    /// `)`.
     fn intersection_cast(&self, end: usize) -> bool {
         let after = self.type_arguments_end(end).unwrap_or(end);
         if self.words.get(after).map(|t| t.1) != Some("&") {
@@ -4162,8 +4169,8 @@ impl<'a> Parser<'a> {
     fn after_type_arguments(&self, start: usize) -> Option<&str> {
         self.words.get(self.type_arguments_end(start)?).map(|t| t.1)
     }
-    /// Posisjonen javac gir typen som starter ved `start`: siste `.` i et kvalifisert navn,
-    /// ellers `<` eller `[` etter navnet.
+    /// javac's position for the type starting at `start`. Use the last `.` of a qualified name or
+    /// the `<` or `[` following the name.
     fn first_type_argument_site(&self, mut start: usize) -> usize {
         let word = |i: usize| self.words.get(i).map_or("", |t| t.1);
         let mut site = self.words[start].0;
@@ -4178,7 +4185,7 @@ impl<'a> Parser<'a> {
         site
     }
 
-    /// Om typen som starter ved `start` følges av `[`, som i en arrayopprettelse.
+    /// Whether `[` follows the type starting at `start`, as in array creation.
     fn array_after_type(&self, mut start: usize) -> bool {
         loop {
             start = self.after_annotations(start);
@@ -4232,7 +4239,7 @@ impl<'a> Parser<'a> {
         let mut array_annotations = true;
         while let Some(after) = self.type_arguments_end(type_end) {
             if type_end == name_end {
-                // Disse suffiksene skiller den første typeargumentlisten fra en sammenligning.
+                // These suffixes distinguish the first type argument list from a comparison.
                 array_annotations = matches!(self.words[after].1, "." | "[" | "::");
             }
             type_end = after;
@@ -4352,7 +4359,7 @@ impl<'a> Parser<'a> {
                 self.invalid_type_use(dot, DeclarationError::TypeVariableDereference);
             }
         }
-        // Implisitt parameterisert omsluttende type (`Inner.class` i generisk klasse) slettes.
+        // Erase an implicitly parameterized enclosing type (`Inner.class` in a generic class).
         let ty = if ty.reifiable() { ty } else { ty.erased() };
         self.pos += 2;
         Ok(Some(Expr::ClassLiteral(
@@ -4360,7 +4367,8 @@ impl<'a> Parser<'a> {
             Some(self.words[self.pos - 2].0),
         )))
     }
-    /// `@A int.class` og `String @A [].class`: javac avviser annotasjonene, men leser literalen.
+    /// javac rejects the annotations in `@A int.class` and `String @A [].class` but reads the
+    /// literal.
     fn annotated_class_literal(&mut self) -> Result<Option<Expr>> {
         let words = self.words;
         let word = |i: usize| words.get(i).map_or("", |w| w.1);
@@ -4394,7 +4402,7 @@ impl<'a> Parser<'a> {
         if !annotated || word(i) != "." || word(i + 1) != "class" {
             return Ok(None);
         }
-        // javac godtar bare `.class` som siste selektor etter typeannotasjoner.
+        // javac accepts only `.class` as the final selector after type annotations.
         let error = if word(i + 2) == "." {
             (words[self.pos].0, DeclarationError::MissingExpression)
         } else {
@@ -4670,8 +4678,8 @@ impl<'a> Parser<'a> {
         Ok(class)
     }
 
-    /// Som javac: rå supertypenavn straks, så annotasjonsnavn, supertypenes typeargumenter,
-    /// grensene og til slutt annotasjonsargumentene.
+    /// Follow javac's order: raw supertype names immediately, then annotation names, supertype
+    /// arguments, bounds and finally annotation arguments.
     fn defer_header_uses(&mut self, start: usize, keyword: usize, class: &Class) {
         let index = |offset: usize| self.words.partition_point(|w| w.0 < offset);
         let body = self.pos;
@@ -4744,7 +4752,7 @@ impl<'a> Parser<'a> {
         mut flags: u16,
         modifiers: annotations::ModifierAnnotations,
     ) -> Result<Class> {
-        // Klassen er med i javacs rekkefølge fra og med headeren; `members` avslutter den.
+        // The header enters the class in javac's ordering. `members` completes it.
         let deferred = modifiers.deferred;
         let mut annotations = modifiers.parsed;
         self.enter_class_order();
@@ -4827,7 +4835,7 @@ impl<'a> Parser<'a> {
             definition.type_parameters = Some(self.words[self.pos + 1].0);
         }
         if flags & ENUM != 0 && self.peek() == "<" {
-            // Som javac: ved `<>` meldes `<`, ellers første typeparameter.
+            // Like javac, report `<` for `<>` or the first type parameter otherwise.
             let (offset, first) = (self.words[self.pos].0, self.words[self.pos + 1]);
             let offset = if first.1 == ">" { offset } else { first.0 };
             let mut depth = 0usize;
@@ -4850,7 +4858,7 @@ impl<'a> Parser<'a> {
         }
         let header_start = self.header_errors.len();
         let missing_start = self.checks.enter_issues.len();
-        // javac slår opp klassens egne annotasjoner etter supertypene og før grensene.
+        // javac looks up the class's own annotations after supertypes and before bounds.
         let modifiers = annotations.iter().filter_map(|a| a.offset).min();
         let mut annotation_start = missing_start;
         while let Some(first) = modifiers
@@ -5088,7 +5096,7 @@ impl<'a> Parser<'a> {
             Type::Parameterized(..) | Type::Member(..) => (ty.into(), None),
             _ => Default::default(),
         };
-        // javac validerer supertypens annotasjoner når den anonyme klassen entres.
+        // javac validates supertype annotations when entering the anonymous class.
         let body = self.words[self.pos].0;
         let header: HashSet<_> = annotations.iter().filter_map(|a| a.offset).collect();
         for site in &mut self.checks.annotations {
@@ -5109,7 +5117,7 @@ impl<'a> Parser<'a> {
         let mut sites = HierarchySites {
             strict_context: self.strict_context,
             parameterized: self.parameterized_context,
-            // javac posisjonerer en konstantkropp ved konstantnavnet.
+            // javac positions a constant body at the constant name.
             start: class_offset,
             declaration: if enum_constant {
                 class_offset
@@ -5179,8 +5187,8 @@ impl<'a> Parser<'a> {
         Ok(nested)
     }
 
-    /// Typeannotasjoner javac validerer under Attr: i signaturene til en lokal eller anonym klasse
-    /// når klassen entres, i kropper når klassen er ferdig attribuert.
+    /// Type annotations validated during Attr. Check local and anonymous class signatures on class
+    /// entry, and bodies after class attribution.
     fn validate_type_annotations(
         &mut self,
         first: usize,
@@ -5195,7 +5203,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Kropper og feltinitialiserere vi står i; javac attribuerer det som står der i Attr.
+    /// Enclosing bodies and field initializers. javac attributes their contents in Attr.
     pub(super) fn attribution_depth(&self) -> usize {
         self.block_depth + self.initializer_depth
     }
@@ -5288,7 +5296,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.peek().is_empty() {
-                // Som javacs `accept(RBRACE)`: ved slutten av forrige token.
+                // Like javac's `accept(RBRACE)`, at the previous token's end.
                 return Err(self.expected(&["}"]));
             }
             if is_enum && self.enum_item(&mut enum_body, &mut class, simple, &mut fields)? {
@@ -5384,7 +5392,8 @@ impl<'a> Parser<'a> {
                 flags |= flag;
                 self.pos += 1;
             }
-            // javac melder bruk i deklarasjonens annotasjoner etter signaturen (`deferredLintHandler`).
+            // javac reports uses in declaration annotations after the signature
+            // (`deferredLintHandler`).
             let modifiers = declaration_start..self.words[self.pos].0;
             let interface_field = is_interface
                 && !class_variables.is_empty()
@@ -5494,7 +5503,7 @@ impl<'a> Parser<'a> {
             if flags & STATIC != 0 && !interface_field {
                 self.type_variables.clear();
             }
-            // javac leser hele toppnivåmedlemmet spekulativt før deklarasjonen parses.
+            // javac speculatively reads the entire top-level member before parsing the declaration.
             if class.implicitly_declared() && !self.pending_docs.is_empty() {
                 compact_member_docs = Some(std::mem::take(&mut self.pending_docs));
             }
@@ -5875,8 +5884,8 @@ impl<'a> Parser<'a> {
                 records::parameters(components)
             } else {
                 if self.peek() != "(" {
-                    // Som javac: uten `(` er dette et felt med manglende `;`, med mindre
-                    // returtypen eller typeparametrene viser at det må være en metode.
+                    // Without `(`, javac treats this as a field missing `;` unless the return type
+                    // or type parameters require a method.
                     return Err(if ty == Type::Void || !formals.is_empty() {
                         self.expected_here(&["("])
                     } else {
@@ -5907,7 +5916,7 @@ impl<'a> Parser<'a> {
                     self.extend_annotations(&mut modifiers)?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
-                    // Typen meldes før parameterens annotasjoner; ankeret settes etter `throws`.
+                    // Report the type before parameter annotations. Set the anchor after `throws`.
                     self.warnings.deferred_type_uses.push(Deferral::new(
                         parameter_start..self.words[type_start].0,
                         0,
@@ -5951,7 +5960,8 @@ impl<'a> Parser<'a> {
                         Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
                     if (qualified || self.peek() == "this") && !params.is_empty() {
                         receiver_range = Some(parameter_start..param_site);
-                        // javac godtar mottaker bare som første parameter; ellers er `this` et navn.
+                        // javac accepts a receiver only as the first parameter. Elsewhere it treats
+                        // `this` as a name.
                         self.pos += if qualified { 2 } else { 0 };
                         self.declaration_errors
                             .push((self.words[self.pos].0, DeclarationError::ThisAsIdentifier));
@@ -6024,7 +6034,8 @@ impl<'a> Parser<'a> {
                     } else {
                         self.name()?
                     };
-                    // Første parameter kan være en mottaker; et kvalifisert navn uten `this` er feil.
+                    // The first parameter can be a receiver. A qualified name without `this` is an
+                    // error.
                     let dotted = params.is_empty() && self.peek() == ".";
                     while params.is_empty()
                         && self.peek() == "."
@@ -6212,8 +6223,8 @@ impl<'a> Parser<'a> {
             for deferral in &mut self.warnings.deferred_type_uses[parameter_deferrals..] {
                 deferral.set_anchor(header_end);
             }
-            // Metodens signatur og annotasjoner meldes før overstyringssjekken ved navnet,
-            // parametrene etter den.
+            // Report method signature and annotations before checking overrides at the name, then
+            // report parameters.
             let parameters_end = parameters_end.unwrap_or(header_end);
             if let Some(reads) = &mut self.checks.header_reads {
                 let return_start = self.words[return_start].0;
@@ -6558,9 +6569,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Slutten på metodekroppen parseren står ved, om den kan parses senere uten at noe utenfor
-    /// kroppen endres: ingen klasser (navn og nummerering), annotasjoner eller `assert`. Det
-    /// er en gjetning fra tokenene; `Source::parse_bodies` avviser kropper som likevel ga mer.
+    /// End of the current method body if it can be parsed later without affecting anything outside
+    /// it. Classes affect naming and numbering, and annotations and `assert` also prevent deferral.
+    /// This token-based estimate is checked by `Source::parse_bodies`.
     fn deferrable_body(&self, enum_constructor: bool) -> Option<usize> {
         if !self.source.defer_bodies
             || enum_constructor
@@ -6587,7 +6598,7 @@ impl<'a> Parser<'a> {
                         return Some(i + 1);
                     }
                 }
-                // `&` kan være en snittype i en cast, som sjekkes sammen med deklarasjonene.
+                // `&` may introduce an intersection cast checked with the declarations.
                 "" | "@" | "_" | "&" | "assert" | "interface" | "enum" | "record" => return None,
                 "class" if words[i - 1].1 != "." => return None,
                 "new" if words::anonymous_class(words, i) => return None,
@@ -6633,7 +6644,8 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
-    /// Før javac 24 ble klasser i initialisererlambdaer knyttet til `<clinit>` eller siste konstruktør.
+    /// Before javac 24, classes in initializer lambdas were associated with `<clinit>` or the last
+    /// constructor.
     fn enclosing_member(&self) -> Option<(String, String)> {
         self.enclosing_method.clone().or_else(|| {
             let init = self.initializer_lambda?;
@@ -6713,9 +6725,9 @@ impl<'a> Parser<'a> {
         result
     }
 
-    /// Parser en blokksetning og gjenoppretter etter syntaksfeil som javacs `blockStatements`.
-    /// Gir `false` når parseren står fast der forrige feil stoppet: Da slutter blokken, og den
-    /// manglende `}` meldes ikke.
+    /// Parses a block statement with syntax recovery like javac's `blockStatements`. Returns
+    /// `false` if parsing stalls where the previous error stopped. End the block there without
+    /// reporting a missing `}`.
     pub(super) fn recovering_block_statement(
         &mut self,
         statements: &mut Vec<Statement>,
@@ -6729,7 +6741,7 @@ impl<'a> Parser<'a> {
             return Err(err);
         }
         if self.pos > start {
-            // javac gjenoppretter inne i setningen og leser den til slutt.
+            // javac recovers inside the statement and finishes reading it.
             self.skip_statement();
             return Ok(true);
         }
@@ -6740,8 +6752,8 @@ impl<'a> Parser<'a> {
         *last_error = Some(self.pos);
         Ok(true)
     }
-    /// Melder en syntaksfeil parseren kan fortsette etter. Som javacs `reportSyntaxError` meldes
-    /// den bare etter forrige syntaksfeil. Slutten av filen kan ikke gjenopprettes.
+    /// Reports a recoverable syntax error only past the previous error, like javac's
+    /// `reportSyntaxError`. Recovery cannot proceed at EOF.
     fn recover_syntax_error(&mut self) -> bool {
         match self.syntax_error.take() {
             Some(error @ (_, _, DeclarationError::PrematureEof)) => {
@@ -6968,7 +6980,7 @@ impl<'a> Parser<'a> {
             flags |= STATIC;
             self.type_variables.clear();
         } else {
-            // Som i javacs `LambdaToMethod`: lokale klasser gjør omsluttende lambdaer til instanslambdaer.
+            // Like javac's `LambdaToMethod`, local classes make enclosing lambdas instance lambdas.
             for names in &mut self.lambda_names[self.class_lambdas..] {
                 names.insert("this".into());
             }
@@ -7041,7 +7053,7 @@ impl<'a> Parser<'a> {
         Ok(vec![stmt])
     }
 
-    /// En `catch`-blokk etter at `catch` er lest.
+    /// Parses a `catch` block after consuming `catch`.
     fn catch_clause(&mut self) -> Result<Catch> {
         let catch_offset = self.words[self.pos - 1].0;
         self.need("(")?;
@@ -7152,7 +7164,8 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         if let Some(error) = orphan {
-            // Som javacs `doRecover`: resten parses, og feilen meldes etter feilene inni.
+            // Like javac's `doRecover`, parse the rest and report this error after any nested
+            // errors.
             let offset = self.words[self.pos].0;
             let error_end = self.syntax_error_end;
             let body = if self.take("catch") {
@@ -7233,7 +7246,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             let start = self.words[self.pos].0;
             let value = if self.peek() == ";" {
-                // Som javac: feilen meldes, og verdien blir et feiluttrykk.
+                // Like javac, report the error and use an erroneous expression as the value.
                 let offset = self.words[self.pos].0;
                 self.declaration_errors
                     .push((offset, DeclarationError::ErroneousExpression));
@@ -7553,7 +7566,7 @@ impl<'a> Parser<'a> {
                 || after[0].1 == "_"
                 || identifier(after[0].1))
     }
-    /// Slutten på et kvalifisert navn med typeannotasjoner (`a.@A B.C`) fra `i`.
+    /// End of a qualified name with type annotations (`a.@A B.C`) starting at `i`.
     fn annotated_name_end(&self, mut i: usize) -> usize {
         let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
         while word(i) == "." && word(i + 1) == "@" {
@@ -7572,7 +7585,7 @@ impl<'a> Parser<'a> {
     fn annotated_index(&self, start: usize) -> bool {
         matches!(self.words.get(self.after_annotations(start)..), Some([(_, "["), (_, next), ..]) if *next != "]")
     }
-    /// Første ord etter annotasjonene som starter ved `i`.
+    /// First word after the annotations starting at `i`.
     fn after_annotations(&self, mut i: usize) -> usize {
         let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
         while word(i) == "@" && word(i + 1) != "interface" {
@@ -7661,7 +7674,7 @@ impl<'a> Parser<'a> {
                 Deferral::new(first..type_start, first, 1),
             ]);
         }
-        // javac advarer om typen `var` før Java 10 ved navnet til den lokale variabelen.
+        // Before Java 10, javac warns about the type `var` at the local variable's name.
         for warning in &mut self.warnings.events[warnings..] {
             if warning.offset == type_start
                 && matches!(&warning.kind, crate::lint::WarningKind::RestrictedType(n) if n == "var")
@@ -7719,7 +7732,7 @@ impl<'a> Parser<'a> {
         }
         erroneous
     }
-    /// Dimensjoner på en `var`-lokal. javac avviser dem bare når de er uten typeannotasjoner.
+    /// Dimensions on a `var` local. javac rejects them only when they lack type annotations.
     fn var_dimensions(&mut self, var: usize, annotations: &mut Vec<Annotation>) -> Result<()> {
         let before = annotations.len();
         self.declared_dimensions(annotations, DimensionMode::Type)?;
@@ -8573,7 +8586,7 @@ impl<'a> Parser<'a> {
             let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
             let checks = self.type_checks();
             let mut annotated_names = vec![];
-            // javac sjekker ikke begrensede typenavn i `new`.
+            // javac skips restricted type name checks in `new`.
             self.allow_restricted_type = true;
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
             let base_issues = &self.checks.enter_issues[checks.enter..];
@@ -8719,14 +8732,14 @@ impl<'a> Parser<'a> {
             }
             expr
         } else if self.peek() == "@" {
-            // Ellers kan bare en metodereferanse starte med en typeannotasjon.
+            // Otherwise only a method reference can start with a type annotation.
             let target = TypeTarget::Reference { constructor: false };
             let mut leading = self.type_annotations(target)?;
             if (identifier(self.peek()) || primitive_keyword(self.peek()))
                 && self.words[self.type_expression_end(self.end_of_name()).1].1 == "::"
             {
                 let ty = self.positioned_type(&mut reference_annotations, target, false)?;
-                // javac annoterer hele det kvalifiserte navnet, altså den innerste klassen.
+                // javac annotates the whole qualified name, corresponding to the innermost class.
                 let depth = match ty.class_name() {
                     Some(binary) => self.inner_type_depth(&binary)?,
                     None => 0,
@@ -8764,7 +8777,7 @@ impl<'a> Parser<'a> {
         } else if numbers::is_literal(self.peek()) {
             self.number(false)
         } else if !identifier(self.peek()) {
-            // Et postfixledd trenger en primær å fortsette fra.
+            // A postfix suffix needs a primary to extend.
             if mode != ExpressionMode::ArrayDimension
                 || matches!(self.peek(), "" | "[" | "." | "::")
             {
@@ -8987,7 +9000,8 @@ impl<'a> Parser<'a> {
                 && identifier(self.words.get(after).map_or("", |w| w.1))
                 && self.words.get(after + 1).is_some_and(|w| w.1 == ".")
             {
-                // Typeannotasjonene valideres, men et typenavn som kvalifikator har ingen plass i klassefilen.
+                // Validate the type annotations. A type name used as a qualifier has no class file
+                // location.
                 self.type_annotations(TypeTarget::Declared)?;
             }
             let types = if self.take("<") {
@@ -9007,7 +9021,8 @@ impl<'a> Parser<'a> {
             }
             let name = self.name()?;
             let types = match types {
-                // javac flytter typeargumentene til neste ledd, der nye typeargumenter erstatter dem.
+                // javac moves type arguments to the next component, where new type arguments
+                // replace them.
                 Some(_) if self.peek() == "." && self.words[self.pos + 1].1 == "<" => None,
                 Some(_) if self.peek() != "(" => {
                     self.take(".");

@@ -1,10 +1,10 @@
 use super::*;
 
-/// Feilnøkkel og vanlig melding for et hopp uten gyldig mål.
+/// Error key and plain message for a jump without a valid target.
 pub(super) type JumpError = (String, String);
 
 impl Context<'_, '_> {
-    /// Målet for `break` eller `continue` slik javacs `Attr.findJumpTarget` finner det.
+    /// Target of `break` or `continue` as found by javac's `Attr.findJumpTarget`.
     pub(super) fn jump_destination(
         &self,
         continuing: bool,
@@ -29,7 +29,7 @@ impl Context<'_, '_> {
             let destination = if continuing {
                 match target.loop_index {
                     Some(index) if index < self.loops.len() => BranchTarget::Continue(index),
-                    // Løkkehodet: bare et switch-uttrykk kan hoppe herfra.
+                    // Loop header. Only a switch expression can jump from here.
                     Some(_) if target.exit.yields < depth => return Err(crossing()),
                     _ => {
                         return Err((
@@ -71,7 +71,7 @@ impl Context<'_, '_> {
                 Ok(BranchTarget::Continue(index))
             };
         }
-        // javac godtar en `break` ut av et switch-uttrykk når målet er en switch-setning.
+        // javac allows a `break` out of a switch expression when it targets a switch statement.
         let target = &self.breaks[index];
         if target.yields < depth && !target.switch {
             return Err(crossing());

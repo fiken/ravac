@@ -1,65 +1,68 @@
-# Arkitektur
+# Architecture
 
-Ravac er ett Rust-crate som leser Java-kilder og skriver klassefiler. Dette notatet beskriver flyten slik den er i dag, hva som er kjente svakheter, og hvilken struktur koden skal flyttes mot.
+Ravac is a single Rust crate that reads Java sources and writes class files. These notes describe its compilation pipeline, known limitations and planned structure.
 
-## Flyt i dag
+## Compilation pipeline
 
-1. **Flagg og oppsett** (`main.rs`, `versions.rs`, `phases.rs`). `run` tolker kommandolinjen og bygger `classpath::Libraries` for JDK-en og classpath.
-2. **Lesing og tokenisering** (`encoding.rs`, `syntax/unicode.rs`, `syntax.rs`). Kildefilene dekodes og tokeniseres, parallelt fra 64 filer. Et token er `(offset, &str)`. Tokenlisten til en fil ligger i egne `mmap`-sider (`syntax/words.rs`) og gis tilbake til systemet når filen er parset; mimalloc bruker ikke frigjorte mellomstore blokker om igjen til syntakstreets små.
-3. **Parsing** (`syntax.rs`, `syntax/`). `Parser` bygger `Class`, `Method`, `Stmt` og `Expr`. Parseren slår opp typenavn underveis via `Lookup` og `Imports`, og senker enum, record og lokale klasser til syntetiske medlemmer og setninger. Syntaksfeil meldes posisjonert med javacs nøkler, og i blokker fortsetter parseren etter feil slik `JavacParser` gjør (`skip`, `doRecover`).
-4. **Klassetabell** (`classpath.rs`, `classpath/`). `Classes` samler kildeklassene og laster klassefiler lat fra kataloger, JAR-er, `jmods` og `ct.sym`. Åpningen av en JAR beholder bare pakkene med klasser; navn og oppføringer leses første gang noe slås opp i den (`classpath/archive.rs`). Kildeklasser og innleste klasser deler typen `syntax::Class`.
-5. **Kompilering av klasser** (`compile.rs`, `compile/`). `compile::compile` tar én klasse om gangen. Bygg fra 32 filer forker barn som kompilerer hver sin del av filene fra et COW-øyeblikksbilde (`parallel.rs`); filer med diagnoser kompileres på nytt i forelderen. `Context` typesjekker, gjør flytanalyse og skriver bytekode til `classfile::Code` i samme gjennomgang. Lambdaer og overlastvalg avgjøres ved spekulativ kompilering (`compile/probes.rs`). Generisk inferens gjøres av en JLS 18-løser i `compile/infer.rs`, med den eldre inferensen i `compile/generics.rs` som reserve der løseren gir opp.
-6. **Koding og skriving** (`classfile.rs`, `classfile/`, `output.rs`). Konstantpool, stack map-rammer og attributter kodes. Klassefilene skrives til midlertidige filer og publiseres samlet.
+1. **Options and setup** (`main.rs`, `versions.rs`, `phases.rs`). `run` parses the command line and builds `classpath::Libraries` for the JDK and classpath.
+2. **Reading and tokenization** (`encoding.rs`, `syntax/unicode.rs`, `syntax.rs`). Ravac decodes and tokenizes sources in parallel from 64 files. Each token is an `(offset, &str)` pair. A file's token list occupies dedicated `mmap` pages (`syntax/words.rs`) returned to the system after parsing. mimalloc cannot reuse freed medium-sized blocks for the syntax tree's small allocations.
+3. **Parsing** (`syntax.rs`, `syntax/`). `Parser` builds `Class`, `Method`, `Stmt` and `Expr` nodes. It resolves type names using `Lookup` and `Imports` and lowers enums, records and local classes into synthetic members and statements. Syntax errors include source positions and javac diagnostic keys. Inside blocks, parsing resumes after errors as in `JavacParser` (`skip`, `doRecover`).
+4. **Class table** (`classpath.rs`, `classpath/`). `Classes` collects source classes and lazily loads class files from directories, JARs, `jmods` and `ct.sym`. Opening a JAR retains only its class packages. Its first lookup loads names and entries (`classpath/archive.rs`). Source and loaded classes share the `syntax::Class` representation.
+5. **Class compilation** (`compile.rs`, `compile/`). `compile::compile` processes one class at a time. Builds of 32 files or more can fork children that compile separate subsets from a copy-on-write snapshot (`parallel.rs`). The parent recompiles files with diagnostics. `Context` checks types, analyzes flow and writes bytecode to `classfile::Code` in one pass. Lambdas and overload resolution use speculative compilation (`compile/probes.rs`). Generic inference uses a JLS 18 solver in `compile/infer.rs`, falling back to the older implementation in `compile/generics.rs` when needed.
+6. **Encoding and writing** (`classfile.rs`, `classfile/`, `output.rs`). Ravac encodes the constant pool, stack map frames and attributes, then commits the output files together.
 
-### Utsatte metodekropper
+### Deferred method bodies
 
-Når bygget ventelig forkes, hopper parseren over metode- og konstruktørkropper (`Source::defer_bodies`), slik at forelderen parser mindre før fork. Det samme gjelder serielle bygg fra 32 filer (`parallel::defers`), som da holder kroppene til én fil om gangen i minnet. `Parser::deferrable_body` ser på tokenene og utsetter bare kropper uten klasser, annotasjoner, `assert`, `_` og `&`, utenfor lokale og anonyme klasser og ikke i enum-konstruktører. Parseren lagrer tilstanden ved kroppen i en `DeferredBody`, og metoden får en tom `syntax::Body`.
+When a build is likely to fork, the parser skips eligible method and constructor bodies (`Source::defer_bodies`) to reduce work in the parent before fork. Serial builds of 32 files or more (`parallel::defers`) also defer bodies, keeping only one file's bodies in memory at a time. `Parser::deferrable_body` checks tokens and excludes bodies containing classes, annotations, `assert`, `_` or `&`, bodies in local and anonymous classes, and enum constructors. It saves parser state in a `DeferredBody` and leaves an empty `syntax::Body` on the method.
 
-Rett før en fil kompileres, fyller `Reparse::fill_bodies` (`main.rs`) inn kroppene: `Source::for_bodies` tokeniserer bare kroppene, og `Source::parse_bodies` parser dem fra den lagrede tilstanden. Det skjer i barnet, eller i forelderen for filer den kompilerer selv. Seriell kjøring koder klassene, sender klassefilene til en skrivetråd og frigjør kroppene når en fil er ferdig og ikke har meldt noe (`EarlyOutputs`, `Streaming`). Feiler bygget, fjernes filene igjen, og en faseplan fra Lower-feil starter bygget på nytt. Gir en kropp noe annet enn setninger og posisjoner for kall- og typeargumenter (feil, varsler utenom typebruk, nye klasser), regnes filen som skitten i barnet. I forelderen avbrytes bygget og startes på nytt uten utsettelse. Det samme skjer når kompileringen stopper før kroppene, for eksempel ved feil i deklarasjonene eller når den likevel ikke forker, og når en ufylt kropp leses (panikken `UnfilledBody`). Diagnoser holdes tilbake til bygget er ferdig (`console::hold`), så en omstart ikke har skrevet noe.
+Immediately before a file compiles, `Reparse::fill_bodies` (`main.rs`) fills the bodies. `Source::for_bodies` tokenizes only the bodies and `Source::parse_bodies` parses them using the saved state. This happens in the child, or in the parent for files it compiles itself. When a file finishes without diagnostics in serial mode, ravac encodes its classes, sends them to a writer thread and releases the bodies (`EarlyOutputs`, `Streaming`). A failed build removes the new files. A Lower error requiring a phase schedule restarts the build.
 
-Med utsatte kropper valideres deklarasjonsannotasjonene (`annotation::attribute` og `annotation::check`) i forelderen etter fork, mens barna kompilerer. Melder valideringen noe, eller endrer den `noise()`, startes bygget på nytt uten utsettelse, og da valideres de før fork som ellers.
+If a body produces anything beyond statements and positions for call and type arguments (errors, warnings unrelated to type uses, or new classes), the child marks the file dirty. In the parent this triggers a restart without deferral. Ravac also restarts if compilation stops before the bodies, for example on declaration errors, if an expected fork does not occur, or if it reads an unfilled body (the `UnfilledBody` panic). Diagnostics are buffered until the build finishes (`console::hold`) so restarting produces no duplicate output.
 
-Svakheter:
+With deferred bodies the parent validates declaration annotations (`annotation::attribute` and `annotation::check`) after fork while children compile. If validation reports anything or changes `noise()`, ravac restarts without deferral and validates the annotations before fork.
 
-- Et bygg med feil eller varsler fra kroppene parses to ganger. Forelderens del av parsingen gjøres på nytt.
-- Utsettelsen er av ved `-XDrawDiagnostics`, lint utover standard, annotasjonsprosessering, moduler, kildenivå under 14 og flere andre valg (`defer` i `compile_sources`). Disse byggene parser alt i forelderen som før.
-- Kode som leser `Method::body` før kroppsløkken, gir omstart eller tapte barn i stedet for en feil. Det koster tid, men gir riktig resultat.
-- `RAVAC_DEFER=0` slår av utsettelsen.
+### Limits of deferral
 
-Ved siden av hovedflyten:
+- Body errors or warnings cause a second parse, repeating the parent's parsing work.
+- `-XDrawDiagnostics`, non-default lint categories, annotation processing, modules, source levels below 14 and several other options disable deferral (see `defer` in `compile_sources`). The parent then parses everything.
+- Code that reads `Method::body` before the body loop triggers a restart or a lost child. Recovery costs time and preserves the result.
+- Set `RAVAC_DEFER=0` to disable deferral.
 
-- `diagnostics.rs` formaterer javac-kompatible meldinger. `lint.rs` og `lint/` håndterer `-Xlint`-kategorier.
-- `processing.rs` starter en JVM for annotasjonsprosessorer og kompilerer deretter de genererte kildene.
-- `phases/schedule.rs` gjenskaper javacs faserekkefølge for `--should-stop` og kompileringspolicy.
-- `annotation.rs`, `constant.rs` og `signature.rs` er delt mellom parser, klassetabell og kodegenerering.
+### Supporting modules
 
-## Invarianter
+- `diagnostics.rs` formats javac-compatible messages. `lint.rs` and `lint/` handle `-Xlint` categories.
+- `processing.rs` starts a JVM for annotation processors and then compiles generated sources.
+- `phases/schedule.rs` reproduces javac's phase order for `--should-stop` and compilation policies.
+- The parser, class table and code generator share `annotation.rs`, `constant.rs` and `signature.rs`.
 
-- Utdata skal være byteidentisk med javac der det lar seg gjøre, og alltid passere `java -Xverify:all`.
-- Feilmeldinger følger rekkefølgen på kildefilene i argumentlisten, også når lesingen er parallell.
+## Invariants
 
-## Kjente svakheter
+- Match javac's class files byte for byte where possible and always pass `java -Xverify:all`.
+- Behavior-preserving refactors should produce byte-identical class files to the previous ravac on the full service-module benchmark.
+- Diagnostics follow source argument order even when reads run in parallel.
 
-- Typesjekk, flytanalyse og kodegenerering er ikke adskilte pass. Et uttrykk kan ikke typesjekkes uten å generere kode.
-- Navn og typer er eide strenger (`Type::Object(String)`). Det finnes ingen internering.
-- `Class` og `Classes` bruker `Rc` og `RefCell`, så parsing og hierarki går på én tråd, og kropper parallelliseres med fork i stedet for tråder. Alt forelderen leser etter kroppsløkken må derfor telles som «støy» (`noise()`), ellers går det tapt i barna.
-- Feil er `Result<T, String>` med en egen kanal for posisjonerte diagnoser (`BodyDiagnostic`).
-- Flere funksjoner er svært lange: `Parser::members`, `compile_sources`, `Parser::expression`, `Context::statement`.
+## Known limitations
 
-## Målbilde
+- Type checking, flow analysis and code generation share a pass. Type checking an expression also generates code.
+- Names and types use owned strings (`Type::Object(String)`) without interning.
+- `Class` and `Classes` use `Rc` and `RefCell`. Parsing and hierarchy construction run on one thread. Body compilation uses fork. Any state the parent reads after the body loop must count as noise (`noise()`) or changes in children are lost.
+- Errors use `Result<T, String>` with a separate channel for positioned diagnostics (`BodyDiagnostic`).
+- Several functions are particularly long, including `Parser::members`, `compile_sources`, `Parser::expression` and `Context::statement`.
 
-Rekkefølgen under er valgt slik at hvert steg gjør det neste mindre.
+## Planned structure
 
-1. Mekanisk oppdeling: lexer, tre, typer og parser i egne moduler, flaggmodul og driver ut av `main.rs`.
-2. Én diagnostikktype med nøkkel, posisjon og argumenter.
-3. Internerte symboler og typer. Egne typer for kildeklasser og innleste klasser bak et felles oppslag.
-4. Ren parser uten navneoppslag. Navneløsning og senking som egne steg.
-5. Typesjekk, flytanalyse og kodegenerering som egne pass over et typet tre.
-6. Trådsikker klassetabell og parallell kompilering av metodekropper.
+Each step reduces the work needed for the next.
 
-## Tester og målinger
+1. Split the lexer, tree, types and parser into modules. Move flags and the driver out of `main.rs`.
+2. Use one diagnostic type with a key, position and arguments.
+3. Intern symbols and types. Give source and loaded classes separate types behind a common lookup interface.
+4. Separate parsing, name resolution and lowering.
+5. Run type checking, flow analysis and code generation as separate passes over a typed tree.
+6. Make the class table thread-safe and compile method bodies in parallel.
 
-- `tests/` har integrasjonstester som sammenligner med javac på JVM-en. Nye tester legges i egne filer per tema og bruker `tests/common/mod.rs`.
-- `bench/openjdk_jtreg.py` kjører OpenJDKs javac-tester. `bench/openjdk-21-passed.txt` lister testene som består, slik at `git diff` viser regresjoner. Den oppdateres bare på `main`.
-- `bench/README.md` beskriver ytelsesmålingene. `cargo build --profile profiling` gir et release-bygg med symboler.
-- `tools/` har versjonerte hjelpeskript. Nedlastinger og kjøringer hører hjemme i `work/`, som er ignorert av Git, ikke i `target/`.
+## Tests and measurements
+
+- Integration tests in `tests/` compare results with javac on the JVM. Group new tests by topic in separate files using `tests/common/mod.rs`.
+- `bench/openjdk_jtreg.py` runs OpenJDK's javac tests. The passing tests appear in `bench/openjdk-21-passed.txt` so `git diff` shows regressions. Update this list only on `main`.
+- `bench/README.md` describes performance measurements. Use `cargo build --profile profiling` for a release build with symbols.
+- `tools/` contains version-controlled helper scripts. Keep downloads and runs in the Git-ignored `work/` directory.

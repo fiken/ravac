@@ -6,7 +6,7 @@ pub(super) struct Single {
     name: Rc<str>,
     binary: Rc<str>,
     offset: usize,
-    /// Hashen av `name`, som listen sorteres og søkes på først.
+    /// Hash of `name`, the primary key for sorting and searching the list.
     key: u32,
     is_static: bool,
 }
@@ -19,7 +19,7 @@ thread_local! {
     static NAMES: std::cell::RefCell<crate::hash::HashSet<Rc<str>>> = Default::default();
 }
 
-/// Import av samme navn går igjen i mange filer, så hver fil deler navnet i stedet for å eie det.
+/// The same imported name occurs across files, so share a single copy.
 fn intern(name: &str) -> Rc<str> {
     NAMES.with_borrow_mut(|names| {
         if let Some(name) = names.get(name) {
@@ -66,7 +66,7 @@ pub(super) fn access_through_message(classes: &Classes, c: &str, owner: &str, ra
     }
 }
 
-/// javacs `report.access` eller `not.def.public.cant.access` for en utilgjengelig klasse.
+/// javac's `report.access` or `not.def.public.cant.access` for an inaccessible class.
 pub(crate) fn access_message(classes: &Classes, binary: &str, raw: bool) -> Result<String> {
     let error = crate::diagnostics::BodyError::inaccessible_type(classes, classes.get(binary)?);
     Ok(if raw {
@@ -134,7 +134,7 @@ impl FileImports {
         }));
     }
 
-    /// Enkeltimportene av `name`, i kilderekkefølge.
+    /// Single imports of `name` in source order.
     fn named(&self, name: &str) -> &[Single] {
         if self.singles.is_empty() {
             return &[];
@@ -269,7 +269,8 @@ impl Imports {
     }
 }
 
-/// Det `import_declarations` etterlot i hierarkipasset, så `parse` ikke slår opp importene igjen.
+/// State left by `import_declarations` in the hierarchy pass so `parse` can reuse the resolved
+/// imports.
 pub struct ImportPrelude {
     package: String,
     file: crate::parallel::Inherited<FileImports>,
@@ -280,15 +281,15 @@ pub struct ImportPrelude {
     preview_imports: Vec<(String, usize)>,
 }
 
-/// Feilsøking: `RAVAC_CHECK_IMPORTS=1` slår opp importene på nytt og stopper ved avvik.
+/// For debugging, `RAVAC_CHECK_IMPORTS=1` resolves imports again and stops on a mismatch.
 fn check_preludes() -> bool {
     static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CHECK.get_or_init(|| std::env::var_os("RAVAC_CHECK_IMPORTS").is_some())
 }
 
 impl Parser<'_> {
-    /// Rett etter `import_declarations` i en ny parser. `None` når importene etterlot mer enn
-    /// det `ImportPrelude` bærer.
+    /// State just after `import_declarations` in a new parser. Returns `None` if imports left more
+    /// state than `ImportPrelude` carries.
     pub(super) fn take_import_prelude(&mut self) -> Option<ImportPrelude> {
         let plain = self.source.lexical_errors.is_empty()
             && self.declaration_errors.is_empty()
@@ -309,7 +310,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `import_declarations`, eller resultatet av den fra hierarkipasset.
+    /// Runs `import_declarations` or reuses its result from the hierarchy pass.
     pub(super) fn imports_or_prelude(
         &mut self,
         prelude: Option<ImportPrelude>,
@@ -474,7 +475,7 @@ impl Parser<'_> {
                     self.restricted_yield_reference(offset, false);
                     invalid_qualifier |=
                         self.release >= 14 && (index < qualifiers.len() || member.is_some());
-                    // Enkeltimporten attribuerer kvalifikatoren også når medlemstypen importeres.
+                    // A single import attributes the qualifier even when importing the member type.
                     if self.release < 14 && !wildcard && !is_static && index < qualifiers.len() {
                         self.warn_yield_reference(offset);
                     }
@@ -734,8 +735,8 @@ fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -
 }
 
 impl Parser<'_> {
-    /// Tar `import`, også etter overflødige `;` foran, som javac melder fra release 21 og
-    /// ellers varsler om.
+    /// Consumes `import` after any redundant leading `;`. javac reports these as errors from
+    /// release 21 and warnings on earlier releases.
     fn import_after_semicolons(&mut self) -> bool {
         let start = self.pos;
         while self.peek() == ";" {

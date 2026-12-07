@@ -683,7 +683,7 @@ impl ModuleUnit {
             }
         }
         let mut report = findings.report(lint.expected.active(), true);
-        // javac holder varslene tilbake når modulgrafen har feil.
+        // javac withholds warnings when the module graph has errors.
         if !report.errors.is_empty() {
             report.warnings.clear();
         }
@@ -732,7 +732,7 @@ impl ModuleUnit {
             }
         }
         let mut services = Services::default();
-        // En moduldeklarasjon ligger utenfor alle pakker og når bare offentlige typer.
+        // A module declaration is outside every package and can access only public types.
         let resolve = |findings: &mut Findings, named: &Named| -> syntax::Result<_> {
             let (binary, found) =
                 classes
@@ -768,7 +768,7 @@ impl ModuleUnit {
             }
             Ok(Some((binary, true)))
         };
-        // javac melder feil modul for en implementasjon etter de andre feilene.
+        // javac reports an implementation in the wrong module after other errors.
         let mut misplaced = vec![];
         let mut service_warnings = Vec::new();
         let mut used = HashSet::default();
@@ -947,7 +947,7 @@ fn provider_issue(
         .filter(|m| m.name == "<init>")
         .peekable();
     if constructors.peek().is_none() {
-        // Standardkonstruktøren har samme tilgang som klassen.
+        // The default constructor has the same access as its class.
         return Ok((class.flags & PUBLIC == 0).then_some(Issue::ConstructorNotPublic(dotted)));
     }
     Ok(match constructors.find(|m| m.params.is_empty()) {

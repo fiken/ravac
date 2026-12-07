@@ -145,7 +145,8 @@ impl Parser<'_> {
         } else {
             self.named_type(start, &name, &[], None)?
         };
-        // javac slår opp typeannotasjoner i signaturer med typen, deklarasjonsannotasjoner i `Annotate`.
+        // javac looks up signature type annotations with the type and declaration annotations in
+        // `Annotate`.
         for issue in &mut self.checks.enter_issues[issues..] {
             issue.mark_annotation(target.is_none());
         }
@@ -252,7 +253,7 @@ impl Parser<'_> {
     pub(super) fn lexical_class(&self) -> Option<String> {
         self.imports.lexical_owners.last().cloned()
     }
-    /// Som `lexical_class`, men annotasjonene i samme klasse deler navnet.
+    /// Like `lexical_class`, with annotations in the same class sharing the name.
     fn shared_lexical_class(&mut self) -> Option<Rc<str>> {
         let current = self.imports.lexical_owners.last()?;
         if self.scope_name.as_deref() != Some(current.as_str()) {
@@ -345,8 +346,8 @@ impl Parser<'_> {
         };
         Ok((value, site))
     }
-    /// Instansopprettelse er aldri en gyldig elementverdi, så parseren hopper over den i stedet
-    /// for å bygge for eksempel en anonym klasse uten omsluttende klasse.
+    /// Instance creation is never a valid element value. Skip it to avoid building, for example, an
+    /// anonymous class without an enclosing class.
     fn annotation_creation(&mut self, offset: &usize) -> Result<(Value, ValueSite)> {
         let start = *offset;
         self.pos += 1;

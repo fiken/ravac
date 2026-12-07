@@ -11,7 +11,7 @@ pub(super) enum BadClassFile {
     CompletionFailure,
 }
 
-/// javacs Symtab erstatter enkelte plattformtyper når klasseinnlasting feiler.
+/// javac's Symtab substitutes certain platform types when class loading fails.
 pub(super) fn synthesize(name: &str) -> Option<Class> {
     let primitive = match name {
         "java/lang/Cloneable"

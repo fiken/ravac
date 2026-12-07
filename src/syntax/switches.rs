@@ -97,7 +97,7 @@ impl Parser<'_> {
                     self.end_statement();
                     body.push(stmt.at(offset));
                 } else {
-                    // javacs `parseStatementAsBlock`: bare uttrykkssetninger er lov her.
+                    // javac's `parseStatementAsBlock` permits only expression statements here.
                     body = self.arm()?;
                     if let Some(stmt) = body.first()
                         && !matches!(
@@ -117,7 +117,8 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                // Som javacs `accept`: feilen meldes, og gruppens setninger parses videre.
+                // Like javac's `accept`, report the error and continue parsing statements in the
+                // group.
                 let mut erroneous = None;
                 if !self.take(":") {
                     let end = self.previous_end();
@@ -134,7 +135,7 @@ impl Parser<'_> {
                     }
                     Ok(())
                 })?;
-                // javac beholder de forkastede tokenene som en feilsetning i gruppen.
+                // javac retains discarded tokens as an erroneous statement in the group.
                 if let Some(offset) = erroneous.filter(|_| body.is_empty()) {
                     body.push(Stmt::Eval(Expr::erroneous(offset)).at(offset));
                 }

@@ -1,4 +1,4 @@
-//! Felles hjelpere for integrasjonstestene. Hver testfil henter dem med `mod common;`.
+//! Shared integration test helpers, imported by each test file with `mod common;`.
 #![allow(dead_code)]
 
 use std::{
@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output},
 };
 
-/// Midlertidig arbeidsmappe som slettes når testen er ferdig.
+/// Temporary work directory removed when the test finishes.
 pub struct Workspace(pub PathBuf);
 
 impl Workspace {
@@ -57,7 +57,7 @@ pub fn execute(classpath: &Path) -> Output {
     )
 }
 
-/// `javap -v -p -c` uten konstantpool, filhode og poolindekser.
+/// `javap -v -p -c` output without the constant pool, file header or pool indices.
 pub fn javap(classes: &Path, class: &str) -> String {
     let output = success(
         jdk("javap")
@@ -93,8 +93,8 @@ pub fn javap(classes: &Path, class: &str) -> String {
     lines.join("\n")
 }
 
-/// Kompilerer kildene (stier under arbeidsmappen) med javac og ravac, kjører `demo.Main` og
-/// krever lik utdata og lik `javap` for `classes`.
+/// Compiles sources relative to the work directory with javac and ravac, runs `demo.Main` and
+/// compares program output and `javap` for `classes`.
 pub fn compare_class_files(name: &str, sources: &[(&str, &str)], classes: &[&str]) {
     let workspace = Workspace::new(name);
     for (path, source) in sources {
@@ -119,7 +119,7 @@ pub fn compare_class_files(name: &str, sources: &[(&str, &str)], classes: &[&str
     }
 }
 
-/// Kompilerer `demo.Main` med javac og ravac, kjører begge og krever lik standardutdata.
+/// Compiles `demo.Main` with javac and ravac, runs both and compares standard output.
 pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
     let workspace = Workspace::new(name);
     let file = workspace.0.join("Main.java");
@@ -139,8 +139,8 @@ pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
     output
 }
 
-/// Kompilerer kildene med javac og ravac med `--release 21 -XDrawDiagnostics` og krever lik
-/// avslutningskode og rådiagnostikk.
+/// Compiles the sources with javac and ravac using `--release 21 -XDrawDiagnostics` and compares
+/// exit codes and raw diagnostics.
 pub fn compare_diagnostics(name: &str, sources: &[(&str, &str)], flags: &[&str]) -> String {
     let workspace = Workspace::new(name);
     for (path, source) in sources {

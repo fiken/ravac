@@ -552,7 +552,7 @@ impl<'a> Analyzer<'a> {
         args: &'a InvocationArgs,
         base: Option<&'a Expr>,
     ) -> Refs<'a> {
-        // Den syntetiske konstruktøren videresender argumentene til super(), som Flow hopper over.
+        // The synthetic constructor forwards arguments to super(), which Flow skips.
         let outer = base.map(|e| self.expr(e)).unwrap_or(self.frame.receiver);
         for arg in &args.values {
             self.expr(arg);

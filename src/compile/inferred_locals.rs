@@ -2,12 +2,13 @@ use super::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// En `var`-lokal som får typen sin fra initialiseringen som kompileres nå.
+/// A `var` local whose type comes from the initializer currently being compiled.
 #[derive(Clone)]
 pub(super) struct InferredLocal {
     name: String,
     offset: usize,
-    /// javac gir lokalen feiltype ved første selvreferanse og rapporterer bare den.
+    /// javac assigns the local an error type on the first self-reference and reports only that
+    /// reference.
     reported: Rc<Cell<bool>>,
 }
 
@@ -18,7 +19,7 @@ impl InferredLocal {
 }
 
 impl Context<'_, '_> {
-    /// Typen til en `var`-lokal, med javacs `cant.infer.local.var.type` når den ikke kan utledes.
+    /// Type of a `var` local, with javac's `cant.infer.local.var.type` if inference fails.
     pub(super) fn inferred_local_type(
         &mut self,
         local: &LocalDecl,
@@ -42,7 +43,8 @@ impl Context<'_, '_> {
                 self.inferring = outer;
                 let ty = ty?;
                 self.coerce_erased_read(expr, &ty)?;
-                // En verdi som alt har gitt feil, har javacs feiltype og gir ingen ny feil.
+                // A value that already produced an error has javac's error type and produces no
+                // further error.
                 let erroneous = ty == Type::Null && self.failed_value_site != failed;
                 let reason = match ty {
                     _ if reported.get() || erroneous => None,
@@ -82,7 +84,7 @@ impl Context<'_, '_> {
         Ok((erroneous_local(), true))
     }
 
-    /// Om `name` er en `var`-lokal med feiltype: bruken gir ingen følgefeil.
+    /// Whether `name` is a `var` local with an error type, suppressing cascading errors.
     pub(super) fn erroneous_local(&self, name: &str) -> bool {
         self.locals
             .iter()
@@ -90,7 +92,8 @@ impl Context<'_, '_> {
             .is_some_and(|index| self.erroneous_locals.contains(&index))
     }
 
-    /// Om `name` er `var`-lokalen som utledes nå. Første referanse gir javacs `local.self.ref`.
+    /// Whether `name` is the `var` local currently being inferred. The first reference produces
+    /// javac's `local.self.ref`.
     pub(super) fn inferring_reference(&mut self, name: &str) -> Result<bool> {
         let Some(local) = self.inferring.clone().filter(|local| local.name == name) else {
             return Ok(false);
@@ -107,7 +110,7 @@ impl Context<'_, '_> {
     }
 }
 
-/// Stedfortreder for javacs feiltype på en `var`-lokal som ikke kunne utledes.
+/// Placeholder for javac's error type when inference for a `var` local fails.
 fn erroneous_local() -> Type {
     Type::Object("java/lang/Object".into())
 }

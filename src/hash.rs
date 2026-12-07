@@ -6,8 +6,7 @@ pub type HashSet<T> = std::collections::HashSet<T, BuildFx>;
 
 const SEED: u64 = 0xf135_7aea_2e62_a9c5;
 
-/// Rask, ikke-kryptografisk hash for kompilatorens interne tabeller. Rekkefølgen er
-/// deterministisk mellom kjøringer.
+/// Fast non-cryptographic hash for internal compiler tables. Order is deterministic across runs.
 #[derive(Default, Clone, Copy)]
 pub struct FxHasher {
     hash: u64,
@@ -28,7 +27,8 @@ impl Hasher for FxHasher {
             self.add(u64::from_le_bytes(chunk.try_into().unwrap()));
         }
         let rest = chunks.remainder();
-        // Samme ord som en nullfylt kopi av resten, men uten `memcpy` med variabel lengde.
+        // Same word as a zero-padded copy of the remaining bytes, without a variable-length
+        // `memcpy`.
         let n = rest.len();
         if n >= 4 {
             let low = u64::from(u32::from_le_bytes(rest[..4].try_into().unwrap()));
