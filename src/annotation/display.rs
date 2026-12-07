@@ -86,7 +86,7 @@ fn display_value(
     let literal = constant.into_field(&ty)?;
     let constant = Constant::from_field(&literal, &ty);
     Some(match &constant {
-        Constant::Text(s) => format!("\"{}\"", quote(s.encode_utf16())),
+        Constant::Text(s) => format!("\"{}\"", quote(crate::syntax::unicode::utf16_units(s))),
         Constant::Char(c) => format!("'{}'", quote([*c])),
         Constant::Byte(b) => format!("(byte)0x{:02x}", *b as u8),
         Constant::Long(l) => format!("{l}L"),

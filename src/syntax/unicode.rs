@@ -299,3 +299,69 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
         original: Some((source, escapes)),
     })
 }
+
+/// String values hold an unpaired UTF-16 surrogate as one private-use character in
+/// U+10F800..=U+10FFFF, since Rust strings cannot contain surrogates. Class files and UTF-16
+/// views turn it back into the surrogate.
+const SURROGATE_BASE: u32 = 0x10F800;
+
+pub(crate) fn surrogate_char(unit: u16) -> char {
+    char::from_u32(SURROGATE_BASE + u32::from(unit - 0xD800)).unwrap()
+}
+
+pub(crate) fn is_reserved(ch: char) -> bool {
+    u32::from(ch) >= SURROGATE_BASE
+}
+
+fn has_reserved(s: &str) -> bool {
+    // U+10F800..=U+10FFFF is F4 8F A0..BF xx in UTF-8.
+    s.as_bytes()
+        .windows(3)
+        .any(|w| w[0] == 0xF4 && w[1] == 0x8F && w[2] >= 0xA0)
+}
+
+/// UTF-16 code units of a string value, as in `java.lang.String`.
+pub(crate) fn utf16_units(s: &str) -> impl Iterator<Item = u16> + '_ {
+    s.chars().flat_map(|ch| {
+        let mut buf = [0; 2];
+        let units: &[u16] = if is_reserved(ch) {
+            buf[0] = (u32::from(ch) - SURROGATE_BASE + 0xD800) as u16;
+            &buf[..1]
+        } else {
+            ch.encode_utf16(&mut buf)
+        };
+        let (first, second) = (units[0], units.get(1).copied());
+        std::iter::once(first).chain(second)
+    })
+}
+
+pub(crate) fn utf16_len(s: &str) -> usize {
+    if has_reserved(s) {
+        utf16_units(s).count()
+    } else {
+        s.encode_utf16().count()
+    }
+}
+
+/// Modified UTF-8 for a class file constant.
+pub(crate) fn java_utf8(s: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !has_reserved(s) {
+        return cesu8::to_java_cesu8(s);
+    }
+    let mut out = Vec::with_capacity(s.len() + 8);
+    for unit in utf16_units(s) {
+        match unit {
+            1..=0x7F => out.push(unit as u8),
+            0 | 0x80..=0x7FF => {
+                out.push(0xC0 | (unit >> 6) as u8);
+                out.push(0x80 | (unit & 0x3F) as u8);
+            }
+            _ => {
+                out.push(0xE0 | (unit >> 12) as u8);
+                out.push(0x80 | ((unit >> 6) & 0x3F) as u8);
+                out.push(0x80 | (unit & 0x3F) as u8);
+            }
+        }
+    }
+    out.into()
+}

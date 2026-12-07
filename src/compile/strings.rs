@@ -112,7 +112,7 @@ pub(super) fn check_string_constant(
     offset: Option<usize>,
 ) -> Result<()> {
     if text.len() < crate::classfile::MAX_STRING_LENGTH
-        || text.encode_utf16().count() < crate::classfile::MAX_STRING_LENGTH
+        || crate::syntax::unicode::utf16_len(text) < crate::classfile::MAX_STRING_LENGTH
         || !pool.emitting
         || classes.generate_failed.get()
     {

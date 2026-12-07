@@ -17,6 +17,10 @@ impl<'a> Context<'a, '_> {
         if sam.exceptions.is_empty() {
             return None;
         }
+        // The function type of a wildcard-parameterized target uses its non-wildcard
+        // parameterization (JLS 9.9), so `? extends Throwable` throws `Throwable`.
+        let ground = self.non_wildcard_target(target);
+        let target = ground.as_ref();
         let interfaces = match target {
             Type::Intersection(bounds) => self.intersection_interfaces(bounds).ok()?,
             _ => {

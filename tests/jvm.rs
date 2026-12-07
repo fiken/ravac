@@ -12829,6 +12829,43 @@ public class Check extends AbstractProcessor {
 }
 
 #[test]
+fn unpaired_surrogates_in_string_literals_match_javac() {
+    let output = compare_program(
+        "unpaired-surrogate-strings",
+        r#"package demo;
+        public class Main {
+            static final String C = "a\ud800b";
+            static final String PAIR = "\ud83d" + "\ude00";
+            @interface Tag { String value(); }
+            @Tag("\udbff!") static class Tagged {}
+            static String block() {
+                return """
+                    x\udc00y""";
+            }
+            static String units(String s) {
+                StringBuilder b = new StringBuilder();
+                for (char c : s.toCharArray()) b.append(Integer.toHexString(c)).append(' ');
+                return s.length() + " " + s.hashCode() + " " + b;
+            }
+            public static void main(String[] args) {
+                String[] values = {C, PAIR, "\uDBFF", "　\ud800﻿￹", block(),
+                    "€\udfff", Tagged.class.getAnnotation(Tag.class) == null ? "" : "x"};
+                for (String s : values) System.out.println(units(s));
+                switch (C) {
+                    case "a\ud800b" -> System.out.println("switch");
+                    default -> System.out.println("default");
+                }
+                System.out.println(PAIR.codePointAt(0) == 0x1F600);
+            }
+        }"#,
+    );
+    assert_eq!(
+        String::from_utf8(output).unwrap().lines().last(),
+        Some("true")
+    );
+}
+
+#[test]
 fn unicode_identifiers_link_across_compilers() {
     let w = Workspace::new("unicode-identifier-linkage");
     fs::write(

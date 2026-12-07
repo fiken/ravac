@@ -1,6 +1,7 @@
 use super::patterns::TypedPattern;
 use super::*;
 use crate::constant::Constant;
+use std::borrow::Cow;
 
 #[derive(Clone)]
 pub(super) enum YieldContext {
@@ -1213,11 +1214,13 @@ impl Context<'_, '_> {
     }
     /// Checks label combinations and fallthrough to and from patterns as javac does. Like
     /// `checkSwitchCaseStructure`, report labels (pass 0) before fallthrough (pass 1).
+    /// `unnamed_source` is the source level when multiple pattern labels need unnamed variables.
     fn check_case_structure(
         groups: &[SwitchGroup],
         index: usize,
         falls: bool,
-    ) -> Vec<(u8, usize, &'static str)> {
+        unnamed_source: Option<u8>,
+    ) -> Vec<(u8, usize, Cow<'static, str>)> {
         let mut errors = vec![];
         let group = &groups[index];
         let label_offset = |label: &CaseLabel| match label {
@@ -1258,7 +1261,15 @@ impl Context<'_, '_> {
             _ => None,
         };
         if let Some((label, key)) = invalid {
-            errors.push((0, label_offset(label), key));
+            errors.push((0, label_offset(label), key.into()));
+        } else if let (Some(source), [_, second, ..]) = (unnamed_source, group.labels.as_slice())
+            && group.labels.iter().all(|l| matches!(l, CaseLabel::Pattern(..)))
+        {
+            errors.push((
+                0,
+                label_offset(second),
+                format!("feature.not.supported.in.source.plural: (compiler.misc.feature.unnamed.variables), {source}, 22").into(),
+            ));
         }
         if !group.arrow
             && let Some(first) = group.labels.first()
@@ -1278,7 +1289,7 @@ impl Context<'_, '_> {
                 None
             };
             if let Some(key) = key {
-                errors.push((1, label_offset(first), key));
+                errors.push((1, label_offset(first), key.into()));
             }
         }
         errors
@@ -1519,7 +1530,15 @@ impl Context<'_, '_> {
                     BodyError::MethodDeclaration("compiler.err.switch.mixing.case.types".into()),
                 )?;
             }
-            structure.extend(Self::check_case_structure(&switch.groups, index, falls));
+            let unnamed_source = (self.classes.compiler_level >= 22
+                && self.classes.source_level < 22)
+                .then_some(self.classes.source_level);
+            structure.extend(Self::check_case_structure(
+                &switch.groups,
+                index,
+                falls,
+                unnamed_source,
+            ));
             let previous = self.locals.len();
             self.enter_case(cases, arm, falls, group.body.is_empty())?;
             if group.arrow {
@@ -1587,7 +1606,7 @@ impl Context<'_, '_> {
         let dominated = dispatch
             .dominated
             .iter()
-            .map(|&at| (at, "pattern.dominated"));
+            .map(|&at| (at, Cow::Borrowed("pattern.dominated")));
         structure.sort_by_key(|&(pass, ..)| pass);
         let structure = structure.into_iter().map(|(_, at, key)| (at, key));
         for (at, key) in structure.chain(dominated) {

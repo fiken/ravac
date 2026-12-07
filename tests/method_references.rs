@@ -796,3 +796,49 @@ class C {
 }"#;
     compare_diagnostics("conditional-reference-results", &[("C.java", source)], &[]);
 }
+
+#[test]
+fn wildcard_targets_allow_the_bound_of_a_thrown_type_variable() {
+    let output = compare_program(
+        "mref-wildcard-throws",
+        r#"package demo;
+        public class Main {
+            interface Consumer<T, E extends Throwable> { void accept(T t) throws E; }
+            interface Runner<E extends Throwable> { void run() throws E; }
+            interface Checked<E extends Exception> { void run() throws E; }
+            static void fail() throws java.io.IOException { throw new java.io.IOException("io"); }
+            static void use(Runner<? extends Throwable> r, Consumer<Throwable, ? extends Throwable> h)
+                    throws Throwable {
+                try { r.run(); } catch (Throwable t) { h.accept(t); }
+            }
+            public static void main(String[] args) throws Throwable {
+                Runner<? extends Throwable> action = Main::fail;
+                Consumer<Throwable, ? extends Throwable> handler = t -> System.out.println(t.getMessage());
+                use(action::run, handler != null ? handler::accept : null);
+                Runner<?> any = () -> { throw new Exception("lambda"); };
+                use(any, handler::accept);
+                Checked<? super java.io.IOException> io = Main::fail;
+                use(io::run, handler::accept);
+            }
+        }"#,
+    );
+    assert_eq!(output, b"io\nlambda\nio\n");
+}
+
+#[test]
+fn wildcard_targets_still_reject_checked_exceptions_outside_the_bound() {
+    compare_diagnostics(
+        "mref-wildcard-throws-error",
+        &[(
+            "Main.java",
+            r#"class Main {
+                interface Checked<E extends Exception> { void run() throws E; }
+                static void fail() throws java.io.IOException {}
+                void test() {
+                    Checked<? extends RuntimeException> a = Main::fail;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

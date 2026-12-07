@@ -261,7 +261,7 @@ impl Pool {
             // CESU-8 takes at most twice as many bytes as UTF-8.
             Constant::Utf8(s)
                 if s.len() > usize::from(u16::MAX) / 2
-                    && cesu8::to_java_cesu8(s).len() > usize::from(u16::MAX) =>
+                    && crate::syntax::unicode::java_utf8(s).len() > usize::from(u16::MAX) =>
             {
                 Some(Limit::Utf8(s.chars().take(20).collect()))
             }
@@ -609,7 +609,7 @@ impl Pool {
                     let encoded = if s.is_ascii() && !s.as_bytes().contains(&0) {
                         std::borrow::Cow::Borrowed(s.as_bytes())
                     } else {
-                        cesu8::to_java_cesu8(s)
+                        crate::syntax::unicode::java_utf8(s)
                     };
                     count(out, encoded.len())?;
                     out.extend_from_slice(&encoded);

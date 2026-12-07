@@ -442,7 +442,7 @@ pub(super) fn delimiter(tokens: &[(usize, &str)], delimiter: &str) -> Option<usi
 
 fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
-    for ch in s.encode_utf16() {
+    for ch in crate::syntax::unicode::utf16_units(s) {
         match ch {
             8 => out.push_str("\\b"),
             9 => out.push_str("\\t"),

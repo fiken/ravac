@@ -36,7 +36,7 @@ impl FunctionalTarget<'_, '_> {
 
 /// Java's `String.hashCode`.
 fn java_hash(text: &str) -> i32 {
-    text.encode_utf16()
+    crate::syntax::unicode::utf16_units(text)
         .fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)))
 }
 

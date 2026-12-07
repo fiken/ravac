@@ -2999,12 +2999,6 @@ impl<'a> Source<'a> {
                 i += ch.len_utf8();
                 continue;
             };
-            if byte == b'"'
-                && !self.surrogates.is_empty()
-                && self.surrogates.range(i..i + len).next().is_some()
-            {
-                return Err("isolated UTF-16 surrogate in a string literal is unsupported".into());
-            }
             self.words.push((i, &tail[..len]));
             i += len;
         }
@@ -3863,6 +3857,32 @@ fn finish_type(
 }
 
 impl<'a> Parser<'a> {
+    /// The value of the string literal just taken, with its unpaired surrogates restored.
+    fn string_with_surrogates(&self, token: &str, value: String) -> Result<String> {
+        if let Some(ch) = value.chars().find(|&ch| unicode::is_reserved(ch)) {
+            return Err(format!(
+                "character U+{:X} in a string literal is unsupported",
+                u32::from(ch)
+            ));
+        }
+        let start = self.words[self.pos - 1].0;
+        let mut surrogates = self
+            .source
+            .surrogates
+            .range(start..start + token.len())
+            .peekable();
+        if surrogates.peek().is_none() {
+            return Ok(value);
+        }
+        let mut text = token.to_string();
+        for (&at, &unit) in surrogates.rev() {
+            let at = at - start;
+            let len = text[at..].chars().next().map_or(0, char::len_utf8);
+            text.replace_range(at..at + len, unicode::surrogate_char(unit).encode_utf8(&mut [0; 4]));
+        }
+        strings::decode(&text)
+    }
+
     fn require_feature(&mut self, feature: &'static str, pos: usize, since: u8) {
         if self.release < since
             && !self.declaration_errors.iter().any(
@@ -8544,7 +8564,7 @@ impl<'a> Parser<'a> {
                 let raw = self.words[self.pos - 1].0 + 1;
                 Expr::Char(self.source.surrogates.get(&raw).copied().unwrap_or(ch))
             } else {
-                Expr::String(value)
+                Expr::String(self.string_with_surrogates(token, value)?)
             }
         } else if self.take("true") {
             Expr::Boolean(true)
