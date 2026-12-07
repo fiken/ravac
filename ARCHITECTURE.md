@@ -38,7 +38,7 @@ With deferred bodies the parent validates declaration annotations (`annotation::
 ## Invariants
 
 - Match javac's class files byte for byte where possible and always pass `java -Xverify:all`.
-- Behavior-preserving refactors should produce byte-identical class files to the previous ravac on the full service-module benchmark.
+- Behavior-preserving refactors should produce byte-identical class files to the previous ravac on a large real-world build.
 - Diagnostics follow source argument order even when reads run in parallel.
 
 ## Known limitations

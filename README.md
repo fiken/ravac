@@ -1,6 +1,16 @@
 # ravac
 
-Ravac is a Java compiler written in Rust. It resolves types and member signatures across source files. By default it emits JVM bytecode for the version of the JDK in `JAVA_HOME`, up to Java 25. A source file can contain multiple top-level types. Compile sources together or use `-cp` for compiled classes in directories and JARs. Ravac finds source dependencies on `--source-path`, or on the classpath when no source path is specified. With `-implicit:none`, it writes class files only for explicitly listed sources. Select the JDK for system module lookup with `JAVA_HOME` or `--system`. When compiling on the classpath, use `--add-modules` to include additional system modules and `--add-exports module/package=ALL-UNNAMED` to access an internal package.
+ravac is a compiler for the Java programming language, written in Rust. It takes javac's command-line options, reads JDK class libraries and JARs, and writes JVM class files. The goal is the same class files and diagnostics as javac.
+
+ravac is very fast. It is a native binary with no JVM startup or warmup, and on Unix it compiles method bodies in parallel worker processes.
+
+> **Status: experimental.** ravac compiles large real-world code bases and passes the OpenJDK javac test suite (see [Testing](#testing)), but it is young. Verify its output before you rely on it in production builds.
+
+ravac is written with AI coding agents (OpenAI Codex and Claude Code). Correctness is checked by testing against javac, not by line-by-line human review.
+
+## Building
+
+You need a Rust toolchain with edition 2024 support. At runtime ravac needs a JDK for the class library; it is tested with JDK 21 and 25.
 
 ```sh
 cargo build --release
@@ -8,52 +18,84 @@ target/release/ravac -d out examples/mutual/Main.java examples/mutual/Worker.jav
 java -Xverify:all -cp out demo.Main
 ```
 
-The example prints `18` and `5` on separate lines. `Main` creates a `Worker` and calls `compute` with two different values. One branch calls back into `Main.twice`.
+The example prints `18` and `5`.
 
-With `JAVA_HOME` set, `--release 8` through `--release 25` select the class file version and JDK API, up to the installed JDK version. For earlier releases, ravac reads API signatures from the JDK's `lib/ct.sym`. It reads the JDK's own classes from `lib/modules`, falling back to `jmods` when the runtime image is absent. From `--release 25`, inner class constructors null-check their enclosing instance, as in javac 25.
+ravac is developed on macOS. Other Unix-like systems should work. Windows is untested, and there ravac compiles serially.
 
-Ravac compiles one named module per invocation. With `--module-source-path src -d out`, it reads the module descriptor from `src/<module>/module-info.java` and writes class files to `out/<module>`. Specify the module root as `module=path` or use `*` for the module directory in the path. Use `-p` or `--module-path` for module dependencies and `--module-version` to set the version in `module-info.class`.
+## Usage
 
-Source encoding defaults to UTF-8. `-encoding name` also applies to sources on the source path and in JARs. Supported encodings include UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 and Windows-1252.
+ravac is used like javac:
 
-Java identifiers follow the JDK 21 character tables. For example, `€price` is a valid field name, and `a\u200db` and `ab` name the same variable. A `char` literal can contain an unpaired UTF-16 surrogate. An unpaired surrogate in a string literal or text block produces a compilation error.
+```sh
+ravac -d out -cp lib/a.jar:lib/b.jar --release 21 @sources.txt
+```
 
-Ravac includes source file names and line numbers by default. Use `-g` to include local variables and generic signatures, `-g:vars,lines,source` to select debug information or `-g:none` to omit it.
+ravac reads the JDK's class library from `JAVA_HOME`, or from `--system`. By default it targets the Java version of that JDK, up to Java 25. `--release 8` through `--release 25` select the class file version and JDK API, reading older APIs from the JDK's `lib/ct.sym`.
 
-`-Xlint:cast` warns about redundant casts. `-Xlint:overrides` warns when a class overrides `equals` without declaring or inheriting a matching `hashCode`, and when an override switches between array and varargs parameters. `-Xlint:lossy-conversions` warns about compound assignments that may lose precision. `-Xlint:auxiliaryclass` warns about auxiliary classes used outside their source file.
+Supported options include:
 
-Like javac, ravac reports an inapplicable method call at the incompatible argument when possible. Use `-Xdiags:verbose` for the full explanation. Full explanations are the default with `-XDrawDiagnostics`.
+- **Paths:** `-cp`/`--class-path`, `--source-path`, `-d`, `-s`, `-implicit:none`, `@argfiles`
+- **Modules:** `--module-source-path`, `-p`/`--module-path`, `--module-version`, `--add-modules`, `--add-exports`. ravac compiles one named module per invocation.
+- **Code generation:** `--release`, `-g`, `-g:none`, `-g:{lines,vars,source}`, `-parameters`
+- **Source encoding:** `-encoding` (default UTF-8). UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 and Windows-1252 are supported.
+- **Warnings:** `-Xlint` with categories such as `cast`, `deprecation`, `dep-ann`, `unchecked`, `rawtypes`, `overrides`, `lossy-conversions` and `auxiliaryclass`, plus `@SuppressWarnings`, `-Werror`, `-nowarn`, `-Xmaxerrs` and `-Xmaxwarns`
+- **Diagnostics:** javac's `file:line: error: message` format, `-Xdiags:verbose` and `-XDrawDiagnostics`
 
-From source level 9, ravac warns when a declaration has a Javadoc `@deprecated` tag without the `@Deprecated` annotation. Use `-Xlint:dep-ann` to enable the warning on Java 8 or `@SuppressWarnings("dep-ann")` to suppress it locally.
+`ravac --help` lists all options.
 
-`-Xlint:unchecked` reports source positions for unchecked conversions, raw type calls and generic varargs, among other warnings. `@SuppressWarnings("unchecked")` suppresses them in the declaration. `-Werror` turns warnings into compilation errors. `-nowarn` and `-Xlint:none` suppress optional warnings. `-Xmaxerrs N` and `-Xmaxwarns N` limit the number of errors and warnings displayed (default 100 each, 0 for unlimited).
-
-Use `-parameters` when frameworks read parameter names via reflection.
+Set `RAVAC_JOBS` to control parallelism: unset or `0` selects automatically, `1` compiles serially, and `N` uses `N` worker processes.
 
 ## Maven
 
-The Maven Compiler Plugin can run ravac as an external compiler.
+The Maven Compiler Plugin can run ravac as an external compiler. No extra plugin is needed:
 
 ```sh
 mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable=/path/to/ravac
 ```
 
-You can also set `<fork>` and `<executable>` in the POM. The plugin queries `-version` first. Ravac responds with `javac <JDK-version> (ravac <version>)`. Errors and warnings use javac's format, `file:line: error: message`, followed by the source line and a caret so Maven can display the location. Errors without a source position start with `error: ravac:`. Use `-XDrawDiagnostics` or `--diags=layout=…` to select other formats.
-
-Without `-XDrawDiagnostics`, ravac stops compiling a class at the first type error in a method body, so javac may report more errors.
+You can also set `<fork>` and `<executable>` in the POM. The plugin checks the compiler version first. For that reason `ravac -version` prints `javac <JDK version> (ravac <version>)`.
 
 ## Annotation processors
 
-`-processor name` selects processors. With `--processor-path directory-or-jar` or `-proc:full`, ravac can also discover them via `META-INF/services/javax.annotation.processing.Processor`. The processor path defaults to the classpath. Pass processor options with `-Akey=value` and select the output directory for generated Java sources with `-s directory`.
+`-processor`, `--processor-path`, `-proc:full`, `-proc:only` and `-Akey=value` work as in javac. When annotation processing is requested, ravac starts a JVM, and the processors run with the JDK's own JSR 269 implementation. ravac then compiles the original and generated sources. Builds without annotation processing do not start a JVM.
 
-When annotation processing is requested, ravac starts a JVM from `JAVA_HOME` or `PATH`. Processors run with the JDK's JSR 269 implementation and language model. Ravac then compiles the original and generated Java sources. `-proc:only` stops after the processing rounds. Ordinary builds run in Rust.
+## Limitations
 
-`-Xplugin:name` looks up javac plugins through the JDK's `ServiceLoader`. Running a discovered plugin requires a `JavacTask`, which ravac does not yet provide.
+- ravac is a command-line compiler only. It does not provide the `javax.tools` compiler API, and javac plug-ins (`-Xplugin`) are not supported.
+- Without `-XDrawDiagnostics`, ravac stops type-checking a method body at its first error, so it can report fewer errors than javac.
+- Class files match javac's byte for byte in most cases, but not always.
+- Java 25 is the newest supported version.
 
-## Verification
+## Testing
 
-Run `cargo test` with JDK 21 or newer on `PATH`, or set `JAVA_HOME`. Integration tests compare standard output against `javac --release 21`, run both programs with `java -Xverify:all` and exercise both source file orders.
+```sh
+cargo test
+```
 
-Ravac built all 132 production sources in commons-asic and all 6,571 in a multi-module application at the verified revisions. Javac compiled their tests against ravac's output. Maven ran the tests and packaged the application with its web resources. [Build commands and compilation times](bench/README.md)
+The tests need JDK 21 or newer on `PATH` or in `JAVA_HOME`. The integration tests compile programs with both ravac and javac, run both with `java -Xverify:all` and compare the results.
 
-The [architecture notes](ARCHITECTURE.md) describe the compiler's implementation.
+ravac also runs the OpenJDK javac test suite (`test/langtools/tools/javac`) through jtreg, with ravac in place of javac. All active tests pass:
+
+| JDK | Tests passed | Ignored by jtreg |
+|---|---:|---:|
+| 21 GA | 3,747 | 9 |
+| 25 GA | 3,931 | 4 |
+
+[bench/README.md](bench/README.md) explains how to run the suite and the benchmarks. [ARCHITECTURE.md](ARCHITECTURE.md) describes how the compiler works.
+
+## Contributing
+
+Bug reports and feature requests are welcome as [GitHub issues](https://github.com/fiken/ravac/issues). We do not accept pull requests at this time. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Copyright © 2026 Fiken AS.
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Java and OpenJDK are trademarks or registered trademarks of Oracle and/or its affiliates. ravac is not affiliated with or endorsed by Oracle.
