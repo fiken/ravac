@@ -96,7 +96,11 @@ fn constructor_lambdas_capture_each_lexical_receiver_in_first_use_order() {
     );
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        "22\n5\n1\n12\n[int, class demo.Main$Middle, class demo.Main]\n[class demo.Main]\n[]\n"
+        if common::javac_major() >= 24 {
+            "22\n5\n1\n12\n[int, class demo.Main$Middle]\n[class demo.Main$Middle]\n[]\n"
+        } else {
+            "22\n5\n1\n12\n[int, class demo.Main$Middle, class demo.Main]\n[class demo.Main]\n[]\n"
+        }
     );
 }
 

@@ -2303,18 +2303,22 @@ impl RecordPatternType {
 impl Pattern {
     pub fn any_binding(&self, matches: &impl Fn(&str) -> bool) -> bool {
         let mut bindings = vec![];
-        self.collect_bindings(&mut bindings);
+        self.collect_bindings(&mut bindings, false);
         bindings.into_iter().any(|local| matches(&local.name))
     }
 
-    fn collect_bindings<'a>(&'a self, out: &mut Vec<&'a LocalDecl>) {
+    pub(crate) fn collect_bindings<'a>(
+        &'a self,
+        out: &mut Vec<&'a LocalDecl>,
+        include_unnamed: bool,
+    ) {
         match self {
-            Self::Bind(local, _) if local.name != "_" => out.push(local),
+            Self::Bind(local, _) if include_unnamed || local.name != "_" => out.push(local),
             Self::Bind(..) => {}
             Self::Record(record) => record
                 .components
                 .iter()
-                .for_each(|p| p.collect_bindings(out)),
+                .for_each(|p| p.collect_bindings(out, include_unnamed)),
         }
     }
 }
@@ -2580,7 +2584,7 @@ impl Expr {
             );
         };
         match self {
-            Self::Matches(_, pattern, _) if outcome => pattern.collect_bindings(out),
+            Self::Matches(_, pattern, _) if outcome => pattern.collect_bindings(out, false),
             Self::Unary(UnaryOp::Not, value, _) => value.collect_bindings(!outcome, recovery, out),
             Self::And(a, b, _) if outcome => {
                 a.collect_bindings(true, recovery, out);
@@ -3355,16 +3359,14 @@ impl<'a> Source<'a> {
         {
             return offset.max(*anchor);
         }
-        if !self.lexical_errors.is_empty()
-            && let DeclarationError::Number(error) = issue
-            && !matches!(
-                error,
-                crate::diagnostics::NumberError::Underscore
-                    | crate::diagnostics::NumberError::BinaryDigit
-            )
+        if let DeclarationError::Number(error) = issue
+            && !matches!(error, crate::diagnostics::NumberError::Underscore)
         {
-            // javac reports errors in the whole number after reading the digits.
-            return offset + numbers::length(&self.text[offset..], self.compiler_release) - 1;
+            // javac diagnoses the whole literal after scanning its digits and separators.
+            let end = self.words.partition_point(|w| w.0 <= offset);
+            if let Some(&(start, token)) = self.words[..end].last() {
+                return start + token.len().saturating_sub(1);
+            }
         }
         offset
     }
@@ -6144,10 +6146,12 @@ impl<'a> Parser<'a> {
                     .push((site, DeclarationError::AnnotationParameters));
             }
             if ty == Type::Void && matches!(self.peek(), "[" | "@") {
-                self.report_syntax_error(
-                    self.previous_end(),
-                    DeclarationError::Expected(vec![";".into()]),
-                );
+                let expected = if self.source.compiler_release >= 24 {
+                    vec!["{".into(), ";".into()]
+                } else {
+                    vec![";".into()]
+                };
+                self.report_syntax_error(self.previous_end(), DeclarationError::Expected(expected));
                 self.skip_to(RecoveryTarget::MethodBody);
                 if self.peek() != "{" {
                     continue;

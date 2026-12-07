@@ -43,7 +43,7 @@ class Find {
     .unwrap();
     fs::write(
         w.0.join("Printed.java"),
-        "public class Printed<T> {\n    protected int count;\n    public <U extends T> U pick(U value) { return value; }\n}\n",
+        "public class Printed<T> {\n    protected int count;\n    public <U extends Number> U pick(U value, T fallback) { return value; }\n}\n",
     )
     .unwrap();
     let mut outputs = vec![];

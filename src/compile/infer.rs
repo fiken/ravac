@@ -2020,6 +2020,7 @@ pub(super) fn nested_callback_error<'a>(
     ctx: &Context<'a, '_>,
     call: &Expr,
     target: Option<&Type>,
+    previous_target: Option<&Type>,
     clauses: Option<&mut WhereClauses<'a>>,
 ) -> Option<String> {
     let mut solver = Solver::new(ctx.classes);
@@ -2027,6 +2028,13 @@ pub(super) fn nested_callback_error<'a>(
     if let Some(target) = target {
         solver.return_compatible(&result, target).ok()?;
     }
+    let previous_values = previous_target
+        .filter(|_| ctx.classes.compiler_level >= 25)
+        .and_then(|t| {
+            let mut previous = solver.clone();
+            previous.return_compatible(&result, t).ok()?;
+            previous.solve()
+        });
     let values = solver.clone().solve()?;
     for arg in std::mem::take(&mut solver.deferred) {
         let mut formal = Solver::apply(&arg.formal, &values);
@@ -2058,7 +2066,7 @@ pub(super) fn nested_callback_error<'a>(
                 continue;
             }
             if target.is_none() {
-                if arg.variables.start != 0 {
+                if arg.variables.start != 0 && ctx.classes.compiler_level < 25 {
                     continue;
                 }
                 let Some(ground) = solver.dependent_lambda_target(ctx, &arg.formal) else {
@@ -2067,7 +2075,20 @@ pub(super) fn nested_callback_error<'a>(
                 formal = ground;
             }
         }
-        if let Some(reason) = ctx.inferred_lambda_mismatch(arg.expr, &formal) {
+        let reason = ctx.inferred_lambda_mismatch(arg.expr, &formal).or_else(|| {
+            if arg.variables.start == 0
+                || lambda.params.is_empty()
+                || !lambda.explicit_types.is_empty()
+            {
+                return None;
+            }
+            let previous = Solver::apply(&arg.formal, previous_values.as_ref()?);
+            let (_, previous_params, _) = ctx.functional_signature(&previous).ok()?;
+            let (_, params, _) = ctx.functional_signature(&formal).ok()?;
+            (params != previous_params)
+                .then(|| "(compiler.misc.incompatible.arg.types.in.lambda)".into())
+        });
+        if let Some(reason) = reason {
             return Some(argument_inference_error(
                 &solver.vars[arg.variables.clone()],
                 arg.varargs,

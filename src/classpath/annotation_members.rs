@@ -340,8 +340,13 @@ impl Classes<'_> {
                     } else {
                         let simple = owner.rsplit('.').next().unwrap();
                         let reason = reason.map_or_else(String::new, |r| format!(": {r}"));
+                        let category = if self.compiler_level >= 25 {
+                            "[classfile] "
+                        } else {
+                            ""
+                        };
                         format!(
-                            "{}: warning: Cannot find annotation method '{name}()' in type '{simple}'{reason}",
+                            "{}: warning: {category}Cannot find annotation method '{name}()' in type '{simple}'{reason}",
                             binary.path
                         )
                     };

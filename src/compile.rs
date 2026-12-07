@@ -1639,15 +1639,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => None,
             });
             let delegating = delegate_site.is_some();
-            if !delegating && self.class.outer_instance().is_some() {
-                let start = self.code.position();
-                let max_stack = self.code.max_stack;
-                self.code.op(0x2a, 1);
-                self.code.op(0x2b, 1);
-                self.null_check_outer_instance();
-                self.code.store_outer_this(self.pool, start, max_stack);
-            }
             if !delegating {
+                if self.classes.compiler_level < 24 {
+                    self.store_enclosing_instance();
+                }
                 for c in self.class.local_captures() {
                     let (slot, ty) = self
                         .slot(&format!("<capture:{}>", c.local))
@@ -1658,6 +1653,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         .pool
                         .field(&self.class.name, &c.field.name, &ty.descriptor());
                     self.code.indexed(0xb5, field, -ty.width() - 1);
+                }
+                if self.classes.compiler_level >= 24 {
+                    self.store_enclosing_instance();
                 }
             }
             if self.class.name == "java/lang/Object" && !delegating {
@@ -2102,6 +2100,26 @@ impl<'a, 'p> Context<'a, 'p> {
         if method.name != "<init>" {
             return None;
         }
+        if self.classes.compiler_level >= 24 {
+            if self.class.anonymous.is_some() {
+                return self.class.hierarchy_sites.as_ref().map(|s| s.declaration);
+            }
+            let fields = &self.class.fields;
+            if self.class.initializer_blocks.is_empty()
+                && !fields
+                    .iter()
+                    .any(|f| f.initializer.is_some() && f.flags & STATIC == 0)
+            {
+                return None;
+            }
+            return fields
+                .iter()
+                .rev()
+                .find(|f| {
+                    f.initializer.is_some() && (f.flags & STATIC == 0 || f.constant.get().is_none())
+                })
+                .and_then(|f| f.offset);
+        }
         let field = self
             .class
             .fields
@@ -2334,6 +2352,17 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
         slot
     }
+    fn store_enclosing_instance(&mut self) {
+        if self.class.outer_instance().is_some() {
+            let start = self.code.position();
+            let max_stack = self.code.max_stack;
+            self.code.op(0x2a, 1);
+            self.code.op(0x2b, 1);
+            self.null_check_outer_instance();
+            self.code.store_outer_this(self.pool, start, max_stack);
+        }
+    }
+
     /// javac null-checks the enclosing instance passed to an inner class
     /// constructor (JDK-8164714) before storing it.
     fn null_check_outer_instance(&mut self) {
@@ -5041,13 +5070,17 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => {}
         }
         if let Some(target) = super_target
-            && (method.flags & ABSTRACT != 0 || !invalid_arguments)
+            && (self.classes.compiler_level >= 25
+                || method.flags & ABSTRACT != 0
+                || !invalid_arguments)
             && let Some(message) = self.check_super_method(target, method, args.len())?
         {
             let site = site.ok_or_else(|| message.clone())?;
             let error = BodyError::Invocation(message);
             if method.flags & ABSTRACT != 0 {
                 argument_errors.report_receiver(self, site.selector, error)?;
+            } else if invalid_arguments {
+                argument_errors.report_receiver(self, site.arguments, error)?;
             } else {
                 self.case_error(site.arguments, error)?;
             }
@@ -6563,7 +6596,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     return Ok(ty);
                 }
-                if self.before_super
+                if (self.before_super
+                    || self.classes.compiler_level >= 24 && self.method.name == "<init>")
                     && let Some(c) = self.class.local_captures().find(|c| c.local == *name)
                     && let Some((slot, ty)) = self.slot(&format!("<capture:{name}>"))
                 {
@@ -8647,7 +8681,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         if erroneous {
                             self.check_erroneous_initializer(&expr.expr)?;
                             self.code.default_value(ty);
-                        } else if reserved.is_none() && expr.expr.branches() {
+                        } else if reserved.is_none()
+                            && (expr.expr.branches()
+                                || self.classes.compiler_level >= 24
+                                    && matches!(expr.expr, Expr::MethodReference(..)))
+                        {
                             let depth = self.locals.len();
                             let start = self.code.position();
                             self.locals.push(("<initializer>".into(), ty.clone()));

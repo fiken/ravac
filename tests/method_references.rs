@@ -420,7 +420,14 @@ fn inner_constructor_references_before_super_use_an_initialized_receiver() {
             }
         }"#,
     );
-    assert_eq!(output, b"7\nNullPointerException\n");
+    assert_eq!(
+        output,
+        if common::javac_major() >= 24 {
+            &b"7\n"[..]
+        } else {
+            b"7\nNullPointerException\n"
+        }
+    );
 }
 
 #[test]

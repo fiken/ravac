@@ -599,17 +599,22 @@ impl<'a> Context<'a, '_> {
                             && target.reference()
                             && assignable(self.classes, ty, target)?)
                     {
-                        if self.primitive_tests_enabled()
-                            && (!ty.reference() || !target.reference())
-                        {
-                            self.primitive_pattern_site(*at, *at);
-                        }
+                        let primitive = self.classes.compiler_level >= 23
+                            && (!ty.reference() || !target.reference());
                         if let Some(error) = self.pattern_cast_error(ty, target, true)? {
                             self.pattern_error(*at, error)?;
                             self.discard(ty);
                             self.code.default_value(target);
                         } else {
-                            self.narrow_pattern(ty, target, pattern)?;
+                            if primitive {
+                                self.check_primitive_pattern_feature(*at, false);
+                            }
+                            if primitive && !self.primitive_tests_enabled() {
+                                self.discard(ty);
+                                self.code.default_value(target);
+                            } else {
+                                self.narrow_pattern(ty, target, pattern)?;
+                            }
                         }
                     }
                     if local.name == "_" {

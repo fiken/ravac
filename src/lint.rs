@@ -1070,13 +1070,16 @@ impl Lint {
     }
 
     pub fn enabled(&self, category: Category, default: bool) -> bool {
+        self.category_enabled(category, default && !self.quiet)
+    }
+
+    fn category_enabled(&self, category: Category, default: bool) -> bool {
         let bit = 1 << category as u32;
         if category == Category::Options && self.disabled & bit != 0 {
             return false;
         }
         self.enabled & bit != 0
-            || self.disabled & bit == 0
-                && (self.all || !self.quiet && !self.disable_default && default)
+            || self.disabled & bit == 0 && (self.all || !self.disable_default && default)
     }
 
     pub fn categories(&mut self, arg: &str, compiler_release: u8) -> bool {
@@ -1133,6 +1136,10 @@ impl Lint {
         scheduled: bool,
         attribution: Option<AttributionOrder>,
     ) -> Report {
+        let removal = self.category_enabled(
+            Category::Removal,
+            classes.compiler_level >= 25 || !self.quiet,
+        );
         let mut result = Report::default();
         let mut deferred: [BTreeSet<usize>; 3] = Default::default();
         let mut reported: [HashSet<usize>; 3] = Default::default();
@@ -1296,7 +1303,7 @@ impl Lint {
                         None
                     }
                     Category::Deprecation => Some((0, self.enabled(Category::Deprecation, false))),
-                    Category::Removal => Some((1, self.enabled(Category::Removal, true))),
+                    Category::Removal => Some((1, removal)),
                     Category::Unchecked => Some((2, self.enabled(Category::Unchecked, false))),
                     _ => None,
                 };
@@ -1437,7 +1444,7 @@ impl Lint {
                 "removal",
                 "a deprecated API that is marked for removal",
                 "removal",
-                self.enabled(Category::Removal, true),
+                removal,
             ),
             (
                 "unchecked",

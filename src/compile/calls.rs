@@ -288,7 +288,15 @@ impl SelectedCall<'_, '_> {
         end: usize,
         positions: &[usize],
     ) {
-        self.method.report_raw_call(classes, offset);
+        self.method.report_raw_call_at(
+            classes,
+            offset,
+            if classes.compiler_level >= 25 && self.errors.invalid_value() {
+                end
+            } else {
+                offset
+            },
+        );
         self.report_unchecked(classes, offset, end, positions);
         let method = self.method;
         if self.expand
@@ -2903,15 +2911,17 @@ impl<'a> Context<'a, '_> {
             });
         }
         if let Some((index, method, target, error)) = pending_inference {
-            if argument_diagnostics.iter().all(|&sibling| {
+            let dependent = argument_diagnostics.iter().all(|&sibling| {
                 method.functional_parameter(sibling).is_some_and(|formal| {
                     matches!(
                         infer::nested_callback_applicability(self, &args[sibling], formal),
                         Ok(Some(_))
                     )
                 })
-            }) {
+            });
+            if dependent || self.classes.compiler_level >= 25 {
                 let diagnostics = self.diagnostics.as_deref_mut().unwrap();
+                let first = if dependent { first } else { diagnostics.len() };
                 diagnostics.truncate(first);
                 diagnostics.push(error);
                 self.report_nested_argument_error(

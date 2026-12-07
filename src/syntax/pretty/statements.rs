@@ -9,7 +9,7 @@ impl Printer<'_, '_> {
         method: Option<&Method>,
     ) -> Option<String> {
         self.locals.clear();
-        self.statement_list(statements, method)
+        self.statement_list(statements, method, method.map(|m| &m.ret))
     }
 
     pub(super) fn initializer(
@@ -34,6 +34,7 @@ impl Printer<'_, '_> {
         &mut self,
         statements: &[crate::syntax::Statement],
         method: Option<&Method>,
+        return_type: Option<&Type>,
     ) -> Option<String> {
         let mut out = String::new();
         for stmt in statements {
@@ -113,7 +114,7 @@ impl Printer<'_, '_> {
                         return None;
                     }
                     let cond = self.typed_expression(test, method, &tokens[2..close])?;
-                    let body = self.statement_list(yes, method)?;
+                    let body = self.statement_list(yes, method, return_type)?;
                     write!(out, "if ({}) {body}", cond.render()).unwrap();
                 }
                 Stmt::Return { value: None, .. } => out.push_str("return;\n"),
@@ -121,7 +122,7 @@ impl Printer<'_, '_> {
                     value: Some(value), ..
                 } => {
                     let expr = self.expression(&value.expr, method, tokens.get(1..)?)?;
-                    let expr = self.convert(expr, &method?.ret)?;
+                    let expr = self.convert(expr, return_type?)?;
                     writeln!(out, "return {};", expr.render()).unwrap();
                 }
                 Stmt::Assign(lhs, rhs) => {

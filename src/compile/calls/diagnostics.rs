@@ -1715,7 +1715,7 @@ impl<'a> Context<'a, '_> {
             (reason, None, Some(actual))
         } else if self.has_nested_callback(&args[index])
             && let Some(reason) =
-                infer::nested_callback_error(self, &args[index], Some(target), None)
+                infer::nested_callback_error(self, &args[index], Some(target), None, None)
         {
             (reason, None, None)
         } else {
@@ -1762,6 +1762,7 @@ impl<'a> Context<'a, '_> {
                             self,
                             arg,
                             None,
+                            (i == index).then_some(target),
                             rich.map(|_| &mut standalone_clauses),
                         )
                     })
@@ -1770,7 +1771,7 @@ impl<'a> Context<'a, '_> {
                     Some(reason.clone())
                 } else if self.has_nested_callback(arg) {
                     method.params.get(i).and_then(|param| {
-                        infer::nested_callback_error(self, arg, Some(param), None)
+                        infer::nested_callback_error(self, arg, Some(param), None, None)
                     })
                 } else {
                     None

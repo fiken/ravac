@@ -83,7 +83,7 @@ impl crate::syntax::InvalidTypeBound {
             } => (ty, annotations, scope),
         };
         let mut printer = TypePrinter::new(classes).qualified(raw);
-        let ty = if annotations.is_empty() {
+        let ty = if annotations.is_empty() || classes.compiler_level >= 24 {
             printer.print(ty)
         } else {
             let scope = scope

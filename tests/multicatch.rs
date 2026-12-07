@@ -88,7 +88,11 @@ fn anonymous_initializers_extend_the_constructor_throws_clause() {
     );
     assert_eq!(
         output,
-        b"[class java.io.IOException, class java.lang.ReflectiveOperationException]\n[class java.lang.Exception, class java.lang.Exception]\ncaught\n"
+        if common::javac_major() >= 24 {
+            &b"[class java.lang.ReflectiveOperationException, class java.io.IOException]\n[class java.lang.Exception, class java.lang.Exception]\ncaught\n"[..]
+        } else {
+            b"[class java.io.IOException, class java.lang.ReflectiveOperationException]\n[class java.lang.Exception, class java.lang.Exception]\ncaught\n"
+        }
     );
 }
 

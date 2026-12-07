@@ -735,6 +735,7 @@ impl Context<'_, '_> {
         for (index, group) in switch.groups.iter().enumerate() {
             groups.push(Arm::default());
             let mut group_patterns = Vec::new();
+            let mut previous_bindings: Option<Vec<&LocalDecl>> = None;
             let mut unconditional = true;
             for (label_index, label) in group.labels.iter().enumerate() {
                 if let CaseLabel::Default(pos) = label {
@@ -765,6 +766,9 @@ impl Context<'_, '_> {
                             // instanceof.
                             let primitive = self.classes.compiler_level >= 23
                                 && (!target.reference() || !ty.reference());
+                            if primitive {
+                                self.check_binding(local)?;
+                            }
                             if primitive && !target.reference() {
                                 self.check_primitive_pattern_feature(*pos, false);
                             }
@@ -776,7 +780,9 @@ impl Context<'_, '_> {
                             let misses = if let Some(error) = error {
                                 self.pattern_error(*pos, error)?;
                                 if local.name != "_" {
-                                    self.check_binding(local)?;
+                                    if !primitive {
+                                        self.check_binding(local)?;
+                                    }
                                     self.code.default_value(target);
                                     self.store_binding(local, target)?;
                                 }
@@ -789,7 +795,6 @@ impl Context<'_, '_> {
                                 if ty != target {
                                     self.check_primitive_pattern_feature(*pos, true);
                                 }
-                                self.check_binding(local)?;
                                 self.primitive_binding_jumps(slot, ty, target, local)?
                             } else {
                                 self.pattern_jump(selector, local, PatternSite::Case(*pos))?
@@ -810,6 +815,22 @@ impl Context<'_, '_> {
                             self.record_case(&source, record, record.span.start)?
                         }
                     };
+                    if group.labels.len() > 1 && self.classes.compiler_level >= 22 {
+                        let mut names = Vec::new();
+                        pattern.collect_bindings(
+                            &mut names,
+                            self.classes.source_level < 22 && !self.classes.preview,
+                        );
+                        if let Some(previous) = &previous_bindings {
+                            names.retain(|local| {
+                                previous.iter().any(|other| other.name == local.name)
+                            });
+                            if !names.is_empty() {
+                                self.match_binding_exists(*pos)?;
+                            }
+                        }
+                        previous_bindings = Some(names);
+                    }
                     let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
                         if label_index + 1 == group.labels.len() {

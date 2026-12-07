@@ -2432,6 +2432,9 @@ fn compile_sources(
             }
         }
     }
+    if binary.compiler_level >= 25 {
+        type_errors.append(&mut name_errors);
+    }
     if !type_errors.is_empty() || !name_errors.is_empty() {
         recoverable |= diagnostics.is_empty() && binary.stop.attributes_after_error();
         if !type_errors.is_empty() {

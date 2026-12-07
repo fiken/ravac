@@ -38,7 +38,10 @@ impl Printer<'_, '_> {
             }
             let body = match &lambda.body {
                 LambdaBody::Block(stmts) => {
-                    format!("{{\n{}}}", indent(&self.statement_list(stmts, method)?))
+                    format!(
+                        "{{\n{}}}",
+                        indent(&self.statement_list(stmts, method, Some(&plan.method.ret))?)
+                    )
                 }
                 LambdaBody::Value(value) => self
                     .expression(

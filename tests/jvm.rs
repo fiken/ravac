@@ -12944,23 +12944,19 @@ fn escaped_literals_report_lexical_errors_once() {
     }"#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ravac"))
-        .current_dir(&w.0)
-        .args(["-XDrawDiagnostics", "--source-path", "src", "C.java"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(!w.0.join("C.class").exists());
+    let diagnostics = |mut compiler: Command| {
+        let output = compiler
+            .current_dir(&w.0)
+            .args(["-XDrawDiagnostics", "--source-path", "src", "C.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(!w.0.join("C.class").exists());
+        output.stderr
+    };
     assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        concat!(
-            "C.java:3:22: compiler.err.empty.char.lit\n",
-            "C.java:3:29: compiler.err.unclosed.char.lit\n",
-            "C.java:4:22: compiler.err.illegal.esc.char\n",
-            "C.java:4:20: compiler.err.unclosed.char.lit\n",
-            "C.java:4:23: compiler.err.unclosed.char.lit\n",
-            "C.java:6:14: compiler.err.illegal.esc.char\n6 errors\n",
-        )
+        diagnostics(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+        diagnostics(jdk("javac"))
     );
 }
 

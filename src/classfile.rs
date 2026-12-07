@@ -1409,10 +1409,17 @@ fn inner_class_list<'c>(
     pool: &Pool,
     classes: &'c Classes<'_>,
     header_end: usize,
+    outer_store: Option<usize>,
     helper: Option<&str>,
 ) -> (Vec<&'c Class>, Option<usize>) {
     let mut order = vec![];
-    pool.referenced_classes(0..header_end, false, &mut order);
+    let split = outer_store.unwrap_or(0);
+    pool.referenced_classes(0..split, false, &mut order);
+    if outer_store.is_some() {
+        order.push(class.name.clone());
+        order.extend(class.outer_instance().map(str::to_owned));
+    }
+    pool.referenced_classes(split..header_end, false, &mut order);
     for member in [true, false] {
         for c in directly_nested(class, classes) {
             if c.member_name.is_some() == member {
@@ -1680,14 +1687,15 @@ pub fn encode(
     let mut body = vec![];
     let outer = class.outer_instance();
     let outer_field = classes.emits_outer_this(class)?;
+    let first_store = methods
+        .iter()
+        .flatten()
+        .filter_map(|c| c.outer_this_store)
+        .map(|s| s.pool_start)
+        .min();
     let (store_field, member_order) = if let Some(outer) = outer
         && outer_field
-        && let Some(first) = methods
-            .iter()
-            .flatten()
-            .filter_map(|c| c.outer_this_store)
-            .map(|s| s.pool_start)
-            .min()
+        && let Some(first) = first_store
     {
         let field = pool.field(
             &class.name,
@@ -2152,7 +2160,14 @@ pub fn encode(
             .filter(|h| h.used())
     };
     let name = helper.map(|h| h.name.as_str());
-    let (nested, mentioned) = inner_class_list(class, pool, classes, header_end, name);
+    let (nested, mentioned) = inner_class_list(
+        class,
+        pool,
+        classes,
+        header_end,
+        first_store.filter(|_| outer_field && classes.compiler_level >= 24),
+        name,
+    );
     let index = if pool.enum_map.is_some() || host_map.is_some_and(|h| h.has_enum_map()) {
         Some(0)
     } else {

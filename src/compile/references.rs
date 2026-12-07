@@ -1226,7 +1226,11 @@ impl<'a> Context<'a, '_> {
             }
         }
         let mut descriptor_params = params.as_slice();
-        if self.pool.emitting && !self.probing_types && lambda.explicit_types.is_empty() {
+        if self.classes.compiler_level < 24
+            && self.pool.emitting
+            && !self.probing_types
+            && lambda.explicit_types.is_empty()
+        {
             if let Some(error) = self.argument_access_error(&params, TypeAccess::Inferred)? {
                 self.attribution_error(
                     lambda.offset,
@@ -1333,11 +1337,19 @@ impl<'a> Context<'a, '_> {
             .map(ReceiverUses::Lower)
             .unwrap_or(self.lambda_receivers);
         if needs_outer {
-            if let ReceiverUses::Lower(uses) = receiver_uses {
-                let start = uses.partition_point(|(site, _)| *site < lambda.offset);
-                let end = uses.partition_point(|(site, _)| *site <= lambda.body_end);
+            let uses = match receiver_uses {
+                ReceiverUses::Lower(uses) => {
+                    let start = uses.partition_point(|(site, _)| *site < lambda.offset);
+                    let end = uses.partition_point(|(site, _)| *site <= lambda.body_end);
+                    Some(&uses[start..end])
+                }
+                _ => None,
+            };
+            if self.classes.compiler_level < 24
+                && let Some(uses) = uses
+            {
                 let mut seen = HashSet::default();
-                for (_, owner) in &uses[start..end] {
+                for (_, owner) in uses {
                     if !seen.insert(owner.as_str()) {
                         continue;
                     }
@@ -1347,10 +1359,11 @@ impl<'a> Context<'a, '_> {
                     captures.push(ty.clone());
                     method_params.push((name, ty));
                 }
-            } else if let Some((slot, ty)) = self
-                .slot("<outer>")
-                .filter(|_| self.method.name == "<init>")
-                .or_else(|| self.slot("<capture:<outer>>"))
+            } else if uses.is_none_or(|uses| !uses.is_empty())
+                && let Some((slot, ty)) = self
+                    .slot("<outer>")
+                    .filter(|_| self.method.name == "<init>")
+                    .or_else(|| self.slot("<capture:<outer>>"))
             {
                 self.code.load(slot, &ty)?;
                 captures.push(ty.clone());
@@ -3337,7 +3350,9 @@ impl<'a> Context<'a, '_> {
                 inner.load_enclosing_instance(target.qualifier)?;
             } else if outer {
                 inner.code.load(0, &inputs[0])?;
-                inner.check_not_null(None);
+                if self.classes.compiler_level < 24 {
+                    inner.check_not_null(None);
+                }
             }
         } else if let Some(receiver) = super_target {
             if !from_this {
@@ -4099,12 +4114,20 @@ impl<'a> Context<'a, '_> {
             let capture = if from_this { self.class } else { receiver.host };
             captures.push(Type::Object(capture.name.clone()));
         } else if !qualified {
+            let mut cast_site = base.member_offset().unwrap_or(offset);
+            if self.classes.compiler_level >= 25
+                && matches!(owner_type, Type::Capture(_))
+                && owner_type.intersection_bounds().is_some()
+                && !self.type_accessible(method.qualifier)?
+            {
+                self.case_error(
+                    cast_site,
+                    BodyError::InaccessibleMember("<captured wildcard>".into(), "null".into(), 0),
+                )?;
+                cast_site = offset;
+            }
             let capture = self
-                .cast_intersection_receiver(
-                    &owner_type,
-                    method.qualifier,
-                    base.member_offset().or(Some(offset)),
-                )?
+                .cast_intersection_receiver(&owner_type, method.qualifier, Some(cast_site))?
                 .unwrap_or(owner_type);
             // Like javac's `makeNullCheck`, treat `this`, `X.this` and `new` as non-null.
             if !matches!(
@@ -4158,12 +4181,14 @@ impl<'a> Context<'a, '_> {
             && matches!(method.result, Type::Array(_))
             && method.owner.name == "java/lang/Object"
         {
-            // Give the receiver the SAM's erased parameter type, like javac.
             let array = &method.result;
-            let receiver = sam
-                .params
-                .first()
-                .map_or(array.clone(), |(_, t)| t.erased());
+            let receiver = if self.classes.compiler_level >= 24 {
+                array.clone()
+            } else {
+                sam.params
+                    .first()
+                    .map_or(array.clone(), |(_, t)| t.erased())
+            };
             let mut adapter = lambda_method("lambda$".into(), true, result.clone(), sam);
             adapter.exceptions.clear();
             adapter.params.push(("array".into(), receiver.clone()));
@@ -4207,6 +4232,12 @@ impl<'a> Context<'a, '_> {
                 && package(&method.owner.name) != package(&self.class.name)
             || !self.type_accessible(method.owner)?
         {
+            if self.classes.compiler_level >= 24 && !qualified && super_target.is_none() {
+                let slot = self.scratch_slot();
+                let receiver = &captures[0];
+                self.code.store(slot, receiver)?;
+                self.code.load(slot, receiver)?;
+            }
             let inputs = self.adapter_inputs(
                 &captures[usize::from(from_this)..],
                 &method,

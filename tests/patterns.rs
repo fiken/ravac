@@ -170,7 +170,7 @@ fn bindings_after_loops_and_in_conditions_match_javac() {
             static boolean guarded(Object o) {
                 return switch (o) {
                     case Integer i when i > 2 -> true;
-                    default -> o instanceof final Box(String t) && t.length() > 1;
+                    default -> o instanceof Box(String t) && t.length() > 1;
                 };
             }
             static int array(Object o) {

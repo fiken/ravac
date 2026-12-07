@@ -31,6 +31,19 @@ pub fn jdk(tool: &str) -> Command {
     Command::new(executable)
 }
 
+pub fn javac_major() -> u8 {
+    let output = success(jdk("javac").arg("-version"));
+    let version = std::str::from_utf8(&output.stdout).unwrap().trim();
+    version
+        .strip_prefix("javac ")
+        .unwrap()
+        .split(['.', '-'])
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 pub fn ravac() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ravac"))
 }
@@ -133,7 +146,12 @@ pub fn compare_program(name: &str, source: &str) -> Vec<u8> {
             .arg(&reference)
             .arg(&file),
     );
-    success(ravac().arg("-d").arg(&ours).arg(&file));
+    success(
+        ravac()
+            .args(["--release", "21", "-d"])
+            .arg(&ours)
+            .arg(&file),
+    );
     let output = execute(&ours).stdout;
     assert_eq!(output, execute(&reference).stdout);
     output

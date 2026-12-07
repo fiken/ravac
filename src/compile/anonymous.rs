@@ -30,7 +30,16 @@ impl Anonymous {
             .get()
             .into_iter()
             .flat_map(|s| &s.thrown);
-        for ty in initializers.iter().map(|event| &event.ty).chain(supers) {
+        let initializers = initializers.iter().map(|event| &event.ty);
+        let mut exceptions = Vec::new();
+        if classes.compiler_level >= 24 {
+            exceptions.extend(supers);
+            exceptions.extend(initializers);
+        } else {
+            exceptions.extend(initializers);
+            exceptions.extend(supers);
+        }
+        for ty in exceptions {
             let name = ty.class_name().ok_or("invalid exception type")?;
             if classes.is_subtype(&name, "java/lang/RuntimeException")?
                 || classes.is_subtype(&name, "java/lang/Error")?
@@ -771,7 +780,8 @@ impl<'a> Context<'a, '_> {
                 candidates.push((c.local.clone(), c.field.ty.clone(), field));
             }
         }
-        let quirk = self.method.name == "<init>"
+        let quirk = self.classes.compiler_level < 24
+            && self.method.name == "<init>"
             && self.slot("<outer>").is_some()
             && class.outer_this.early_enclosing.get().is_none();
         let visible = candidates.iter().map(|(n, ..)| n.as_str()).collect();

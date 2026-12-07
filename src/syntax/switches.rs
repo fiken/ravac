@@ -42,11 +42,6 @@ impl Parser<'_> {
                         CaseLabel::Default(self.words[self.pos - 1].0)
                     } else if self.pattern_start() {
                         self.require_feature("pattern.switch", self.pos, 21);
-                        if self.source.compiler_release >= 22
-                            && matches!(labels.first(), Some(CaseLabel::Pattern(..)))
-                        {
-                            self.require_feature("unnamed.variables", self.pos, 22);
-                        }
                         let start = self.words[self.pos].0;
                         CaseLabel::Pattern(self.pattern()?, start)
                     } else {

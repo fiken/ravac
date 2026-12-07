@@ -310,6 +310,7 @@ impl DeclarationError {
                 | Self::ErroneousExpression
                 | Self::EmptyTypeArguments
                 | Self::MissingPatternType
+                | Self::ModifierNotAllowed(_)
                 | Self::MissingBindingName
                 | Self::ConditionEnd
                 | Self::CaseLabelEnd
