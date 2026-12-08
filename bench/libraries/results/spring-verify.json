@@ -61,7 +61,6 @@
     "run": 16168,
     "failures": 0,
     "errors": 0,
-    "skipped": 88,
-    "note": "Gradle run with compileJava disabled via init script; verify.py -x compileJava breaks Kotlin friendPaths"
+    "skipped": 88
   }
 }

@@ -68,10 +68,18 @@ def gradle_tests(name, project):
     reports = [module_dir(name, m) / "build/test-results/test" for m in project["test_modules"]]
     for report in reports:
         shutil.rmtree(report, ignore_errors=True)
-    cmd = ["./gradlew", "--no-daemon", "--continue", *project.get("gradle_args", []),
-           *(f"{m}:test" for m in project["test_modules"])]
-    for module in project["modules"]:
-        cmd += ["-x", f"{module}:compileJava"]
+    # `-x compileJava` would also drop the task's outputs from Kotlin's friendPaths; disable it instead.
+    init = WORK / name / "skip-compile.gradle"
+    modules = ", ".join(f"'{m}'" for m in project["modules"])
+    init.write_text(f"""def ravacModules = [{modules}]
+allprojects {{
+    tasks.matching {{ it.name == 'compileJava' }}.configureEach {{
+        if (project.path in ravacModules) {{ enabled = false }}
+    }}
+}}
+""")
+    cmd = ["./gradlew", "--no-daemon", "--continue", "--init-script", str(init),
+           *project.get("gradle_args", []), *(f"{m}:test" for m in project["test_modules"])]
     return cmd, lambda: gradle_totals(reports)
 
 
