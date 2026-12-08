@@ -3892,7 +3892,22 @@ impl<'a> Context<'a, '_> {
                     most = false;
                     break;
                 }
-                most &= assignable(self.classes, result, &applicable[j].0.result)?;
+                // javac's returnTypeSubstitutable compares with the erasure unless the methods have the same type parameters.
+                let other = applicable[j].0;
+                fn type_parameters(m: &Method) -> Option<&str> {
+                    let s = m.binary_signature.as_deref()?;
+                    s.starts_with('<')
+                        .then(|| s.split_once('(').map(|(p, _)| p))?
+                }
+                let erased;
+                let other_result =
+                    if type_parameters(applicable[i].0.method) == type_parameters(other.method) {
+                        &other.result
+                    } else {
+                        erased = other.method.ret.erased();
+                        &erased
+                    };
+                most &= assignable(self.classes, result, other_result)?;
             }
             if most {
                 return Ok(vec![i]);

@@ -558,6 +558,31 @@ public class Main {
 }
 
 #[test]
+fn override_equivalent_calls_compare_returns_with_the_erasure_without_a_target() {
+    compare_class_files(
+        "common-subsignature-without-target",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+interface A { <T> T get(); }
+interface B { <U extends Number> U get(); }
+interface Resolved extends A, B { Number get(); }
+class C<X extends A & B & Resolved> {
+    int test(X x) { x.get(); return x.get().intValue(); }
+}
+class Impl implements Resolved {
+    public Number get() { return 7; }
+}
+public class Main {
+    public static void main(String[] args) { System.out.println(new C<Impl>().test(new Impl())); }
+}
+"#,
+        )],
+        &["demo.C"],
+    );
+}
+
+#[test]
 fn conflicting_inherited_members_preserve_the_declaration_and_subclass_scopes() {
     compare_diagnostics(
         "inherited-member-clashes",

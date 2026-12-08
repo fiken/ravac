@@ -3178,6 +3178,20 @@ fn common_type(
             minimal.push(projections[0].clone());
             continue;
         }
+        // Member types of one enclosing parameterization merge their own arguments.
+        let members = projections
+            .iter()
+            .map(|t| match t {
+                Type::Member(outer, inner) => Some((&**outer, (**inner).clone())),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|parts| parts.iter().all(|(outer, _)| *outer == parts[0].0));
+        let outer = members.as_ref().map(|parts| parts[0].0.clone());
+        let projections = match members {
+            Some(parts) => parts.into_iter().map(|(_, inner)| inner).collect(),
+            None => projections,
+        };
         let arg_lists = projections
             .iter()
             .map(|t| match t {
@@ -3211,7 +3225,11 @@ fn common_type(
             visiting.remove(&pair);
             args
         };
-        minimal.push(Type::Parameterized(owner.name.clone(), args));
+        let merged = Type::Parameterized(owner.name.clone(), args);
+        minimal.push(match outer {
+            Some(outer) => Type::Member(Box::new(outer), Box::new(merged)),
+            None => merged,
+        });
     }
     // javac's closureMin: classes, then interfaces, each by descending rank, then name.
     order_intersection(classes, &mut minimal);

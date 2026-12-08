@@ -3517,6 +3517,7 @@ impl ReturnedDiamond {
         )?;
         if self.constructor.is_some_and(|c| c.varargs) {
             calls::expand_varargs(&mut signature.params, self.arguments.len())?;
+            signature.params.truncate(self.arguments.len());
         }
         if self.arguments.len() != signature.params.len() {
             return None;
@@ -5717,24 +5718,31 @@ impl<'e> Solver<'_, '_, 'e> {
         let owner = allocation.owner;
         let args = &allocation.inputs.values;
         let enclosing = allocation.enclosing.as_ref();
-        let candidates = diamond_constructors(owner, args.len())?;
-        let ctor = lifted_constructor(
+        let candidates = diamond_constructors(owner, args.len()).unwrap_or_default();
+        let selected = lifted_constructor(
             ctx,
             owner,
             enclosing,
             allocation.inputs,
             allocation.anonymous,
             &candidates,
-        )?
-        .map(|c| &owner.methods[c.index]);
+        )?;
         let first = self.vars.len();
         let MethodType {
-            params,
+            mut params,
             result: class_type,
             ..
-        } = self.constructor_type(owner, ctor, enclosing)?;
+        } = self.constructor_type(
+            owner,
+            selected.as_ref().map(|c| &owner.methods[c.index]),
+            enclosing,
+        )?;
         for variable in &mut self.vars[first..] {
             variable.diamond_parameter = true;
+        }
+        if selected.is_some_and(|c| c.varargs) {
+            calls::expand_varargs(&mut params, args.len())?;
+            params.truncate(args.len());
         }
         self.lift_arguments(ctx, args, &params)?;
         Some(qualify_diamond(enclosing, class_type))

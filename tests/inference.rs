@@ -2671,3 +2671,22 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn least_upper_bounds_keep_the_enclosing_parameterization_of_member_types() {
+    let output = compare_program(
+        "member-type-lub",
+        r#"package demo;
+public class Main<T> {
+    class Box<V> { V v; Box(V v) { this.v = v; } V get() { return v; } }
+    static <Z> Z pick(Z a, Z b) { return a; }
+    public static void main(String[] args) {
+        Main<String> o = new Main<>();
+        var x = args.length == 0 ? o.new Box<Long>(1L) : o.new Box<Integer>(2);
+        var y = pick(o.new Box<Long>(3L), o.new Box<Integer>(4));
+        System.out.println(x.get().intValue() + y.get().intValue());
+    }
+}"#,
+    );
+    assert_eq!(output, b"4\n");
+}
