@@ -1452,6 +1452,8 @@ struct Context<'a, 'p> {
     branch_call_errors: Option<Vec<(usize, String, &'static str)>>,
     /// Inference errors by invocation `(`, reported if the result does not fit the target.
     target_errors: HashMap<usize, (String, String)>,
+    /// Invocations whose type cannot be inferred against the target even if the result fits it.
+    forced_target_errors: HashSet<usize>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
@@ -1551,6 +1553,7 @@ impl<'a, 'p> Context<'a, 'p> {
             call_parens: vec![],
             branch_call_errors: None,
             target_errors: HashMap::default(),
+            forced_target_errors: HashSet::default(),
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],
@@ -1954,6 +1957,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                     &mut candidates,
                                     args,
                                     (constructor_site, last_arg),
+                                    None,
                                     None,
                                 )
                             })?
@@ -4109,6 +4113,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         (offset, last): (Option<usize>, Option<calls::VarargsSite>),
         explicit: Option<&[Type]>,
+        target: Option<&Type>,
     ) -> Result<Option<BranchParameters>> {
         let check = calls::ArgumentCheck::Invocation {
             originals: None,
@@ -4155,6 +4160,7 @@ impl<'a, 'p> Context<'a, 'p> {
             args,
             (offset, last),
             check,
+            target,
         ) {
             Ok(Some(params)) => Ok(params),
             Ok(None) => return Ok(None),
@@ -4206,6 +4212,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &[Expr],
         (offset, last): (Option<usize>, Option<calls::VarargsSite>),
         check: calls::ArgumentCheck,
+        target: Option<&Type>,
     ) -> Result<Option<BranchParameters>> {
         if candidates.iter().all(|m| {
             m.params.len() == args.len()
@@ -4244,7 +4251,7 @@ impl<'a, 'p> Context<'a, 'p> {
             receiver_type,
             candidates,
             args,
-            CallContext::Infer,
+            target.map_or(CallContext::Infer, CallContext::Target),
             offset,
             check,
         );
@@ -4857,7 +4864,9 @@ impl<'a, 'p> Context<'a, 'p> {
                             args,
                         )
                     };
-                    if let Some(call) = infer(target) {
+                    if infer::target_driver() {
+                        candidate.inference_target = Some(target.clone());
+                    } else if let Some(call) = infer(target) {
                         candidate.inference_target = Some(target.clone());
                         candidate.params = call.params;
                         candidate.result = call.result;
@@ -4882,6 +4891,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 args,
                 (site.map(|s| s.selector), site.map(|s| s.last.into())),
                 types.map(|t| t.args.as_slice()),
+                match context {
+                    CallContext::Target(target) if infer::target_driver() => {
+                        Some(target)
+                    }
+                    _ => None,
+                },
             )?
             else {
                 return Ok(self.failed_call_value(
@@ -5325,6 +5340,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 candidates,
                 args,
                 (Some(allocation_args.offset), Some(last)),
+                None,
                 None,
             )?
             else {

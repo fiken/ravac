@@ -79,6 +79,13 @@ pub(super) fn jls() -> bool {
     *JLS.get_or_init(|| std::env::var("RAVAC_INFER").map_or(true, |v| v != "legacy"))
 }
 
+/// Invocation targets are inferred by the JLS driver alone, without `generics::from_target`
+/// (`RAVAC_TARGET=driver`, until it is the default).
+pub(super) fn target_driver() -> bool {
+    static DRIVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DRIVER.get_or_init(|| std::env::var("RAVAC_TARGET").is_ok_and(|v| v == "driver"))
+}
+
 fn wildcard(t: &Type) -> bool {
     matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
 }
@@ -157,6 +164,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     unchecked_bounds: bool,
     applicability_only: bool,
     infer_captures: bool,
+    /// Check a new bound against the proper bounds first, as javac's incorporation queue does.
+    proper_first: bool,
     captured_calls: Option<Vec<CapturedCall>>,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
@@ -234,6 +243,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             unchecked_bounds: false,
             applicability_only: false,
             infer_captures: false,
+            proper_first: false,
             captured_calls: None,
             deferred: vec![],
             failure: None,
@@ -741,19 +751,47 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         self.vars[a].eq.push(t.clone());
         let var = self.vars[a].clone();
-        for e in &var.eq {
-            if *e != t {
-                self.equal(e, &t)
-                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
+        // javac checks the new bound against the proper ones before the bounds it derives
+        // for other variables are incorporated.
+        let proper_first = proper(&t) && self.proper_first;
+        for pass in [true, false].into_iter().filter(|_| proper_first) {
+            let ordered = |bounds: &[Type]| -> Vec<Type> {
+                bounds
+                    .iter()
+                    .filter(|b| proper(b) == pass)
+                    .cloned()
+                    .collect()
+            };
+            for e in ordered(&var.eq) {
+                if e != t {
+                    self.equal(&e, &t)
+                        .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
+                }
+            }
+            for l in ordered(&var.lower) {
+                self.bound_subtype(&l, &t)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+            }
+            for u in ordered(&var.upper) {
+                self.bound_subtype(&t, &u)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
-        for l in &var.lower {
-            self.bound_subtype(l, &t)
-                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
-        }
-        for u in &var.upper {
-            self.bound_subtype(&t, u)
-                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
+        if !proper_first {
+            for e in &var.eq {
+                if *e != t {
+                    self.equal(e, &t)
+                        .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
+                }
+            }
+            for l in &var.lower {
+                self.bound_subtype(l, &t)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+            }
+            for u in &var.upper {
+                self.bound_subtype(&t, u)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
+            }
         }
         if let Some(b) = ivar(&t) {
             self.add_eq(
@@ -2949,7 +2987,7 @@ fn pertinent_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     }
 }
 
-fn poly(arg: &Expr) -> bool {
+pub(super) fn poly(arg: &Expr) -> bool {
     matches!(
         arg,
         Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
@@ -5018,7 +5056,7 @@ fn argument_target_uncached(
         let mut attempt = solver.clone();
         if attempt.return_compatible(&result_type, target).is_ok() {
             solver = attempt;
-        } else if method.inference_target.is_some() {
+        } else if method.inference_target.is_some() && !target_driver() {
             // The parameters bound from this target are a better guess than none.
             return None;
         }
@@ -5123,6 +5161,75 @@ fn argument_target_uncached(
             ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
                 || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
         })
+}
+
+/// Why the invocation type of an applicable call cannot be inferred against `target`
+/// (JLS 18.5.2.1), as javac's `InferenceException` reports it.
+pub(super) fn invocation_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+) -> Option<String> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.trace = Some(Box::default());
+    solver.proper_first = true;
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    if result == Type::Void {
+        return None;
+    }
+    let own = solver.vars.len();
+    let mut applicable = None;
+    for expand in [false, true] {
+        let mut params = params.clone();
+        if expand {
+            if method.flags & VARARGS == 0 {
+                break;
+            }
+            calls::expand_varargs(&mut params, args.len())?;
+            params.truncate(args.len());
+        }
+        if params.len() != args.len() {
+            continue;
+        }
+        let mut attempt = solver.clone();
+        if args
+            .iter()
+            .zip(&params)
+            .all(|(arg, param)| poly(arg) || attempt.argument(ctx, arg, param).is_some())
+            && attempt.clone().solve().is_some()
+        {
+            applicable = Some((attempt, params));
+            break;
+        }
+    }
+    let (mut solver, params) = applicable?;
+    if solver.unchecked {
+        // JLS 18.5.2.1: an unchecked invocation is compatible through its erased return type.
+        return None;
+    }
+    solver.incorporate_declared(0..own)?;
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    for (arg, param) in args.iter().zip(&params) {
+        if poly(arg) {
+            nodes.push(Deferred::outer(arg, param));
+        }
+    }
+    solver.failure = None;
+    if solver.return_compatible(&result, target).is_err() {
+        return solver.failure_message();
+    }
+    if solver
+        .reduce_nodes(ctx, nodes, &BranchScopes::default())
+        .is_some_and(|failed| failed.is_empty())
+        && solver.solve().is_some()
+    {
+        return None;
+    }
+    solver.failure_message()
 }
 
 /// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.

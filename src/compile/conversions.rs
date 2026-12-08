@@ -500,8 +500,14 @@ impl Context<'_, '_> {
         offset: Option<usize>,
         expr: Option<&Expr>,
     ) -> Result<()> {
-        if !self.convertible(from, to, true)? {
-            if let Some((site, reason)) = expr.and_then(|e| self.diamond_conversion_reason(e, to)) {
+        let forced = offset.is_some_and(|o| {
+            self.forced_target_errors.contains(&o) && self.target_errors.contains_key(&o)
+        });
+        if forced || !self.convertible(from, to, true)? {
+            if !forced
+                && let Some((site, reason)) =
+                    expr.and_then(|e| self.diamond_conversion_reason(e, to))
+            {
                 self.case_error(site, BodyError::Inference(reason, String::new()))?;
                 self.discard(from);
                 self.code.default_value(to);
@@ -511,6 +517,13 @@ impl Context<'_, '_> {
                 return Ok(());
             }
             let result = expect(self.classes, from, to);
+            let result = match result {
+                Ok(()) if forced => Err(format!(
+                    "incompatible types: {}",
+                    self.target_errors[&offset.unwrap()].0
+                )),
+                result => result,
+            };
             if result.is_err()
                 && !self.probing_types
                 && !crate::console::raw()

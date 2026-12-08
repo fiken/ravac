@@ -234,6 +234,8 @@ pub(super) struct Candidate<'a> {
     pub(super) inference_target: Option<Type>,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
     pub(super) target_error: Option<String>,
+    /// `target_error` comes from inferring the invocation type, not from the result's fit.
+    pub(super) forced_target_error: bool,
 }
 
 pub(super) struct ArgumentCode {
@@ -1393,6 +1395,7 @@ impl<'a> Context<'a, '_> {
                         boxed_target: None,
                         inference_target: None,
                         target_error: None,
+                        forced_target_error: false,
                         inferred_exceptions: generics::receiver_throws(
                             self.classes,
                             declaring,
@@ -2587,6 +2590,19 @@ impl<'a> Context<'a, '_> {
                             &args[index..],
                             invocation_target,
                         )
+                        .or_else(|| {
+                            // Inference against the target failed and is reported at the call;
+                            // the arguments are typed against the applicable instantiation.
+                            invocation_target.filter(|_| infer::target_driver())?;
+                            infer::argument_target(
+                                self,
+                                m,
+                                receiver_type,
+                                &actual,
+                                &args[index..],
+                                None,
+                            )
+                        })
                     {
                         return Some(target);
                     }
@@ -3349,6 +3365,20 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
+            let failure = match (&inferred, context) {
+                // The old reduction typed functional arguments from guesses; the driver
+                // reduces them as javac does.
+                (call, CallContext::Target(target))
+                    if infer::target_driver()
+                        && !method.fixed_parameters
+                        && call.as_ref().is_none_or(|call| {
+                            call.target_error.is_none() || args.iter().any(infer::poly)
+                        }) =>
+                {
+                    infer::invocation_failure(self, method, receiver_type, args, target)
+                }
+                _ => None,
+            };
             if let Some(call) = inferred
                 && (method.result == method.ret
                     || self.convertible(
@@ -3368,6 +3398,10 @@ impl<'a> Context<'a, '_> {
                 if call.exceptions.is_some() {
                     method.inferred_exceptions = call.exceptions;
                 }
+            }
+            if failure.is_some() {
+                method.target_error = failure;
+                method.forced_target_error = true;
             }
             if conversions::unboxed(&method.result).is_none()
                 && let Some(call) = &method.boxed_target
@@ -3662,9 +3696,17 @@ impl<'a> Context<'a, '_> {
                             };
                             (reason.clone(), suffix)
                         });
+                        if selected.forced_target_error {
+                            self.forced_target_errors.insert(paren);
+                        } else {
+                            self.forced_target_errors.remove(&paren);
+                        }
                         self.target_errors.insert(paren, error)
                     }
-                    None => self.target_errors.remove(&paren),
+                    None => {
+                        self.forced_target_errors.remove(&paren);
+                        self.target_errors.remove(&paren)
+                    }
                 };
             }
             let method = methods
