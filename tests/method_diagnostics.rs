@@ -559,6 +559,29 @@ class Test {
 }
 
 #[test]
+fn compact_nested_inference_errors_point_at_the_enclosing_call() {
+    let source = r#"import java.util.*;
+import java.util.function.*;
+class Test {
+    void fixed(List<String> x) {}
+    static <T> List<T> one(T t) { return null; }
+    static <T extends Number> List<T> num() { return null; }
+    <B,C> C get(C x, Function<B,C> f) {return x;}
+    void run() {
+        fixed(one(1));
+        fixed(num());
+        fixed(get("x", t -> "x"));
+        fixed(get(1, t -> 1));
+    }
+}"#;
+    compare_diagnostics(
+        "compact-nested-inference",
+        &[("Test.java", source)],
+        &["-Xdiags:compact"],
+    );
+}
+
+#[test]
 fn branching_call_reports_errors_in_its_arguments() {
     compare_diagnostics(
         "branching-call-arguments",

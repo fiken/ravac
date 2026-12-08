@@ -674,6 +674,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .compatible(&values[a], t)
                     .map_err(|_| ReturnError::Instantiated(a, values));
             }
+            // javac checks a primitive target against its box by subtyping.
+            if let Some(b) = boxed(t) {
+                return self.subtype(r, &b).map_err(|_| ReturnError::Incompatible);
+            }
         }
         self.compatible(r, t).map_err(|_| ReturnError::Incompatible)
     }
@@ -5152,7 +5156,10 @@ fn argument_target_uncached(
         let mut attempt = solver.clone();
         if attempt.return_compatible(&result_type, target).is_ok() {
             solver = attempt;
-        } else if method.inference_target.is_some() && !target_driver() {
+        } else if method.inference_target.is_some()
+            // A relaxed formal of the enclosing call is a guess, like the old engine's.
+            && (!target_driver() || target.direct_wildcard().is_some())
+        {
             // The parameters bound from this target are a better guess than none.
             return None;
         }
@@ -5282,6 +5289,29 @@ pub(super) fn invocation_failure(
     )
 }
 
+/// The reason `method` is inapplicable to `args` (JLS 18.5.1), for a call without target.
+pub(super) fn applicability_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<String> {
+    if !method
+        .owner
+        .erroneous_formals(Some(method.method))
+        .is_empty()
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.trace = Some(Box::default());
+    solver.proper_first = true;
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    solver.applicability(ctx, method, &params, args)?.err()?
+}
+
 fn invocation_failure_reason(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -5396,6 +5426,54 @@ impl<'e> Solver<'_, '_, 'e> {
             rejection = solved.failure_message();
         }
         Some(Err(rejection))
+    }
+}
+
+/// The formal of `args[index]` instantiated by the driver (JLS 18.5.2), or by the equality
+/// bounds it reached when invocation type inference fails.
+pub(super) fn driver_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    index: usize,
+) -> Option<Type> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.proper_first = true;
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    let (mut solver, params, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    if solver.unchecked {
+        return None;
+    }
+    solver.incorporate_declared(0..own)?;
+    let formal = params.get(index)?;
+    let partial = |solver: &Solver| Some(solver.instantiate(formal)).filter(proper);
+    if solver.return_compatible(&result, target).is_err() {
+        return partial(&solver);
+    }
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    for (arg, param) in args.iter().zip(&params) {
+        if poly(arg) && !pertinent(ctx, arg, param) {
+            nodes.push(Deferred::outer(arg, param));
+        }
+    }
+    if !solver
+        .reduce_nodes(ctx, nodes, &BranchScopes::default())
+        .is_some_and(|failed| failed.is_empty())
+    {
+        return partial(&solver);
+    }
+    let reached = solver.clone();
+    match solver.solve() {
+        Some(values) => {
+            let formal = substitute(formal, &values.into_iter().map(Some).collect::<Vec<_>>());
+            proper(&formal).then_some(formal)
+        }
+        None => partial(&reached),
     }
 }
 

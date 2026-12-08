@@ -2163,6 +2163,11 @@ impl<'a> Context<'a, '_> {
         {
             return format!("no compatible method reference {name}").into();
         }
+        let display = self.reference_display.borrow().clone();
+        let shown = display
+            .as_deref()
+            .filter(|display| display.len() == shown.len())
+            .unwrap_or(shown);
         let printed = crate::diagnostics::print_types(self.classes, shown);
         let fallback = || ReferenceError::from(format!("no compatible method reference {name}"));
         let named = if single_class_receiver(owner_type) {

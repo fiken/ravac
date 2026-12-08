@@ -606,11 +606,16 @@ impl Context<'_, '_> {
             {
                 return Ok(Some(diamond));
             }
-            return Ok(if matches!(arg.expr, Some(Expr::Conditional(..))) {
-                reason.map(|why| format!("(compiler.misc.incompatible.type.in.conditional: {why})"))
-            } else {
-                reason
-            });
+            if matches!(arg.expr, Some(Expr::Conditional(..))) {
+                return Ok(reason.map(|why| {
+                    format!("(compiler.misc.incompatible.type.in.conditional: {why})")
+                }));
+            }
+            // javac's inference detail has no position of its own.
+            if reason.is_some() && reason != self.conversion_reason(from, to)? {
+                *site = MismatchSite::Call;
+            }
+            return Ok(reason);
         }
         let Ok((sam, params, result)) = self.functional_signature(to) else {
             if let Err(ground) = self.ground_target(to) {
@@ -632,7 +637,22 @@ impl Context<'_, '_> {
         let from = match arg.expr {
             Some(Expr::MethodReference(base, name, _, types)) => {
                 let explicit = types.as_deref().and_then(InvocationTypes::explicit);
-                match self.reference_return_type(base, name, explicit, &params, &result) {
+                // javac searches with the inferred method's own variables free (JLS 18.2.1).
+                let free = self
+                    .reference_search_free
+                    .borrow()
+                    .clone()
+                    .filter(|search| search.len() == params.len());
+                *self.reference_display.borrow_mut() = free.as_ref().map(|_| params.clone());
+                let returned = self.reference_return_type(
+                    base,
+                    name,
+                    explicit,
+                    free.as_deref().unwrap_or(&params),
+                    &result,
+                );
+                *self.reference_display.borrow_mut() = None;
+                match returned {
                     Ok(ty) => Some(ty),
                     Err(references::ReferenceError::Invalid(reason)) => return Ok(Some(reason)),
                     Err(_) => None,
@@ -998,7 +1018,32 @@ impl Context<'_, '_> {
             } else {
                 None
             };
-            if let Some((mut site, mut why)) = self.argument_mismatch(i, arg, &to)? {
+            let free = infer::target_driver()
+                && matches!(arg.expr, Some(Expr::MethodReference(..)))
+                && !vars.is_empty();
+            let mismatch = if free {
+                let names: Vec<&str> = vars.split(',').collect();
+                let declared = self
+                    .functional_signature(&to)
+                    .ok()
+                    .map(|(_, params, _)| params);
+                let search = declared.as_ref().map(|params| {
+                    params
+                        .iter()
+                        .map(|p| match p {
+                            Type::Variable(name, _) if names.contains(&name.as_str()) => Type::Null,
+                            _ => p.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                });
+                *self.reference_search_free.borrow_mut() = search;
+                let mismatch = self.argument_mismatch(i, arg, &to);
+                *self.reference_search_free.borrow_mut() = None;
+                mismatch?
+            } else {
+                self.argument_mismatch(i, arg, &to)?
+            };
+            if let Some((mut site, mut why)) = mismatch {
                 if let MismatchSite::GenericLambda { wrong_arity } = site
                     && let Some(Expr::Lambda(lambda)) = arg.expr
                 {

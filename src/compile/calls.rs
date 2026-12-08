@@ -2578,6 +2578,16 @@ impl<'a> Context<'a, '_> {
                     if let Some(Some((target, _))) = captured_targets.get(candidate) {
                         return Some(target.clone());
                     }
+                    // javac types the results of an inapplicable call without a target.
+                    if infer::target_driver()
+                        && methods.len() == 1
+                        && !m.fixed_parameters
+                        && m.generic()
+                        && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                        && infer::applicability_failure(self, m, receiver_type, args).is_some()
+                    {
+                        return None;
+                    }
                     // A sole candidate's argument is typed against its instantiated formal
                     // (JLS 18.5.2.2).
                     if infer::jls()
@@ -2596,14 +2606,14 @@ impl<'a> Context<'a, '_> {
                         .or_else(|| {
                             // Inference against the target failed and is reported at the call;
                             // the arguments are typed against the applicable instantiation.
-                            invocation_target.filter(|_| infer::target_driver())?;
-                            infer::argument_target(
+                            let target = invocation_target.filter(|_| infer::target_driver())?;
+                            infer::driver_argument_target(
                                 self,
                                 m,
                                 receiver_type,
-                                &actual,
-                                &args[index..],
-                                None,
+                                args,
+                                target,
+                                index,
                             )
                         })
                     {
@@ -3434,6 +3444,24 @@ impl<'a> Context<'a, '_> {
                         _ => None,
                     }
                 }
+                _ if infer::target_driver()
+                    && !method.fixed_parameters
+                    && method.generic()
+                    && args
+                        .iter()
+                        .any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))) =>
+                {
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    method.driver_inapplicable =
+                        infer::applicability_failure(self, method, receiver_type, args);
+                    None
+                }
                 _ => None,
             };
             if let Some(call) = inferred
@@ -3484,6 +3512,10 @@ impl<'a> Context<'a, '_> {
                 let Some(params) = method.parameters_for(actual.len(), expand)? else {
                     continue;
                 };
+                if method.driver_inapplicable.is_some() {
+                    driver_rejected[candidate] = true;
+                    continue;
+                }
                 let checked: Vec<Type> = actual
                     .iter()
                     .zip(params.iter())
@@ -3508,10 +3540,6 @@ impl<'a> Context<'a, '_> {
                     {
                         continue;
                     }
-                }
-                if method.driver_inapplicable.is_some() {
-                    driver_rejected[candidate] = true;
-                    continue;
                 }
                 applicable.push((method, params));
             }

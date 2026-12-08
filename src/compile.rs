@@ -1457,6 +1457,11 @@ struct Context<'a, 'p> {
     target_errors: HashMap<usize, (String, String)>,
     /// Invocations whose type cannot be inferred against the target even if the result fits it.
     forced_target_errors: HashSet<usize>,
+    /// The function type parameters a reference search reports, when it searches with the
+    /// inferred method's own type variables left free.
+    reference_display: std::cell::RefCell<Option<Vec<Type>>>,
+    /// Function type parameters with the inferred method's own type variables left free.
+    reference_search_free: std::cell::RefCell<Option<Vec<Type>>>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
@@ -1558,6 +1563,8 @@ impl<'a, 'p> Context<'a, 'p> {
             branch_call_errors: None,
             target_errors: HashMap::default(),
             forced_target_errors: HashSet::default(),
+            reference_display: Default::default(),
+            reference_search_free: Default::default(),
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],
