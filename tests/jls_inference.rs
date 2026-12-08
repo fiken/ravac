@@ -35,6 +35,27 @@ public class Main {
 }
 
 #[test]
+fn nested_calls_choose_the_most_specific_overload_without_their_target() {
+    with_jls_inference(|| {
+        compare_program(
+            "jls-inference-nested-overload",
+            r#"package demo;
+import java.util.*;
+public class Main {
+    static <T> List<T> ov(T a, Object b) { return new ArrayList<>(); }
+    static <T> List<T> ov(T a, String b) { return new LinkedList<>(); }
+    static <X> void same(List<X> a, List<X> b) { System.out.println(a.getClass().getSimpleName() + b); }
+    public static void main(String[] args) {
+        same(ov("a", "b"), new ArrayList<CharSequence>());
+        same(ov("a", 1), new ArrayList<CharSequence>());
+    }
+}
+"#,
+        );
+    });
+}
+
+#[test]
 fn block_lambda_results_are_reduced_in_their_scope() {
     with_jls_inference(|| {
         compare_program(

@@ -3724,6 +3724,7 @@ impl<'e> Solver<'_, '_, 'e> {
         .ok()??;
         let method = match methods.as_slice() {
             [method] => method,
+            _ if self.jls => self.nested_overload(ctx, receiver_type.as_ref(), &methods, args)?,
             _ => {
                 // Fixed arity precedes variable arity in overload resolution.
                 let mut fixed: Vec<_> = methods
@@ -3775,6 +3776,72 @@ impl<'e> Solver<'_, '_, 'e> {
             self.incorporate_declared(first..end)?;
         }
         (result != Type::Void).then_some(result)
+    }
+
+    /// JLS 15.12.2.2–.5 for a nested call, without its target: the candidates applicable
+    /// by fixed arity, else by variable arity, then the most specific one.
+    fn nested_overload<'m, 'a>(
+        &self,
+        ctx: &Context<'a, '_>,
+        receiver: Option<&Type>,
+        methods: &'m [calls::Candidate<'a>],
+        args: &'e [Expr],
+    ) -> Option<&'m calls::Candidate<'a>> {
+        let applicable = |expand: bool| {
+            methods
+                .iter()
+                .filter(|m| {
+                    if m.fixed_parameters || expand && m.flags & VARARGS == 0 {
+                        return false;
+                    }
+                    if !expand && m.params.len() != args.len() {
+                        return false;
+                    }
+                    let receiver = match receiver {
+                        None if m.flags & STATIC == 0 => {
+                            generics::instance_type(ctx.classes, m.owner).ok()
+                        }
+                        other => other.cloned(),
+                    };
+                    let mut attempt = self.clone();
+                    let first = attempt.vars.len();
+                    let Some(MethodType { params, .. }) =
+                        attempt.method_type(m.owner, receiver.as_ref(), m)
+                    else {
+                        return false;
+                    };
+                    let end = attempt.vars.len();
+                    attempt
+                        .lift_method_arguments(ctx, args, &params, first..end, expand, |_, _, _| {})
+                        .is_some()
+                        && attempt.solve().is_some()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut expand = false;
+        let mut found = applicable(false);
+        if found.is_empty() {
+            expand = true;
+            found = applicable(true);
+        }
+        let maximal = calls::maximally_specific(&found, |a, b| {
+            let (pa, pb) = if expand {
+                let mut pa = a.params.clone();
+                let mut pb = b.params.clone();
+                let arity = args.len().max(pa.len()).max(pb.len());
+                calls::expand_varargs(&mut pa, arity).ok_or("varargs")?;
+                calls::expand_varargs(&mut pb, arity).ok_or("varargs")?;
+                (pa, pb)
+            } else {
+                (a.params.clone(), b.params.clone())
+            };
+            ctx.at_least_as_specific(a, &pa, b, &pb, receiver, expand, Some(args))
+        })
+        .ok()?;
+        match maximal.as_slice() {
+            [i] => Some(found[*i]),
+            _ => None,
+        }
     }
 
     fn lift_wildcard_result(
