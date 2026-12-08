@@ -3199,31 +3199,6 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn infer_callback(
-        &self,
-        method: &mut calls::Candidate<'a>,
-        receiver: Option<&Type>,
-        arg: &Expr,
-    ) -> Result<()> {
-        let Some(initial) =
-            generics::callback_call(self.classes, method.owner, receiver, method, None)?
-        else {
-            return Ok(());
-        };
-        let Some(output) = self.callback_result(method, arg, &initial.parameter, &initial.variable)
-        else {
-            return Ok(());
-        };
-        if let Some(call) =
-            generics::callback_call(self.classes, method.owner, receiver, method, Some(&output))?
-        {
-            method.params = vec![call.parameter];
-            method.result = call.result;
-            method.inferred_exceptions = Some(call.exceptions);
-        }
-        Ok(())
-    }
-
     pub(super) fn array_constructor(
         &mut self,
         array: &Type,

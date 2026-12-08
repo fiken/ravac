@@ -3409,10 +3409,28 @@ impl<'e> Solver<'_, '_, 'e> {
                     if let Some(method) = attempt.method_type(call.owner, Some(&owner), &call) {
                         *self = attempt;
                         output = method.result;
-                        if method.params.len() == params.len() && call.flags & VARARGS == 0 {
-                            for (a, p) in params.iter().zip(&method.params) {
+                        // The parameters of the function type are the invocation's arguments,
+                        // by fixed arity first, then by variable arity.
+                        let fixed = (method.params.len() == params.len())
+                            .then(|| {
+                                let mut fixed = self.clone();
+                                params
+                                    .iter()
+                                    .zip(&method.params)
+                                    .all(|(a, p)| fixed.compatible(a, p).is_ok())
+                                    .then_some(fixed)
+                            })
+                            .flatten();
+                        if let Some(fixed) = fixed {
+                            *self = fixed;
+                        } else if call.flags & VARARGS != 0 {
+                            let mut expanded = method.params.clone();
+                            calls::expand_varargs(&mut expanded, params.len())?;
+                            for (a, p) in params.iter().zip(&expanded) {
                                 self.compatible(a, p).ok()?;
                             }
+                        } else if method.params.len() == params.len() {
+                            return None;
                         }
                     }
                 }
@@ -4912,7 +4930,7 @@ fn argument_target_uncached(
     let diamond = arg.uses_diamond();
     let branch_lambda = has_branch_lambda(arg);
     let mut solver = Solver::new(ctx.classes);
-    solver.jls = jls() && !branch_lambda;
+    solver.jls = jls();
     let MethodType {
         params,
         result: result_type,
@@ -4946,7 +4964,6 @@ fn argument_target_uncached(
     }
     let f = param_for(index)?;
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
-    solver.jls &= !bare_branch;
     for (j, actual) in prefix.iter().enumerate() {
         solver.compatible(actual, &param_for(j)?).ok()?;
     }

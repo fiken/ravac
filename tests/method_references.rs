@@ -948,3 +948,24 @@ public class Main {
     );
     assert_eq!(output, b"[a, b] [k=[v]]\n");
 }
+
+#[test]
+fn generic_variable_arity_references_bind_the_element_type() {
+    let output = compare_program(
+        "mref-generic-varargs-flatmap",
+        r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+public class Main {
+    public static void main(String[] args) {
+        List<String> out = new ArrayList<>();
+        Stream.of(new String[] {"a", "bb"}, new String[] {"ccc"})
+            .flatMap(Stream::of)
+            .filter(s -> s.length() > 1)
+            .forEach(out::add);
+        System.out.println(out);
+    }
+}"#,
+    );
+    assert_eq!(output, b"[bb, ccc]\n");
+}

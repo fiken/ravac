@@ -4844,14 +4844,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 ));
             }
         } else {
-            if let [
-                arg @ (Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)),
-            ] = args
-            {
-                for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
-                    self.infer_callback(candidate, receiver_type.as_ref(), arg)?;
-                }
-            }
             if let CallContext::Target(target) = context {
                 let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
                 for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
