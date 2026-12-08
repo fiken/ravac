@@ -2859,6 +2859,15 @@ impl<'a, 'p> Context<'a, 'p> {
         if !self.code.empty_stack() {
             return Err("conditional expression requires an empty operand stack".into());
         }
+        // JLS 15.25: a numeric or boolean conditional is standalone; its arms ignore the target.
+        let context = match context {
+            ConditionalContext::Assignment(_) | ConditionalContext::Argument(_)
+                if infer::standalone_conditional(self, yes, no) =>
+            {
+                ConditionalContext::Standalone
+            }
+            _ => context,
+        };
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
         let slot = self.local_slots();

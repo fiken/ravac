@@ -2229,3 +2229,29 @@ class Main {
     );
     assert_eq!(output, b"obj 1\nobj 3\nint 5\n");
 }
+
+#[test]
+fn numeric_conditionals_with_generic_class_members_ignore_the_target() {
+    let output = compare_program(
+        "inference-numeric-conditional-member",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static class Box<V> { V v; V get() { return v; } }
+    public static void main(String[] args) {
+        Map<String, Integer> m = new HashMap<>();
+        Box<Integer> b = new Box<>();
+        boolean c = args.length == 0;
+        try { Object o = c ? m.get("x") : 0; System.out.println(o); } catch (NullPointerException e) { System.out.println("npe1"); }
+        try { Object o = c ? b.get() : 0; System.out.println(o); } catch (NullPointerException e) { System.out.println("npe2"); }
+        try { Number o = c ? m.get("x") : 0L; System.out.println(o); } catch (NullPointerException e) { System.out.println("npe3"); }
+        try { List<Object> l = new ArrayList<>(); l.add(c ? m.get("x") : 0); System.out.println(l); } catch (NullPointerException e) { System.out.println("npe4"); }
+        try { Object o = c ? Optional.<Integer>empty().orElse(null) : 0; System.out.println(o); } catch (NullPointerException e) { System.out.println("npe5"); }
+        m.put("y", 7);
+        Object o = !c ? 1.5 : m.get("y");
+        System.out.println(o);
+    }
+}"#,
+    );
+    assert_eq!(output, b"npe1\nnpe2\nnpe3\nnpe4\nnpe5\n7.0\n");
+}
