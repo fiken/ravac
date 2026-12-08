@@ -2390,3 +2390,28 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn lub_merges_each_pair_of_parameterizations_once() {
+    compare_diagnostics(
+        "inference-lub-merge-pairs",
+        &[(
+            "T.java",
+            r#"class T {
+    void t(Comparable<Integer> a, Comparable<String> b, boolean c) {
+        var x = c ? a : b;
+        Comparable<? extends Comparable<? extends Comparable<?>>> y = x;
+    }
+    interface C1 extends Comparable<C1> {}
+    interface C2 extends Comparable<C2> {}
+    static class A implements Comparable<C1> { public int compareTo(C1 o) { return 0; } }
+    static class B implements Comparable<C2> { public int compareTo(C2 o) { return 0; } }
+    void u(A a, B b, boolean c) {
+        var x = c ? a : b;
+        Comparable<? extends Comparable<? extends Comparable<?>>> y = x;
+    }
+}"#,
+        )],
+        &[],
+    );
+}

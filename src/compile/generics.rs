@@ -3077,6 +3077,26 @@ fn class_bound(t: &Type) -> Type {
     }
 }
 
+/// javac's `Subst.visitWildcardType`: `? extends` a wildcard is bounded by its upper bound.
+fn collapse_wildcards(t: &Type) -> Type {
+    match t {
+        Type::Parameterized(name, args) => {
+            Type::Parameterized(name.clone(), args.iter().map(collapse_wildcards).collect())
+        }
+        Type::Member(outer, inner) => Type::Member(
+            collapse_wildcards(outer).into(),
+            collapse_wildcards(inner).into(),
+        ),
+        Type::Array(element) => collapse_wildcards(element).array_of(1),
+        Type::Super(bound) => Type::Super(collapse_wildcards(bound).into()),
+        Type::Extends(bound) => match collapse_wildcards(bound) {
+            nested @ (Type::Extends(_) | Type::Wildcard) => nested,
+            bound => Type::Extends(bound.into()),
+        },
+        _ => t.clone(),
+    }
+}
+
 fn common_type(
     classes: &Classes<'_>,
     inputs: &[Type],
@@ -3149,6 +3169,7 @@ fn common_type(
         let projections = inputs
             .iter()
             .map(|t| as_super(classes, t, &owner.name).ok().flatten())
+            .map(|t| t.map(|t| collapse_wildcards(&t)))
             .collect::<Option<Vec<_>>>()?;
         if inputs
             .iter()
@@ -3172,10 +3193,13 @@ fn common_type(
         if arg_lists.iter().any(|args| args.len() != arity) {
             return None;
         }
-        let inherited = inputs
+        // javac's mergeCache: a pair of parameterizations already being merged yields `?`.
+        let pair = projections
             .iter()
-            .any(|t| t.class_name().as_deref() != Some(&owner.name));
-        let args = if inherited && !visiting.insert(owner.name.clone()) {
+            .map(Type::signature)
+            .collect::<Vec<_>>()
+            .join("|");
+        let args = if !visiting.insert(pair.clone()) {
             vec![Type::Wildcard; arity]
         } else {
             let args = (0..arity)
@@ -3184,9 +3208,7 @@ fn common_type(
                     common_argument(classes, &column, visiting)
                 })
                 .collect();
-            if inherited {
-                visiting.remove(&owner.name);
-            }
+            visiting.remove(&pair);
             args
         };
         minimal.push(Type::Parameterized(owner.name.clone(), args));
