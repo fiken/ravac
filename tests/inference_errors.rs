@@ -1272,3 +1272,23 @@ fn ambiguous_implicit_lambdas_go_on_with_the_first_reported_method() {
         &[],
     );
 }
+
+#[test]
+fn lambda_body_errors_keep_return_constraints() {
+    compare_diagnostics(
+        "lambda-body-error-returns",
+        &[(
+            "T.java",
+            r#"import java.util.function.Function;
+class T {
+    static <X> X id(Function<String, X> f) { return null; }
+    static <X extends Number> X num(Function<String, X> f) { return null; }
+    void m() {
+        Integer a = id(s -> { missing(); return "a"; });
+        String b = num(s -> { missing2(); class L { void k() { missing3(); } } return s; });
+    }
+}"#,
+        )],
+        &[],
+    );
+}

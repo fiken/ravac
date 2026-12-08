@@ -2932,7 +2932,7 @@ impl<'a> Context<'a, '_> {
         );
         probe.method = &block_method;
         probe.before_super = false;
-        probe.block(statements).ok()?;
+        probe.tolerant_block(statements).ok()?;
         Some(scopes)
     }
 
@@ -2978,7 +2978,7 @@ impl<'a> Context<'a, '_> {
                         );
                         probe.method = &block_method;
                         probe.before_super = false;
-                        if probe.block(statements).ok()? {
+                        if probe.tolerant_block(statements).ok()? {
                             if mode != probes::ReturnMode::Shape {
                                 return None;
                             }

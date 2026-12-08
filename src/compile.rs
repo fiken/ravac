@@ -7476,6 +7476,24 @@ impl<'a, 'p> Context<'a, 'p> {
                     .as_ref()
                     .is_some_and(|r| r.mode == probes::ReturnMode::Shape)))
     }
+    /// Like `block`, but a statement without return expressions that fails to attribute is
+    /// skipped, as javac attributes the rest of a lambda body after an error.
+    fn tolerant_block(&mut self, statements: &[Statement]) -> Result<bool> {
+        let scope = self.locals.len();
+        let mut falls_through = true;
+        for statement in statements {
+            let one = std::slice::from_ref(statement);
+            let mut returns = vec![];
+            specificity::return_expressions(one, &mut returns);
+            match self.statements(one) {
+                Ok(flows) => falls_through = flows,
+                Err(_) if returns.is_empty() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.close_block(scope)?;
+        Ok(falls_through)
+    }
     fn block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
         let enclosing = self.code.record_accessors.replace(Vec::new());
