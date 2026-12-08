@@ -80,6 +80,7 @@ pub(super) struct LambdaProbes {
     pub(super) accepts: Cache<bool>,
     pub(super) diamonds: HashMap<(usize, u64), Result<Option<infer::Diamond>>>,
     pub(super) evidence: HashMap<(usize, u64), Option<Type>>,
+    pub(super) overloads: HashMap<(usize, u64), Option<usize>>,
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
 }
 

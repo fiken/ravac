@@ -2540,3 +2540,106 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn overloads_are_selected_by_applicability_before_arguments_are_typed() {
+    compare_program(
+        "inference-jls-overload-applicability",
+        r#"package demo;
+import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.function.Supplier;
+public class Main {
+    record P<T>(T value) {}
+    static <T> P<T> box(T value) { return new P<>(value); }
+    static <T> P<? extends T> cage(T value) { return box(value); }
+    static String m(List<String> l) { return "L"; }
+    static String m(Collection<String> c) { return "C"; }
+    static String run(Runnable r) { return "run"; }
+    static <T> String run(Callable<T> c) { return "call"; }
+    static <T extends Number> String choose(Number n, Supplier<T> f) { return "number"; }
+    static <T> String choose(Object key, Supplier<T> f) { return "object"; }
+    static <X> String pick(P<P<X>> first, P<X> second, X x) { return "generic"; }
+    static String pick(Object first, Object second, Object x) { return "fallback"; }
+    static String size(int x) { return "int"; }
+    static String size(Object x) { return "object"; }
+    static <T> T id(T t) { return t; }
+    public static void main(String[] args) {
+        System.out.println(m(new ArrayList<>() {}));
+        System.out.println(run(() -> {}) + " " + run(() -> "x") + " " + run(() -> System.out.println()));
+        System.out.println(choose(null, () -> "text") + " " + choose(null, () -> 1));
+        System.out.println(pick(box(cage(1)), cage(2), 3) + " " + pick(box(cage(1)), cage("s"), 3));
+        System.out.println(size(args.length == 0 ? 1 : 2) + " " + size(id(1)));
+        System.out.println(String.valueOf(Objects.requireNonNullElse(null, "x")));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn nested_lambda_overloads_are_resolved_once_per_call() {
+    let mut call = "(Callable<String>) null".to_string();
+    for _ in 0..30 {
+        call = format!("m(null, () -> {call})");
+    }
+    compare_program(
+        "inference-jls-nested-lambda-overloads",
+        &format!(
+            r#"package demo;
+import java.util.concurrent.Callable;
+public class Main {{
+    static class A0 {{}} static class A1 {{}} static class A2 {{}}
+    static <Z extends A0> Z m(A0 t, Callable<Z> c) {{ return null; }}
+    static <Z extends A1> Z m(A1 t, Callable<Z> c) {{ return null; }}
+    static <Z extends A2> Z m(A2 t, Callable<Z> c) {{ return null; }}
+    static <Z> Z m(Object o, Callable<Z> c) {{ System.out.println("object"); return null; }}
+    public static void main(String[] args) {{
+        {call};
+    }}
+}}
+"#
+        ),
+    );
+}
+
+#[test]
+fn conditional_functional_arguments_and_null_select_by_applicability() {
+    compare_program(
+        "inference-jls-conditional-functional-overloads",
+        r#"package demo;
+public class Main {
+    interface A<X> { X m(); }
+    interface B<X> extends A<X> {}
+    static String m(A<Integer> a) { return "A" + a.m(); }
+    static String m(B<String> b) { return "B" + b.m(); }
+    static int intRes() { return 42; }
+    static class Fox { String keys; Fox(int a) { keys = "int"; } Fox(String... k) { keys = "varargs"; } }
+    public static void main(String[] args) {
+        boolean flag = args.length == 0;
+        System.out.println(m(flag ? (() -> 23) : (() -> 42)) + m(flag ? Main::intRes : Main::intRes));
+        System.out.println(new Fox(null) {}.keys + new Fox(1) {}.keys);
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn array_constructor_references_need_a_function_of_the_length() {
+    compare_program(
+        "inference-jls-array-constructor-arity",
+        r#"package demo;
+import java.util.function.*;
+public class Main {
+    static <T> T copy(T source, int length, Function<Integer, T> allocator) { return allocator.apply(length); }
+    static <T> T copy(T source, int length, Supplier<T> allocator) { return allocator.get(); }
+    public static void main(String[] args) {
+        char[] chars = copy(new char[1], 3, char[]::new);
+        int[] ints = copy(new int[1], 2, () -> new int[5]);
+        System.out.println(chars.length + " " + ints.length);
+    }
+}
+"#,
+    );
+}

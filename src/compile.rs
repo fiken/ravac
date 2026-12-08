@@ -1435,6 +1435,9 @@ struct Context<'a, 'p> {
     local_constants: HashMap<String, Literal>,
     probing_types: bool,
     trace_resolution: bool,
+    /// The applicable candidates of a call resolved before its arguments are typed, with the
+    /// call site and the selected one, for the verbose resolution note.
+    preselected_overloads: Option<(Option<usize>, Vec<calls::Candidate<'a>>, usize)>,
     recover_ambiguous_calls: bool,
     /// javac argument positions for calls being resolved, stored consecutively. `argument_frames`
     /// holds each call's start, innermost last.
@@ -1540,6 +1543,7 @@ impl<'a, 'p> Context<'a, 'p> {
             local_constants: HashMap::default(),
             probing_types: false,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
+            preselected_overloads: None,
             recover_ambiguous_calls: false,
             argument_positions: vec![],
             argument_frames: vec![],
@@ -4217,6 +4221,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Some(BranchParameters {
                 params: candidates[0].params.clone(),
                 captured: vec![],
+                selected: None,
             }));
         }
         let mut pool = Pool::default();
@@ -4233,6 +4238,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe
             .call_parens
             .push(self.call_parens.last().copied().flatten().or(offset));
+        let base = candidates.as_ptr();
         let call = probe.select(
             owner,
             receiver_type,
@@ -4270,9 +4276,14 @@ impl<'a, 'p> Context<'a, 'p> {
             .parameters_for(args.len(), call.expand)?
             .ok_or("inconsistent invocation arity")?
             .into_owned();
+        let selected = Some(
+            (std::ptr::from_ref(call.method).addr() - base.addr())
+                / std::mem::size_of::<calls::Candidate>(),
+        );
         Ok(Some(BranchParameters {
             params,
             captured: call.captured,
+            selected,
         }))
     }
 
@@ -4869,6 +4880,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let mut saved = SavedCallArguments::default();
+        let mut branch_selected = None;
         let input_args = args;
         let args = if !matches!(context, CallContext::Evidence) && args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
@@ -4899,6 +4911,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 None
             };
             saved = self.save_call_arguments(args, &parameter_types)?;
+            branch_selected = parameter_types.selected.filter(|_| infer::jls());
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
             }
@@ -4906,10 +4919,15 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             args
         };
+        // The overload chosen for the branch arguments is the one their values were typed for.
+        let selectable = match branch_selected {
+            Some(index) => &mut candidates[index..=index],
+            None => &mut candidates[..],
+        };
         let Some(call) = self.select(
             owner,
             selection_receiver,
-            &mut candidates,
+            selectable,
             args,
             context,
             site.map(|s| s.selector),
@@ -9203,6 +9221,7 @@ pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -
 struct BranchParameters {
     params: Vec<Type>,
     captured: Vec<infer::CapturedCall>,
+    selected: Option<usize>,
 }
 
 #[derive(Default)]

@@ -1232,3 +1232,43 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn poly_conditional_arguments_are_ambiguous_between_primitive_and_reference() {
+    let source = r#"class T {
+    static String size(int x) { return "int"; }
+    static String size(Object x) { return "object"; }
+    static <X> X id(X x) { return x; }
+    void check(boolean b) {
+        size(b ? id(1) : 2);
+    }
+}
+"#;
+    compare_diagnostics(
+        "inference-jls-ambiguous-poly-conditional",
+        &[("T.java", source)],
+        &[],
+    );
+}
+
+#[test]
+fn ambiguous_implicit_lambdas_go_on_with_the_first_reported_method() {
+    let source = r#"class T {
+    interface S1 { Integer foo(String a); }
+    interface S4<A, V> { V get(A a); }
+    interface S5<A> { A get(Double d); }
+    void method(S1 s) {}
+    void method(S4<Double, String> s) {}
+    void method(S5<Integer> s) {}
+    void check() {
+        method(n -> "a");
+        method(n -> 0);
+    }
+}
+"#;
+    compare_diagnostics(
+        "inference-jls-ambiguous-recovery",
+        &[("T.java", source)],
+        &[],
+    );
+}

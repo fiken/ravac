@@ -276,6 +276,38 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) expand: bool,
 }
 
+/// A `SelectedCall` that names its method by position among the candidates.
+pub(super) struct SelectedAt {
+    method: usize,
+    unchecked: Option<(Type, Option<Vec<Type>>)>,
+    actual: Vec<Type>,
+    recovered_actual: Option<Vec<Type>>,
+    code: Vec<ArgumentCode>,
+    captured: Vec<infer::CapturedCall>,
+    errors: ArgumentErrors,
+    expand: bool,
+}
+
+impl SelectedAt {
+    fn offset(mut self, by: usize) -> Self {
+        self.method += by;
+        self
+    }
+
+    fn attach<'m, 'a>(self, methods: &'m [Candidate<'a>]) -> SelectedCall<'m, 'a> {
+        SelectedCall {
+            method: &methods[self.method],
+            unchecked: self.unchecked,
+            actual: self.actual,
+            recovered_actual: self.recovered_actual,
+            code: self.code,
+            captured: self.captured,
+            errors: self.errors,
+            expand: self.expand,
+        }
+    }
+}
+
 impl SelectedCall<'_, '_> {
     pub(super) fn recovered_names(&self) -> bool {
         self.recovered_actual.is_some()
@@ -920,9 +952,17 @@ fn erased_parameters(raw: &[Type], params: &[Type]) -> bool {
     raw.len() == params.len() && raw.iter().zip(params).all(|(a, b)| *a == b.erased())
 }
 
-fn signature_subtype(classes: &Classes<'_>, actual: &Type, required: &Type) -> Result<bool> {
+pub(super) fn signature_subtype(
+    classes: &Classes<'_>,
+    actual: &Type,
+    required: &Type,
+) -> Result<bool> {
     if actual == required {
         return Ok(true);
+    }
+    // Subtyping relates primitive types only to primitive types (JLS 4.10).
+    if actual.reference() != required.reference() && *actual != Type::Null {
+        return Ok(false);
     }
     if let (Type::Array(from), Type::Array(to)) = (actual, required) {
         return Ok(from.reference() && to.reference() && signature_subtype(classes, from, to)?);
@@ -3027,6 +3067,21 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
         check: ArgumentCheck,
     ) -> Result<Option<SelectedCall<'m, 'a>>> {
+        let selected = self.select_at(owner, receiver, methods, args, context, offset, check)?;
+        Ok(selected.map(|call| call.attach(methods)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn select_at(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+    ) -> Result<Option<SelectedAt>> {
         let methods = if methods.last().is_some_and(|m| m.capture_mismatch.is_some()) {
             let applicable = methods.partition_point(|m| m.capture_mismatch.is_none());
             &mut methods[..applicable]
@@ -3034,6 +3089,50 @@ impl<'a> Context<'a, '_> {
             methods
         };
         let receiver_type = receiver.ty();
+        if methods.len() > 1
+            && infer::jls()
+            && let Some((index, applicable, ambiguous)) =
+                self.applicable_overload(receiver_type, methods, args)?
+            && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
+        {
+            let first = self.diagnostic_count();
+            if let Some((previous, last)) = ambiguous {
+                if infer::debug() {
+                    eprintln!(
+                        "overload {}: ambiguous (probe {})",
+                        methods[index].name, self.probing_types
+                    );
+                }
+                let (previous, last) = (methods[previous].clone(), methods[last].clone());
+                self.ambiguous_call(offset, &previous, &last, AmbiguousCall::Invocation)?;
+            }
+            if self.classes.resolution_notes.is_some() {
+                let chosen = applicable.iter().position(|&i| i == index).unwrap_or(0);
+                let listed = applicable.iter().map(|&i| methods[i].clone()).collect();
+                self.preselected_overloads = Some((offset, listed, chosen));
+            }
+            if let Ok(Some(call)) = self.select_at(
+                owner,
+                receiver,
+                std::slice::from_mut(&mut methods[index]),
+                args,
+                context,
+                offset,
+                check,
+            ) {
+                return Ok(Some(call.offset(index)));
+            }
+            if infer::debug() {
+                eprintln!(
+                    "overload {}: falls back to typed arguments",
+                    methods[index].name
+                );
+            }
+            // The selection by typed arguments reports the failure.
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                diagnostics.truncate(first);
+            }
+        }
         if methods.len() > 1
             && args.iter().enumerate().any(|(i, arg)| {
                 let nested = !specificity::all_results(arg, &mut |part| match part {
@@ -3060,7 +3159,7 @@ impl<'a> Context<'a, '_> {
             )? {
                 let selected = &mut methods[index];
                 selected.clear_inference_target(self.classes, receiver_type)?;
-                return self.select(
+                let call = self.select_at(
                     owner,
                     receiver,
                     std::slice::from_mut(selected),
@@ -3068,7 +3167,8 @@ impl<'a> Context<'a, '_> {
                     context,
                     offset,
                     check,
-                );
+                )?;
+                return Ok(call.map(|call| call.offset(index)));
             }
         }
         let outer = std::mem::take(&mut self.code);
@@ -3342,6 +3442,7 @@ impl<'a> Context<'a, '_> {
                 && let Some(notes) = &self.classes.resolution_notes
                 && let Some(offset) = offset
             {
+                let site = offset;
                 let inputs = match check {
                     ArgumentCheck::Invocation {
                         originals,
@@ -3385,7 +3486,21 @@ impl<'a> Context<'a, '_> {
                         explicit,
                         phase,
                     };
-                    notes.selected(self, invocation, &applicable, selected_index);
+                    match self.preselected_overloads.take() {
+                        Some((preselected, listed, chosen)) if preselected == Some(site) => {
+                            let listed = listed
+                                .iter()
+                                .map(|m| {
+                                    let params = m
+                                        .parameters_for(args.len(), expand)?
+                                        .unwrap_or(std::borrow::Cow::Borrowed(&m.params[..]));
+                                    Ok((m, params))
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            notes.selected(self, invocation, &listed, chosen);
+                        }
+                        _ => notes.selected(self, invocation, &applicable, selected_index),
+                    }
                 }
             }
             let (selected, params) = &applicable[selected_index];
@@ -3534,10 +3649,14 @@ impl<'a> Context<'a, '_> {
                     None => self.target_errors.remove(&paren),
                 };
             }
-            return Ok(Some(SelectedCall {
+            let method = methods
+                .iter()
+                .position(|m| std::ptr::eq(m, *selected))
+                .ok_or("selected method outside the candidates")?;
+            return Ok(Some(SelectedAt {
                 captured,
                 recovered_actual,
-                method: selected,
+                method,
                 unchecked,
                 actual,
                 code,
@@ -3589,6 +3708,89 @@ impl<'a> Context<'a, '_> {
             owner.name, methods[0].name
         ))
     }
+    /// JLS 15.12.2.2–.5 before any argument is typed against a candidate: the most specific
+    /// of the candidates applicable in the first phase that has any. `None` leaves the choice
+    /// and its diagnostics to the selection by typed arguments.
+    fn applicable_overload(
+        &self,
+        receiver: Option<&Type>,
+        methods: &[Candidate<'a>],
+        args: &[Expr],
+    ) -> Result<Option<(usize, Vec<usize>, Option<(usize, usize)>)>> {
+        use infer::Phase;
+        for phase in [Phase::Strict, Phase::Loose, Phase::Varargs] {
+            let mut applicable = vec![];
+            for (i, method) in methods.iter().enumerate() {
+                match infer::applicable(self, method, receiver, args, phase) {
+                    Some(true) => applicable.push(i),
+                    Some(false) => {}
+                    None => {
+                        if infer::debug() {
+                            eprintln!("overload {} {phase:?}: undecided", method.name);
+                        }
+                        return Ok(None);
+                    }
+                }
+            }
+            if infer::debug() {
+                eprintln!(
+                    "overload {} {phase:?}: {:?}",
+                    methods[0].name,
+                    applicable
+                        .iter()
+                        .map(|&i| format!("{:?}", methods[i].params))
+                        .collect::<Vec<_>>()
+                );
+            }
+            let expand = phase == Phase::Varargs;
+            let typed = applicable
+                .iter()
+                .map(|&i| {
+                    let params = methods[i]
+                        .parameters_for(args.len(), expand)?
+                        .ok_or("no parameters for an applicable arity")?;
+                    Ok((&methods[i], params))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let maximal = match typed.len() {
+                0 => continue,
+                1 => vec![0],
+                _ => {
+                    let maximal = maximally_specific(&typed, |a, b| {
+                        self.at_least_as_specific(
+                            a.0,
+                            &a.1,
+                            b.0,
+                            &b.1,
+                            receiver,
+                            expand,
+                            Some(args),
+                        )
+                    })?;
+                    self.override_equivalent_choice(&typed, maximal, receiver)?
+                }
+            };
+            return Ok(match maximal.as_slice() {
+                [one] => Some((applicable[*one], applicable, None)),
+                // Like javac, an ambiguous call goes on with the first reported method. An
+                // erroneous argument is not reported as ambiguous.
+                [_, .., last]
+                    if args.iter().all(|arg| {
+                        (self.evidence(arg).is_some() || infer::poly_argument(self, arg))
+                            && !infer::non_generic_diamond(self, arg)
+                            && self.reference_argument_errors(arg).is_empty()
+                    }) =>
+                {
+                    let previous = applicable[maximal[maximal.len() - 2]];
+                    let last = applicable[*last];
+                    Some((previous, applicable, Some((previous, last))))
+                }
+                _ => None,
+            });
+        }
+        Ok(None)
+    }
+
     /// JLS 15.12.2.5 selects the sole concrete override-equivalent method, or the abstract or
     /// default method with the most specific return type.
     pub(super) fn override_equivalent_choice(
@@ -3704,17 +3906,6 @@ impl<'a> Context<'a, '_> {
         } else {
             params
         };
-        if (args.is_some() || (other.generic() && !other.raw_receiver))
-            && let Some(specific) =
-                infer::more_specific(self, receiver, params, other, other_params, expand, args)
-        {
-            return Ok(specific);
-        }
-        for (from, to) in params.iter().zip(other_params) {
-            if !signature_subtype(self.classes, from, to)? {
-                return Ok(false);
-            }
-        }
         if !expand
             && params == other_params
             && !method.generic()
@@ -3725,6 +3916,17 @@ impl<'a> Context<'a, '_> {
             && other.owner.flags & INTERFACE == 0
         {
             return Ok(false);
+        }
+        if (args.is_some() || (other.generic() && !other.raw_receiver))
+            && let Some(specific) =
+                infer::more_specific(self, receiver, params, other, other_params, expand, args)
+        {
+            return Ok(specific);
+        }
+        for (from, to) in params.iter().zip(other_params) {
+            if !signature_subtype(self.classes, from, to)? {
+                return Ok(false);
+            }
         }
         if !expand
             && params == other_params

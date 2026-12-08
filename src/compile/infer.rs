@@ -67,7 +67,7 @@ fn substitute(t: &Type, values: &[Option<Type>]) -> Type {
     })
 }
 
-fn debug() -> bool {
+pub(super) fn debug() -> bool {
     static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *DEBUG.get_or_init(|| std::env::var_os("RAVAC_INFER_DEBUG").is_some())
 }
@@ -1703,7 +1703,11 @@ impl Solver<'_, '_, '_> {
                 if !preferred {
                     return Some(false);
                 }
-            } else if self.subtype(a, b).is_err() {
+            } else if if proper(a) && proper(b) {
+                !calls::signature_subtype(ctx.classes, a, b).unwrap_or(false)
+            } else {
+                self.subtype(a, b).is_err()
+            } {
                 return Some(false);
             }
         }
@@ -1864,6 +1868,247 @@ fn invocation(
         exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error,
     })
+}
+
+/// The phases of JLS 15.12.2.2–.4.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Phase {
+    Strict,
+    Loose,
+    Varargs,
+}
+
+/// Whether `arg` is a poly expression in an invocation context (JLS 15.2).
+pub(super) fn poly_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    match arg {
+        Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
+        Expr::New(_, _, true, _) | Expr::Switch(_) => true,
+        Expr::Call(receiver, name, args, None, _) => {
+            invoked_methods(ctx, receiver.as_deref(), name, args)
+                .is_some_and(|(_, methods)| methods.iter().any(|m| generic_result(m)))
+        }
+        Expr::Conditional(_, yes, no, _) => !standalone_conditional(ctx, yes, no),
+        _ => ctx.diamond_allocation(arg).is_some(),
+    }
+}
+
+/// A diamond allocation of a class that is not generic, an error javac reports at the
+/// argument instead of at the invocation.
+pub(super) fn non_generic_diamond(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    ctx.diamond_allocation(arg).is_some_and(|allocation| {
+        !allocation
+            .owner
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+    })
+}
+
+/// Whether each result of a poly argument fits a strict invocation context (JLS 15.12.2.2):
+/// a poly result needs a reference formal, a standalone one no boxing. An erroneous result
+/// fits any formal.
+fn strict_results(ctx: &Context<'_, '_>, arg: &Expr, primitive: bool) -> bool {
+    specificity::all_results(arg, &mut |part| {
+        if matches!(part, Expr::Erroneous(..)) {
+            true
+        } else if poly_argument(ctx, part) {
+            !primitive
+        } else {
+            ctx.evidence(part).is_none_or(|t| match t {
+                Type::Null => !primitive,
+                t => t.reference() != primitive,
+            })
+        }
+    })
+}
+
+/// JLS 15.12.2.1: a functional argument and its target agree in shape.
+fn potentially_compatible(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
+    if ivar(formal).is_some() {
+        return true;
+    }
+    match arg {
+        Expr::Lambda(lambda) => {
+            ctx.functional_signature(formal)
+                .is_ok_and(|(_, params, _)| params.len() == lambda.params.len())
+                && ctx.compatible_lambda_shape(lambda, formal)
+        }
+        Expr::MethodReference(base, name, _, _) => ctx.potentially_compatible(base, name, formal),
+        // The array type's notional constructor takes the length (JLS 15.13.1).
+        Expr::ArrayConstructor(..) => ctx
+            .functional_signature(formal)
+            .is_ok_and(|(_, params, _)| params.len() == 1),
+        Expr::Conditional(..) | Expr::Switch(_) => specificity::all_results(arg, &mut |part| {
+            matches!(part, Expr::Conditional(..) | Expr::Switch(_))
+                || potentially_compatible(ctx, part, formal)
+        }),
+        _ => true,
+    }
+}
+
+/// The receiver type and the candidates of an invocation. The receiver of an invocation is
+/// never a poly expression: it is typed standalone.
+fn invoked_methods<'a>(
+    ctx: &Context<'a, '_>,
+    receiver: Option<&Expr>,
+    name: &str,
+    args: &[Expr],
+) -> Option<(Option<Type>, Vec<calls::Candidate<'a>>)> {
+    let receiver_type = match receiver {
+        Some(base) if ctx.class_qualifier(base).ok()?.is_none() => {
+            Some(match ctx.known_expression_type(base).ok()? {
+                Some(ty) => ty,
+                None => ctx.receiver_type(base)?,
+            })
+        }
+        _ => None,
+    };
+    let methods = match &receiver_type {
+        Some(ty) => ctx.receiver_methods(ty, name, args),
+        None => ctx.argument_methods(receiver, name, args),
+    }
+    .ok()??;
+    Some((receiver_type, methods))
+}
+
+/// Whether the return type of a generic method mentions its own type parameters (JLS 15.12).
+fn generic_result(method: &Method) -> bool {
+    let Some((formals, rest)) = method
+        .binary_signature
+        .as_deref()
+        .and_then(crate::signature::formals)
+    else {
+        return false;
+    };
+    let result = rest.split_once(')').map_or("", |(_, r)| r);
+    let result = result.split('^').next().unwrap_or(result);
+    formals
+        .iter()
+        .any(|(name, _)| result.contains(&format!("T{name};")))
+}
+
+/// JLS 15.12.2.2–.4 and 18.5.1: whether `method` is applicable to `args` in `phase`. An
+/// argument not pertinent to applicability is only checked for potential compatibility.
+/// `None` when an argument has no standalone type to check.
+pub(super) fn applicable(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    phase: Phase,
+) -> Option<bool> {
+    let expand = phase == Phase::Varargs;
+    let Ok(Some(declared)) = method.parameters_for(args.len(), expand) else {
+        return Some(false);
+    };
+    if generics::hidden_parameters(method.owner, method) != 0 {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.applicability_only = true;
+    solver.infer_captures = true;
+    let params = if method.generic() && !method.fixed_parameters {
+        let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
+        if params.len() != method.params.len() {
+            return None;
+        }
+        if expand {
+            calls::expand_varargs(&mut params, args.len())?;
+        }
+        params
+    } else {
+        declared.into_owned()
+    };
+    for (arg, formal) in args.iter().zip(&params) {
+        let fits = if !pertinent(ctx, arg, formal) {
+            potentially_compatible(ctx, arg, formal)
+        } else if poly(arg) {
+            potentially_compatible(ctx, arg, formal)
+                && solver.functional(ctx, arg, formal).is_some()
+                && {
+                    // The solver checks a result only through its inference variables.
+                    let ground = solver.instantiate(formal);
+                    !proper(&ground)
+                        || ctx
+                            .type_probe(&mut Pool::default())
+                            .checked_expr(arg, &ground)
+                            .is_ok()
+                }
+        } else {
+            let strict = phase == Phase::Strict;
+            let primitive = !formal.reference() && ivar(formal).is_none();
+            let erroneous = matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && !specificity::all_results(arg, &mut |part| {
+                    !matches!(part, Expr::Erroneous(..))
+                        && (poly_argument(ctx, part) || ctx.evidence(part).is_some())
+                });
+            if erroneous {
+                // Like javac's error type, an erroneous result fits any target.
+                let fits = specificity::all_results(arg, &mut |part| {
+                    if matches!(part, Expr::Erroneous(..)) {
+                        return true;
+                    }
+                    if poly_argument(ctx, part) {
+                        return solver.argument(ctx, part, formal).is_some();
+                    }
+                    ctx.evidence(part).is_none_or(|actual| {
+                        solver
+                            .standalone_argument(ctx, part, actual, formal)
+                            .is_some()
+                    })
+                });
+                if !fits || strict && !strict_results(ctx, arg, primitive) {
+                    return Some(false);
+                }
+                continue;
+            }
+            let mut attempt = solver.clone();
+            attempt.unchecked = false;
+            let lifted = poly_argument(ctx, arg).then(|| attempt.argument(ctx, arg, formal));
+            if lifted == Some(None) {
+                return Some(false);
+            }
+            if lifted.is_some() && !attempt.unchecked {
+                solver = attempt;
+                !strict || strict_results(ctx, arg, primitive)
+            } else {
+                // An unchecked invocation has its erased standalone type (JLS 15.12.2.6).
+                let actual = ctx.evidence(arg)?;
+                let boxing = actual != Type::Null && actual.reference() == primitive;
+                !(strict && boxing)
+                    && !(actual == Type::Null && primitive)
+                    && solver
+                        .standalone_argument(ctx, arg, actual, formal)
+                        .is_some()
+            }
+        };
+        // The solver checks a functional result only through its inference variables.
+        let fits = fits
+            && (!matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                || specificity::all_results(arg, &mut |part| !poly(part))
+                || !pertinent(ctx, arg, formal)
+                || {
+                    let ground = solver.instantiate(formal);
+                    !proper(&ground)
+                        || ctx
+                            .type_probe(&mut Pool::default())
+                            .checked_expr(arg, &ground)
+                            .is_ok()
+                });
+        if !fits {
+            if debug() {
+                eprintln!(
+                    "  applicable {}: argument does not fit {}",
+                    method.name,
+                    formal.signature()
+                );
+            }
+            return Some(false);
+        }
+    }
+    let reduced = solver.reduce_pertinent(ctx).is_some();
+    Some(reduced && solver.solve().is_some())
 }
 
 /// Use the nested call's bounds before deferred callbacks contribute their constraints (JLS 18.5.2.2).
@@ -2675,15 +2920,27 @@ fn implicit_lambda(arg: &Expr) -> bool {
     matches!(arg, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty())
 }
 
-/// Whether a functional argument is pertinent to applicability (JLS 15.12.2.2): its
-/// failure makes the method inapplicable instead of being reported in the body.
+/// Whether an argument is pertinent to applicability (JLS 15.12.2.2): its failure makes
+/// the method inapplicable instead of being reported in the body.
 fn pertinent(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
-    ivar(formal).is_none()
-        && match arg {
-            Expr::Lambda(lambda) => !lambda.explicit_types.is_empty(),
-            Expr::MethodReference(base, name, _, _) => ctx.exact_reference(base, name),
-            _ => false,
+    match arg {
+        Expr::Lambda(_) | Expr::MethodReference(..) if ivar(formal).is_some() => false,
+        _ => pertinent_result(ctx, arg),
+    }
+}
+
+fn pertinent_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    match arg {
+        Expr::Lambda(lambda) => !ctx.deferred_lambda(lambda),
+        Expr::MethodReference(base, name, _, _) => ctx.exact_reference(base, name),
+        Expr::Conditional(..) | Expr::Switch(_) => {
+            specificity::all_results(arg, &mut |part| match part {
+                Expr::Conditional(..) | Expr::Switch(_) => true,
+                _ => pertinent_result(ctx, part),
+            })
         }
+        _ => true,
+    }
 }
 
 fn poly(arg: &Expr) -> bool {
@@ -2930,6 +3187,17 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        // The ground target of an explicitly typed lambda comes from its parameter types
+        // (JLS 15.27.3, 18.5.3).
+        let ground = match arg {
+            Expr::Lambda(lambda)
+                if !lambda.explicit_types.is_empty() && proper(f) && wildcarded(f) =>
+            {
+                generics::explicit_lambda_parameterization(ctx, f, &lambda.explicit_types)
+            }
+            _ => None,
+        };
+        let f = ground.as_ref().unwrap_or(f);
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
         let explicit = matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty());
         if let Expr::Lambda(lambda) = arg {
@@ -3337,6 +3605,9 @@ impl<'e> Solver<'_, '_, 'e> {
                 *self = attempt;
                 return Some(None);
             }
+            if self.applicability_only {
+                return None;
+            }
         }
         if let Expr::Switch(switch) = arg {
             let mut attempt = self.clone();
@@ -3357,6 +3628,9 @@ impl<'e> Solver<'_, '_, 'e> {
                     *self = attempt;
                     return Some(None);
                 }
+                if self.applicability_only {
+                    return None;
+                }
             }
         }
         if let Some(allocation) = ctx.diamond_allocation(arg) {
@@ -3371,17 +3645,27 @@ impl<'e> Solver<'_, '_, 'e> {
                 return None;
             }
         }
-        let mut actual = ctx.evidence(arg)?;
+        let actual = ctx.evidence(arg)?;
+        self.standalone_argument(ctx, arg, actual, f)?;
+        Some(None)
+    }
+
+    fn standalone_argument(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        arg: &Expr,
+        mut actual: Type,
+        f: &Type,
+    ) -> Option<()> {
         if matches!(actual, Type::Capture(_)) && &actual != f {
             actual = actual.capture_upper_bound().clone();
         }
         if actual == Type::Null {
-            return Some(None);
+            return Some(());
         }
         let actual = generics::capture_conversion(ctx.classes, actual, arg);
         let actual = self.lift(&actual)?;
-        self.compatible(&actual, f).ok()?;
-        Some(None)
+        self.compatible(&actual, f).ok()
     }
 
     fn defer(&mut self, expr: &'e Expr, formal: &Type) {
@@ -3521,6 +3805,37 @@ impl<'e> Solver<'_, '_, 'e> {
                 failed.push(std::ptr::from_ref(node.expr));
             }
         }
+    }
+
+    /// JLS 18.5.1: reduces the pending arguments pertinent to applicability, also those of
+    /// nested invocations, and drops the others.
+    fn reduce_pertinent(&mut self, ctx: &Context<'_, '_>) -> Option<()> {
+        while let Some(i) = self
+            .deferred
+            .iter()
+            .position(|n| pertinent(ctx, n.expr, &n.formal))
+        {
+            let node = self.deferred.remove(i);
+            node.scopes
+                .with_scope(ctx, node.expr, |ctx| match node.expr {
+                    // Each result of a branch is pertinent on its own.
+                    Expr::Conditional(..) | Expr::Switch(_) => {
+                        let scopes = BranchScopes::collect(ctx, node.expr)?;
+                        let mut results = vec![];
+                        specificity::all_results(node.expr, &mut |part| {
+                            results.push(part);
+                            true
+                        });
+                        results.into_iter().try_for_each(|part| {
+                            self.scoped_operand(ctx, part, &node.formal, &scopes)
+                        })
+                    }
+                    expr if poly(expr) => self.functional(ctx, expr, &node.formal),
+                    expr => self.argument(ctx, expr, &node.formal),
+                })?;
+        }
+        self.deferred.clear();
+        Some(())
     }
 
     /// The unresolved input (or output) variables of ‹expr → formal› (JLS 18.5.2.2).
@@ -3730,22 +4045,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let Expr::Call(receiver, name, args, None, _) = call else {
             return None;
         };
-        // The receiver of an invocation is never a poly expression: it is typed
-        // standalone.
-        let receiver_type = match receiver.as_deref() {
-            Some(base) if ctx.class_qualifier(base).ok()?.is_none() => {
-                Some(match ctx.known_expression_type(base).ok()? {
-                    Some(ty) => ty,
-                    None => ctx.receiver_type(base)?,
-                })
-            }
-            _ => None,
-        };
-        let methods = match &receiver_type {
-            Some(ty) => ctx.receiver_methods(ty, name, args),
-            None => ctx.argument_methods(receiver.as_deref(), name, args),
-        }
-        .ok()??;
+        let (receiver_type, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
         let method = match methods.as_slice() {
             [method] => method,
             _ if self.jls => self.nested_overload(ctx, receiver_type.as_ref(), &methods, args)?,
@@ -3811,6 +4111,34 @@ impl<'e> Solver<'_, '_, 'e> {
         methods: &'m [calls::Candidate<'a>],
         args: &'e [Expr],
     ) -> Option<&'m calls::Candidate<'a>> {
+        let key = ctx.memo_key(
+            args.as_ptr() as usize,
+            (
+                "overload",
+                receiver,
+                self.applicability_only,
+                self.infer_captures,
+                self.unchecked,
+            ),
+            &[],
+        );
+        let probes = ctx.probes.get_or_init(Default::default);
+        if let Some(&cached) = probes.borrow().overloads.get(&key) {
+            return cached.map(|i| &methods[i]);
+        }
+        let chosen = self.choose_nested_overload(ctx, receiver, methods, args);
+        let index = chosen.and_then(|m| methods.iter().position(|c| std::ptr::eq(c, m)));
+        probes.borrow_mut().overloads.insert(key, index);
+        chosen
+    }
+
+    fn choose_nested_overload<'m, 'a>(
+        &self,
+        ctx: &Context<'a, '_>,
+        receiver: Option<&Type>,
+        methods: &'m [calls::Candidate<'a>],
+        args: &'e [Expr],
+    ) -> Option<&'m calls::Candidate<'a>> {
         let applicable = |expand: bool| {
             methods
                 .iter()
@@ -3838,6 +4166,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     attempt
                         .lift_method_arguments(ctx, args, &params, first..end, expand, |_, _, _| {})
                         .is_some()
+                        && attempt.reduce_pertinent(ctx).is_some()
                         && attempt.solve().is_some()
                 })
                 .collect::<Vec<_>>()
