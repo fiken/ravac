@@ -2780,3 +2780,71 @@ public class Main {
     );
     assert_eq!(output, b"5 true\n");
 }
+
+#[test]
+fn lambda_targets_with_wildcard_inference_variables_have_function_types() {
+    let output = compare_program(
+        "wildcard-ivar-function-type",
+        r#"package demo;
+import java.lang.reflect.Array;
+public class Main {
+    interface FailableFunction<T, R, E extends Throwable> { R apply(T t) throws E; }
+    interface FailableIntFunction<R, E extends Throwable> { R apply(int v) throws E; }
+    static <T, E extends Throwable> T[] fill(T[] array, FailableIntFunction<? extends T, E> generator) throws E {
+        for (int i = 0; i < array.length; i++) array[i] = generator.apply(i);
+        return array;
+    }
+    static Object[] fill(Object[] a, Object val) { return a; }
+    @SuppressWarnings("unchecked")
+    static <T> T[] newInstance(Class<T> c, int n) { return (T[]) Array.newInstance(c, n); }
+    static <T, R, E extends Throwable> R[] map(T[] array, Class<R> type, FailableFunction<? super T, ? extends R, E> mapper) throws E {
+        return fill(newInstance(type, array.length), i -> mapper.apply(array[i]));
+    }
+    public static void main(String[] args) {
+        String[] r = map(new Integer[] {1, 2}, String.class, e -> "v" + e);
+        System.out.println(r[0] + r[1]);
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"v1v2\n");
+}
+
+#[test]
+fn functional_arguments_take_their_result_types_after_driver_failures() {
+    let output = compare_program(
+        "functional-result-recovery",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    interface A { long getA(); }
+    static class Info { final long a; <H extends A> Info(H h) { a = h.getA(); } }
+    interface Pub<T> { T get(); }
+    static class Flux<T> implements Pub<T> {
+        final T value;
+        Flux(T value) { this.value = value; }
+        public T get() { return value; }
+        static <T> Flux<T> from(Pub<? extends T> p) { return new Flux<>(p.get()); }
+        <V> Flux<V> map(Function<? super T, ? extends V> f) { return new Flux<>(f.apply(value)); }
+    }
+    static <H extends A> List<Info> infos(List<H> list) {
+        return list.stream().map(Info::new).collect(Collectors.toList());
+    }
+    static Flux<Integer> lengths(Pub<? extends byte[]> in) {
+        return Flux.from(in).map((byte[] bytes) -> bytes.length);
+    }
+    static <S, T, R> R chain(List<S> list, Function<S, T> f, Function<T, R> g) {
+        return g.apply(f.apply(list.get(0)));
+    }
+    public static void main(String[] args) {
+        A a = () -> 7L;
+        System.out.println(infos(List.of(a)).get(0).a + " " + lengths(() -> new byte[3]).get()
+            + " " + chain(List.of(4), s -> s.intValue(), t -> t + 1));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"7 3 5\n");
+}

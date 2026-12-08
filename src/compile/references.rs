@@ -782,6 +782,7 @@ impl<'a> Context<'a, '_> {
                     });
                 match (arg, bounds) {
                     (Type::Extends(upper), Some(mut bounds)) => {
+                        bounds.retain(|b| !matches!(b, Type::Object(n) if n == "java/lang/Object"));
                         bounds.push((**upper).clone());
                         generics::glb(self.classes, bounds).unwrap_or_else(|| (**upper).clone())
                     }
@@ -979,9 +980,11 @@ impl<'a> Context<'a, '_> {
         if formals.len() != args.len() {
             return Ok(false);
         }
+        // Inference checks the bounds of its own variables (JLS 18.3).
         if formals
             .iter()
             .all(|(_, bounds)| bounds.as_slice() == ["Ljava/lang/Object;"])
+            || !infer::proper(target)
         {
             return Ok(true);
         }
@@ -1990,7 +1993,7 @@ impl<'a> Context<'a, '_> {
                     continue;
                 }
             } else if !method.fixed_parameters
-                && let Some(call) = generics::from_arguments(
+                && let Some(call) = infer::from_arguments(
                     self.classes,
                     method.owner,
                     Some(receiver),

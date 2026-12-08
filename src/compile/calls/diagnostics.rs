@@ -2698,11 +2698,6 @@ impl<'a> Context<'a, '_> {
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
         let mut last_strict_access = false;
         let mut deferred_access = false;
-        let infer_arguments = if inaccessible_receiver {
-            infer::from_arguments
-        } else {
-            generics::from_arguments
-        };
         for declaration in &alternatives {
             let selected = attempted
                 .iter()
@@ -2717,7 +2712,7 @@ impl<'a> Context<'a, '_> {
             } else if (constructor || inaccessible_receiver && explicit.is_none())
                 && declaration.generic()
                 && let Some(types) = &types
-                && let Some(call) = infer_arguments(
+                && let Some(call) = infer::from_arguments(
                     self.classes,
                     owner,
                     receiver,

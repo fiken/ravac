@@ -2084,8 +2084,13 @@ impl<'a> Context<'a, '_> {
                 },
             )
         };
-        if !diamond && let Some(target) = solve() {
-            return Some(target);
+        if !diamond {
+            let target = solve()
+                .or_else(|| infer::recovery_argument_target(self, method, receiver, args, index));
+            if target.is_none() {
+                on_fallback();
+            }
+            return target;
         }
         on_fallback();
         let mut lifted_capture = false;

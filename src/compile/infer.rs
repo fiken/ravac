@@ -3092,18 +3092,7 @@ pub(super) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<generics::InferredCall> {
-    if method.name == "<init>" && matches!(context, CallContext::ReferenceResult(_)) {
-        return invocation(classes, owner, receiver, method, actual, context);
-    }
-    if !matches!(context, CallContext::Evidence) {
-        if let Some(call) = invocation(classes, owner, receiver, method, actual, context) {
-            return Some(call);
-        }
-    }
-    if matches!(context, CallContext::Evidence) {
-        return generics::from_arguments(classes, owner, receiver, method, actual, context);
-    }
-    None
+    invocation(classes, owner, receiver, method, actual, context)
 }
 
 /// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,
@@ -5578,6 +5567,67 @@ pub(super) fn driver_argument_target(
         }
         None => partial(&reached),
     }
+}
+
+/// The formal of `args[index]` after a failed inference: the bounds reached by applicability
+/// inference, with a variable lacking proper equality or lower bounds left unknown.
+pub(super) fn recovery_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    index: usize,
+) -> Option<Type> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
+    if method.flags & VARARGS != 0 {
+        calls::expand_varargs(&mut params, args.len())?;
+    }
+    let (solver, params) = match solver.applicability(ctx, method, &params, args) {
+        Some(Ok((applied, params, _))) => (applied, params),
+        _ => (solver, params),
+    };
+    let formal = params.get(index)?;
+    let arg = args.get(index)?;
+    // An exact reference, or a lambda targeting a bare variable, keeps the declared formal.
+    let mut exact_reference = false;
+    specificity::all_results(arg, &mut |part| {
+        exact_reference |= matches!(part, Expr::MethodReference(base, name, _, _)
+            if ctx.exact_reference(base, name));
+        true
+    });
+    if exact_reference && !proper(formal)
+        || matches!(arg, Expr::Lambda(_)) && ivar(formal).is_some()
+    {
+        return None;
+    }
+    let none = vec![None; solver.vars.len()];
+    let candidates: Vec<Option<Type>> = (0..solver.vars.len())
+        .map(|a| solver.candidate(a, &none).filter(proper))
+        .collect();
+    // An instantiation outside the declared bounds leaves the formal as declared.
+    let values: Vec<Option<Type>> = candidates
+        .iter()
+        .map(|c| Some(c.clone().unwrap_or_else(object)))
+        .collect();
+    let within = solver.vars.iter().zip(&values).all(|(var, value)| {
+        var.upper.iter().all(|bound| {
+            let bound = substitute(bound, &values);
+            !proper(&bound) || solver.assignable(value.as_ref().unwrap(), &bound)
+        })
+    });
+    let unknown: Vec<Option<Type>> = candidates
+        .into_iter()
+        .zip(&solver.vars)
+        .map(|(c, var)| {
+            let bounded = var.eq.iter().chain(&var.lower).any(proper);
+            Some(c.filter(|_| bounded).unwrap_or(Type::Wildcard))
+        })
+        .collect();
+    Some(substitute(formal, &unknown))
+        .filter(|t| within && proper(t) && !matches!(t, Type::Wildcard))
 }
 
 /// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.
