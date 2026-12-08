@@ -2572,6 +2572,24 @@ impl<'a> Context<'a, '_> {
                     if let Some(Some((target, _))) = captured_targets.get(candidate) {
                         return Some(target.clone());
                     }
+                    // A sole candidate's argument is typed against its instantiated formal
+                    // (JLS 18.5.2.2).
+                    if infer::jls()
+                        && methods.len() == 1
+                        && !m.fixed_parameters
+                        && m.generic()
+                        && !arg.uses_diamond()
+                        && let Some(target) = infer::argument_target(
+                            self,
+                            m,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            invocation_target,
+                        )
+                    {
+                        return Some(target);
+                    }
                     let mut missing_target = || {
                         if !m.fixed_parameters
                             && *branch_reference

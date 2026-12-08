@@ -614,7 +614,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 eager |= sources.iter().any(|s| wildcarded(s));
                 for (i, x) in var.lower.iter().enumerate() {
                     for y in &var.lower[i + 1..] {
-                        // Two different parameterizations of a shared generic supertype.
+                        // Two different parameterizations of a shared generic supertype;
+                        // javac compares proper bounds only.
+                        if !proper(x) || !proper(y) {
+                            continue;
+                        }
                         for name in self.generic_supertypes(x) {
                             if let (Some(p), Some(q)) =
                                 (self.supertype(x, &name), self.supertype(y, &name))
@@ -1419,6 +1423,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .copied()
                             .find(|&a| self.vars[a].capture.is_some())
                     })
+                    // javac instantiates a throws variable equal to another one through it.
+                    .or_else(|| remaining.iter().copied().find(|&a| !self.vars[a].throws))
                     .unwrap_or(remaining[0]);
                 vec![pick]
             } else {
@@ -2979,8 +2985,9 @@ impl<'e> Solver<'_, '_, 'e> {
                 }
             }
         }
-        set.retain(|&a| !self.vars[a].eq.iter().any(proper));
-        if set.is_empty() {
+        // A dependency with a proper equality bound resolves to it, and the variables
+        // that mention it need that instantiation.
+        if set.iter().all(|&a| self.vars[a].eq.iter().any(proper)) {
             return Some(());
         }
         self.solve_set(set, false)?;
@@ -3787,19 +3794,26 @@ impl<'e> Solver<'_, '_, 'e> {
             };
             // A node that does not fit proposes no bounds; the invocation's final check
             // reports it.
+            // The remaining constraints see the resolved instantiations (JLS 18.5.2.2). A
+            // lambda is typed against its resolved inputs and constrains its result itself.
+            let formal = if matches!(node.expr, Expr::Lambda(_)) {
+                node.formal.clone()
+            } else {
+                self.instantiate(&node.formal)
+            };
             let mut attempt = self.clone();
             if scopes
                 .with_scope(ctx, node.expr, |ctx| {
                     if poly(node.expr) {
-                        attempt.functional(ctx, node.expr, &node.formal)
+                        attempt.functional(ctx, node.expr, &formal)
                     } else {
-                        attempt.argument(ctx, node.expr, &node.formal)
+                        attempt.argument(ctx, node.expr, &formal)
                     }
                 })
                 .is_some()
             {
                 *self = attempt;
-            } else if pertinent(ctx, node.expr, &node.formal) {
+            } else if pertinent(ctx, node.expr, &formal) {
                 return None;
             } else {
                 failed.push(std::ptr::from_ref(node.expr));
@@ -4962,18 +4976,14 @@ fn argument_target_uncached(
             }
         }
     }
-    let own = solver.vars.len();
     let mut lifted = None;
     if !poly(arg) && !branch_lambda && !bare_branch {
-        // When the nested call's own type does not fit, its inference depends on
-        // the target in ways the placeholders do not capture: leave it alone.
         if ctx.pertinent_reference_branch(arg) {
             solver.branch_operands(ctx, arg, &f)?;
         } else {
             lifted = solver.lifted_argument(ctx, arg, &f)?;
         }
     }
-    let nested = own..solver.vars.len();
     // An exact method reference is pertinent to applicability: it is reduced before the
     // deferred functional arguments of nested calls (JLS 18.5.1).
     let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
@@ -5059,33 +5069,6 @@ fn argument_target_uncached(
             } else if diamond {
                 return None;
             }
-        }
-    }
-    if !diamond && !nested.is_empty() {
-        let determined = solver.determined();
-        let contextual_result = lifted
-            .as_ref()
-            .and_then(ivar)
-            .filter(|_| matches!(f, Type::Parameterized(..)));
-        // An invocation bound such as E <: Iterator<O> already supplies a
-        // parameterized type even when O defaults to Object.
-        if nested.into_iter().any(|i| {
-            let var = &solver.vars[i];
-            let mut bounds = var
-                .eq
-                .iter()
-                .chain(&var.lower)
-                .chain(var.upper.iter().skip(var.declared_upper_count));
-            !determined[i]
-                && Some(i) != contextual_result
-                && !bounds.any(|ty| {
-                    matches!(
-                        ty,
-                        Type::Parameterized(..) | Type::Member(..) | Type::Array(_)
-                    )
-                })
-        }) {
-            return None;
         }
     }
     let values = solver.solve()?;

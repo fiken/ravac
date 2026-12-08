@@ -2643,3 +2643,31 @@ public class Main {
 "#,
     );
 }
+
+#[test]
+fn sole_candidates_type_arguments_against_the_instantiated_formal() {
+    compare_program(
+        "inference-jls-sole-candidate-targets",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <T> int nameLength(Class<T> type) { return type.getSimpleName().length(); }
+    static <T> int size(Class<T> type, Map<String, ToIntFunction<Class<T>>> functions) {
+        return functions.get("name").applyAsInt(type);
+    }
+    static <A, B> List<B> map(Iterable<A> items, Function<? super A, ? extends B> fn) {
+        List<B> out = new ArrayList<>();
+        for (A item : items) out.add(fn.apply(item));
+        return out;
+    }
+    static void print(List<Integer> lengths) { System.out.println(lengths); }
+    public static void main(String[] args) {
+        System.out.println(size(String.class, Map.of("name", Main::nameLength)));
+        Collection<String> words = List.of("abc", "de");
+        print(map(Objects.requireNonNullElse(words, List.of()), String::length));
+    }
+}
+"#,
+    );
+}
