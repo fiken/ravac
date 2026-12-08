@@ -2415,3 +2415,20 @@ fn lub_merges_each_pair_of_parameterizations_once() {
         &[],
     );
 }
+
+#[test]
+fn inexact_method_references_do_not_constrain_parameters() {
+    compare_diagnostics(
+        "inference-inexact-reference-parameters",
+        &[(
+            "T.java",
+            r#"import java.util.function.*;
+class T {
+    static <U> void two(String s, U u) {}
+    static <X> X m(BiConsumer<X, Integer> c) { return null; }
+    void t() { Object o = m(T::two); }
+}"#,
+        )],
+        &[],
+    );
+}

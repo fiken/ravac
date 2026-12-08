@@ -2868,7 +2868,8 @@ impl<'e> Solver<'_, '_, 'e> {
         {
             let known = |d: &Type| proper(d) && !d.signature().contains("T#");
             exact = declared.iter().all(known) && ctx.exact_reference(base, name);
-            for (p, d) in params.iter().zip(&declared) {
+            // JLS 18.2.1: an inexact reference gives no constraints on the parameters.
+            for (p, d) in params.iter().zip(&declared).filter(|_| exact) {
                 if known(d) {
                     let mut attempt = self.clone();
                     let constraint = if exact
