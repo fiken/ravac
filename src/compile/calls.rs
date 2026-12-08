@@ -2454,17 +2454,31 @@ impl<'a> Context<'a, '_> {
                                 })
                                 && !method.fixed_parameters
                                 && method.generic()
-                                && let Some((reason, clauses)) = infer::nested_target_error(
+                            {
+                                if let Some(reason) = infer::inferred_argument_error(
+                                    self,
+                                    method,
+                                    receiver_type,
+                                    args,
+                                    target,
+                                ) {
+                                    self.case_error(
+                                        paren,
+                                        BodyError::InferredArgument(Box::new(reason)),
+                                    )?;
+                                    return Ok(None);
+                                }
+                                if let Some((reason, clauses)) = infer::nested_target_error(
                                     self,
                                     method,
                                     receiver_type,
                                     args,
                                     target,
                                     infer::InvocationPhase::BeforeDeferred,
-                                )
-                            {
-                                self.case_error(paren, BodyError::Inference(reason, clauses))?;
-                                return Ok(None);
+                                ) {
+                                    self.case_error(paren, BodyError::Inference(reason, clauses))?;
+                                    return Ok(None);
+                                }
                             }
                             if let Some(method) = selected.filter(|_| deferred)
                                 && self.report_inapplicable(

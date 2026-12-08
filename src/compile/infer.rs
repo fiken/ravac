@@ -2483,6 +2483,7 @@ pub(super) fn inferred_argument_error(
     if checks.is_empty() {
         return None;
     }
+    let result = target_captures(result, target);
     solver.return_compatible(&result, target).ok()?;
     let deferred = solver
         .deferred
@@ -2510,6 +2511,27 @@ pub(super) fn inferred_argument_error(
             deferred,
         })
     })
+}
+
+// A target that already holds the capture of this call's wildcard result.
+fn target_captures(result: Type, target: &Type) -> Type {
+    match (result, target) {
+        (Type::Parameterized(name, mut args), Type::Parameterized(owner, targets))
+            if name == *owner && args.len() == targets.len() =>
+        {
+            for (i, (arg, target)) in args.iter_mut().zip(targets).enumerate() {
+                if let Type::Capture(c) = target
+                    && wildcard(arg)
+                    && c.owner == name
+                    && c.index == i
+                {
+                    *arg = target.clone();
+                }
+            }
+            Type::Parameterized(name, args)
+        }
+        (result, _) => result,
+    }
 }
 
 pub(super) fn known_callback_inputs(ctx: &Context<'_, '_>, call: &Expr) -> bool {

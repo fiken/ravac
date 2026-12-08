@@ -406,6 +406,34 @@ interface C {
 }
 
 #[test]
+fn nested_generic_arguments_with_captured_results_are_checked_after_target_inference() {
+    let source = r#"import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collector;
+import java.util.stream.Stream;
+abstract class C {
+    abstract static class T<K> { abstract String f(); }
+    abstract <E> Function<E, E> id();
+    abstract static class Table<K, V> implements Map<K, V> {}
+    abstract <T, K, V> Collector<T, ?, Table<K, V>> table(Function<? super T, ? extends K> k, Function<? super T, ? extends V> v);
+    Table<String, T<?>> bad(Stream<T> stream) { return stream.collect(table(T::f, id())); }
+    Table<String, T> raw(Stream<T> stream) { return stream.collect(table(T::f, id())); }
+    Table<String, T<?>> wild(Stream<T<?>> stream) { return stream.collect(table(T::f, id())); }
+}"#;
+    for flags in [
+        &[][..],
+        &["-Xdiags:compact"],
+        &["--diags=formatterOptions=disambiguateTvars,where"],
+    ] {
+        compare_diagnostics(
+            "nested-captured-result-conversions",
+            &[("C.java", source)],
+            flags,
+        );
+    }
+}
+
+#[test]
 fn nested_generic_arguments_report_their_invocation_constraints() {
     let source = r#"import java.util.Optional;
 import java.util.stream.Stream;
