@@ -1924,6 +1924,13 @@ impl<'a> Context<'a, '_> {
         super_target: Option<SuperReceiver<'a>>,
     ) -> Result<ReferenceSearch<'a>> {
         let constructor = name == "<init>";
+        // Descriptor parameters are captured as javac checks them. The receiver uses `base` itself.
+        let site = std::ptr::from_ref(base) as usize;
+        let args: &[Type] = &args
+            .iter()
+            .enumerate()
+            .map(|(i, t)| generics::capture_at(self.classes, t.clone(), site + 1 + i))
+            .collect::<Vec<_>>();
         let captured;
         let receiver = if !constructor && capture {
             captured = generics::capture_receiver(self.classes, receiver.clone(), base);
@@ -3108,7 +3115,17 @@ impl<'a> Context<'a, '_> {
                 if found.is_some() || m.flags & VARARGS != 0 {
                     return None;
                 }
-                let mut params = m.params;
+                // A loaded method's parameters are erased. Use its generic signature, like a
+                // source method's declared parameters.
+                let mut params = if m.generic()
+                    && m.owner.hierarchy_sites.is_none()
+                    && let Ok(Some((params, _))) =
+                        generics::member_signature(self.classes, m.owner, &ty, &m)
+                {
+                    params
+                } else {
+                    m.params
+                };
                 if unbound {
                     params.insert(0, ty.clone());
                 }
@@ -3639,19 +3656,29 @@ impl<'a> Context<'a, '_> {
         owner_type: &Type,
         actual: &[Type],
         result: &Type,
+        base: &Expr,
     ) -> Option<String> {
-        if !method.fixed_parameters
-            && (method.name != "<init>"
-                || self.raw_constructor(owner_type, method.owner) == Some(RawConstructor::Infer))
-            && let Some(call) = infer::from_arguments(
-                self.classes,
-                method.owner,
-                Some(owner_type),
-                method,
-                actual,
-                CallContext::ReferenceResult(result),
-            )
+        if method.fixed_parameters
+            || method.name == "<init>"
+                && self.raw_constructor(owner_type, method.owner) != Some(RawConstructor::Infer)
         {
+            return None;
+        }
+        // javac captures each descriptor parameter type before checking it against the method.
+        let site = std::ptr::from_ref(base) as usize;
+        let actual: Vec<_> = actual
+            .iter()
+            .enumerate()
+            .map(|(i, t)| generics::capture_at(self.classes, t.clone(), site + 1 + i))
+            .collect();
+        if let Some(call) = infer::from_arguments(
+            self.classes,
+            method.owner,
+            Some(owner_type),
+            method,
+            &actual,
+            CallContext::ReferenceResult(result),
+        ) {
             method.params = call.params;
             method.result = call.result;
             method.inferred_exceptions = call
@@ -3699,6 +3726,7 @@ impl<'a> Context<'a, '_> {
             &owner,
             &params[usize::from(unbound)..],
             result,
+            base,
         ) {
             return Err(ReferenceError::Invalid(why));
         }
@@ -4044,7 +4072,8 @@ impl<'a> Context<'a, '_> {
         if polymorphic && matches!(&method.ret, Type::Object(n) if n == "java/lang/Object") {
             method.result = result.clone();
         }
-        if let Some(reason) = self.infer_reference_result(&mut method, &owner_type, actual, &result)
+        if let Some(reason) =
+            self.infer_reference_result(&mut method, &owner_type, actual, &result, base)
         {
             if !argument && !self.probing_types && self.diagnostics.is_some() {
                 return self.reference_diagnostic(

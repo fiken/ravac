@@ -3006,6 +3006,13 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut compatible = true;
         for output in outputs {
+            // A lambda's result expression is captured like an argument (JLS 18.2.1).
+            let output = if matches!(arg, Expr::Lambda(_)) && wildcarded(&output) && proper(&output)
+            {
+                generics::capture_conversion(ctx.classes, output, arg)
+            } else {
+                output
+            };
             if output != Type::Null {
                 compatible &= self.compatible(&output, &result).is_ok();
             }
@@ -4285,6 +4292,16 @@ fn argument_target_uncached(
         }
     }
     let nested = own..solver.vars.len();
+    // An exact method reference is pertinent to applicability: it is reduced before the
+    // deferred functional arguments of nested calls (JLS 18.5.1).
+    let exact_reference = matches!(arg, Expr::MethodReference(base, name, _, _)
+        if ivar(&f).is_none() && ctx.exact_reference(base, name));
+    if exact_reference {
+        let mut attempt = solver.clone();
+        if attempt.functional(ctx, arg, &f).is_some() {
+            solver = attempt;
+        }
+    }
     if let Some(target) = method.inference_target.as_ref().or(target)
         && result_type != Type::Void
     {
@@ -4393,15 +4410,22 @@ fn argument_target_uncached(
         })
 }
 
+/// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.
+fn captured_by(t: &Type, arg: &Expr) -> bool {
+    t.captures_from(arg)
+        || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+            && !specificity::all_results(arg, &mut |part| !t.captures_from(part))
+}
+
 /// Replaces the capture variables that capture conversion of `arg` introduced by
 /// the wildcards they capture, so that `arg` can be typed against the result again.
-fn uncapture(t: &Type, arg: &Expr) -> Type {
+pub(super) fn uncapture(t: &Type, arg: &Expr) -> Type {
     match t {
         Type::Parameterized(name, args) => Type::Parameterized(
             name.clone(),
             args.iter()
                 .map(|a| match a {
-                    Type::Capture(c) if a.captures_from(arg) => c.wildcard.clone(),
+                    Type::Capture(c) if captured_by(a, arg) => c.wildcard.clone(),
                     _ => uncapture(a, arg),
                 })
                 .collect(),

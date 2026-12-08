@@ -2440,6 +2440,16 @@ impl<'a> Context<'a, '_> {
                             &actual,
                             &args[index..],
                         )
+                        .or_else(|| {
+                            infer::argument_target(
+                                self,
+                                method,
+                                receiver_type,
+                                &actual,
+                                &args[index..],
+                                invocation_target,
+                            )
+                        })
                     } else {
                         None
                     }
@@ -2612,12 +2622,15 @@ impl<'a> Context<'a, '_> {
                         return Some(target);
                     }
                     // A target-first guess may not fit a nested generic call whose own
-                    // inference joins the invocation's (JLS 18.5.2.2).
+                    // inference joins the invocation's (JLS 18.5.2.2), or the arms of a
+                    // reference conditional.
                     if !m.fixed_parameters
                         && m.inference_target.is_some()
                         && param != declared
-                        && matches!(arg, Expr::Call(_, _, _, None, _))
-                        && !self.standalone_call(arg).unwrap_or(true)
+                        && (matches!(arg, Expr::Call(_, _, _, None, _))
+                            && !self.standalone_call(arg).unwrap_or(true)
+                            || matches!(arg, Expr::Conditional(_, yes, no, _)
+                                if !infer::standalone_conditional(self, yes, no)))
                         && let Some(target) = infer::argument_target(
                             self,
                             m,
@@ -2652,7 +2665,7 @@ impl<'a> Context<'a, '_> {
                     .filter(|t| {
                         matches!(t, Type::Parameterized(..) | Type::Intersection(_))
                             || independent_diamond && matches!(t, Type::Member(..))
-                            || m.fixed_parameters && matches!(t, Type::Variable(..) | Type::Member(..))
+                            || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
                             || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
                             || matches!(t, Type::Array(_) if m.flags & VARARGS == 0
                                 || index + 1 < m.params.len() || args.len() > m.params.len()

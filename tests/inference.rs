@@ -2072,3 +2072,139 @@ public class Main {
     );
     assert_eq!(output, b"String[][b, c]\n1x\n2y\n[c, b, a]\n");
 }
+
+#[test]
+fn anonymous_diamond_argument_without_target_implements_object_instantiation() {
+    compare_class_files(
+        "inference-anonymous-diamond-statement",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+public class Main {
+    interface Retryable<R> { R execute() throws Throwable; default String name() { return "default"; } }
+    static <R> R execute(Retryable<R> r) {
+        try { return r.execute(); } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+    static void invoke() {
+        execute(new Retryable<>() {
+            @Override public Void execute() { System.out.println(name()); return null; }
+            @Override public String name() { return "void"; }
+        });
+    }
+    public static void main(String[] args) {
+        invoke();
+        execute(new Retryable<>() { public String execute() { System.out.println("string"); return ""; } });
+    }
+}"#,
+        )],
+        &["demo.Main$1", "demo.Main$2"],
+    );
+}
+
+#[test]
+fn exact_reference_argument_precedes_nested_deferred_references() {
+    compare_class_files(
+        "inference-exact-reference-before-nested",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    final String name;
+    final List<String> params;
+    Main(String name, List<String> params) { this.name = name; this.params = params; }
+    String getName() { return name; }
+    List<String> getParams() { return params; }
+    static <U> int pick(Function<Main, ? extends U> key, Comparator<? super U> order, Main a, Main b) {
+        return order.compare(key.apply(a), key.apply(b));
+    }
+    public static void main(String[] args) {
+        Main a = new Main("a", List.of("x")), b = new Main("A", List.of());
+        System.out.println(Comparator.comparing(Main::getName, String::compareToIgnoreCase)
+            .thenComparing(Main::getParams, Comparator.comparingInt(List::size))
+            .compare(a, b));
+        System.out.println(pick(Main::getParams, Comparator.comparingInt(List::size), b, a));
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn conditional_argument_arms_are_captured_for_inference() {
+    let output = compare_program(
+        "inference-conditional-captured-arm",
+        r#"package demo;
+public class Main {
+    static <T> T convert(Object value, Class<T> type) { return type == null ? null : type.cast(value); }
+    static Class<?> type() { return String.class; }
+    static Object pick(Object element, boolean known) {
+        Object converted = convert(element, known ? type() : null);
+        return converted;
+    }
+    public static void main(String[] args) {
+        System.out.println(pick("x", true) + " " + pick("y", false));
+    }
+}"#,
+    );
+    assert_eq!(output, b"x null\n");
+}
+
+#[test]
+fn generic_call_arguments_take_variable_and_capture_parameters_as_target() {
+    compare_class_files(
+        "inference-variable-parameter-target",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+public class Main {
+    static class Holder<T> { final T value; Holder(String name, T value) { this.value = value; } }
+    @SuppressWarnings("unchecked")
+    static <T> T adapt(Object bean) { return (T) bean; }
+    static <T> Holder<T> diamond(Object bean) { return new Holder<>("d", adapt(bean)); }
+    static <T> Holder<T> explicit(Object bean) { return new Holder<T>("e", adapt(bean)); }
+    static List<?> replace(List<?> list) {
+        list.set(0, adapt("z"));
+        return list;
+    }
+    public static void main(String[] args) {
+        Holder<String> d = diamond("a");
+        Holder<String> e = explicit("b");
+        Object o = new Holder<>("o", adapt("c")).value;
+        System.out.println(d.value + e.value + o + replace(new ArrayList<>(List.of("y"))));
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn lambda_results_with_wildcards_are_captured_for_inference() {
+    compare_class_files(
+        "inference-captured-lambda-result",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <T> List<T> defer(Function<String, ? extends Collection<T>> f) { return new ArrayList<>(f.apply("x")); }
+    static List<?> source() { return List.of(1, 2); }
+    public static void main(String[] args) {
+        List<?> a = defer(s -> source());
+        List<?> b = defer(s -> {
+            List<?> found = source();
+            System.out.println(s);
+            return found;
+        });
+        System.out.println(a + " " + b);
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}

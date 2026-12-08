@@ -893,3 +893,58 @@ public class Main {
     );
     assert_eq!(output, b"[GREEN]\n[RED, GREEN]\n[a=1, bb=2]\n");
 }
+
+#[test]
+fn reference_parameters_are_captured_for_lookup_and_inference() {
+    let output = compare_program(
+        "mref-captured-parameters",
+        r#"package demo;
+import java.lang.reflect.Constructor;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    interface Resolver { <T> T resolve(Class<T> type); }
+    interface Registrar {}
+    static class A implements Registrar {}
+    static <T> T instantiate(Class<T> c) {
+        try { return c.getDeclaredConstructor().newInstance(); } catch (Exception e) { throw new RuntimeException(e); }
+    }
+    static <T> T instantiate(Class<?> c, Class<T> to) { return null; }
+    static <T> T instantiate(Constructor<T> c, Object... args) { return null; }
+    public static void main(String[] args) {
+        Resolver r = new Resolver() { public <T> T resolve(Class<T> t) { return null; } };
+        Function<Class<?>, Object> f = r::resolve;
+        Object[] resolved = Arrays.stream(new Class<?>[] { String.class, Integer.class }).map(r::resolve).toArray();
+        Map<Class<? extends Registrar>, Registrar> registrars = new LinkedHashMap<>();
+        Set.<Class<? extends Registrar>>of(A.class).forEach(c -> registrars.computeIfAbsent(c, Main::instantiate));
+        Function<Class<? extends Registrar>, Registrar> g = Main::instantiate;
+        System.out.println(f.apply(String.class) + " " + resolved.length + " " + registrars.size() + " " + g.apply(A.class).getClass().getSimpleName());
+    }
+}"#,
+    );
+    assert_eq!(output, b"null 2 1 A\n");
+}
+
+#[test]
+fn loaded_generic_references_do_not_bound_inputs_by_erased_parameters() {
+    let output = compare_program(
+        "mref-loaded-generic-inputs",
+        r#"package demo;
+import java.util.*;
+import java.util.AbstractMap.SimpleImmutableEntry;
+import java.util.Map.Entry;
+import java.util.stream.*;
+public class Main {
+    static Set<Entry<String, List<String>>> copy(Set<Entry<String, List<String>>> entries) {
+        return entries.stream().map(SimpleImmutableEntry::new)
+            .collect(Collectors.collectingAndThen(Collectors.toCollection(LinkedHashSet::new), Collections::unmodifiableSet));
+    }
+    public static void main(String[] args) {
+        Set<CharSequence> names = Stream.of("a", "b")
+            .collect(Collectors.collectingAndThen(Collectors.toCollection(LinkedHashSet::new), Collections::unmodifiableSet));
+        System.out.println(names + " " + copy(Set.of(Map.entry("k", List.of("v")))));
+    }
+}"#,
+    );
+    assert_eq!(output, b"[a, b] [k=[v]]\n");
+}

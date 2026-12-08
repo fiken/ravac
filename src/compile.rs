@@ -4235,7 +4235,14 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn checked_argument(&mut self, arg: &Expr, ty: &Type, offset: Option<usize>) -> Result<Type> {
-        let actual = self.conditional_arm(arg, ConditionalContext::Argument(ty))?;
+        // The arms of a conditional are typed before its result is captured.
+        let uncaptured = matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+            .then(|| infer::uncapture(ty, arg))
+            .filter(|t| t != ty);
+        let actual = self.conditional_arm(
+            arg,
+            ConditionalContext::Argument(uncaptured.as_ref().unwrap_or(ty)),
+        )?;
         if actual == Type::Void
             && let Some(pos) = offset
         {
