@@ -362,7 +362,9 @@ impl Context<'_, '_> {
         {
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
-            if probe.invocation_expr(expr, CallContext::Target(to)).is_ok()
+            probe.nested_argument_reason = true;
+            let typed = probe.invocation_expr(expr, CallContext::Target(to)).is_ok();
+            if (typed || probe.forced_target_errors.contains(&site.arguments))
                 && let Some((inference, _)) = probe.target_errors.remove(&site.arguments)
             {
                 return Ok(Some(inference));

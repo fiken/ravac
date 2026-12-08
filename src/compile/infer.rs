@@ -168,6 +168,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     proper_first: bool,
     /// The bound error of the first functional node that did not fit (`reduce_nodes`).
     node_failure: Option<String>,
+    /// List declared bounds first, as javac does for a variable lifted into an enclosing
+    /// invocation.
+    declared_first: bool,
     captured_calls: Option<Vec<CapturedCall>>,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
@@ -247,6 +250,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             infer_captures: false,
             proper_first: false,
             node_failure: None,
+            declared_first: false,
             captured_calls: None,
             deferred: vec![],
             failure: None,
@@ -752,6 +756,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         {
             return Err(());
         }
+        if self.proper_first
+            && let Some(b) = ivar(&t)
+        {
+            self.seed(a, b)?;
+        }
         self.vars[a].eq.push(t.clone());
         let var = self.vars[a].clone();
         // javac checks the new bound against the proper ones before the bounds it derives
@@ -801,6 +810,56 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 b,
                 Type::Variable(format!("{INFERENCE}{a}"), object().into()),
             )?;
+        }
+        Ok(())
+    }
+
+    /// javac's breadth-first incorporation of `a == b`: `a` receives the proper bounds of
+    /// `b` before any of them is checked.
+    fn seed(&mut self, a: usize, b: usize) -> Outcome {
+        let other = self.vars[b].clone();
+        let mut added = vec![];
+        for (kind, bounds) in [
+            (Bound::Lower, &other.lower),
+            (Bound::Eq, &other.eq),
+            (Bound::Upper, &other.upper),
+        ] {
+            for t in bounds.iter().filter(|t| proper(t)) {
+                let list = match kind {
+                    Bound::Lower => &mut self.vars[a].lower,
+                    Bound::Eq => &mut self.vars[a].eq,
+                    Bound::Upper => &mut self.vars[a].upper,
+                };
+                if !list.contains(t) {
+                    list.push(t.clone());
+                    added.push((kind, t.clone()));
+                }
+            }
+        }
+        for (kind, t) in added {
+            let list = match kind {
+                Bound::Lower => &mut self.vars[a].lower,
+                Bound::Eq => &mut self.vars[a].eq,
+                Bound::Upper => &mut self.vars[a].upper,
+            };
+            let at = list.iter().position(|x| *x == t).expect("seeded");
+            let rest = list.split_off(at);
+            let outcome = match kind {
+                Bound::Lower => self.add_lower(a, t),
+                Bound::Eq => self.add_eq(a, t),
+                Bound::Upper => self.add_upper(a, t),
+            };
+            let list = match kind {
+                Bound::Lower => &mut self.vars[a].lower,
+                Bound::Eq => &mut self.vars[a].eq,
+                Bound::Upper => &mut self.vars[a].upper,
+            };
+            for x in rest.into_iter().skip(1) {
+                if !list.contains(&x) {
+                    list.push(x);
+                }
+            }
+            outcome?;
         }
         Ok(())
     }
@@ -907,7 +966,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
     fn failure_message(&self) -> Option<String> {
-        self.format_failure(false, false)
+        self.format_failure(self.declared_first, false)
     }
 
     fn format_failure(&self, declared_first: bool, plain: bool) -> Option<String> {
@@ -3769,6 +3828,9 @@ impl<'e> Solver<'_, '_, 'e> {
             if matches!(f, Type::Array(_)) {
                 return None;
             }
+            if self.proper_first && pertinent(ctx, arg, f) {
+                return self.functional(ctx, arg, f);
+            }
             self.defer(arg, f);
             Some(())
         } else {
@@ -5182,12 +5244,22 @@ pub(super) fn invocation_failure(
     receiver: Option<&Type>,
     args: &[Expr],
     target: &Type,
+    nested: bool,
 ) -> Option<String> {
+    if !method
+        .owner
+        .erroneous_formals(Some(method.method))
+        .is_empty()
+    {
+        // javac recovers the erroneous bounds and checks the result against the target.
+        return None;
+    }
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
     solver.infer_captures = true;
     solver.trace = Some(Box::default());
     solver.proper_first = true;
+    solver.declared_first = nested;
     let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
     if result == Type::Void {
         return None;
@@ -5207,25 +5279,24 @@ pub(super) fn invocation_failure(
             continue;
         }
         let mut attempt = solver.clone();
-        if args
-            .iter()
-            .zip(&params)
-            .all(|(arg, param)| poly(arg) || attempt.argument(ctx, arg, param).is_some())
-            && attempt.clone().solve().is_some()
+        if args.iter().zip(&params).all(|(arg, param)| {
+            poly(arg) && !pertinent(ctx, arg, param) || attempt.argument(ctx, arg, param).is_some()
+        }) && attempt.clone().solve().is_some()
         {
-            applicable = Some((attempt, params));
+            applicable = Some((attempt, params, expand));
             break;
         }
     }
-    let (mut solver, params) = applicable?;
+    let declarations = solver;
+    let (mut solver, expanded_params, expanded) = applicable?;
     if solver.unchecked {
         // JLS 18.5.2.1: an unchecked invocation is compatible through its erased return type.
         return None;
     }
     solver.incorporate_declared(0..own)?;
     let mut nodes = std::mem::take(&mut solver.deferred);
-    for (arg, param) in args.iter().zip(&params) {
-        if poly(arg) {
+    for (arg, param) in args.iter().zip(&expanded_params) {
+        if poly(arg) && !pertinent(ctx, arg, param) {
             nodes.push(Deferred::outer(arg, param));
         }
     }
@@ -5237,12 +5308,22 @@ pub(super) fn invocation_failure(
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
         .is_some_and(|failed| failed.is_empty())
     {
-        return solver.node_failure.clone().or_else(|| solver.failure_message());
+        return solver
+            .node_failure
+            .clone()
+            .or_else(|| solver.failure_message());
     }
-    if solver.solve().is_some() {
+    let retry = solver.clone();
+    if solver.solve().is_some() || retry.clone().solve_all(true).is_some() {
         return None;
     }
-    solver.failure_message()
+    // javac reports a failed resolution through the arguments it rechecks.
+    args.iter()
+        .map(|arg| ctx.evidence(arg))
+        .collect::<Option<Vec<_>>>()
+        .filter(|_| solver.vars.len() == declarations.vars.len())
+        .and_then(|actual| solver.resolution_error(declarations, &params, &actual, expanded))
+        .or_else(|| solver.failure_message())
 }
 
 /// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.

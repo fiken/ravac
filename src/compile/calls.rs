@@ -3365,17 +3365,30 @@ impl<'a> Context<'a, '_> {
             {
                 method.params = params;
             }
-            let failure = match (&inferred, context) {
+            let failure = match context {
                 // The old reduction typed functional arguments from guesses; the driver
                 // reduces them as javac does.
-                (call, CallContext::Target(target))
-                    if infer::target_driver()
-                        && !method.fixed_parameters
-                        && call.as_ref().is_none_or(|call| {
-                            call.target_error.is_none() || args.iter().any(infer::poly)
-                        }) =>
+                CallContext::Target(target)
+                    if infer::target_driver() && !method.fixed_parameters =>
                 {
-                    infer::invocation_failure(self, method, receiver_type, args, target)
+                    // Saved branch arguments are typed; the driver reduces the originals.
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    infer::invocation_failure(
+                        self,
+                        method,
+                        receiver_type,
+                        args,
+                        target,
+                        // The formal's own variables lift the call into the enclosing
+                        // inference context.
+                        self.nested_argument_reason && target.contains_variable(&|_| true),
+                    )
                 }
                 _ => None,
             };

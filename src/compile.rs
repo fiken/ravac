@@ -1434,6 +1434,8 @@ struct Context<'a, 'p> {
     final_locals: HashMap<String, (usize, AssignmentError)>,
     local_constants: HashMap<String, Literal>,
     probing_types: bool,
+    /// Typing an argument against the formal of an inapplicable generic method.
+    nested_argument_reason: bool,
     trace_resolution: bool,
     /// The applicable candidates of a call resolved before its arguments are typed, with the
     /// call site and the selected one, for the verbose resolution note.
@@ -1544,6 +1546,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_locals: HashMap::default(),
             local_constants: HashMap::default(),
             probing_types: false,
+            nested_argument_reason: false,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             preselected_overloads: None,
             recover_ambiguous_calls: false,
@@ -4892,9 +4895,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 (site.map(|s| s.selector), site.map(|s| s.last.into())),
                 types.map(|t| t.args.as_slice()),
                 match context {
-                    CallContext::Target(target) if infer::target_driver() => {
-                        Some(target)
-                    }
+                    CallContext::Target(target) if infer::target_driver() => Some(target),
                     _ => None,
                 },
             )?
