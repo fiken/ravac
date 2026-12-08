@@ -2432,3 +2432,24 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn static_overloads_make_expression_method_references_inexact() {
+    compare_diagnostics(
+        "inference-inexact-expression-reference",
+        &[(
+            "T.java",
+            r#"class T {
+    interface IntS { int f(); }
+    interface ObjS { Integer f(); }
+    static void m(IntS s) {}
+    static void m(ObjS s) {}
+    int foo() { return 1; }
+    static int foo(int x) { return x; }
+    int bar() { return 1; }
+    void run(T c) { m(c::foo); m(this::foo); m(c::bar); }
+}"#,
+        )],
+        &[],
+    );
+}

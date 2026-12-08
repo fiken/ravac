@@ -3038,9 +3038,8 @@ impl<'a> Context<'a, '_> {
             self.lookup_candidates(owner, Some(&ty), name, None)
         }
         .ok()?;
-        let mut members = methods
-            .iter()
-            .filter(|m| qualified || m.flags & STATIC == 0);
+        // JLS 15.13.1: static members count against exactness for any qualifier.
+        let mut members = methods.iter();
         let method = members.next()?;
         if members.next().is_some()
             || method.flags & VARARGS != 0
