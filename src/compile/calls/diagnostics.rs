@@ -362,7 +362,7 @@ impl Context<'_, '_> {
         {
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
-            probe.nested_argument_reason = true;
+            probe.nested_argument_reason = Some(site.arguments);
             let typed = probe.invocation_expr(expr, CallContext::Target(to)).is_ok();
             if (typed || probe.forced_target_errors.contains(&site.arguments))
                 && let Some((inference, _)) = probe.target_errors.remove(&site.arguments)
@@ -830,6 +830,9 @@ impl Context<'_, '_> {
         compact: bool,
         with_where: bool,
     ) -> Result<Option<Inapplicable>> {
+        if let Some(reason) = &method.driver_inapplicable {
+            return Ok(Some(Inapplicable::from(reason.clone())));
+        }
         if let Some(failure) = &method.capture_mismatch {
             let mut p = TypePrinter::new(self.classes);
             let variables = p.print_types(&failure.variables);

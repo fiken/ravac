@@ -224,6 +224,8 @@ pub(super) struct Candidate<'a> {
     pub(super) imported: bool,
     pub(super) fixed_parameters: bool,
     pub(super) capture_mismatch: Option<Box<infer::CaptureMismatch>>,
+    /// Why JLS 18.5.1 rejects a candidate the argument types alone accept.
+    pub(super) driver_inapplicable: Option<String>,
     pub(super) inferred_exceptions: Option<Vec<Type>>,
     pub(super) access_from: &'a Class,
     pub(super) owner: &'a Class,
@@ -1388,6 +1390,7 @@ impl<'a> Context<'a, '_> {
                     }
                     let mut candidate = Candidate {
                         capture_mismatch: None,
+                        driver_inapplicable: None,
                         raw_receiver: false,
                         unchecked_inference: false,
                         abstract_arity: AbstractArity::Both,
@@ -3406,7 +3409,7 @@ impl<'a> Context<'a, '_> {
                         } => originals,
                         _ => args,
                     };
-                    infer::invocation_failure(
+                    match infer::invocation_failure(
                         self,
                         method,
                         receiver_type,
@@ -3414,8 +3417,22 @@ impl<'a> Context<'a, '_> {
                         target,
                         // The formal's own variables lift the call into the enclosing
                         // inference context.
-                        self.nested_argument_reason && target.contains_variable(&|_| true),
-                    )
+                        self.nested_argument_reason.is_some()
+                            && self.call_parens.last() == Some(&self.nested_argument_reason)
+                            && target.contains_variable(&|_| true),
+                    ) {
+                        Some(infer::InvocationFailure::Target(reason)) => Some(reason),
+                        // Argument typing checks a branch only against the erased formal.
+                        Some(infer::InvocationFailure::Inapplicable(reason))
+                            if args.iter().any(|arg| {
+                                matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                            }) =>
+                        {
+                            method.driver_inapplicable = reason;
+                            None
+                        }
+                        _ => None,
+                    }
                 }
                 _ => None,
             };
@@ -3460,6 +3477,7 @@ impl<'a> Context<'a, '_> {
             .zip(&actual)
             .map(|(arg, ty)| erroneous_value(arg, ty))
             .collect();
+        let mut driver_rejected = vec![false; methods.len()];
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for (candidate, method) in methods.iter().enumerate() {
@@ -3490,6 +3508,10 @@ impl<'a> Context<'a, '_> {
                     {
                         continue;
                     }
+                }
+                if method.driver_inapplicable.is_some() {
+                    driver_rejected[candidate] = true;
+                    continue;
                 }
                 applicable.push((method, params));
             }
@@ -3764,6 +3786,11 @@ impl<'a> Context<'a, '_> {
                 errors,
                 expand,
             }));
+        }
+        for (method, rejected) in methods.iter_mut().zip(driver_rejected) {
+            if !rejected {
+                method.driver_inapplicable = None;
+            }
         }
         if errors.failed_value && actual.contains(&Type::Void) {
             for (ty, arg) in actual.iter().zip(args) {

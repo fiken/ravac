@@ -1434,8 +1434,9 @@ struct Context<'a, 'p> {
     final_locals: HashMap<String, (usize, AssignmentError)>,
     local_constants: HashMap<String, Literal>,
     probing_types: bool,
-    /// Typing an argument against the formal of an inapplicable generic method.
-    nested_argument_reason: bool,
+    /// The argument parenthesis of a call typed against the formal of an inapplicable
+    /// generic method.
+    nested_argument_reason: Option<usize>,
     trace_resolution: bool,
     /// The applicable candidates of a call resolved before its arguments are typed, with the
     /// call site and the selected one, for the verbose resolution note.
@@ -1546,7 +1547,7 @@ impl<'a, 'p> Context<'a, 'p> {
             final_locals: HashMap::default(),
             local_constants: HashMap::default(),
             probing_types: false,
-            nested_argument_reason: false,
+            nested_argument_reason: None,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             preselected_overloads: None,
             recover_ambiguous_calls: false,

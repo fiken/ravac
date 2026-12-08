@@ -5261,6 +5261,13 @@ fn argument_target_uncached(
 
 /// Why the invocation type of an applicable call cannot be inferred against `target`
 /// (JLS 18.5.2.1), as javac's `InferenceException` reports it.
+pub(super) enum InvocationFailure {
+    /// JLS 18.5.1 rejects the method, with the reason when the bounds give one.
+    Inapplicable(Option<String>),
+    /// JLS 18.5.2: the invocation is not compatible with its target.
+    Target(String),
+}
+
 pub(super) fn invocation_failure(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
@@ -5268,14 +5275,28 @@ pub(super) fn invocation_failure(
     args: &[Expr],
     target: &Type,
     nested: bool,
-) -> Option<String> {
+) -> Option<InvocationFailure> {
+    invocation_failure_reason(ctx, method, receiver, args, target, nested).map_or_else(
+        |reason| Some(InvocationFailure::Inapplicable(reason)),
+        |target| target.map(InvocationFailure::Target),
+    )
+}
+
+fn invocation_failure_reason(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: &Type,
+    nested: bool,
+) -> std::result::Result<Option<String>, Option<String>> {
     if !method
         .owner
         .erroneous_formals(Some(method.method))
         .is_empty()
     {
         // javac recovers the erroneous bounds and checks the result against the target.
-        return None;
+        return Ok(None);
     }
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
@@ -5283,40 +5304,27 @@ pub(super) fn invocation_failure(
     solver.trace = Some(Box::default());
     solver.proper_first = true;
     solver.declared_first = nested;
-    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    let Some(MethodType { params, result, .. }) =
+        solver.method_type(method.owner, receiver, method)
+    else {
+        return Ok(None);
+    };
     if result == Type::Void {
-        return None;
+        return Ok(None);
     }
     let own = solver.vars.len();
-    let mut applicable = None;
-    for expand in [false, true] {
-        let mut params = params.clone();
-        if expand {
-            if method.flags & VARARGS == 0 {
-                break;
-            }
-            calls::expand_varargs(&mut params, args.len())?;
-            params.truncate(args.len());
-        }
-        if params.len() != args.len() {
-            continue;
-        }
-        let mut attempt = solver.clone();
-        if args.iter().zip(&params).all(|(arg, param)| {
-            poly(arg) && !pertinent(ctx, arg, param) || attempt.argument(ctx, arg, param).is_some()
-        }) && attempt.clone().solve().is_some()
-        {
-            applicable = Some((attempt, params, expand));
-            break;
-        }
-    }
+    let Some(applicable) = solver.applicability(ctx, method, &params, args) else {
+        return Ok(None);
+    };
     let declarations = solver;
     let (mut solver, expanded_params, expanded) = applicable?;
     if solver.unchecked {
         // JLS 18.5.2.1: an unchecked invocation is compatible through its erased return type.
-        return None;
+        return Ok(None);
     }
-    solver.incorporate_declared(0..own)?;
+    if solver.incorporate_declared(0..own).is_none() {
+        return Ok(None);
+    }
     let mut nodes = std::mem::take(&mut solver.deferred);
     for (arg, param) in args.iter().zip(&expanded_params) {
         if poly(arg) && !pertinent(ctx, arg, param) {
@@ -5325,28 +5333,70 @@ pub(super) fn invocation_failure(
     }
     solver.failure = None;
     if solver.return_compatible(&result, target).is_err() {
-        return solver.failure_message();
+        return Ok(solver.failure_message());
     }
     if !solver
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
         .is_some_and(|failed| failed.is_empty())
     {
-        return solver
+        return Ok(solver
             .node_failure
             .clone()
-            .or_else(|| solver.failure_message());
+            .or_else(|| solver.failure_message()));
     }
     let retry = solver.clone();
     if solver.solve().is_some() || retry.clone().solve_all(true).is_some() {
-        return None;
+        return Ok(None);
     }
     // javac reports a failed resolution through the arguments it rechecks.
-    args.iter()
+    Ok(args
+        .iter()
         .map(|arg| ctx.evidence(arg))
         .collect::<Option<Vec<_>>>()
         .filter(|_| solver.vars.len() == declarations.vars.len())
         .and_then(|actual| solver.resolution_error(declarations, &params, &actual, expanded))
-        .or_else(|| solver.failure_message())
+        .or_else(|| solver.failure_message()))
+}
+
+impl<'e> Solver<'_, '_, 'e> {
+    /// JLS 18.5.1 for the driver: the bounds of the first applicable arity, or why the last
+    /// one fails. `None` when the arity cannot be expanded.
+    fn applicability(
+        &self,
+        ctx: &Context<'_, '_>,
+        method: &calls::Candidate<'_>,
+        params: &[Type],
+        args: &'e [Expr],
+    ) -> Option<std::result::Result<(Self, Vec<Type>, bool), Option<String>>> {
+        let mut rejection = None;
+        for expand in [false, true] {
+            let mut params = params.to_vec();
+            if expand {
+                if method.flags & VARARGS == 0 {
+                    break;
+                }
+                calls::expand_varargs(&mut params, args.len())?;
+                params.truncate(args.len());
+            }
+            if params.len() != args.len() {
+                continue;
+            }
+            let mut attempt = self.clone();
+            if !args.iter().zip(&params).all(|(arg, param)| {
+                poly(arg) && !pertinent(ctx, arg, param)
+                    || attempt.argument(ctx, arg, param).is_some()
+            }) {
+                rejection = attempt.failure_message();
+                continue;
+            }
+            let mut solved = attempt.clone();
+            if solved.solve().is_some() {
+                return Some(Ok((attempt, params, expand)));
+            }
+            rejection = solved.failure_message();
+        }
+        Some(Err(rejection))
+    }
 }
 
 /// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.
