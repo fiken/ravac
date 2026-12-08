@@ -212,7 +212,11 @@ impl Context<'_, '_> {
                     }
                 }
                 if captured.result.reference() != r.result.reference() {
+                    // javac: a switch result is a poly expression, never a standalone primitive.
                     return Some(returns.iter().all(|e| {
+                        if matches!(e, Expr::Switch(_)) {
+                            return captured.result.reference();
+                        }
                         probe
                             .invocation_expr(e, CallContext::standalone(e))
                             .is_ok_and(|t| t.reference() == captured.result.reference())

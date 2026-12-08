@@ -2208,3 +2208,24 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn switch_results_in_lambdas_are_poly_for_most_specific() {
+    let output = compare_program(
+        "inference-switch-lambda-most-specific",
+        r#"package demo;
+class Main {
+    interface IntS { int f(); }
+    interface ObjS { Integer f(); }
+    static void m(IntS s) { System.out.println("int " + s.f()); }
+    static void m(ObjS s) { System.out.println("obj " + s.f()); }
+    public static void main(String[] args) {
+        int k = args.length;
+        m(() -> switch (k) { case 0 -> 1; default -> 2; });
+        m(() -> { return switch (k) { case 0: yield 3; default: yield 4; }; });
+        m(() -> k + 5);
+    }
+}"#,
+    );
+    assert_eq!(output, b"obj 1\nobj 3\nint 5\n");
+}
