@@ -2344,3 +2344,20 @@ class Main {
     );
     assert_eq!(output, b"p 1\n1\nfalse\ntrue\ncce\n");
 }
+
+#[test]
+fn lub_orders_intersection_members_by_rank_then_name() {
+    let output = compare_program(
+        "inference-lub-rank-order",
+        r#"package demo;
+class Main {
+    @SafeVarargs static <T> String m(T... ts) { return ts.getClass().getComponentType().getSimpleName(); }
+    public static void main(String[] args) {
+        System.out.println(m(java.time.Instant.EPOCH, java.time.LocalTime.NOON));
+        System.out.println(m(1, "s"));
+        System.out.println(m(1L, 2.0));
+    }
+}"#,
+    );
+    assert_eq!(output, b"Temporal\nSerializable\nNumber\n");
+}

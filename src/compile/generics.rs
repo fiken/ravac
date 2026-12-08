@@ -3191,15 +3191,8 @@ fn common_type(
         };
         minimal.push(Type::Parameterized(owner.name.clone(), args));
     }
-    if minimal.len() > 1 {
-        minimal.sort_by_cached_key(|t| {
-            let name = t.class_name().unwrap();
-            (
-                classes.get(&name).is_ok_and(|c| c.flags & INTERFACE != 0),
-                name.into_owned(),
-            )
-        });
-    }
+    // javac's closureMin: classes, then interfaces, each by descending rank, then name.
+    order_intersection(classes, &mut minimal);
     Some(Type::from_bounds(minimal))
 }
 
