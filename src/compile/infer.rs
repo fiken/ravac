@@ -72,10 +72,11 @@ fn debug() -> bool {
     *DEBUG.get_or_init(|| std::env::var_os("RAVAC_INFER_DEBUG").is_some())
 }
 
-/// The JLS 18.5.2.2 driver (`RAVAC_INFER=jls`), replacing the guessing paths step by step.
+/// The JLS 18.5.2.2 driver for argument targets; `RAVAC_INFER=legacy` selects the old
+/// source-order reduction for comparison.
 pub(super) fn jls() -> bool {
     static JLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *JLS.get_or_init(|| std::env::var("RAVAC_INFER").is_ok_and(|v| v == "jls"))
+    *JLS.get_or_init(|| std::env::var("RAVAC_INFER").map_or(true, |v| v != "legacy"))
 }
 
 fn wildcard(t: &Type) -> bool {
@@ -165,7 +166,7 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
     /// unique to the call they stand for.
     fresh_prefix: Option<std::rc::Rc<str>>,
-    /// Reduces with the JLS 18.5.2.2 driver (`RAVAC_INFER=jls`).
+    /// Reduces with the JLS 18.5.2.2 driver.
     jls: bool,
 }
 
@@ -2849,10 +2850,11 @@ impl<'e> Solver<'_, '_, 'e> {
             if ctx.diamond_allocation(e).is_some() {
                 // As on the old path: a diamond that cannot be lifted, such as an anonymous
                 // class with class-dependent constructor bounds, has its standalone type.
-                let lifted = match scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e)) {
-                    Some(diamond) => diamond.lift(self)?,
-                    None => scopes.with_scope(&probe, e, |p| p.evidence(e))?,
-                };
+                let lifted =
+                    match scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e)) {
+                        Some(diamond) => diamond.lift(self)?,
+                        None => scopes.with_scope(&probe, e, |p| p.evidence(e))?,
+                    };
                 self.compatible(&lifted, result).ok()?;
                 continue;
             }
@@ -3485,9 +3487,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         !(0..nodes.len()).any(|j| {
                             j != i
                                 && stuck[i].iter().any(|&a| {
-                                    outputs[j]
-                                        .iter()
-                                        .any(|&b| a == b || self.depends_on(a, b))
+                                    outputs[j].iter().any(|&b| a == b || self.depends_on(a, b))
                                 })
                         })
                     })
@@ -3576,7 +3576,11 @@ impl<'e> Solver<'_, '_, 'e> {
             Expr::MethodReference(base, name, _, _) => !ctx.exact_reference(base, name),
             _ => false,
         };
-        let input = if implicit { unresolved(&params) } else { vec![] };
+        let input = if implicit {
+            unresolved(&params)
+        } else {
+            vec![]
+        };
         if inputs {
             input
         } else {
@@ -4677,7 +4681,11 @@ fn argument_target_uncached(
         }
         let mut attempt = solver.clone();
         let failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
-        if poly(arg) && failed.as_ref().is_none_or(|f| f.contains(&std::ptr::from_ref(arg))) {
+        if poly(arg)
+            && failed
+                .as_ref()
+                .is_none_or(|f| f.contains(&std::ptr::from_ref(arg)))
+        {
             if !implicit_lambda(arg) {
                 return None;
             }

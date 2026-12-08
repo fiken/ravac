@@ -44,24 +44,8 @@ pub fn javac_major() -> u8 {
         .unwrap()
 }
 
-thread_local! {
-    static JLS_INFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Runs `f` with ravac's JLS 18.5.2.2 inference driver (`RAVAC_INFER=jls`).
-pub fn with_jls_inference<T>(f: impl FnOnce() -> T) -> T {
-    JLS_INFERENCE.set(true);
-    let result = f();
-    JLS_INFERENCE.set(false);
-    result
-}
-
 pub fn ravac() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ravac"));
-    if JLS_INFERENCE.get() {
-        command.env("RAVAC_INFER", "jls");
-    }
-    command
+    Command::new(env!("CARGO_BIN_EXE_ravac"))
 }
 
 pub fn success(command: &mut Command) -> Output {

@@ -1427,7 +1427,7 @@ struct Context<'a, 'p> {
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
     inferred_returns: Option<probes::LambdaReturns>,
-    /// Records the scope of each lambda result expression (`RAVAC_INFER=jls`).
+    /// Records the scope of each lambda result expression for the JLS 18.5.2.2 driver.
     return_scopes: Option<infer::BranchScopes>,
     rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
