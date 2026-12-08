@@ -849,12 +849,7 @@ impl<'a> Candidate<'a> {
         classes: &Classes<'_>,
         receiver: Option<&Type>,
     ) -> Result<Option<Vec<Type>>> {
-        if self.fixed_parameters
-            || self.raw_receiver
-            || !self.generic()
-            || self.owner.hierarchy_sites.is_some()
-                && generics::ScopedBounds::source_bounds(self.owner, self).is_none()
-        {
+        if self.fixed_parameters || self.raw_receiver || !self.generic() {
             return Ok(None);
         }
         if receiver.is_none() && self.flags & STATIC == 0 {
@@ -3182,7 +3177,7 @@ impl<'a> Context<'a, '_> {
                 let listed = applicable.iter().map(|&i| methods[i].clone()).collect();
                 self.preselected_overloads = Some((offset, listed, chosen));
             }
-            if let Ok(Some(call)) = self.select_at(
+            let selected = self.select_at(
                 owner,
                 receiver,
                 std::slice::from_mut(&mut methods[index]),
@@ -3190,8 +3185,14 @@ impl<'a> Context<'a, '_> {
                 context,
                 offset,
                 check,
-            ) {
-                return Ok(Some(call.offset(index)));
+            );
+            match selected {
+                Ok(Some(call)) => return Ok(Some(call.offset(index))),
+                // javac reports the failure against the chosen overload.
+                Ok(None) if self.diagnostic_count() > first && self.probing_types => {
+                    return Ok(None);
+                }
+                _ => {}
             }
             if infer::debug() {
                 eprintln!(
@@ -3405,9 +3406,7 @@ impl<'a> Context<'a, '_> {
             let failure = match context {
                 // The old reduction typed functional arguments from guesses; the driver
                 // reduces them as javac does.
-                CallContext::Target(target)
-                    if !method.fixed_parameters =>
-                {
+                CallContext::Target(target) if !method.fixed_parameters => {
                     // Saved branch arguments are typed; the driver reduces the originals.
                     let args = match check {
                         ArgumentCheck::Invocation {

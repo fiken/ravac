@@ -2285,7 +2285,6 @@ fn infer_from_bounds<'a>(
     }
 }
 
-
 fn default_bounds<'a>(
     classes: &Classes<'_>,
     scoped: &ScopedBounds<'_>,

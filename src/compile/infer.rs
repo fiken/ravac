@@ -79,7 +79,6 @@ pub(super) fn jls() -> bool {
     *JLS.get_or_init(|| std::env::var("RAVAC_INFER").map_or(true, |v| v != "legacy"))
 }
 
-
 fn wildcard(t: &Type) -> bool {
     matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
 }
@@ -1238,6 +1237,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         out
     }
 
+    /// `a` and the unresolved variables it depends on transitively.
+    fn cycle(&self, a: usize, remaining: &[usize]) -> Vec<usize> {
+        let mut set = vec![a];
+        let mut i = 0;
+        while let Some(&b) = set.get(i) {
+            for d in self.depends(b) {
+                if remaining.contains(&d) && !set.contains(&d) {
+                    set.push(d);
+                }
+            }
+            i += 1;
+        }
+        set
+    }
+
     // Resolve proper equality and lower bounds together before instantiating dependent captures.
     fn proper_lowers(&self) -> Vec<Option<Type>> {
         let mut values = vec![None; self.vars.len()];
@@ -1536,6 +1550,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             } else {
                 ready
             };
+            if let [a] = batch[..]
+                && self.vars[a].capture.is_none()
+                && self.candidate(a, &values).is_none()
+                && let Some(fresh) = self.fresh_variables(&self.cycle(a, &remaining))
+            {
+                for (b, t) in fresh {
+                    values[b] = Some(t.clone());
+                    self.vars[b].eq.push(t);
+                    remaining.retain(|r| *r != b);
+                }
+                continue;
+            }
             let mut chosen = vec![];
             for &a in &batch {
                 let mut value = self.candidate(a, &values);
@@ -1569,8 +1595,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         values[a] = Some(fresh.clone());
                         self.vars[a].eq.push(fresh);
                     }
-                } else if self.add_eq(a, value).is_err() {
-                    return None;
+                } else {
+                    let mut attempt = self.clone();
+                    if attempt.add_eq(a, value).is_ok() {
+                        *self = attempt;
+                    } else {
+                        // JLS 18.4 second attempt for the variables `a` depends on.
+                        let fresh = self.fresh_variables(&self.cycle(a, &remaining))?;
+                        for (b, t) in fresh {
+                            values[b] = Some(t.clone());
+                            self.vars[b].eq.push(t);
+                            remaining.retain(|r| *r != b);
+                        }
+                    }
                 }
                 remaining.retain(|r| *r != a);
             }
@@ -1604,36 +1641,68 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// A fresh type variable for `a` when its only bounds are upper bounds that mention it.
     fn uninferred(&self, a: usize) -> Option<Type> {
+        let mentions = self.vars[a].upper.iter().any(|u| {
+            let mut found = false;
+            visit(u, &mut |i| found |= i == a);
+            found
+        });
+        if !mentions {
+            return None;
+        }
+        Some(self.fresh_variables(&[a])?.pop()?.1)
+    }
+
+    /// JLS 18.4: fresh type variables for `set`, whose only bounds are upper bounds, each
+    /// bounded by its upper bounds with the set replaced by the fresh variables.
+    fn fresh_variables(&self, set: &[usize]) -> Option<Vec<(usize, Type)>> {
         let prefix = self.fresh_prefix.as_deref()?;
-        let var = &self.vars[a];
-        if !var.eq.is_empty()
-            || !var.lower.is_empty()
-            || var.capture.is_some()
-            || !var.upper.iter().any(|u| {
-                let mut found = false;
-                visit(u, &mut |i| found |= i == a);
-                found
-            })
-        {
+        if set.iter().any(|&a| {
+            let var = &self.vars[a];
+            !var.eq.is_empty() || !var.lower.is_empty() || var.capture.is_some()
+        }) {
             return None;
         }
-        let name = format!("{prefix}{a}.{}", var.name);
-        let link = std::rc::Rc::new(crate::syntax::VariableDeclaration::default());
-        let erased = generics::glb(self.classes, var.upper.iter().map(Type::erased).collect())?;
+        let name = |a: usize| format!("{prefix}{a}.{}", self.vars[a].name);
         let mut inner: Vec<Option<Type>> = vec![None; self.vars.len()];
-        inner[a] = Some(Type::Variable(
-            name.clone(),
-            crate::syntax::VariableBound::recursive(erased.erased(), link.clone()),
-        ));
-        let upper: Vec<Type> = var.upper.iter().map(|u| substitute(u, &inner)).collect();
-        if !upper.iter().all(proper) {
-            return None;
+        let mut links = vec![];
+        for &a in set {
+            let link = std::rc::Rc::new(crate::syntax::VariableDeclaration::default());
+            let erased = generics::glb(
+                self.classes,
+                self.vars[a].upper.iter().map(Type::erased).collect(),
+            )
+            .unwrap_or_else(object);
+            inner[a] = Some(Type::Variable(
+                name(a),
+                crate::syntax::VariableBound::recursive(erased.erased(), link.clone()),
+            ));
+            links.push(link);
         }
-        let upper = generics::glb(self.classes, upper)?;
-        Some(Type::Variable(
-            name,
-            crate::syntax::VariableBound::complete(upper, Some(link)),
-        ))
+        set.iter()
+            .zip(links)
+            .map(|(&a, link)| {
+                let upper: Vec<Type> = self.vars[a]
+                    .upper
+                    .iter()
+                    .map(|u| substitute(u, &inner))
+                    .collect();
+                if !upper.iter().all(proper) {
+                    return None;
+                }
+                let upper = if upper.is_empty() {
+                    object()
+                } else {
+                    generics::glb(self.classes, upper)?
+                };
+                Some((
+                    a,
+                    Type::Variable(
+                        name(a),
+                        crate::syntax::VariableBound::complete(upper, Some(link)),
+                    ),
+                ))
+            })
+            .collect()
     }
 
     fn apply(t: &Type, values: &[Type]) -> Type {
@@ -1839,9 +1908,13 @@ fn invocation(
     context: CallContext,
 ) -> Option<generics::InferredCall> {
     let mut solver = Solver::new(classes);
-    if let CallContext::Standalone(Some(site)) = context {
-        solver.fresh_prefix = Some(format!("{}{site}.", crate::syntax::FRESH_VARIABLE).into());
-    }
+    // JLS 18.4: a variable whose bounds mention it resolves to a fresh type variable.
+    solver.fresh_prefix = Some(match context {
+        CallContext::Standalone(Some(site)) => {
+            format!("{}{site}.", crate::syntax::FRESH_VARIABLE).into()
+        }
+        _ => crate::syntax::FRESH_VARIABLE.into(),
+    });
     let target = match context {
         CallContext::Target(t) | CallContext::ReferenceResult(t) => Some(t),
         _ => None,
@@ -3000,7 +3073,10 @@ pub(super) fn from_arguments(
             return Some(call);
         }
     }
-    generics::from_arguments(classes, owner, receiver, method, actual, context)
+    if matches!(context, CallContext::Evidence) {
+        return generics::from_arguments(classes, owner, receiver, method, actual, context);
+    }
+    None
 }
 
 /// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,

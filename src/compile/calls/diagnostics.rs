@@ -1000,6 +1000,11 @@ impl Context<'_, '_> {
                 }
             }
             let previous_captures = clauses.captures().len();
+            let named_captures = self
+                .classes
+                .simple_names
+                .as_deref()
+                .map(|n| n.borrow().capture_count());
             let _captures = if let Some(ArgumentDisplay::Speculative(_)) = &arg.display
                 && let Some(checked) = &arg.ty
             {
@@ -1018,8 +1023,7 @@ impl Context<'_, '_> {
             } else {
                 None
             };
-            let free = matches!(arg.expr, Some(Expr::MethodReference(..)))
-                && !vars.is_empty();
+            let free = matches!(arg.expr, Some(Expr::MethodReference(..))) && !vars.is_empty();
             let mismatch = if free {
                 let names: Vec<&str> = vars.split(',').collect();
                 let declared = self
@@ -1089,7 +1093,14 @@ impl Context<'_, '_> {
                         .iter()
                         .map(|a| Some((a.ty.as_ref()?, a.expr)))
                         .collect::<Option<Vec<_>>>()
-                    && let Some(infer::ApplicabilityError::Reason(reason)) =
+                    && let Some(infer::ApplicabilityError::Reason(reason)) = {
+                        // The bounds name their own captures, not the speculative argument's.
+                        let _scope =
+                            crate::diagnostics::names::NameScope::enter(self.classes, |names| {
+                                if let Some(count) = named_captures {
+                                    names.truncate_captures(count);
+                                }
+                            });
                         infer::applicability_error(
                             self,
                             method.owner,
@@ -1102,6 +1113,7 @@ impl Context<'_, '_> {
                                 infer::InferenceSite::Method(&shown_vars)
                             },
                         )
+                    }
                 {
                     return Ok(Some(Inapplicable::from(reason)));
                 }

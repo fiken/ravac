@@ -94,6 +94,14 @@ impl SimpleNames {
         }
     }
 
+    pub fn capture_count(&self) -> usize {
+        self.captures.len()
+    }
+
+    pub fn truncate_captures(&mut self, count: usize) {
+        self.captures.truncate(count);
+    }
+
     pub fn use_captures(&mut self, captures: &[CapturedType]) {
         self.captures.clear();
         self.captures.extend_from_slice(captures);
