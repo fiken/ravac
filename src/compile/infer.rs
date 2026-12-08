@@ -79,12 +79,6 @@ pub(super) fn jls() -> bool {
     *JLS.get_or_init(|| std::env::var("RAVAC_INFER").map_or(true, |v| v != "legacy"))
 }
 
-/// Invocation targets are inferred by the JLS driver alone, without `generics::from_target`
-/// (`RAVAC_TARGET=driver`, until it is the default).
-pub(super) fn target_driver() -> bool {
-    static DRIVER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DRIVER.get_or_init(|| std::env::var("RAVAC_TARGET").is_ok_and(|v| v == "driver"))
-}
 
 fn wildcard(t: &Type) -> bool {
     matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
@@ -2934,8 +2928,7 @@ pub(super) fn applicability_error(
         // resolved.
         let lower = expr
             .filter(|expr| {
-                (ivar(p).is_some() || target_driver())
-                    && matches!(expr, Expr::Call(_, _, _, None, _))
+                matches!(expr, Expr::Call(_, _, _, None, _))
                     && ctx.standalone_call(expr).ok() == Some(false)
             })
             .and_then(|expr| {
@@ -5158,7 +5151,7 @@ fn argument_target_uncached(
             solver = attempt;
         } else if method.inference_target.is_some()
             // A relaxed formal of the enclosing call is a guess, like the old engine's.
-            && (!target_driver() || target.direct_wildcard().is_some())
+            && target.direct_wildcard().is_some()
         {
             // The parameters bound from this target are a better guess than none.
             return None;

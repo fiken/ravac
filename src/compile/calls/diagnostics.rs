@@ -1018,8 +1018,7 @@ impl Context<'_, '_> {
             } else {
                 None
             };
-            let free = infer::target_driver()
-                && matches!(arg.expr, Some(Expr::MethodReference(..)))
+            let free = matches!(arg.expr, Some(Expr::MethodReference(..)))
                 && !vars.is_empty();
             let mismatch = if free {
                 let names: Vec<&str> = vars.split(',').collect();

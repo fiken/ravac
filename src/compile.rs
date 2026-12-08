@@ -4229,7 +4229,6 @@ impl<'a, 'p> Context<'a, 'p> {
             m.params.len() == args.len()
                 && m.flags & VARARGS == 0
                 && m.params == candidates[0].params
-                && m.boxed_target.is_none()
                 && (m.fixed_parameters
                     || !m
                         .binary_signature
@@ -4863,30 +4862,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         } else {
             if let CallContext::Target(target) = context {
-                let boxed = conversions::wrapper(target).map(|(name, _)| Type::Object(name.into()));
                 for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
-                    let infer = |target| {
-                        generics::from_target(
-                            self,
-                            candidate.owner,
-                            receiver_type.as_ref(),
-                            candidate,
-                            target,
-                            args,
-                        )
-                    };
-                    if infer::target_driver() {
-                        candidate.inference_target = Some(target.clone());
-                    } else if let Some(call) = infer(target) {
-                        candidate.inference_target = Some(target.clone());
-                        candidate.params = call.params;
-                        candidate.result = call.result;
-                        if call.exceptions.is_some() {
-                            candidate.inferred_exceptions = call.exceptions;
-                        }
-                    } else if let Some(boxed) = &boxed {
-                        candidate.boxed_target = infer(boxed);
-                    }
+                    candidate.inference_target = Some(target.clone());
                 }
             }
         }
@@ -4903,7 +4880,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 (site.map(|s| s.selector), site.map(|s| s.last.into())),
                 types.map(|t| t.args.as_slice()),
                 match context {
-                    CallContext::Target(target) if infer::target_driver() => Some(target),
+                    CallContext::Target(target) => Some(target),
                     _ => None,
                 },
             )?

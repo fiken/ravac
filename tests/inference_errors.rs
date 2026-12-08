@@ -1292,3 +1292,48 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn primitive_formals_report_the_nested_call_upper_bound() {
+    compare_diagnostics(
+        "primitive-formal-nested-bound",
+        &[(
+            "Test.java",
+            r#"import java.util.function.*;
+class Test {
+    void take(int x, Supplier<String> s) {}
+    <B,C> C get(C x, Function<B,C> f) {return x;}
+    void run() {
+        take(get("x", t -> { class L { void bad() { missing(); } } return "x"; }), () -> unknown);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn conditional_capture_conflicts_reject_the_enclosing_call() {
+    compare_diagnostics(
+        "conditional-capture-conflict",
+        &[(
+            "T.java",
+            r#"class T {
+    static class Box<A> { A value; }
+    static class Text extends Box<String> {}
+    static Box<Object> cell;
+    static <A> Box<? extends A> read(Box<A> b) { return b; }
+    static <T> void put(Box<T> box, T value) { box.value = value; }
+    static void test(int n, Object value, Text t) {
+        put(n > 0 ? read(t) : read(cell), new Object());
+        put(switch (n) {
+            case 0 -> { Box<String> cell = new Text(); yield read(cell); }
+            default -> read(cell);
+        }, new Object());
+        put(value instanceof Text cell ? read(cell) : read(cell), new Object());
+    }
+}"#,
+        )],
+        &[],
+    );
+}

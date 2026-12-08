@@ -232,7 +232,6 @@ pub(super) struct Candidate<'a> {
     pub(super) qualifier: &'a Class,
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
-    pub(super) boxed_target: Option<generics::InferredCall>,
     pub(super) inference_target: Option<Type>,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
     pub(super) target_error: Option<String>,
@@ -1395,7 +1394,6 @@ impl<'a> Context<'a, '_> {
                         unchecked_inference: false,
                         abstract_arity: AbstractArity::Both,
                         imported: false,
-                        boxed_target: None,
                         inference_target: None,
                         target_error: None,
                         forced_target_error: false,
@@ -2579,8 +2577,7 @@ impl<'a> Context<'a, '_> {
                         return Some(target.clone());
                     }
                     // javac types the results of an inapplicable call without a target.
-                    if infer::target_driver()
-                        && methods.len() == 1
+                    if methods.len() == 1
                         && !m.fixed_parameters
                         && m.generic()
                         && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
@@ -2606,7 +2603,7 @@ impl<'a> Context<'a, '_> {
                         .or_else(|| {
                             // Inference against the target failed and is reported at the call;
                             // the arguments are typed against the applicable instantiation.
-                            let target = invocation_target.filter(|_| infer::target_driver())?;
+                            let target = invocation_target?;
                             infer::driver_argument_target(
                                 self,
                                 m,
@@ -3409,7 +3406,7 @@ impl<'a> Context<'a, '_> {
                 // The old reduction typed functional arguments from guesses; the driver
                 // reduces them as javac does.
                 CallContext::Target(target)
-                    if infer::target_driver() && !method.fixed_parameters =>
+                    if !method.fixed_parameters =>
                 {
                     // Saved branch arguments are typed; the driver reduces the originals.
                     let args = match check {
@@ -3444,8 +3441,7 @@ impl<'a> Context<'a, '_> {
                         _ => None,
                     }
                 }
-                _ if infer::target_driver()
-                    && !method.fixed_parameters
+                _ if !method.fixed_parameters
                     && method.generic()
                     && args
                         .iter()
@@ -3488,15 +3484,6 @@ impl<'a> Context<'a, '_> {
                 // An error the old reduction also found is reported through its paths.
                 method.forced_target_error = method.target_error.is_none();
                 method.target_error = failure;
-            }
-            if conversions::unboxed(&method.result).is_none()
-                && let Some(call) = &method.boxed_target
-            {
-                method.params.clone_from(&call.params);
-                method.result.clone_from(&call.result);
-                if call.exceptions.is_some() {
-                    method.inferred_exceptions.clone_from(&call.exceptions);
-                }
             }
         }
         // Like javac's error type, an argument that already produced an error fits any parameter.
