@@ -666,3 +666,26 @@ fn type_variables_cannot_take_type_arguments() {
         &[],
     );
 }
+
+#[test]
+fn class_comparison_with_variable_bounded_wildcard_relaxes_the_bound() {
+    let diagnostics = compare_diagnostics(
+        "capture-variable-bound-comparison",
+        &[(
+            "C.java",
+            r#"import javax.xml.transform.Source;
+import javax.xml.transform.dom.DOMSource;
+class C<T extends Source> {
+    boolean dom(Class<? extends T> c) { return DOMSource.class == c; }
+    boolean string(Class<? extends T> c) { return String.class == c; }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.err.incomparable.types")
+            .count(),
+        1
+    );
+}

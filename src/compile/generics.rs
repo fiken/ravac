@@ -2856,6 +2856,18 @@ fn within_cast_bound(
             Some(&pair),
         );
     }
+    // A wildcard's or captured variable's variable bound is relaxed (javac's `relaxBound`).
+    if matches!(argument, Type::Extends(_) | Type::Capture(_))
+        && matches!(upper, Type::Variable(..))
+    {
+        let mut bound = std::rc::Rc::new(upper.clone());
+        while let Type::Variable(_, b) = &*bound {
+            bound = b.resolved();
+        }
+        let relaxed = cast_projection(&bound, true, CastVariables::Rewrite)
+            .unwrap_or_else(|| (*bound).clone());
+        return assignable(classes, lower, &relaxed);
+    }
     if let Type::Variable(name, _) = argument {
         if assignable(classes, lower, &replace_variable(upper, name, lower))? {
             return Ok(true);
