@@ -218,7 +218,12 @@ fn invalid_type_bound(
 }
 
 pub(crate) fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
-    subtype_check(classes, actual, wanted, None, true)
+    subtype_check(classes, actual, wanted, None, true, true)
+}
+
+/// Subtyping as javac's cast check uses it: supertypes by substitution, without capture.
+fn cast_assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
+    subtype_check(classes, actual, wanted, None, true, false)
 }
 
 struct BoundCheck<'a> {
@@ -268,8 +273,10 @@ fn subtype_check(
     wanted: &Type,
     active: Option<&BoundCheck<'_>>,
     allow_raw: bool,
+    capture: bool,
 ) -> Result<bool> {
-    let subtype = |from: &Type, to: &Type| subtype_check(classes, from, to, active, allow_raw);
+    let subtype =
+        |from: &Type, to: &Type| subtype_check(classes, from, to, active, allow_raw, capture);
     if same_type_reference(actual, wanted)
         || classes.missing_type(actual)
         || classes.missing_type(wanted)
@@ -333,6 +340,7 @@ fn subtype_check(
                 wanted,
                 Some(&check),
                 allow_raw,
+                capture,
             )
         }
         (_, Type::Member(outer, inner)) => {
@@ -348,14 +356,15 @@ fn subtype_check(
         (
             Type::Member(..) | Type::Parameterized(..) | Type::Object(_),
             Type::Parameterized(target, args),
-        ) => Ok(match generics::as_super(classes, actual, target)? {
+        ) => Ok(match captured_as_super(classes, actual, target, capture)? {
             Some(Type::Parameterized(_, got)) => {
                 if got.len() != args.len() {
                     return Ok(false);
                 }
                 // Type argument containment requires subtyping without unchecked conversion.
-                let subtype =
-                    |from: &Type, to: &Type| subtype_check(classes, from, to, active, false);
+                let subtype = |from: &Type, to: &Type| {
+                    subtype_check(classes, from, to, active, false, capture)
+                };
                 for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
                     let compatible = match bound {
                         Type::Wildcard => true,
@@ -404,6 +413,25 @@ fn subtype_check(
     }
 }
 
+/// JLS 4.10.2: the supertypes of a wildcard-parameterized type are those of its capture.
+fn captured_as_super(
+    classes: &Classes<'_>,
+    actual: &Type,
+    target: &str,
+    capture: bool,
+) -> Result<Option<Type>> {
+    match actual {
+        Type::Parameterized(name, args)
+            if capture && name != target && generics::has_wildcard(args) =>
+        {
+            let site = std::ptr::from_ref(actual) as usize;
+            let captured = generics::capture_at(classes, actual.clone(), site);
+            generics::as_super(classes, &captured, target)
+        }
+        _ => generics::as_super(classes, actual, target),
+    }
+}
+
 fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
     reference_cast_in(classes, source, target, None)
 }
@@ -425,7 +453,7 @@ fn reference_cast_in(
         }
         return Ok(true);
     }
-    if assignable(classes, source, target)? || assignable(classes, target, source)? {
+    if cast_assignable(classes, source, target)? || cast_assignable(classes, target, source)? {
         return Ok(true);
     }
     if let Type::Variable(_, upper) = source {

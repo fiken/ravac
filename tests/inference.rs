@@ -2361,3 +2361,32 @@ class Main {
     );
     assert_eq!(output, b"Temporal\nSerializable\nNumber\n");
 }
+
+#[test]
+fn supertypes_of_wildcard_types_are_taken_from_their_capture() {
+    compare_diagnostics(
+        "inference-capture-before-supertype",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+class T {
+    interface Sup<X> {}
+    static class Foo<T> implements Sup<List<T>> {}
+    static class Num<T extends Number> implements Sup<List<T>> {}
+    static class Bar<T> extends ArrayList<List<T>> {}
+    static void take(Sup<List<?>> s) {}
+    static void number(Sup<List<? extends Number>> s) {}
+    static void list(List<List<?>> s) {}
+    static void ok(Collection<? extends List<?>> s) {}
+    void t(Foo<?> foo, Num<?> num, Bar<?> bar, ArrayList<? extends Number> numbers) {
+        take(foo);
+        number(num);
+        list(bar);
+        ok(bar);
+        List<? extends Number> view = numbers;
+    }
+}"#,
+        )],
+        &[],
+    );
+}

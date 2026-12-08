@@ -131,7 +131,7 @@ pub(super) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: usize) -
     actual
 }
 
-fn has_wildcard(args: &[Type]) -> bool {
+pub(super) fn has_wildcard(args: &[Type]) -> bool {
     args.iter()
         .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
 }
