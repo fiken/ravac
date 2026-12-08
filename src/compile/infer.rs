@@ -166,6 +166,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     infer_captures: bool,
     /// Check a new bound against the proper bounds first, as javac's incorporation queue does.
     proper_first: bool,
+    /// The bound error of the first functional node that did not fit (`reduce_nodes`).
+    node_failure: Option<String>,
     captured_calls: Option<Vec<CapturedCall>>,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
@@ -244,6 +246,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             applicability_only: false,
             infer_captures: false,
             proper_first: false,
+            node_failure: None,
             captured_calls: None,
             deferred: vec![],
             failure: None,
@@ -3164,6 +3167,10 @@ impl<'e> Solver<'_, '_, 'e> {
             if attempt.scoped_operand(&probe, e, result, &scopes).is_some() {
                 *self = attempt;
             } else if poly(e) || scopes.with_scope(&probe, e, |p| p.evidence(e)).is_some() {
+                // Keep the bound error for the diagnostic.
+                if self.failure.is_none() {
+                    *self = attempt;
+                }
                 return None;
             }
             // An erroneous result is reported where the body is attributed; like javac, it
@@ -3870,9 +3877,13 @@ impl<'e> Solver<'_, '_, 'e> {
                 .is_some()
             {
                 *self = attempt;
-            } else if pertinent(ctx, node.expr, &formal) {
-                return None;
             } else {
+                if self.node_failure.is_none() {
+                    self.node_failure = attempt.failure_message();
+                }
+                if pertinent(ctx, node.expr, &formal) {
+                    return None;
+                }
                 failed.push(std::ptr::from_ref(node.expr));
             }
         }
@@ -5222,11 +5233,13 @@ pub(super) fn invocation_failure(
     if solver.return_compatible(&result, target).is_err() {
         return solver.failure_message();
     }
-    if solver
+    if !solver
         .reduce_nodes(ctx, nodes, &BranchScopes::default())
         .is_some_and(|failed| failed.is_empty())
-        && solver.solve().is_some()
     {
+        return solver.node_failure.clone().or_else(|| solver.failure_message());
+    }
+    if solver.solve().is_some() {
         return None;
     }
     solver.failure_message()
