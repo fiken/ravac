@@ -171,6 +171,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// List declared bounds first, as javac does for a variable lifted into an enclosing
     /// invocation.
     declared_first: bool,
+    /// The first variable lifted from a nested invocation during applicability: javac
+    /// lists its declared bounds first.
+    lifted_from: Option<usize>,
     captured_calls: Option<Vec<CapturedCall>>,
     /// Functional arguments of lifted invocations, reduced only once the enclosing
     /// invocation has contributed its own constraints (JLS 18.5.2.2).
@@ -251,6 +254,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             proper_first: false,
             node_failure: None,
             declared_first: false,
+            lifted_from: None,
             captured_calls: None,
             deferred: vec![],
             failure: None,
@@ -966,7 +970,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
     fn failure_message(&self) -> Option<String> {
-        self.format_failure(self.declared_first, false)
+        let lifted = self.lifted_from.is_some_and(|own| {
+            self.failure
+                .is_some_and(|(a, ..)| a >= own && !self.vars[a].diamond_parameter)
+        });
+        self.format_failure(self.declared_first || lifted, false)
     }
 
     fn format_failure(&self, declared_first: bool, plain: bool) -> Option<String> {
@@ -2602,6 +2610,7 @@ pub(super) fn functional_bound_error<'e>(
     let MethodType {
         mut params, result, ..
     } = solver.method_type(method.owner, receiver, method)?;
+    solver.lifted_from = Some(solver.vars.len());
     if expanded {
         calls::expand_varargs(&mut params, args.len())?;
     }
@@ -2878,6 +2887,7 @@ pub(super) fn applicability_error(
             (sig, std::borrow::Cow::Owned(variable_names(&solver.vars)))
         }
     };
+    solver.lifted_from = Some(solver.vars.len());
     let mut params = sig.params;
     let arity_error = || {
         (site == InferenceSite::Diamond).then(|| {
@@ -2920,14 +2930,23 @@ pub(super) fn applicability_error(
         // resolved.
         let lower = expr
             .filter(|expr| {
-                ivar(p).is_some()
+                (ivar(p).is_some() || target_driver())
                     && matches!(expr, Expr::Call(_, _, _, None, _))
                     && ctx.standalone_call(expr).ok() == Some(false)
             })
             .and_then(|expr| {
                 let mut attempt = solver.clone();
                 let result = attempt.lift_call(ctx, expr)?;
-                if ivar(&result).is_some() || proper(&result) {
+                // javac captures a wildcard-parameterized instantiation of a returned
+                // variable first (JLS 18.5.2.1); the actual type has that capture.
+                let captured = ivar(&result).is_some_and(|i| {
+                    let var = &attempt.vars[i];
+                    var.eq
+                        .iter()
+                        .chain(&var.lower)
+                        .any(|t| t.direct_wildcard().is_some())
+                });
+                if (ivar(p).is_some() || captured) && (ivar(&result).is_some() || proper(&result)) {
                     return None;
                 }
                 solver = attempt;
@@ -3614,11 +3633,15 @@ impl ReturnedDiamond {
 
     fn lift(self, solver: &mut Solver<'_, '_, '_>) -> Option<Type> {
         let owner = solver.classes.get(&self.owner).ok()?;
+        let first = solver.vars.len();
         let mut signature = solver.constructor_type(
             owner,
             self.constructor.as_ref().map(|c| &owner.methods[c.index]),
             self.enclosing.as_ref(),
         )?;
+        for variable in &mut solver.vars[first..] {
+            variable.diamond_parameter = true;
+        }
         if self.constructor.is_some_and(|c| c.varargs) {
             calls::expand_varargs(&mut signature.params, self.arguments.len())?;
             signature.params.truncate(self.arguments.len());

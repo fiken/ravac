@@ -2922,6 +2922,24 @@ impl<'a> Context<'a, '_> {
                             return Ok(None);
                         }
                     }
+                    // A failure forced by the driver is reported where the result is converted,
+                    // which the enclosing invocation does.
+                    let mut forced = None;
+                    if let Expr::Call(_, _, _, None, Some(site)) = arg
+                        && self.forced_target_errors.contains(&site.arguments)
+                        && let Some((reason, suffix)) =
+                            self.target_errors.get(&site.arguments).cloned()
+                        && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                        && !diagnostics[before..]
+                            .iter()
+                            .any(|d| d.offset == site.arguments)
+                    {
+                        forced = Some(diagnostics.len());
+                        diagnostics.push(BodyDiagnostic {
+                            offset: site.arguments,
+                            kind: BodyError::Inference(reason, suffix),
+                        });
+                    }
                     if let (Some(method), Some(pos)) = (selected, offset)
                         && let Expr::Call(_, _, _, None, Some(site)) = arg
                         && let Some(error) = self.diagnostics.as_deref().and_then(|ds| {
@@ -2946,6 +2964,15 @@ impl<'a> Context<'a, '_> {
                             pos,
                             before..=before + error,
                         )?;
+                    }
+                    if let Some(at) = forced
+                        && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                        && diagnostics
+                            .get(at)
+                            .is_some_and(|d| matches!(d.kind, BodyError::Inference(..)))
+                    {
+                        // Only an inapplicable enclosing invocation reports it.
+                        diagnostics.remove(at);
                     }
                     if let Some(method) = selected
                         && let Expr::Call(_, _, _, None, Some(site)) = arg
@@ -3413,8 +3440,9 @@ impl<'a> Context<'a, '_> {
                 }
             }
             if failure.is_some() {
+                // An error the old reduction also found is reported through its paths.
+                method.forced_target_error = method.target_error.is_none();
                 method.target_error = failure;
-                method.forced_target_error = true;
             }
             if conversions::unboxed(&method.result).is_none()
                 && let Some(call) = &method.boxed_target

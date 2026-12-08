@@ -1534,9 +1534,6 @@ impl<'a> Context<'a, '_> {
             && let Some(site) = self.call_parens.last().copied().flatten()
         {
             if method.forced_target_error {
-                // javac attributes the deferred bodies after a failed inference only for
-                // recovery; the inference error is reported at the call.
-                self.diagnostics.as_deref_mut().unwrap().truncate(first);
                 return Ok(false);
             }
             let Some(reason) = infer::inferred_argument_error(self, method, receiver, args, target)
