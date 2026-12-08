@@ -11884,6 +11884,38 @@ fn deprecated_doc_tags_match_javac_in_diagnostics_and_classfiles() {
 }
 
 #[test]
+fn lint_keys_are_accepted_like_javac() {
+    let w = Workspace::new("lint-keys");
+    fs::write(w.0.join("Example.java"), "class Example {}").unwrap();
+    let help = success(jdk("javac").arg("--help-lint"));
+    let mut keys: Vec<String> = String::from_utf8_lossy(&help.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("    ")?.split_whitespace().next())
+        .filter(|key| key.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        .map(str::to_owned)
+        .collect();
+    keys.extend(["incubating", "output-file-clash", "no-such-key"].map(str::to_owned));
+    for key in keys {
+        for flag in [format!("-Xlint:{key}"), format!("-Xlint:-{key}")] {
+            let run = |mut compiler: Command| {
+                compiler
+                    .current_dir(&w.0)
+                    .args(["-d", "out", &flag, "Example.java"])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            };
+            assert_eq!(
+                run(Command::new(env!("CARGO_BIN_EXE_ravac"))),
+                run(jdk("javac")),
+                "{flag}"
+            );
+        }
+    }
+}
+
+#[test]
 fn strictfp_diagnostics_match_javac() {
     let w = Workspace::new("strictfp-lint");
     let valid = r#"strictfp interface Example {

@@ -508,6 +508,7 @@ pub(crate) enum Category {
 const UNIMPLEMENTED: &[&str] = &[
     "exports",
     "missing-explicit-ctor",
+    "output-file-clash",
     "processing",
     "requires-automatic",
     "text-blocks",
@@ -1104,7 +1105,9 @@ impl Lint {
                     let Some(category) = Category::named(name, compiler_release) else {
                         // Accept javac's additional categories even when ravac implements no
                         // warnings for them.
-                        if UNIMPLEMENTED.contains(&name) {
+                        if UNIMPLEMENTED.contains(&name)
+                            || name == "incubating" && compiler_release >= 25
+                        {
                             continue;
                         }
                         return false;
