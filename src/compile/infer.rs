@@ -2847,8 +2847,12 @@ impl<'e> Solver<'_, '_, 'e> {
         // Functional expressions within the results join the deferred nodes, in their scope.
         for e in results {
             if ctx.diamond_allocation(e).is_some() {
-                let diamond = scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e))?;
-                let lifted = diamond.lift(self)?;
+                // As on the old path: a diamond that cannot be lifted, such as an anonymous
+                // class with class-dependent constructor bounds, has its standalone type.
+                let lifted = match scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e)) {
+                    Some(diamond) => diamond.lift(self)?,
+                    None => scopes.with_scope(&probe, e, |p| p.evidence(e))?,
+                };
                 self.compatible(&lifted, result).ok()?;
                 continue;
             }
