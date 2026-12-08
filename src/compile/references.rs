@@ -2843,6 +2843,9 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn probe_return(&mut self, expr: &Expr) -> Result<Type> {
+        if let Some(scopes) = &self.return_scopes {
+            scopes.record(self, expr);
+        }
         let returns = self.inferred_returns.as_ref().unwrap();
         let mode = returns.mode;
         let start = returns.types.len();
@@ -2896,6 +2899,41 @@ impl<'a> Context<'a, '_> {
             self.inferred_returns.as_mut().unwrap().types.push(boxed);
         }
         Ok(value)
+    }
+
+    /// The scope of each result expression of a block lambda body.
+    pub(super) fn return_scopes(
+        &self,
+        statements: &[Statement],
+        params: &[Type],
+        lambda: &Lambda,
+        sam: &Method,
+    ) -> Option<infer::BranchScopes> {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        probe.catches = sam.exceptions.to_vec();
+        for (name, input) in lambda.params.iter().zip(params) {
+            probe.declare(name, input).ok()?;
+        }
+        let scopes = infer::BranchScopes::arms();
+        probe.return_scopes = Some(scopes.clone());
+        probe.inferred_returns = Some(probes::LambdaReturns {
+            mode: probes::ReturnMode::Shape,
+            block: probes::ValueBlock::Compatible,
+            deferred: false,
+            types: vec![],
+            diamonds: vec![],
+        });
+        let block_method = lambda_method(
+            "<lambda>".into(),
+            self.before_super || self.method.flags & STATIC != 0,
+            Type::Object("java/lang/Object".into()),
+            sam,
+        );
+        probe.method = &block_method;
+        probe.before_super = false;
+        probe.block(statements).ok()?;
+        Some(scopes)
     }
 
     pub(super) fn lambda_returns(

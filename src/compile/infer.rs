@@ -72,6 +72,12 @@ fn debug() -> bool {
     *DEBUG.get_or_init(|| std::env::var_os("RAVAC_INFER_DEBUG").is_some())
 }
 
+/// The JLS 18.5.2.2 driver (`RAVAC_INFER=jls`), replacing the guessing paths step by step.
+pub(super) fn jls() -> bool {
+    static JLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *JLS.get_or_init(|| std::env::var("RAVAC_INFER").is_ok_and(|v| v == "jls"))
+}
+
 fn wildcard(t: &Type) -> bool {
     matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
 }
@@ -159,6 +165,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
     /// unique to the call they stand for.
     fresh_prefix: Option<std::rc::Rc<str>>,
+    /// Reduces with the JLS 18.5.2.2 driver (`RAVAC_INFER=jls`).
+    jls: bool,
 }
 
 #[derive(Clone)]
@@ -168,6 +176,18 @@ struct Deferred<'e> {
     formal: Type,
     variables: std::ops::Range<usize>,
     varargs: bool,
+}
+
+impl<'e> Deferred<'e> {
+    fn outer(expr: &'e Expr, formal: &Type) -> Self {
+        Self {
+            expr,
+            scopes: BranchScopes::Outer,
+            formal: formal.clone(),
+            variables: 0..0,
+            varargs: false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -217,6 +237,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             deferred: vec![],
             failure: None,
             fresh_prefix: None,
+            jls: false,
         }
     }
 
@@ -2785,6 +2806,53 @@ impl<'e> Solver<'_, '_, 'e> {
         Some(self.instantiate(formal))
     }
 
+    /// ‹e → R› for each result expression e of a lambda body, in its scope (JLS 18.2.1).
+    fn lambda_results(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        lambda: &'e Lambda,
+        params: &[Type],
+        sam: &Method,
+        result: &Type,
+    ) -> Option<()> {
+        let mut pool = Pool::default();
+        let mut probe = ctx.type_probe(&mut pool);
+        for (name, input) in lambda.params.iter().zip(params) {
+            probe.declare(name, input).ok()?;
+        }
+        let (results, scopes) = match &lambda.body {
+            LambdaBody::Value(body) => {
+                let scopes = BranchScopes::arms();
+                scopes.record(&probe, &body.expr);
+                (vec![&body.expr], scopes)
+            }
+            LambdaBody::Block(statements) => {
+                let mut out = vec![];
+                specificity::return_expressions(statements, &mut out);
+                let scopes = ctx.return_scopes(statements, params, lambda, sam)?;
+                (out, scopes)
+            }
+        };
+        // Functional expressions within the results join the deferred nodes, in their scope.
+        for e in results {
+            if ctx.diamond_allocation(e).is_some() {
+                let diamond = scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e))?;
+                let lifted = diamond.lift(self)?;
+                self.compatible(&lifted, result).ok()?;
+                continue;
+            }
+            let mut attempt = self.clone();
+            if attempt.scoped_operand(&probe, e, result, &scopes).is_some() {
+                *self = attempt;
+            } else if poly(e) || scopes.with_scope(&probe, e, |p| p.evidence(e)).is_some() {
+                return None;
+            }
+            // An erroneous result is reported where the body is attributed; like javac, it
+            // is compatible with any target.
+        }
+        Some(())
+    }
+
     /// Reduces ‹arg → F› for a lambda expression or method reference (JLS 18.2.1).
     fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         let resolved;
@@ -2902,6 +2970,9 @@ impl<'e> Solver<'_, '_, 'e> {
             return Some(());
         }
         let outputs = match arg {
+            Expr::Lambda(lambda) if self.jls => {
+                return self.lambda_results(ctx, lambda, &params, sam, &result);
+            }
             Expr::Lambda(lambda) => {
                 let single = match &lambda.body {
                     LambdaBody::Value(body) => Some(&body.expr),
@@ -2937,11 +3008,13 @@ impl<'e> Solver<'_, '_, 'e> {
                             // The call's own functional arguments see the lambda's
                             // parameters, so they are reduced here.
                             let mut outer: Vec<_> = attempt.deferred.drain(..pending).collect();
-                            attempt.reduce_deferred(&probe);
+                            let reduced = attempt.reduce_deferred(&probe);
                             outer.append(&mut attempt.deferred);
                             attempt.deferred = outer;
-                            *self = attempt;
-                            return Some(());
+                            if reduced.is_some() {
+                                *self = attempt;
+                                return Some(());
+                            }
                         }
                     }
                 }
@@ -3200,6 +3273,14 @@ impl<'e> Solver<'_, '_, 'e> {
         if poly(arg) {
             return self.functional(ctx, arg, f).map(|()| None);
         }
+        // javac: a conditional or switch with a stuck functional result is one deferred node.
+        if self.jls
+            && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+            && !self.node_variables(ctx, arg, f, true).is_empty()
+        {
+            self.defer(arg, f);
+            return Some(None);
+        }
         if matches!(arg, Expr::Switch(_)) {
             if self.applicability_only && ctx.has_nested_callback(arg) {
                 // Each yield must see the pattern bindings and locals of its own arm.
@@ -3243,9 +3324,12 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Expr::Switch(switch) = arg {
             let mut attempt = self.clone();
             let results = specificity::switch_results(switch);
-            if results
-                .iter()
-                .any(|r| poly(r) || has_implicit_call_result(r))
+            // JLS 15.28.1: a switch in an invocation context is a poly expression; each
+            // result is compatible with the target.
+            if self.jls
+                || results
+                    .iter()
+                    .any(|r| poly(r) || has_implicit_call_result(r))
                 || self.infer_captures
             {
                 let scopes = BranchScopes::collect(ctx, arg)?;
@@ -3284,13 +3368,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     fn defer(&mut self, expr: &'e Expr, formal: &Type) {
-        self.deferred.push(Deferred {
-            expr,
-            scopes: BranchScopes::Outer,
-            formal: formal.clone(),
-            variables: 0..0,
-            varargs: false,
-        });
+        self.deferred.push(Deferred::outer(expr, formal));
     }
 
     fn scoped_operand(
@@ -3344,11 +3422,11 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     /// Reduces the deferred functional arguments, dropping those that do not fit.
-    fn reduce_deferred(&mut self, ctx: &Context<'_, '_>) {
-        self.reduce_deferred_in(ctx, &BranchScopes::default());
+    fn reduce_deferred(&mut self, ctx: &Context<'_, '_>) -> Option<()> {
+        self.reduce_deferred_in(ctx, &BranchScopes::default())
     }
 
-    fn reduce_deferred_in(&mut self, ctx: &Context<'_, '_>, scopes: &BranchScopes) {
+    fn reduce_deferred_in(&mut self, ctx: &Context<'_, '_>, scopes: &BranchScopes) -> Option<()> {
         for arg in std::mem::take(&mut self.deferred) {
             let mut attempt = self.clone();
             if scopes
@@ -3359,6 +3437,132 @@ impl<'e> Solver<'_, '_, 'e> {
             {
                 *self = attempt;
             }
+        }
+        Some(())
+    }
+
+    /// JLS 18.5.2.2: reduces each node once its input variables are resolved; when every
+    /// node is stuck, resolves the input variables of one whose inputs no other node's
+    /// outputs influence (javac `pickDeferredNode` + `solveAny`).
+    fn reduce_nodes(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        mut nodes: Vec<Deferred<'e>>,
+        scopes: &BranchScopes,
+    ) -> Option<()> {
+        loop {
+            nodes.append(&mut self.deferred);
+            if nodes.is_empty() {
+                return Some(());
+            }
+            let stuck: Vec<_> = nodes
+                .iter()
+                .map(|n| self.node_variables(ctx, n.expr, &n.formal, true))
+                .collect();
+            let pick = stuck.iter().position(Vec::is_empty).unwrap_or_else(|| {
+                let outputs: Vec<_> = nodes
+                    .iter()
+                    .map(|n| self.node_variables(ctx, n.expr, &n.formal, false))
+                    .collect();
+                (0..nodes.len())
+                    .find(|&i| {
+                        !(0..nodes.len()).any(|j| {
+                            j != i
+                                && stuck[i].iter().any(|&a| {
+                                    outputs[j]
+                                        .iter()
+                                        .any(|&b| a == b || self.depends_on(a, b))
+                                })
+                        })
+                    })
+                    .unwrap_or(0)
+            });
+            if !stuck[pick].is_empty() {
+                self.resolve_some(&stuck[pick], false)?;
+            }
+            let node = nodes.remove(pick);
+            let scopes = match node.scopes {
+                BranchScopes::Arms(_) => &node.scopes,
+                BranchScopes::Outer => scopes,
+            };
+            // A node that does not fit proposes no bounds; the invocation's final check
+            // reports it.
+            let mut attempt = self.clone();
+            if scopes
+                .with_scope(ctx, node.expr, |ctx| {
+                    if poly(node.expr) {
+                        attempt.functional(ctx, node.expr, &node.formal)
+                    } else {
+                        attempt.argument(ctx, node.expr, &node.formal)
+                    }
+                })
+                .is_some()
+            {
+                *self = attempt;
+            }
+        }
+    }
+
+    /// The unresolved input (or output) variables of ‹expr → formal› (JLS 18.5.2.2).
+    fn node_variables(
+        &self,
+        ctx: &Context<'_, '_>,
+        expr: &Expr,
+        formal: &Type,
+        inputs: bool,
+    ) -> Vec<usize> {
+        let unresolved = |types: &[Type]| {
+            let instantiated: Vec<_> = types.iter().map(|t| self.instantiate(t)).collect();
+            input_variables(&instantiated)
+        };
+        match expr {
+            Expr::Conditional(_, yes, no, _) => {
+                let mut all = self.node_variables(ctx, yes, formal, inputs);
+                for v in self.node_variables(ctx, no, formal, inputs) {
+                    if !all.contains(&v) {
+                        all.push(v);
+                    }
+                }
+                return all;
+            }
+            Expr::Switch(switch) => {
+                let mut all = vec![];
+                for r in specificity::switch_results(switch) {
+                    for v in self.node_variables(ctx, r, formal, inputs) {
+                        if !all.contains(&v) {
+                            all.push(v);
+                        }
+                    }
+                }
+                return all;
+            }
+            _ => {}
+        }
+        if !poly(expr) {
+            return vec![];
+        }
+        if let Some(a) = ivar(formal) {
+            return if inputs && !proper(&self.instantiate(formal)) {
+                vec![a]
+            } else {
+                vec![]
+            };
+        }
+        let Ok((_, params, result)) = ctx.functional_signature(formal) else {
+            return vec![];
+        };
+        let implicit = match expr {
+            Expr::Lambda(lambda) => lambda.explicit_types.is_empty() && !lambda.params.is_empty(),
+            Expr::MethodReference(base, name, _, _) => !ctx.exact_reference(base, name),
+            _ => false,
+        };
+        let input = if implicit { unresolved(&params) } else { vec![] };
+        if inputs {
+            input
+        } else {
+            let mut output = unresolved(std::slice::from_ref(&result));
+            output.retain(|v| !input.contains(v));
+            output
         }
     }
 
@@ -3667,6 +3871,10 @@ pub(super) struct BranchScope {
 }
 
 impl BranchScopes {
+    pub(super) fn arms() -> Self {
+        Self::Arms(Default::default())
+    }
+
     pub(super) fn record(&self, ctx: &Context<'_, '_>, expr: &Expr) {
         let Self::Arms(scopes) = self else { return };
         scopes.borrow_mut().insert(
@@ -3945,7 +4153,7 @@ fn capture_mismatch_at_arity(
     }
     solver.incorporate_declared(outer)?;
     let start = solver.vars.len();
-    solver.reduce_deferred_in(ctx, &branches);
+    solver.reduce_deferred_in(ctx, &branches)?;
     variables.extend(start..solver.vars.len());
     let (index, actual, formal) = solver.cyclic_capture_mismatch(ctx, &params, args, hidden)?;
     let pass =
@@ -4270,6 +4478,7 @@ fn argument_target_uncached(
     let diamond = arg.uses_diamond();
     let branch_lambda = has_branch_lambda(arg);
     let mut solver = Solver::new(ctx.classes);
+    solver.jls = jls() && !branch_lambda;
     let MethodType {
         params,
         result: result_type,
@@ -4303,6 +4512,7 @@ fn argument_target_uncached(
     }
     let f = param_for(index)?;
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
+    solver.jls &= !bare_branch;
     for (j, actual) in prefix.iter().enumerate() {
         solver.compatible(actual, &param_for(j)?).ok()?;
     }
@@ -4365,7 +4575,34 @@ fn argument_target_uncached(
             return None;
         }
     }
-    solver.reduce_deferred(ctx);
+    if solver.jls {
+        // JLS 18.5.2.2: this argument, the later functional ones and those of nested
+        // calls, in dependency order rather than source order.
+        let mut nodes = std::mem::take(&mut solver.deferred);
+        let first = nodes.len();
+        if poly(arg) {
+            nodes.push(Deferred::outer(arg, &f));
+        }
+        for (k, later) in args.iter().enumerate().skip(1) {
+            if poly(later) {
+                nodes.push(Deferred::outer(later, &param_for(index + k)?));
+            }
+        }
+        if poly(arg) && implicit_lambda(arg) {
+            let mut attempt = solver.clone();
+            if attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default()).is_none() {
+                // The body does not fit: type it against its resolved inputs for the diagnostic.
+                let mut ground = solver.clone();
+                ground.reduce_nodes(ctx, nodes[..first].to_vec(), &BranchScopes::default())?;
+                return ground.dependent_lambda_target(ctx, &f);
+            }
+            solver = attempt;
+        } else {
+            solver.reduce_nodes(ctx, nodes, &BranchScopes::default())?;
+        }
+    } else {
+        solver.reduce_deferred(ctx);
+    }
     if bare_branch || branch_lambda {
         let formal = solver.resolve_function_inputs(ctx, &f, false)?;
         if bare_branch {
@@ -4378,7 +4615,7 @@ fn argument_target_uncached(
             return Some(Solver::apply(&formal, &solver.solve()?));
         }
     }
-    if poly(arg) {
+    if poly(arg) && !solver.jls {
         let ground = implicit_lambda(arg)
             .then(|| solver.dependent_lambda_target(ctx, &f))
             .flatten();
@@ -4387,7 +4624,7 @@ fn argument_target_uncached(
         }
     }
     for (k, later) in args.iter().enumerate().skip(1) {
-        if poly(later) {
+        if poly(later) && !solver.jls {
             let mut attempt = solver.clone();
             if attempt
                 .functional(ctx, later, &param_for(index + k)?)

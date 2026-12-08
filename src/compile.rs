@@ -1427,6 +1427,8 @@ struct Context<'a, 'p> {
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
     inferred_returns: Option<probes::LambdaReturns>,
+    /// Records the scope of each lambda result expression (`RAVAC_INFER=jls`).
+    return_scopes: Option<infer::BranchScopes>,
     rethrow_types: HashMap<String, Vec<Type>>,
     protected_writes: Vec<FinalAssignments>,
     final_locals: HashMap<String, (usize, AssignmentError)>,
@@ -1531,6 +1533,7 @@ impl<'a, 'p> Context<'a, 'p> {
             thrown: None,
             uncaught: None,
             inferred_returns: None,
+            return_scopes: None,
             rethrow_types: HashMap::default(),
             protected_writes: vec![],
             final_locals: HashMap::default(),
