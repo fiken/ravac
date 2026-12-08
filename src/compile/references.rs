@@ -1571,7 +1571,7 @@ impl<'a> Context<'a, '_> {
                             }
                         }
                     } else {
-                        match inner.expr(expr)?.width() {
+                        match inner.invocation_expr(expr, CallContext::Discard)?.width() {
                             1 => inner.code.op(0x57, -1),
                             2 => inner.code.op(0x58, -2),
                             _ => {}

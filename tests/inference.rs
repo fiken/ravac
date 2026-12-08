@@ -2281,3 +2281,66 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn erased_reads_are_cast_only_to_what_their_context_needs() {
+    compare_class_files(
+        "inference-erased-read-casts",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+public class Main {
+    static class Box<T> { T v; T get() { return v; } }
+    static void p(Object o) { System.out.println("p " + o); }
+    static void q(CharSequence o) { System.out.println("q " + o); }
+    public static void main(String[] args) {
+        List<String> l = new ArrayList<>(List.of("a"));
+        Box<String> b = new Box<>();
+        b.v = "b";
+        p(l.get(0));
+        Object o = b.v;
+        Object g = b.get();
+        System.out.println(o);
+        System.out.println(g);
+        l.get(0);
+        Runnable r = () -> l.get(0);
+        r.run();
+        q(l.get(0));
+        CharSequence cs = l.get(0);
+        System.out.println(cs);
+        List<Integer> li = new ArrayList<>(List.of(5));
+        int x = li.get(0);
+        System.out.println(x);
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+    let output = compare_program(
+        "inference-erased-read-pollution",
+        r#"package demo;
+import java.util.*;
+class Main {
+    static class Box<T> { T v; }
+    static void p(Object o) { System.out.println("p " + o); }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        List<String> l = (List) new ArrayList<>(List.of(1));
+        Box raw = new Box();
+        raw.v = 1;
+        Box<String> b = raw;
+        p(l.get(0));
+        Object o = b.v;
+        System.out.println(o);
+        l.get(0);
+        Runnable r = () -> l.get(0);
+        r.run();
+        System.out.println(l.get(0) == null);
+        System.out.println(b.v != null);
+        try { String s = l.get(0); } catch (ClassCastException e) { System.out.println("cce"); }
+    }
+}"#,
+    );
+    assert_eq!(output, b"p 1\n1\nfalse\ntrue\ncce\n");
+}

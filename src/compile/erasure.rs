@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct ErasedRead {
     offset: usize,
     pub(super) descriptor: Type,
+    actual: Type,
 }
 
 impl Context<'_, '_> {
@@ -19,12 +20,35 @@ impl Context<'_, '_> {
         declared: &Type,
         site: Option<usize>,
     ) -> Result<()> {
-        if !(site.is_some() && site == self.type_test_read)
-            && !self.defer_inaccessible_read(ty, declared, site)?
-        {
+        if site.is_some() && site == self.type_test_read {
+            return Ok(());
+        }
+        // Like javac's TransTypes, a read whose consumer knows its target is cast to that target.
+        if self.pool.emitting && site.is_some() && site == self.deferred_read {
+            self.erased_read = Some(Box::new(ErasedRead {
+                offset: site.unwrap(),
+                descriptor: declared.erased(),
+                actual: ty.clone(),
+            }));
+            return Ok(());
+        }
+        if !self.defer_inaccessible_read(ty, declared, site)? {
             self.checkcast(ty)?;
         }
         Ok(())
+    }
+
+    /// Compiles `expr` with the cast of its own erased read left to the caller's coercion.
+    pub(super) fn deferring_read<T>(
+        &mut self,
+        expr: &Expr,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let site = read_site(expr);
+        let saved = std::mem::replace(&mut self.deferred_read, site);
+        let result = f(self);
+        self.deferred_read = saved;
+        result
     }
 
     pub(super) fn defer_inaccessible_read(
@@ -42,6 +66,7 @@ impl Context<'_, '_> {
             self.erased_read = Some(Box::new(ErasedRead {
                 offset,
                 descriptor: declared.erased(),
+                actual: ty.clone(),
             }));
             return Ok(true);
         }
@@ -50,12 +75,7 @@ impl Context<'_, '_> {
 
     pub(super) fn take_erased_read(&mut self, expr: &Expr) -> Option<Box<ErasedRead>> {
         let read = self.erased_read.as_ref()?;
-        let site = match expr {
-            Expr::Call(_, _, _, _, site) => site.map(|s| s.arguments),
-            Expr::Assign(_, _, site) => Some(*site),
-            _ => expr.member_offset(),
-        };
-        (Some(read.offset) == site).then(|| self.erased_read.take().unwrap())
+        (Some(read.offset) == read_site(expr)).then(|| self.erased_read.take().unwrap())
     }
 
     pub(super) fn coerce_erased_read(&mut self, expr: &Expr, target: &Type) -> Result<()> {
@@ -66,7 +86,11 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn coerce_read(&mut self, read: &ErasedRead, target: &Type) -> Result<()> {
-        let target = target.erased();
+        let target = if target.reference() {
+            target.erased()
+        } else {
+            read.actual.erased()
+        };
         if !target.reference() || self.needless_checkcast(&read.descriptor, &target)? {
             return Ok(());
         }
@@ -85,5 +109,13 @@ impl Context<'_, '_> {
                 .push((read.offset, message));
         }
         self.checkcast(&target)
+    }
+}
+
+pub(super) fn read_site(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Call(_, _, _, _, site) => site.map(|s| s.arguments),
+        Expr::Assign(_, _, site) => Some(*site),
+        _ => expr.member_offset(),
     }
 }

@@ -2110,7 +2110,26 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn argument_code(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+    ) -> Result<Option<EvaluatedArguments>> {
+        let saved = self.deferred_read.take();
+        let result =
+            self.argument_code_inner(owner, receiver, methods, args, context, offset, check);
+        self.deferred_read = saved;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn argument_code_inner(
         &mut self,
         owner: &'a Class,
         receiver: ReceiverType,
@@ -2171,6 +2190,7 @@ impl<'a> Context<'a, '_> {
                 errors.functional_arguments.push(index);
             }
             let mut inferred_branch_target = false;
+            self.deferred_read = erasure::read_site(arg);
             let ty = if matches!(
                 arg,
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
@@ -2916,6 +2936,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 self.expr(arg)?
             };
+            self.deferred_read = None;
             if matches!(context, CallContext::Evidence) && arg.branches() {
                 // The type probe needs only a value of the branch's type on the stack.
                 self.code = Code::default();

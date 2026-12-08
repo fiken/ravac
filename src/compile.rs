@@ -1383,6 +1383,7 @@ struct Context<'a, 'p> {
     captured_calls: Vec<infer::CapturedCall>,
     erased_read: Option<Box<erasure::ErasedRead>>,
     type_test_read: Option<usize>,
+    deferred_read: Option<usize>,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
     loops: Vec<JumpTarget>,
@@ -1486,6 +1487,7 @@ impl<'a, 'p> Context<'a, 'p> {
             captured_calls: vec![],
             erased_read: None,
             type_test_read: None,
+            deferred_read: None,
             resources: vec![],
             resource_uses: HashMap::default(),
             loops: vec![],
@@ -2508,12 +2510,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.lexical_instance_type(self.class)
     }
     fn checked_expr(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
-        let actual = self.target_expr(expr, ty)?;
+        let actual = self.deferring_read(expr, |s| s.target_expr(expr, ty))?;
         self.coerce_erased_read(expr, ty)?;
         self.convert(&actual, ty)
     }
     fn checked_assignment(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
-        let actual = self.target_expr(expr, ty)?;
+        let actual = self.deferring_read(expr, |s| s.target_expr(expr, ty))?;
         self.coerce_erased_read(expr, ty)?;
         self.convert_assignment(&actual, ty, expr)
     }
@@ -2645,7 +2647,7 @@ impl<'a, 'p> Context<'a, 'p> {
         erased_target: &Type,
     ) -> Result<()> {
         let saved = std::mem::replace(&mut self.assignment_value_site, value.expr.member_offset());
-        let actual = self.target_expr(&value.expr, ty);
+        let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty));
         self.assignment_value_site = saved;
         let actual = actual?;
         self.coerce_erased_read(&value.expr, erased_target)?;
@@ -5154,6 +5156,9 @@ impl<'a, 'p> Context<'a, 'p> {
             );
         }
         if result.descriptor() != method.ret.descriptor() {
+            if matches!(context, CallContext::Discard) && !own_result {
+                return Ok(method.ret.erased());
+            }
             if let CallContext::Cast(target, operand) = context
                 && !own_result
                 && result.reference()
@@ -7345,7 +7350,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.emit_field(index, field, true);
         let result = value_type.read_type();
         if keep && result.descriptor() != field.ty.descriptor() {
-            self.defer_inaccessible_read(&result, &field.ty, site)?;
+            self.read_cast(&result, &field.ty, site)?;
         }
         Ok(result)
     }
@@ -8320,7 +8325,12 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<usize> {
         let offset = site.operator;
         let equality = matches!(op, Compare::Eq | Compare::Ne);
-        let declared_left = self.expr(lhs)?;
+        let declared_left = if equality {
+            self.deferring_read(lhs, |s| s.expr(lhs))?
+        } else {
+            self.expr(lhs)?
+        };
+        let left_read = self.take_erased_read(lhs);
         let failed_left = self.failed_value(lhs) || erroneous_value(lhs, &declared_left);
         let stacked_left = if declared_left == Type::Void {
             self.report_body_error(site.left, BodyError::VoidNotAllowed)?;
@@ -8331,6 +8341,10 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let (mut left, declared_right) =
             self.binary_operands(stacked_left, rhs, |ctx, left, right| {
+                if let Some(read) = left_read {
+                    let object = Type::Object("java/lang/Object".into());
+                    ctx.coerce_read(&read, if right.reference() { &object } else { left })?;
+                }
                 if equality && right.reference() || failed_left {
                     Ok(left.clone())
                 } else {
