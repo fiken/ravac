@@ -2007,16 +2007,16 @@ pub(super) fn applicable(
     let Ok(Some(declared)) = method.parameters_for(args.len(), expand) else {
         return Some(false);
     };
-    if generics::hidden_parameters(method.owner, method) != 0 {
-        return None;
-    }
+    // An enum constructor's name and ordinal precede the arguments.
+    let hidden = generics::hidden_parameters(method.owner, method);
+    let args = args.get(hidden..)?;
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
     solver.applicability_only = true;
     solver.infer_captures = true;
     let params = if method.generic() && !method.fixed_parameters {
         let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
-        if params.len() != method.params.len() {
+        if params.len() + hidden != method.params.len() {
             return None;
         }
         if expand {
@@ -2024,7 +2024,7 @@ pub(super) fn applicable(
         }
         params
     } else {
-        declared.into_owned()
+        declared[hidden..].to_vec()
     };
     for (arg, formal) in args.iter().zip(&params) {
         let fits = if !pertinent(ctx, arg, formal) {

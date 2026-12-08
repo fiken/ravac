@@ -76,3 +76,24 @@ fn enum_constants_and_members_follow_javacs_separator_rules() {
         &[],
     );
 }
+
+#[test]
+fn overloaded_enum_constructors_are_selected_by_applicability() {
+    let output = compare_program(
+        "enum-overloaded-constructors",
+        r#"package demo;
+enum Kind {
+    A(1), B("s"), C(null, 2), D((Object) "o", 3);
+    final String chosen;
+    Kind(int x) { chosen = "int"; }
+    Kind(String s) { chosen = "String"; }
+    <T> Kind(T t, int y) { chosen = "generic " + t; }
+}
+public class Main {
+    public static void main(String[] args) {
+        for (Kind k : Kind.values()) System.out.println(k + " " + k.chosen);
+    }
+}"#,
+    );
+    assert_eq!(output, b"A int\nB String\nC generic null\nD generic o\n");
+}
