@@ -2674,6 +2674,17 @@ fn implicit_lambda(arg: &Expr) -> bool {
     matches!(arg, Expr::Lambda(lambda) if !lambda.params.is_empty() && lambda.explicit_types.is_empty())
 }
 
+/// Whether a functional argument is pertinent to applicability (JLS 15.12.2.2): its
+/// failure makes the method inapplicable instead of being reported in the body.
+fn pertinent(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
+    ivar(formal).is_none()
+        && match arg {
+            Expr::Lambda(lambda) => !lambda.explicit_types.is_empty(),
+            Expr::MethodReference(base, name, _, _) => ctx.exact_reference(base, name),
+            _ => false,
+        }
+}
+
 fn poly(arg: &Expr) -> bool {
     matches!(
         arg,
@@ -3449,11 +3460,12 @@ impl<'e> Solver<'_, '_, 'e> {
         ctx: &Context<'_, '_>,
         mut nodes: Vec<Deferred<'e>>,
         scopes: &BranchScopes,
-    ) -> Option<()> {
+    ) -> Option<Vec<*const Expr>> {
+        let mut failed = vec![];
         loop {
             nodes.append(&mut self.deferred);
             if nodes.is_empty() {
-                return Some(());
+                return Some(failed);
             }
             let stuck: Vec<_> = nodes
                 .iter()
@@ -3499,6 +3511,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 .is_some()
             {
                 *self = attempt;
+            } else if pertinent(ctx, node.expr, &node.formal) {
+                return None;
+            } else {
+                failed.push(std::ptr::from_ref(node.expr));
             }
         }
     }
@@ -4655,18 +4671,19 @@ fn argument_target_uncached(
                 nodes.push(Deferred::outer(later, &param_for(index + k)?));
             }
         }
-        if poly(arg) && implicit_lambda(arg) {
-            let mut attempt = solver.clone();
-            if attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default()).is_none() {
-                // The body does not fit: type it against its resolved inputs for the diagnostic.
-                let mut ground = solver.clone();
-                ground.reduce_nodes(ctx, nodes[..first].to_vec(), &BranchScopes::default())?;
-                return ground.dependent_lambda_target(ctx, &f);
+        let mut attempt = solver.clone();
+        let failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+        if poly(arg) && failed.as_ref().is_none_or(|f| f.contains(&std::ptr::from_ref(arg))) {
+            if !implicit_lambda(arg) {
+                return None;
             }
-            solver = attempt;
-        } else {
-            solver.reduce_nodes(ctx, nodes, &BranchScopes::default())?;
+            // The body does not fit: type it against its resolved inputs for the diagnostic.
+            let mut ground = solver.clone();
+            ground.reduce_nodes(ctx, nodes[..first].to_vec(), &BranchScopes::default())?;
+            return ground.dependent_lambda_target(ctx, &f);
         }
+        failed?;
+        solver = attempt;
     } else {
         solver.reduce_deferred(ctx);
     }
