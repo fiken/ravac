@@ -9,7 +9,7 @@ use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::signature::{Bindings, formals, ty};
 
 const INFERENCE: char = '\u{1}';
-const MAX_STEPS: usize = 200_000;
+const MAX_STEPS: usize = 1_000_000;
 
 fn object() -> Type {
     Type::Object("java/lang/Object".into())
@@ -2107,6 +2107,33 @@ fn strict_results(ctx: &Context<'_, '_>, arg: &Expr, primitive: bool) -> bool {
     })
 }
 
+fn potentially_applicable(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> bool {
+    let declared = Solver::new(ctx.classes)
+        .method_type(method.owner, receiver, method)
+        .map_or_else(|| method.params.clone(), |m| m.params);
+    let fits = |params: &[Type]| {
+        args.iter()
+            .zip(params)
+            // A lambda fits a type parameter of the candidate (JLS 15.12.2.1).
+            .all(|(arg, formal)| {
+                ivar(formal).is_some()
+                    || matches!(formal, Type::Variable(..))
+                    || potentially_compatible(ctx, arg, formal)
+            })
+    };
+    let fixed = args.len() == declared.len() && fits(&declared);
+    fixed
+        || method.flags & VARARGS != 0 && {
+            let mut params = declared.clone();
+            calls::expand_varargs(&mut params, args.len()).is_some() && fits(&params)
+        }
+}
+
 /// JLS 15.12.2.1: a functional argument and its target agree in shape.
 fn potentially_compatible(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
     if ivar(formal).is_some() {
@@ -3306,11 +3333,16 @@ impl<'e> Solver<'_, '_, 'e> {
             if ctx.diamond_allocation(e).is_some() {
                 // As on the old path: a diamond that cannot be lifted, such as an anonymous
                 // class with class-dependent constructor bounds, has its standalone type.
-                let lifted =
-                    match scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e)) {
-                        Some(diamond) => diamond.lift(self)?,
-                        None => scopes.with_scope(&probe, e, |p| p.evidence(e))?,
-                    };
+                let returned = scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e));
+                let lifted = match returned {
+                    Some(diamond) => diamond.lift(self)?,
+                    None => {
+                        match scopes.with_scope(&probe, e, |p| self.lift_returned_diamond(p, e)) {
+                            Some(lifted) => lifted,
+                            None => scopes.with_scope(&probe, e, |p| p.evidence(e))?,
+                        }
+                    }
+                };
                 self.compatible(&lifted, result).ok()?;
                 continue;
             }
@@ -4285,7 +4317,9 @@ impl<'e> Solver<'_, '_, 'e> {
         let Expr::Call(receiver, name, args, None, _) = call else {
             return None;
         };
-        let (receiver_type, methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+        let (receiver_type, mut methods) = invoked_methods(ctx, receiver.as_deref(), name, args)?;
+        // JLS 15.12.2.1: only potentially applicable candidates.
+        methods.retain(|m| potentially_applicable(ctx, m, receiver_type.as_ref(), args));
         let method = match methods.as_slice() {
             [method] => method,
             _ if self.jls => self.nested_overload(ctx, receiver_type.as_ref(), &methods, args)?,
@@ -6131,6 +6165,32 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Adds the inference variables and argument constraints of a nested diamond
     /// allocation, returning its class type in terms of those variables.
+    /// A returned diamond whose arguments include poly invocations: their variables join
+    /// this bound set, unless they defer callbacks that need the lambda's scope. The
+    /// constructor is the one applicable with the nested calls' variables (JLS 15.9.3).
+    fn lift_returned_diamond(&mut self, ctx: &Context<'_, '_>, e: &'e Expr) -> Option<Type> {
+        let allocation = ctx.diamond_allocation(e).filter(|a| !a.anonymous)?;
+        let arity = allocation.inputs.values.len();
+        let mut found = vec![];
+        for index in diamond_constructors(allocation.owner, arity)? {
+            let mut attempt = self.clone();
+            let selected = Some(DiamondConstructor {
+                index,
+                ambiguous: None,
+                varargs: false,
+                unchecked_params: None,
+            });
+            if let Some(lifted) = attempt.lift_diamond_with(ctx, &allocation, selected)
+                && attempt.deferred.len() == self.deferred.len()
+            {
+                found.push((attempt, lifted));
+            }
+        }
+        let [(attempt, lifted)] = <[_; 1]>::try_from(found).ok()?;
+        *self = attempt;
+        Some(lifted)
+    }
+
     fn lift_diamond(
         &mut self,
         ctx: &Context<'_, '_>,
@@ -6148,6 +6208,18 @@ impl<'e> Solver<'_, '_, 'e> {
             allocation.anonymous,
             &candidates,
         )?;
+        self.lift_diamond_with(ctx, allocation, selected)
+    }
+
+    fn lift_diamond_with(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        allocation: &DiamondAllocation<'_, 'e>,
+        selected: Option<DiamondConstructor>,
+    ) -> Option<Type> {
+        let owner = allocation.owner;
+        let args = &allocation.inputs.values;
+        let enclosing = allocation.enclosing.as_ref();
         let first = self.vars.len();
         let MethodType {
             mut params,
@@ -6175,6 +6247,23 @@ pub(super) struct DiamondAllocation<'c, 'a> {
     inputs: &'a InvocationArgs,
     anonymous: bool,
     enclosing: Option<Type>,
+}
+
+impl DiamondAllocation<'_, '_> {
+    /// No constructor arguments and no class type parameter bounds to check.
+    pub(super) fn unconstrained(&self) -> bool {
+        self.inputs.values.is_empty()
+            && self
+                .owner
+                .signature
+                .as_deref()
+                .and_then(crate::signature::formals)
+                .is_some_and(|(parameters, _)| {
+                    parameters
+                        .iter()
+                        .all(|(_, bounds)| bounds.iter().all(|b| *b == "Ljava/lang/Object;"))
+                })
+    }
 }
 
 impl Context<'_, '_> {
@@ -6300,7 +6389,7 @@ impl Context<'_, '_> {
     }
 
     /// The type of the receiver of an invocation, which is typed standalone.
-    fn receiver_type(&self, base: &Expr) -> Option<Type> {
+    pub(super) fn receiver_type(&self, base: &Expr) -> Option<Type> {
         self.memo(std::ptr::from_ref(base) as usize, "receiver", &[], || {
             let mut pool = Pool::default();
             self.type_probe(&mut pool).expr(base).ok()

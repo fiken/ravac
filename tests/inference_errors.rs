@@ -1337,3 +1337,30 @@ fn conditional_capture_conflicts_reject_the_enclosing_call() {
         &[],
     );
 }
+
+#[test]
+fn nested_calls_without_potentially_applicable_candidates_report_themselves() {
+    compare_diagnostics(
+        "nested-not-potentially-applicable",
+        &[(
+            "Test.java",
+            r#"import java.util.*;
+import java.util.stream.*;
+class Test {
+    interface SAM<T> { T m(T s); }
+    static <T> SAM<T> infmethod(SAM<T> t) { return t; }
+    void crash(Map<Object, String> map) {
+        new TreeMap<>(map.entrySet().stream()
+            .collect(Collectors.toMap((vid, prn) -> prn,
+                                      (vid, prn) -> Arrays.asList(vid),
+                                      (a, b) -> { a.addAll(b); return a; })));
+    }
+    void primitive() {
+        SAM<Object> s = infmethod(int::new);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

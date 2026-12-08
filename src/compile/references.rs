@@ -2832,9 +2832,15 @@ impl<'a> Context<'a, '_> {
             | Expr::New(_, _, true, _) => Ok(false),
             Expr::Anonymous(_, args) if args.diamond.is_some() => Ok(false),
             Expr::MemberNew(_, new) if new.args.diamond.is_some() => Ok(false),
-            Expr::Call(receiver, name, args, None, _) => Ok(self
-                .argument_methods(receiver.as_deref(), name, args)?
-                .is_some_and(|methods| {
+            Expr::Call(receiver, name, args, None, _) => {
+                let mut methods = self.argument_methods(receiver.as_deref(), name, args)?;
+                if methods.is_none()
+                    // The receiver is typed standalone.
+                    && let Some(ty) = receiver.as_deref().and_then(|base| self.receiver_type(base))
+                {
+                    methods = self.receiver_methods(&ty, name, args)?;
+                }
+                Ok(methods.is_some_and(|methods| {
                     !methods.is_empty()
                         && methods.iter().all(|method| {
                             !method
@@ -2842,7 +2848,8 @@ impl<'a> Context<'a, '_> {
                                 .as_deref()
                                 .is_some_and(crate::signature::result_depends_on_formals)
                         })
-                })),
+                }))
+            }
             _ => Ok(true),
         }
     }

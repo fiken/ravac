@@ -2780,13 +2780,23 @@ fn common_argument(classes: &Classes<'_>, args: &[Type], visiting: &mut HashSet<
     if args.iter().all(|arg| arg == first) {
         return first.clone();
     }
-    let args: Vec<_> = args
-        .iter()
-        .map(|arg| match arg {
-            Type::Capture(c) => &c.upper,
-            other => other,
-        })
-        .collect();
+    let mut args: Vec<_> = args.iter().collect();
+    // A capture bounded by another capture meets the others at its bound's bound.
+    for _ in 0..8 {
+        if !args.iter().any(|arg| matches!(arg, Type::Capture(_))) {
+            break;
+        }
+        args = args
+            .into_iter()
+            .map(|arg| match arg {
+                Type::Capture(c) => &c.upper,
+                other => other,
+            })
+            .collect();
+        if args.iter().all(|arg| *arg == args[0]) {
+            break;
+        }
+    }
     if args.contains(&&Type::Wildcard) {
         return Type::Wildcard;
     }

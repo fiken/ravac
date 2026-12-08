@@ -2690,3 +2690,93 @@ public class Main<T> {
     );
     assert_eq!(output, b"4\n");
 }
+
+#[test]
+fn nested_calls_and_returned_diamonds_join_the_enclosing_inference() {
+    let output = compare_program(
+        "nested-returned-diamonds",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static class Token<T> {
+        static <T> Token<T> of(Class<T> c) { return new Token<>(); }
+        static Token<?> of(java.lang.reflect.Type t) { return new Token<>(); }
+        Set<Class<? super T>> raw() { return new HashSet<>(); }
+    }
+    static class Loader<K, V> {
+        static <K, V> Loader<K, V> from(Function<K, V> f) { return new Loader<>(); }
+        static <V> Loader<Object, V> from(Supplier<V> s) { return new Loader<>(); }
+    }
+    static class Cache<K, V> {}
+    static class Builder<K, V> {
+        static Builder<Object, Object> newBuilder() { return new Builder<>(); }
+        <K1 extends K, V1 extends V> Cache<K1, V1> build(Loader<? super K1, V1> loader) { return new Cache<>(); }
+        Builder<K, V> weakKeys() { return this; }
+    }
+    static final Cache<Class<?>, Set<Class<?>>> cache =
+        Builder.newBuilder().weakKeys().build(Loader.from(c -> new HashSet<>(Token.of(c).raw())));
+    static <V> Supplier<V> supply(Supplier<V> f) { return f; }
+    static Class<?> k = String.class;
+    static <C> C get(Supplier<C> s) { return s.get(); }
+    static <T, R> R fold(Iterable<T> it, R init, BiFunction<R, ? super T, R> f) {
+        R r = init;
+        for (T t : it) r = f.apply(r, t);
+        return r;
+    }
+    static <T> T choose(boolean b, T t1, T t2) { return b ? t1 : t2; }
+    static <T> Class<? extends T> narrow(Class<T> c) { return c; }
+    static <T> Class<? extends T> pick(Class<? extends T> clazz) { return choose(clazz.isInterface(), narrow(clazz), clazz); }
+    public static void main(String[] args) {
+        Supplier<Set<Class<?>>> s = supply(() -> new HashSet<>(Token.of(k).raw()));
+        TreeSet<String> ts = get(() -> new TreeSet<>(Comparator.reverseOrder()));
+        ts.add("a"); ts.add("b");
+        List<String> l = fold(List.of("x", "y"), new ArrayList<>(), (acc, x) -> { acc.add(x); return acc; });
+        Map<String, Integer> m = java.util.stream.Stream.of("q").reduce(new HashMap<>(), (mm, q) -> { mm.put(q, 1); return mm; }, (x, y) -> { x.putAll(y); return x; });
+        System.out.println(s.get() + " " + ts + l + m + pick(String.class).getSimpleName() + (cache != null));
+    }
+}"#,
+    );
+    assert_eq!(output, b"[] [b, a][x, y]{q=1}Stringtrue\n");
+}
+
+#[test]
+fn long_bound_chains_resolve_within_the_step_budget() {
+    let n = 100;
+    let parameters: Vec<String> = (1..n).map(|i| format!("T{i} extends T{}", i + 1)).collect();
+    let formals: Vec<String> = (1..=n).map(|i| format!("T{i} x{i}")).collect();
+    let actuals: Vec<String> = (1..=n).map(|i| i.to_string()).collect();
+    let source = format!(
+        "package demo;\npublic class Main {{\n    static <{}, T{n} extends Integer> T1 foo({}) {{ return x1; }}\n    public static void main(String[] args) {{ Object o = foo({}); System.out.println(o); }}\n}}\n",
+        parameters.join(", "),
+        formals.join(", "),
+        actuals.join(", ")
+    );
+    assert_eq!(compare_program("long-bound-chain", &source), b"1\n");
+}
+
+#[test]
+fn lambdas_are_potentially_compatible_with_generic_formals_of_nested_calls() {
+    let output = compare_program(
+        "nested-lambda-generic-formals",
+        r#"package demo;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+public class Main {
+    static <T> T first(Collection<? extends Callable<T>> tasks) throws Exception {
+        return tasks.iterator().next().call();
+    }
+    static <T> Predicate<T> all(List<Predicate<? super T>> ps) {
+        return t -> ps.stream().allMatch(p -> p.test(t));
+    }
+    public static void main(String[] args) throws Exception {
+        Integer any = first(List.of(() -> 5));
+        Predicate<String> p = all(List.of(s -> !s.isEmpty(), (Object o) -> o != null));
+        System.out.println(any + " " + p.test("x"));
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"5 true\n");
+}

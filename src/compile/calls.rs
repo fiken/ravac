@@ -2339,6 +2339,9 @@ impl<'a> Context<'a, '_> {
                 {
                     self.code.op(0x01, 1);
                     errors.record(self, index, arg, targets[0], first_error);
+                    // javac's erroneous qualifier makes the reference fit any target.
+                    errors.erroneous |= matches!(arg, Expr::MethodReference(base, ..)
+                        if matches!(&**base, Expr::TypeQualifier(ty, _) if !ty.reference()));
                     actual.push(targets[0].clone());
                     code.push(ArgumentCode {
                         code: std::mem::take(&mut self.code),
@@ -2586,7 +2589,11 @@ impl<'a> Context<'a, '_> {
                         && methods.len() == 1
                         && !m.fixed_parameters
                         && m.generic()
-                        && !arg.uses_diamond()
+                        // Other diamonds check their own bounds when typed, with their siblings.
+                        && (!arg.uses_diamond()
+                            || args.iter().filter(|a| a.uses_diamond()).all(|a| {
+                                self.diamond_allocation(a).is_some_and(|a| a.unconstrained())
+                            }))
                         && let Some(target) = infer::argument_target(
                             self,
                             m,
