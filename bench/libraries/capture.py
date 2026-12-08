@@ -3,19 +3,11 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
-from common import HERE, WORK, git_head, java_home, manifest, module_dir, record_path, split
-
-SPECIAL = re.compile(r"[\s\"'\\#]")
-
-
-def quote(arg):
-    if not arg or SPECIAL.search(arg):
-        return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return arg
+from common import (HERE, WORK, classes_dir, git_head, java_home, manifest,
+                    module_dir, quote, record_path, split)
 
 
 def checkout(name, project):
@@ -32,30 +24,53 @@ def checkout(name, project):
     return src
 
 
-def build(name, project, defaults, src):
-    captures = WORK / name / "captures"
-    shutil.rmtree(captures, ignore_errors=True)
-    env = dict(os.environ, CAPTURE_DIR=str(captures),
-               CAPTURE_REAL_JAVAC=str(java_home() / "bin/javac"))
+def fake_jdk():
+    """A JDK home whose bin/javac is the capture wrapper, for Gradle builds that use toolchains."""
+    real, home = java_home(), WORK / "fakejdk"
+    shutil.rmtree(home, ignore_errors=True)
+    (home / "bin").mkdir(parents=True)
+    for entry in real.iterdir():
+        if entry.name != "bin":
+            (home / entry.name).symlink_to(entry)
+    for entry in (real / "bin").iterdir():
+        (home / "bin" / entry.name).symlink_to(HERE / "javac_capture.py" if entry.name == "javac" else entry)
+    return home / "bin/javac"
+
+
+def build_command(project, defaults):
+    if project.get("build") == "gradle":
+        cmd = ["./gradlew", "--no-daemon", "-q", "--init-script", str(HERE / "capture.gradle"),
+               *project.get("gradle_args", [])]
+        for module in project["modules"]:
+            cmd += [f"{module}:compileJava", "--rerun"]
+        return cmd, {"CAPTURE_JAVAC": str(fake_jdk())}
     wrapper = str(HERE / "javac_capture.py")
     cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], "-DskipTests",
            "-Dmaven.compiler.fork=true", f"-Dmaven.compiler.executable={wrapper}",
            *(a.replace("{wrapper}", wrapper) for a in project.get("maven_args", []))]
     if project["test_modules"] != ["."]:
         cmd += ["-pl", ",".join(project["test_modules"]), "-am"]
+    return [*cmd, "clean", "compile"], {}
+
+
+def build(name, project, defaults, src):
+    captures = WORK / name / "captures"
+    shutil.rmtree(captures, ignore_errors=True)
+    cmd, extra = build_command(project, defaults)
+    env = dict(os.environ, CAPTURE_DIR=str(captures),
+               CAPTURE_REAL_JAVAC=str(java_home() / "bin/javac"), **extra)
     log = WORK / name / "capture.log"
     with log.open("w") as out:
-        if subprocess.run([*cmd, "clean", "compile"], cwd=src, env=env, stdout=out,
-                          stderr=subprocess.STDOUT).returncode:
-            raise SystemExit(f"Maven build failed, see {log}")
+        if subprocess.run(cmd, cwd=src, env=env, stdout=out, stderr=subprocess.STDOUT).returncode:
+            raise SystemExit(f"Build failed, see {log}")
     calls = [json.loads(p.read_text()) for p in sorted(captures.glob("*.json"))]
     if not calls:
-        raise SystemExit(f"Maven did not fork javac, see {log}. Set maven_args for this project.")
+        raise SystemExit(f"The build did not fork javac, see {log}. Set maven_args for this project.")
     return calls
 
 
 def record(name, project, module, src, calls):
-    classes = (module_dir(name, module) / "target/classes").resolve()
+    classes = classes_dir(name, project, module).resolve()
     candidates = []
     for call in calls:
         args = call["args"]
@@ -75,7 +90,7 @@ def record(name, project, module, src, calls):
         if flag in options:
             i = options.index(flag) + 1
             options[i] = os.pathsep.join(e for e in options[i].split(os.pathsep)
-                                         if e and Path(e).resolve() != classes)
+                                         if e and Path(e).exists() and Path(e).resolve() != classes)
     options.append("-proc:none")
     path = record_path(name, module)
     path.parent.mkdir(parents=True, exist_ok=True)

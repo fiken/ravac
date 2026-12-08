@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-from common import HERE, RESULTS, ROOT, WORK, java_home, load_record, manifest
+from common import HERE, RESULTS, ROOT, WORK, java_home, load_record, manifest, record_path
 
 RSS_UNIT = 1 if sys.platform == "darwin" else 1024
 
@@ -104,7 +104,7 @@ def main():
                    "runs": args.runs, "warmups": args.warmups,
                    "warm_runs": args.warm_runs, "warm_warmups": args.warm_warmups}
             RESULTS.mkdir(exist_ok=True)
-            suffix = "" if module == "." else "-" + module.replace("/", "_")
+            suffix = "" if module == "." else "-" + record_path(name, module).parent.name
             (RESULTS / f"{name}{suffix}.json").write_text(json.dumps(row, indent=1) + "\n")
             rows.append(row)
             print(table([row]).splitlines()[-1], flush=True)

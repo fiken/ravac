@@ -1,0 +1,20 @@
+// Init script for capture.py: every JavaCompile task forks the capture wrapper as javac.
+// Error Prone is turned off: it needs JVM exports that a forked javac does not get, and the
+// benchmarks drop javac plug-ins anyway.
+def javac = System.getenv("CAPTURE_JAVAC")
+allprojects {
+    tasks.withType(JavaCompile).configureEach {
+        options.fork = true
+        options.forkOptions.executable = javac
+    }
+}
+gradle.projectsEvaluated {
+    allprojects {
+        tasks.withType(JavaCompile).configureEach {
+            def errorprone = options.extensions.findByName("errorprone")
+            if (errorprone != null) {
+                errorprone.enabled = false
+            }
+        }
+    }
+}

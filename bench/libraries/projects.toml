@@ -28,3 +28,19 @@ repo = "https://github.com/google/guava.git"
 ref = "v33.8.0"
 modules = ["guava"]
 test_modules = ["guava", "guava-testlib", "guava-tests"]
+
+# Gradle projects: `modules` are Gradle project paths. capture.gradle forks the capture wrapper
+# as javac and turns Error Prone off.
+[projects.lucene]
+build = "gradle"
+repo = "https://github.com/apache/lucene.git"
+ref = "releases/lucene/10.6.1"
+modules = [":lucene:core"]
+test_modules = [":lucene:core"]
+
+[projects.spring]
+build = "gradle"
+repo = "https://github.com/spring-projects/spring-framework.git"
+ref = "v7.1.0"
+modules = [":spring-core", ":spring-beans", ":spring-context", ":spring-web"]
+test_modules = [":spring-core", ":spring-beans", ":spring-context", ":spring-web"]

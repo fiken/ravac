@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 
-from common import RESULTS, ROOT, WORK, java_home, load_record, manifest, record_path
+from common import RESULTS, ROOT, WORK, java_home, load_record, manifest, module_dir, record_path
 
 SUMMARY = re.compile(r"^\[\w+\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)$")
 
@@ -48,6 +49,42 @@ def jvm_verify(record, out):
     return {"ok": result.returncode == 0, "output": (result.stdout + result.stderr).strip()[-2000:]}
 
 
+def maven_tests(project, defaults, log):
+    cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], "-Dmaven.main.skip=true", "test"]
+    if project["test_modules"] != ["."]:
+        cmd += ["-pl", ",".join(project["test_modules"])]
+    return cmd, lambda: maven_totals(log)
+
+
+def maven_totals(log):
+    totals = [0, 0, 0, 0]
+    for line in log.read_text().splitlines():
+        if m := SUMMARY.match(line):
+            totals = [t + int(v) for t, v in zip(totals, m.groups())]
+    return totals
+
+
+def gradle_tests(name, project):
+    reports = [module_dir(name, m) / "build/test-results/test" for m in project["test_modules"]]
+    for report in reports:
+        shutil.rmtree(report, ignore_errors=True)
+    cmd = ["./gradlew", "--no-daemon", "--continue", *project.get("gradle_args", []),
+           *(f"{m}:test" for m in project["test_modules"])]
+    for module in project["modules"]:
+        cmd += ["-x", f"{module}:compileJava"]
+    return cmd, lambda: gradle_totals(reports)
+
+
+def gradle_totals(reports):
+    totals = [0, 0, 0, 0]
+    for report in reports:
+        for path in report.glob("*.xml"):
+            suite = ET.parse(path).getroot()
+            values = [int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")]
+            totals = [t + v for t, v in zip(totals, values)]
+    return totals
+
+
 def run_tests(name, project, defaults, records, outs):
     src = WORK / name / "src"
     for record, out in zip(records, outs):
@@ -55,18 +92,15 @@ def run_tests(name, project, defaults, records, outs):
         for old in target.rglob("*.class"):
             old.unlink()
         shutil.copytree(out, target, dirs_exist_ok=True)
-    cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], "-Dmaven.main.skip=true", "test"]
-    if project["test_modules"] != ["."]:
-        cmd += ["-pl", ",".join(project["test_modules"])]
     log = WORK / name / "tests.log"
+    if project.get("build") == "gradle":
+        cmd, totals = gradle_tests(name, project)
+    else:
+        cmd, totals = maven_tests(project, defaults, log)
     with log.open("w") as f:
         code = subprocess.run(cmd, cwd=src, stdout=f, stderr=subprocess.STDOUT).returncode
-    totals = [0, 0, 0, 0]
-    for line in log.read_text().splitlines():
-        if m := SUMMARY.match(line):
-            totals = [t + int(v) for t, v in zip(totals, m.groups())]
     return {"build_ok": code == 0, "log": str(log.relative_to(ROOT)),
-            **dict(zip(["run", "failures", "errors", "skipped"], totals))}
+            **dict(zip(["run", "failures", "errors", "skipped"], totals()))}
 
 
 def main():

@@ -1,0 +1,29 @@
+{
+ "project": "lucene",
+ "ref": "releases/lucene/10.6.1",
+ "modules": {
+  ":lucene:core": {
+   "compare": {
+    "javac_classes": 2693,
+    "identical": 0,
+    "different": 2692,
+    "only_javac": [
+     "org/apache/lucene/search/VectorScorer$1.class"
+    ],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 2691 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/lucene/tests.log",
+  "run": 8781,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 268
+ }
+}

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -13,8 +14,9 @@ RESULTS = HERE / "results"
 # Options dropped before benchmarking: javac plug-ins (Error Prone, NullAway), their hidden
 # options, JVM options for the javac launcher, and annotation processing (replaced by -proc:none
 # with the generated sources added).
-DROP_PREFIXES = ("-Xplugin:", "-Xep", "-XD", "--should-stop", "-J", "-Werror", "-proc:")
-DROP_WITH_VALUE = {"-processorpath", "--processor-path", "-processor", "-s", "-d",
+DROP_PREFIXES = ("-Xplugin:", "-Xep", "-XD", "--should-stop", "-J", "-Werror", "-proc:",
+                 "-Xdoclint")
+DROP_WITH_VALUE = {"-processorpath", "--processor-path", "-processor", "-s", "-d", "-h",
                    "--processor-module-path"}
 
 
@@ -59,11 +61,18 @@ def split(args):
 
 
 def module_dir(project, module):
-    return WORK / project / "src" / module
+    return WORK / project / "src" / module.strip(":").replace(":", "/")
+
+
+def classes_dir(name, project, module):
+    if project.get("build") == "gradle":
+        return module_dir(name, module) / "build/classes/java/main"
+    return module_dir(name, module) / "target/classes"
 
 
 def record_path(project, module):
-    return WORK / project / ("root" if module == "." else module.replace("/", "_")) / "record.json"
+    stem = "root" if module == "." else module.strip(":").replace(":", "_").replace("/", "_")
+    return WORK / project / stem / "record.json"
 
 
 def load_record(project, module):
@@ -84,3 +93,12 @@ def classpath(record):
 
 def git_head(path):
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=path, text=True).strip()
+
+
+SPECIAL = re.compile(r"[\s\"'\\#]")
+
+
+def quote(arg):
+    if not arg or SPECIAL.search(arg):
+        return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return arg
