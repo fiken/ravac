@@ -156,6 +156,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     deferred: Vec<Deferred<'e>>,
     /// The variable and bound kinds of the first bound check that failed.
     failure: Option<(usize, Bound, Bound)>,
+    /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
+    /// unique to the call they stand for.
+    fresh_prefix: Option<std::rc::Rc<str>>,
 }
 
 #[derive(Clone)]
@@ -213,6 +216,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             captured_calls: None,
             deferred: vec![],
             failure: None,
+            fresh_prefix: None,
         }
     }
 
@@ -1422,6 +1426,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 values[a] = Some(value.clone());
                 if self.infer_captures && self.vars[a].capture.is_some() {
                     self.vars[a].eq.push(value);
+                } else if let Some(fresh) = self.uninferred(a) {
+                    // JLS 18.4 second attempt (javac `instantiateAsUninferredVars`).
+                    let mut attempt = self.clone();
+                    if attempt.add_eq(a, value).is_ok() {
+                        *self = attempt;
+                    } else {
+                        values[a] = Some(fresh.clone());
+                        self.vars[a].eq.push(fresh);
+                    }
                 } else if self.add_eq(a, value).is_err() {
                     return None;
                 }
@@ -1453,6 +1466,40 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         Some(values)
+    }
+
+    /// A fresh type variable for `a` when its only bounds are upper bounds that mention it.
+    fn uninferred(&self, a: usize) -> Option<Type> {
+        let prefix = self.fresh_prefix.as_deref()?;
+        let var = &self.vars[a];
+        if !var.eq.is_empty()
+            || !var.lower.is_empty()
+            || var.capture.is_some()
+            || !var.upper.iter().any(|u| {
+                let mut found = false;
+                visit(u, &mut |i| found |= i == a);
+                found
+            })
+        {
+            return None;
+        }
+        let name = format!("{prefix}{a}.{}", var.name);
+        let link = std::rc::Rc::new(crate::syntax::VariableDeclaration::default());
+        let erased = generics::glb(self.classes, var.upper.iter().map(Type::erased).collect())?;
+        let mut inner: Vec<Option<Type>> = vec![None; self.vars.len()];
+        inner[a] = Some(Type::Variable(
+            name.clone(),
+            crate::syntax::VariableBound::recursive(erased.erased(), link.clone()),
+        ));
+        let upper: Vec<Type> = var.upper.iter().map(|u| substitute(u, &inner)).collect();
+        if !upper.iter().all(proper) {
+            return None;
+        }
+        let upper = generics::glb(self.classes, upper)?;
+        Some(Type::Variable(
+            name,
+            crate::syntax::VariableBound::complete(upper, Some(link)),
+        ))
     }
 
     fn apply(t: &Type, values: &[Type]) -> Type {
@@ -1588,6 +1635,7 @@ pub(super) fn more_specific(
     args: Option<&[Expr]>,
 ) -> Option<bool> {
     let mut solver = Solver::new(ctx.classes);
+    solver.fresh_prefix = Some(format!("{}specific.", crate::syntax::FRESH_VARIABLE).into());
     let hidden = generics::hidden_parameters(right.owner, right);
     let left = left.get(hidden..)?;
     let declared;
@@ -1653,6 +1701,9 @@ fn invocation(
     context: CallContext,
 ) -> Option<generics::InferredCall> {
     let mut solver = Solver::new(classes);
+    if let CallContext::Standalone(Some(site)) = context {
+        solver.fresh_prefix = Some(format!("{}{site}.", crate::syntax::FRESH_VARIABLE).into());
+    }
     let target = match context {
         CallContext::Target(t) | CallContext::ReferenceResult(t) => Some(t),
         _ => None,

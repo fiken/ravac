@@ -2255,3 +2255,29 @@ public class Main {
     );
     assert_eq!(output, b"npe1\nnpe2\nnpe3\nnpe4\nnpe5\n7.0\n");
 }
+
+#[test]
+fn unchecked_calls_erase_a_fresh_variable_for_self_bounded_results() {
+    compare_class_files(
+        "inference-unchecked-self-bound",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+public class Main {
+    static void p(Object o) { System.out.println("Object"); }
+    static void p(Comparable<?> c) { System.out.println("Comparable"); }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        List raw = new ArrayList(List.of(1, 2));
+        p(Collections.max(raw));
+        var x = Collections.min(raw);
+        p(x);
+        Object o = Collections.max(raw);
+        p(o);
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}
