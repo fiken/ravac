@@ -685,10 +685,13 @@ pub fn check(
                         continue;
                     }
                     let name = classes.qualified_name(owner);
-                    let kind = if c.flags & ANNOTATION != 0 {
-                        "annotation"
-                    } else if c.flags & INTERFACE != 0 {
+                    // javac's `Kinds.kindName` of the class symbol.
+                    let kind = if c.flags & (ANNOTATION | INTERFACE) == INTERFACE {
                         "interface"
+                    } else if c.flags & (ANNOTATION | ENUM) == ENUM {
+                        "enum"
+                    } else if c.flags & ANNOTATION == 0 && c.components.is_some() {
+                        "record"
                     } else {
                         "class"
                     };

@@ -1405,7 +1405,7 @@ impl<'a> Context<'a, '_> {
                 }
                 None => format!(
                     "(compiler.misc.location: kindname.{}, {printed}, null)",
-                    owner.diagnostic_kind()
+                    owner.location_kind()
                 ),
             }
         });
@@ -1435,7 +1435,7 @@ impl<'a> Context<'a, '_> {
             let ty = printer.print(ty);
             let location = match variable {
                 Some(var) => format!("variable {var} of type {ty}"),
-                None => format!("{} {ty}", owner.diagnostic_kind()),
+                None => format!("{} {ty}", owner.location_kind()),
             };
             text.push_str(&format!("\n  location: {location}"));
         }
