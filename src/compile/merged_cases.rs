@@ -270,7 +270,8 @@ impl Context<'_, '_> {
                             Some((name, _)) => Type::Object(name.into()),
                             None => label.clone(),
                         };
-                        let nullable = assignable(self.classes, &ty, &boxed)?;
+                        // javac's `isSubtype`: a primitive component never accepts null.
+                        let nullable = ty.reference() && assignable(self.classes, &ty, &boxed)?;
                         (label, nullable, Some(local.name_offset), false, local.name == "_")
                     }
                 }
@@ -410,8 +411,12 @@ impl Context<'_, '_> {
                 if joins {
                     // ravac does not translate primitive or unnamed shared labels.
                     let check = &plan.checks[&g][level];
+                    let first = &plan.checks[&accumulated[0]][level];
                     // javac 21 makes a nested switch with a nullable last case unconditional.
-                    if check.primitive
+                    // javac 22+ tests primitive labels exactly.
+                    if [check, first]
+                        .iter()
+                        .any(|c| c.primitive && (javac22 || c.cast != c.label))
                         || check.nullable
                         || level > 0 && plan.checks[&g][level - 1].unnamed
                         || !switch.groups[g].arrow
@@ -556,9 +561,14 @@ impl Context<'_, '_> {
         self.code.store(index, &Type::Int)?;
         let locals = self.frame_locals();
         let restart = self.code.mark(locals);
+        let boxed = |t: &Type| match conversions::wrapper(t) {
+            Some((name, _)) => Type::Object(name.into()),
+            None => t.clone(),
+        };
         let mut pool_labels = vec![];
         for label in labels {
-            let principal = if assignable(self.classes, &ty, label)? {
+            let label = &boxed(label);
+            let principal = if ty.reference() && assignable(self.classes, &ty, label)? {
                 ty.clone()
             } else {
                 label.clone()
@@ -570,6 +580,11 @@ impl Context<'_, '_> {
             .pool
             .switch_bootstrap("typeSwitch", &bootstrap, pool_labels)?;
         self.code.load(temp, &ty)?;
+        if let Some((class, _)) = conversions::wrapper(&ty) {
+            let sig = format!("({})L{class};", ty.descriptor());
+            self.code
+                .indexed(0xb8, self.pool.method(class, "valueOf", &sig), 1 - ty.width());
+        }
         self.code.load(index, &Type::Int)?;
         self.code.invoke_dynamic(call, -1);
         let cases = labels.len();
