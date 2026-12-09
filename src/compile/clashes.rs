@@ -959,6 +959,9 @@ pub(super) fn check(
         || class.flags & INTERFACE == 0 && !class.interfaces.is_empty()
         || inherited.iter().any(|owner| generic_class(owner));
     let mut package_visible = true;
+    // Problems with superclass methods behind another package; javac's checkOverride
+    // reaches them after the nearer superclasses.
+    let mut hidden_errors = vec![];
     let package = class.name.rsplit_once('/').map(|p| p.0);
     for owner in
         std::iter::once(class).chain(inherited.iter().copied().filter(|c| c.name != class.name))
@@ -997,12 +1000,18 @@ pub(super) fn check(
                         if let Some((prior, problem)) =
                             declared_problem(classes, &receiver, m, &ancestor)
                         {
-                            if matches!(problem, overrides::OverrideProblem::Throws(_)) {
-                                invalid_overrides
-                                    .push(m.method.source_span.as_deref().unwrap().name);
-                                recoverable_errors += 1;
+                            match problem {
+                                overrides::OverrideProblem::Forbidden(_)
+                                | overrides::OverrideProblem::Throws(_)
+                                | overrides::OverrideProblem::Return => {
+                                    invalid_overrides
+                                        .push(m.method.source_span.as_deref().unwrap().name);
+                                    recoverable_errors += 1;
+                                }
+                                overrides::OverrideProblem::Access(_) => recoverable_errors += 1,
+                                _ => {}
                             }
-                            errors.push((
+                            hidden_errors.push((
                                 m.method.source_span.as_deref().unwrap().name,
                                 problem.message(classes, &receiver, m, prior, raw),
                             ));
@@ -1187,6 +1196,7 @@ pub(super) fn check(
             }
         }
     }
+    errors.append(&mut hidden_errors);
     // An erasure clash between inherited methods is reported as javac's
     // checkCompatibleSupertypes finds it.
     if let Some(issue) = &mut inherited_problem

@@ -373,10 +373,19 @@ pub(super) fn declared_problem<'a>(
     m: &Member<'_>,
     ancestors: &'a [Member<'a>],
 ) -> Option<(&'a Member<'a>, OverrideProblem)> {
+    // javac's checkOverride walks the superclass chain from the nearest class.
+    let mut ranks = HashMap::default();
+    let mut superclasses: Vec<_> = ancestors
+        .iter()
+        .filter(|p| p.owner.flags & INTERFACE == 0)
+        .collect();
+    superclasses.sort_by_cached_key(|p| {
+        std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks))
+    });
     ancestors
         .iter()
         .filter(|p| p.owner.flags & INTERFACE != 0)
-        .chain(ancestors.iter().filter(|p| p.owner.flags & INTERFACE == 0))
+        .chain(superclasses)
         .find_map(|p| {
             let mut warnings = vec![];
             let issue = override_problem(classes, receiver, m, p, &mut warnings);

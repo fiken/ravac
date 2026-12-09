@@ -944,3 +944,24 @@ fn inherited_implementation_problems_follow_javac_member_order() {
     );
     assert!(diagnostics.contains("compiler.misc.cant.implement: hashCode()"));
 }
+
+#[test]
+fn nearer_superclasses_are_checked_before_methods_behind_another_package() {
+    let diagnostics = compare_diagnostics(
+        "override-hidden-package-order",
+        &[
+            ("p1/A.java", "package p1;\npublic class A {\n\tvoid foo() {}\n}\n"),
+            (
+                "p1/B.java",
+                "package p1;\npublic class B extends p2.C {\n\t@Override public int foo() { return 0; }\n}\n",
+            ),
+            (
+                "p2/C.java",
+                "package p2;\npublic class C extends p1.A {\n\tpublic static int foo() { return 1; }\n}\n",
+            ),
+        ],
+        &["-XDrawDiagnostics"],
+    );
+    assert!(diagnostics.contains("compiler.err.override.meth"));
+    assert!(diagnostics.contains("compiler.err.method.does.not.override.superclass"));
+}
