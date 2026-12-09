@@ -6133,7 +6133,7 @@ impl<'a> Parser<'a> {
                     &annotations[..return_annotations_start],
                     true,
                 )?;
-                if self.skip_illegal_tokens() {
+                if self.skip_illegal_member() {
                     continue;
                 }
                 if self.peek() == ";" && ty != Type::Void && formals.is_empty() {
@@ -6150,7 +6150,7 @@ impl<'a> Parser<'a> {
                 };
                 (ty, name, name_offset)
             };
-            if self.skip_illegal_tokens() {
+            if self.skip_illegal_member() {
                 continue;
             }
             if !constructor && ty == Type::Void && self.peek() != "(" {
@@ -9371,11 +9371,13 @@ impl<'a> Parser<'a> {
         index + 1 < piece_end && adjacent(index + 1)
     }
 
-    fn skip_illegal_tokens(&mut self) -> bool {
-        if !self.take(ILLEGAL_TOKEN) {
+    /// javac's member loop skips past an error token like any other error.
+    fn skip_illegal_member(&mut self) -> bool {
+        if self.peek() != ILLEGAL_TOKEN {
             return false;
         }
-        while self.take(ILLEGAL_TOKEN) {}
+        self.set_error_end(self.words[self.pos].0);
+        self.skip_to(RecoveryTarget::Member);
         true
     }
 
