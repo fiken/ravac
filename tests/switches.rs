@@ -819,3 +819,45 @@ fn void_arms_report_in_their_expression_context() {
     }"#;
     compare_diagnostics("void-arms", &[("T.java", src)], &[]);
 }
+
+#[test]
+fn exhaustiveness_uses_bounds_and_skips_impossible_permitted_subtypes() {
+    compare_diagnostics(
+        "switch-exhaustive-bounds",
+        &[(
+            "X.java",
+            r#"public class X {
+    sealed interface I1 permits A, AB, BA {}
+    sealed interface I2 permits B, AB, BA {}
+    final static class A implements I1 {}
+    final static class B implements I2 {}
+    final static class AB implements I1, I2 {}
+    final static class BA implements I1, I2 {}
+    interface Marker {}
+    sealed interface J permits C, D {}
+    static final class C implements Marker, J {}
+    static final class D implements Marker, J {}
+    sealed interface K<T> permits E, F {}
+    static final class E<T> implements K<String> {}
+    static final class F<Y> implements K<Y> {}
+    static <T extends Object & I1 & I2> int both(T t) {
+        return switch (t) { case AB x -> 1; case BA x -> 2; };
+    }
+    static <T extends Marker & J> int second(T t) {
+        return switch (t) { case C c -> 0; case D d -> 1; };
+    }
+    static int generic(K<Integer> k) {
+        return switch (k) { case F<Integer> f -> 42; };
+    }
+    static <T extends Object & I1> int missing(T t) {
+        return switch (t) { case AB x -> 1; case BA x -> 2; };
+    }
+    static int missingGeneric(K<String> k) {
+        return switch (k) { case F<String> f -> 42; };
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

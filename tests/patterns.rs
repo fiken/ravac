@@ -635,3 +635,23 @@ class Main {
         ],
     );
 }
+
+#[test]
+fn primitive_instanceof_checks_the_boxed_type_for_unchecked_casts() {
+    if javac_major() < 25 {
+        return;
+    }
+    compare_diagnostics(
+        "primitive-instanceof-boxed",
+        &[(
+            "X.java",
+            r#"public class X {
+    static Comparable<Byte> exact(byte b) { return b instanceof Comparable<Byte> r ? r : null; }
+    static Object raw(short s) { return s instanceof Comparable r ? r : null; }
+    static Object unrelated(int i) { return i instanceof Comparable<String> r ? r : null; }
+}
+"#,
+        )],
+        &["--release", "25", "--enable-preview"],
+    );
+}

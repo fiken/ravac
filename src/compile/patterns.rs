@@ -778,7 +778,14 @@ impl<'a> Context<'a, '_> {
             Some(format!(
                 "compiler.err.prob.found.req: (compiler.misc.not.applicable.types: {from_name}, {to_name})"
             ))
-        } else if unchecked && conversions::unchecked_cast(self, from, to)? {
+        } else if unchecked && {
+            // javac's `isCastable` converts a primitive by boxing first.
+            let boxed = match conversions::wrapper(from) {
+                Some((class, _)) if to.reference() => Type::Object(class.into()),
+                _ => from.clone(),
+            };
+            conversions::unchecked_cast(self, &boxed, to)?
+        } {
             Some(format!(
                 "compiler.err.instanceof.reifiable.not.safe: {from_name}, {to_name}"
             ))
@@ -876,6 +883,40 @@ fn covers_rows(
     if rows.is_empty() {
         return Ok(false);
     }
+    let Some(first) = columns.first() else {
+        return Ok(true);
+    };
+    // Like javac's `Flow.components`, a variable or intersection is covered when one of its bounds
+    // is. Permitted subtypes must still be castable to the whole type.
+    if matches!(
+        first,
+        Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)
+    ) {
+        let bounds = source_bounds(first);
+        let mut specialized = columns.to_vec();
+        for i in 0..bounds.len() {
+            let mut rotated = bounds.clone();
+            rotated.rotate_left(i);
+            specialized[0] = if rotated.len() == 1 {
+                rotated.pop().unwrap()
+            } else {
+                Type::Intersection(rotated)
+            };
+            if covers_columns(classes, &specialized, rows, sealed)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    covers_columns(classes, columns, rows, sealed)
+}
+
+fn covers_columns(
+    classes: &Classes<'_>,
+    columns: &[Type],
+    rows: &[PatternRow<'_>],
+    sealed: &mut Vec<String>,
+) -> Result<bool> {
     let Some((first, rest)) = columns.split_first() else {
         return Ok(true);
     };
@@ -950,7 +991,7 @@ fn covers_rows(
     for child in children {
         let subclass = classes.get(child)?;
         let ty = generics::constructed_type(classes, subclass, first)?;
-        if !reference_cast(classes, first, &ty)? {
+        if !reference_cast(classes, first, &ty)? || !instantiable(classes, subclass, first)? {
             continue;
         }
         specialized[0] = ty;
@@ -961,6 +1002,39 @@ fn covers_rows(
     }
     sealed.pop();
     Ok(exhaustive)
+}
+
+/// Whether `subclass` has a parameterization that is a subtype of `selector`, as javac's
+/// `instantiatePatternType` decides for permitted subtypes. Only type arguments without
+/// variables or wildcards on both sides can rule it out.
+fn instantiable(classes: &Classes<'_>, subclass: &Class, selector: &Type) -> Result<bool> {
+    fn ground(ty: &Type) -> bool {
+        match ty {
+            Type::Parameterized(_, args) => args.iter().all(ground),
+            Type::Array(element) => ground(element),
+            Type::Member(outer, inner) => ground(outer) && ground(inner),
+            Type::Variable(..)
+            | Type::Capture(_)
+            | Type::Intersection(_)
+            | Type::Wildcard
+            | Type::Extends(_)
+            | Type::Super(_)
+            | Type::Null => false,
+            _ => true,
+        }
+    }
+    let Type::Parameterized(name, args) = selector else {
+        return Ok(true);
+    };
+    let Some(Type::Parameterized(_, projected)) =
+        generics::as_super(classes, &subclass.declaration_type(), name)?
+    else {
+        return Ok(true);
+    };
+    Ok(projected
+        .iter()
+        .zip(args)
+        .all(|(p, a)| !ground(p) || !ground(a) || p == a))
 }
 
 /// Bounds on a pattern's source type. Variables and captures contribute their upper bounds.
