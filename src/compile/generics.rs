@@ -193,9 +193,11 @@ fn capture_arguments(
             upper,
         }));
     }
-    if !dependent.is_empty() {
+    // javac's captured variables refer to each other; unfold the cycle twice so the
+    // captures inside a bound carry bounds of their own.
+    for _ in 0..if dependent.is_empty() { 0 } else { 2 } {
         bind_formals(&mut vars, &parameters, args);
-        for (index, bounds) in dependent {
+        for &(index, bounds) in &dependent {
             if let Type::Capture(c) = &mut args[index] {
                 c.upper = capture_upper(classes, &c.wildcard, bounds, &vars);
             }

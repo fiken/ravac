@@ -2907,3 +2907,20 @@ public class Main {
     );
     assert_eq!(output, b"7 3 5\n");
 }
+
+#[test]
+fn captures_of_mutually_recursive_bounds_refer_to_each_other() {
+    compare_diagnostics(
+        "inference-mutually-recursive-captures",
+        &[(
+            "G.java",
+            r#"class Node<N extends Node<N,E>, E extends Edge<N,E>> {}
+class Edge<N extends Node<N,E>, E extends Edge<N,E>> {}
+class G<N extends Node<N,E>, E extends Edge<N,E>> {
+    static <N extends Node<N,E>, E extends Edge<N,E>> G<N,E> copy(G<N,E> g) { return g; }
+    G<?,?> b(G<?,?> g) { return copy(g); }
+}"#,
+        )],
+        &[],
+    );
+}
