@@ -316,6 +316,10 @@ impl EnterIssue {
         self.offset == offset && self.recover_missing_type()
     }
 
+    pub(super) fn arity_at(&self, offset: usize) -> bool {
+        self.offset == offset && matches!(self.problem, Problem::TypeArity(_))
+    }
+
     pub(super) fn recover_missing_type(&mut self) -> bool {
         if self.annotation || !matches!(self.problem, Problem::Missing { .. }) {
             return false;
@@ -1024,7 +1028,9 @@ impl Parser<'_> {
             vec![]
         };
         // javac's `Resolve.checkRestrictedType` replaces a missing simple type `var` or `yield`.
-        if matches!(location, Location::Enclosing(_)) && super::restricted_reference(name, self.release) {
+        if matches!(location, Location::Enclosing(_))
+            && super::restricted_reference(name, self.release)
+        {
             self.record_enter_issue(
                 offset,
                 Problem::RestrictedReference {

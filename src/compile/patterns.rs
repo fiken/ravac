@@ -467,6 +467,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         declared: &'t RecordPatternType,
         offset: usize,
+        open: usize,
     ) -> Result<Option<&'t Type>> {
         let invalid = match declared {
             RecordPatternType::Erroneous(name) => Some((*name).to_owned()),
@@ -496,7 +497,8 @@ impl<'a> Context<'a, '_> {
                 None => "compiler.err.deconstruction.pattern.var.not.allowed".into(),
             };
             if self.diagnostics.is_some() {
-                self.case_error(offset, BodyError::MethodDeclaration(raw()))?;
+                // After the errors of attributing the type.
+                self.record_pattern_error(offset, open, raw())?;
             } else if self.pool.emitting {
                 let reason = invalid.as_ref().map_or_else(
                     || "var is not allowed".into(),
@@ -563,7 +565,7 @@ impl<'a> Context<'a, '_> {
         } else {
             pattern.component_temp
         };
-        let Some(declared) = self.record_type(&record.ty, offset)? else {
+        let Some(declared) = self.record_type(&record.ty, offset, record.open)? else {
             self.discard(source);
             self.erroneous_bindings(&record.components, pattern)?;
             return Ok(None);

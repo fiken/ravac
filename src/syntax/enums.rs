@@ -132,7 +132,10 @@ impl Parser<'_> {
             args,
             subclass,
         });
-        if self.error_end.is_some_and(|end| self.words[self.pos].0 <= end) {
+        if self
+            .error_end
+            .is_some_and(|end| self.words[self.pos].0 <= end)
+        {
             self.skip_to(RecoveryTarget::Member);
             return Ok(true);
         }

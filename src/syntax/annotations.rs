@@ -579,12 +579,15 @@ impl Parser<'_> {
             if leading_missing && select == start {
                 return Ok(());
             }
-            if self.checks.enter_issues[..known_issues].iter().any(|issue| {
-                issue.unresolved()
-                    && segments
-                        .iter()
-                        .any(|&(dot, _)| issue.offset == self.words[dot].0)
-            }) {
+            if self.checks.enter_issues[..known_issues]
+                .iter()
+                .any(|issue| {
+                    issue.unresolved()
+                        && segments
+                            .iter()
+                            .any(|&(dot, _)| issue.offset == self.words[dot].0)
+                })
+            {
                 return Ok(());
             }
             let offset = if modifiers {

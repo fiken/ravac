@@ -242,6 +242,27 @@ impl Parser<'_> {
         self.pattern_after_modifiers(modifiers, false)
     }
 
+    /// Offset of the `<` opening the type arguments of the type ending before the current `(`.
+    fn type_arguments_offset(&self, type_start: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut found = None;
+        for (offset, word) in &self.words[type_start..self.pos - 1] {
+            match *word {
+                "<" => {
+                    if depth == 0 {
+                        found = Some(*offset);
+                    }
+                    depth += 1;
+                }
+                w if !w.is_empty() && w.bytes().all(|b| b == b'>') => {
+                    depth = depth.saturating_sub(w.len());
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
     pub(super) fn pattern_after_modifiers(
         &mut self,
         modifiers: PatternModifiers,
@@ -285,6 +306,7 @@ impl Parser<'_> {
             })?)
         };
         if self.take("(") {
+            let open = self.words[self.pos - 1].0;
             if !missing_type {
                 self.require_feature("deconstruction.patterns", self.pos - 1, 21);
             }
@@ -292,6 +314,12 @@ impl Parser<'_> {
             for issue in &mut self.checks.enter_issues[first_issue..] {
                 issue.recover_missing_type();
             }
+            // Wrong arity makes javac's deconstructor type erroneous.
+            let wrong_arity = self.type_arguments_offset(type_start).is_some_and(|at| {
+                self.checks.enter_issues[first_issue..]
+                    .iter()
+                    .any(|issue| issue.arity_at(at))
+            });
             let components = self.component_patterns();
             if let Some(offset) = annotations
                 .iter()
@@ -314,6 +342,7 @@ impl Parser<'_> {
                     .push((offset, DeclarationError::RecordPatternAnnotation));
             }
             let ty = match ty {
+                Some(_) if wrong_arity => RecordPatternType::Erroneous("<any>"),
                 Some(ty) => RecordPatternType::Named(ty),
                 None if missing_type => RecordPatternType::Erroneous("<any>"),
                 None if var_record && !nested => RecordPatternType::Erroneous("var"),
@@ -324,6 +353,7 @@ impl Parser<'_> {
                 ty,
                 components: components?,
                 span: offset..self.previous_end(),
+                open,
             })));
         }
         if let Some(ty) = &ty {

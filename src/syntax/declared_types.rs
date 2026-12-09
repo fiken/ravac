@@ -164,15 +164,15 @@ impl Parser<'_> {
             any_missing |= missing;
             let duplicate = missing
                 || match names.entry(name.clone()) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(declarations.len());
-                    false
-                }
-                std::collections::hash_map::Entry::Occupied(_) => {
-                    self.duplicate_type_parameter(offset, &name, owner, method);
-                    true
-                }
-            };
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(declarations.len());
+                        false
+                    }
+                    std::collections::hash_map::Entry::Occupied(_) => {
+                        self.duplicate_type_parameter(offset, &name, owner, method);
+                        true
+                    }
+                };
             declarations.push((name.clone(), offset));
             let mut bound_annotations = vec![];
             let mut first_invalid = false;
@@ -1157,14 +1157,16 @@ impl Parser<'_> {
             return Ok(value.erased());
         }
         while self.peek() == "."
-            && self
-                .words
-                .get(self.pos + 1)
-                .is_some_and(|(_, n)| matches!(*n, "@" | "this") || type_identifier(n, self.release))
+            && self.words.get(self.pos + 1).is_some_and(|(_, n)| {
+                matches!(*n, "@" | "this") || type_identifier(n, self.release)
+            })
         {
             if self.words[self.pos + 1].1 == "this" {
                 // javac's `ident()` reports `this` and takes it as an erroneous name.
-                self.report_syntax_error(self.words[self.pos + 1].0, DeclarationError::ThisAsIdentifier);
+                self.report_syntax_error(
+                    self.words[self.pos + 1].0,
+                    DeclarationError::ThisAsIdentifier,
+                );
                 self.pos += 2;
                 erroneous = true;
                 continue;

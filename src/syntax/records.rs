@@ -54,8 +54,18 @@ impl Parser<'_> {
         let mut modified = false;
         while matches!(
             self.peek(),
-            "abstract" | "strictfp" | "public" | "final" | "private" | "protected" | "static"
-                | "synchronized" | "volatile" | "transient" | "native" | "default"
+            "abstract"
+                | "strictfp"
+                | "public"
+                | "final"
+                | "private"
+                | "protected"
+                | "static"
+                | "synchronized"
+                | "volatile"
+                | "transient"
+                | "native"
+                | "default"
         ) {
             modified = true;
             self.pos += 1;
