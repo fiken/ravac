@@ -763,3 +763,67 @@ public class Main {
         &["demo.Descending", "demo.SortedImmutableBag", "demo.Bag"],
     );
 }
+
+#[test]
+fn sealed_hierarchies_are_checked_like_javacs_attr() {
+    let cases: &[&[(&str, &str)]] = &[
+        &[(
+            "X.java",
+            "public class X { void m() { new Y() {}; class L extends Y {} } }\nsealed class Y {}\nfinal class Z extends Y {}\n",
+        )],
+        &[(
+            "X.java",
+            "public class X {}\nnon-sealed class Y extends X {}\n",
+        )],
+        &[(
+            "X.java",
+            "public class X {\n  sealed interface Foo permits A {}\n  class A implements Foo {}\n  final class B implements Foo {}\n  sealed interface Bar permits C {}\n  interface C extends Bar {}\n}\n",
+        )],
+        &[(
+            "p1/X.java",
+            "package p1;\nsealed class X {\n\tsealed class Y extends X {}\n\tfinal class Z {}\n}\n",
+        )],
+        &[
+            (
+                "p1/X.java",
+                "package p1;\npublic sealed class X permits Y, p2.Y {}\nfinal class Y extends X {}\n",
+            ),
+            (
+                "p2/Y.java",
+                "package p2;\npublic final class Y extends p1.X {}\n",
+            ),
+        ],
+        &[
+            (
+                "p1/X.java",
+                "package p1;\npublic sealed class X permits Y {}\nfinal class Y extends X {}\n",
+            ),
+            (
+                "p2/Y.java",
+                "package p2;\npublic final class Y extends p1.X {}\n",
+            ),
+        ],
+        &[
+            ("module-info.java", "module m {}\n"),
+            (
+                "p1/X.java",
+                "package p1;\npublic sealed class X permits p2.Y {}\n",
+            ),
+            (
+                "p2/Y.java",
+                "package p2;\npublic final class Y extends p1.X {}\n",
+            ),
+        ],
+        &[(
+            "p1/A.java",
+            "package p1;\npublic sealed class A permits B, A, Z, D, B {}\nfinal class B extends A {}\nclass Z {}\nclass D extends A {}\nsealed class H extends I permits I {}\nclass I {}\nsealed interface W permits Q {}\ninterface Q extends W {}\n",
+        )],
+        &[(
+            "p1/X.java",
+            "package p1;\nsealed class A {}\npublic class X { void foo() { class Y extends A {} } }\n",
+        )],
+    ];
+    for (i, sources) in cases.iter().enumerate() {
+        compare_diagnostics(&format!("sealed-attr-{i}"), sources, &[]);
+    }
+}

@@ -30,20 +30,60 @@ impl Parser<'_> {
             return Ok(false);
         };
         self.require_feature("sealed.classes", start, 17);
-        if !matches!(sealing, Sealing::Open) {
-            return Err("conflicting sealed modifiers".into());
+        match (&*sealing, &modifier) {
+            (Sealing::Open, _) => *sealing = modifier,
+            (Sealing::Sealed(_), Sealing::Sealed(_)) | (Sealing::NonSealed, Sealing::NonSealed) => {
+                self.report_syntax_error(self.words[start].0, DeclarationError::RepeatedModifier);
+            }
+            _ => {
+                self.sealing_conflict = true;
+                *sealing = Sealing::Sealed(vec![]);
+            }
         }
-        *sealing = modifier;
         Ok(true)
     }
 
     pub(super) fn permits_clause(&mut self, class: &mut Class, mut sealing: Sealing) -> Result<()> {
-        if !matches!(sealing, Sealing::Open) && class.flags & (FINAL | ANNOTATION) != 0 {
-            return Err("sealed modifier on final or annotation type".into());
+        let conflict = std::mem::take(&mut self.sealing_conflict);
+        if !matches!(sealing, Sealing::Open) {
+            if class.flags & ANNOTATION != 0 {
+                return Err("sealed modifier on annotation type".into());
+            }
+            let modifier = if matches!(sealing, Sealing::Sealed(_)) {
+                "sealed"
+            } else {
+                "non-sealed"
+            };
+            // javac's `Check.checkFlags` when entering the class.
+            let error = if class.flags & ENUM != 0 {
+                sealing = Sealing::Open;
+                Some(DeclarationError::IllegalModifier(modifier.into()))
+            } else if class.flags & FINAL != 0 {
+                Some(DeclarationError::ConflictingModifiers("final", modifier))
+            } else if conflict {
+                Some(DeclarationError::ConflictingModifiers("sealed", "non-sealed"))
+            } else {
+                None
+            };
+            if let (Some(error), Some(sites)) = (error, &class.hierarchy_sites) {
+                self.declaration_errors.push((sites.declaration, error));
+            }
+        }
+        if self.peek() == "permits" && !matches!(sealing, Sealing::Sealed(_)) {
+            let kind = if class.flags & INTERFACE != 0 {
+                "interface"
+            } else {
+                "class"
+            };
+            self.report_syntax_error(
+                self.words[self.pos].0,
+                DeclarationError::PermitsWithoutSealed(kind),
+            );
+            sealing = Sealing::Sealed(vec![]);
         }
         if self.take("permits") {
             let Sealing::Sealed(names) = &mut sealing else {
-                return Err("permits clause requires a sealed type".into());
+                unreachable!();
             };
             loop {
                 let start = self.pos;
@@ -52,9 +92,6 @@ impl Parser<'_> {
                     sites
                         .permits
                         .push(self.type_tree_position(start, self.pos, false));
-                }
-                if names.contains(&name) {
-                    return Err(format!("duplicate permitted subtype {name}"));
                 }
                 if let Some(reads) = &mut self.checks.header_reads {
                     reads
@@ -81,19 +118,35 @@ impl Class {
 }
 
 pub(super) fn infer_permits(classes: &mut [Class]) -> Result<()> {
-    for i in 0..classes.len() {
-        let parent = &classes[i];
+    // Local and anonymous classes, and classes inside them, are never permitted implicitly.
+    fn local<'a>(classes: &'a [Class], mut class: &'a Class) -> bool {
+        loop {
+            if class.local.is_some() || class.anonymous.is_some() {
+                return true;
+            }
+            match class
+                .enclosing
+                .as_deref()
+                .and_then(|e| classes.iter().find(|c| c.name == e))
+            {
+                Some(enclosing) => class = enclosing,
+                None => return false,
+            }
+        }
+    }
+    let mut inferred = vec![];
+    for (i, parent) in classes.iter().enumerate() {
         if matches!(&parent.sealing, Sealing::Sealed(names) if names.is_empty()) {
             let names: Vec<_> = classes
                 .iter()
-                .filter(|c| c.anonymous.is_none() && c.directly_extends(&parent.name))
+                .filter(|c| !local(classes, c) && c.directly_extends(&parent.name))
                 .map(|c| c.name.clone())
                 .collect();
-            if names.is_empty() {
-                return Err(format!("no permitted subtypes for {}", parent.name));
-            }
-            classes[i].sealing = Sealing::Sealed(names);
+            inferred.push((i, names));
         }
+    }
+    for (i, names) in inferred {
+        classes[i].sealing = Sealing::Sealed(names);
     }
     Ok(())
 }

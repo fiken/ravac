@@ -819,3 +819,22 @@ record R() { R(int i) { this(i); } }
         &[],
     );
 }
+
+#[test]
+fn enum_methods_clash_with_the_generated_values_and_value_of() {
+    compare_diagnostics(
+        "enum-generated-methods",
+        &[(
+            "X.java",
+            r#"public enum X {
+    A;
+    void values() {}
+    void values() {}
+    private int valueOf(String s) { return 0; }
+    void foo() { int i = valueOf(""); }
+}
+"#,
+        )],
+        &[],
+    );
+}

@@ -911,7 +911,15 @@ pub fn compile_shared<'a>(
             }
         }
     }
-    hierarchy::check_sealing(class, classes)?;
+    for (offset, raw, plain) in hierarchy::check_sealing(class, classes)? {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err(classes.plain_error(offset, plain, || raw));
+        };
+        errors.push(BodyDiagnostic {
+            offset,
+            kind: BodyError::MethodDeclaration(raw),
+        });
+    }
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
         && parent.flags & (FINAL | 0x0200) != 0
@@ -5948,7 +5956,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         })
                         .cloned()
                 })
-                                .or_else(|| generics::diamond_from_bounds(inner))
+                .or_else(|| generics::diamond_from_bounds(inner))
                 .unwrap_or(leaf);
             (leaf, constructor)
         } else {

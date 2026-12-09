@@ -449,6 +449,11 @@ impl SystemModules {
         self.observable.get(name)
     }
 
+    /// The named module being compiled.
+    pub fn reader(&self) -> Option<&str> {
+        self.reader.as_deref()
+    }
+
     /// The module that holds `package`, known when a named module is compiled.
     pub fn package_owner(&self, package: &str) -> Option<&str> {
         self.owners.get(package).map(String::as_str)

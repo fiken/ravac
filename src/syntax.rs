@@ -3220,6 +3220,8 @@ struct Parser<'a> {
     enclosing_method: Option<(String, String)>,
     initializer_lambda: Option<InitializerContext>,
     record_constructor: Option<RecordConstructor>,
+    /// Both `sealed` and `non-sealed` on the type being declared.
+    sealing_conflict: bool,
     /// Lambdas outside the current class body.
     class_lambdas: usize,
     /// Whether the current class is local, anonymous or nested inside either.
@@ -3540,6 +3542,7 @@ impl<'a> Source<'a> {
             scope_name: None,
             initializer_lambda: None,
             record_constructor: None,
+            sealing_conflict: false,
             class_lambdas: 0,
             in_local_class: false,
             block_depth: 0,
@@ -3880,7 +3883,10 @@ impl<'a> Parser<'a> {
         for (&at, &unit) in surrogates.rev() {
             let at = at - start;
             let len = text[at..].chars().next().map_or(0, char::len_utf8);
-            text.replace_range(at..at + len, unicode::surrogate_char(unit).encode_utf8(&mut [0; 4]));
+            text.replace_range(
+                at..at + len,
+                unicode::surrogate_char(unit).encode_utf8(&mut [0; 4]),
+            );
         }
         strings::decode(&text)
     }

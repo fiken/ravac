@@ -197,11 +197,6 @@ pub(super) fn lower(
         class.sealing = Sealing::Sealed(subclasses);
     }
     for m in &mut class.methods {
-        if (m.name == "values" && m.params.is_empty())
-            || (m.name == "valueOf" && m.params.len() == 1 && m.params[0].1 == string)
-        {
-            return Err(format!("enum already declares {}", m.name));
-        }
         if m.name == "<init>" {
             if m.flags & (PUBLIC | PROTECTED) != 0 {
                 return Err("enum constructors must be private".into());

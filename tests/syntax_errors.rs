@@ -421,3 +421,15 @@ fn malformed_condition_delimiters_leave_the_next_statement_visible() {
         compare("condition-recovery", "Control.java", source, flags);
     }
 }
+
+#[test]
+fn sealed_modifiers_are_checked_like_javac() {
+    let cases = [
+        "class X permits Y {}\nfinal class Y extends X {}\ninterface I permits J {}\n",
+        "sealed public sealed class L permits M {}\nfinal class M extends L {}\n",
+        "sealed non-sealed class A permits B {}\nfinal class B extends A {}\nfinal sealed class C permits D {}\nfinal class D extends C {}\nclass F { sealed enum G { g } non-sealed enum H { h } }\nfinal non-sealed class K {}\n",
+    ];
+    for (i, source) in cases.iter().enumerate() {
+        compare(&format!("sealed-modifiers-{i}"), "X.java", source, &[]);
+    }
+}

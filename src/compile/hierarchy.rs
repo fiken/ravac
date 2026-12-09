@@ -94,47 +94,6 @@ pub(crate) fn check_inheritance(
             continue;
         }
         if !incomplete {
-            if let Sealing::Sealed(names) = &root.sealing {
-                for (name, offset) in names.iter().zip(&sites.permits) {
-                    let Some(child) = classes.find(name)? else {
-                        continue;
-                    };
-                    let display = classes.qualified_name(name);
-                    let (detail, description) = if name == &root.name {
-                        (
-                            "must.not.be.same.class".into(),
-                            "illegal self-reference in permits clause".into(),
-                        )
-                    } else if child.directly_extends(&root.name) {
-                        continue;
-                    } else if classes.compiler_level < 25 {
-                        (
-                            format!("doesnt.extend.sealed: {display}"),
-                            format!("{display} must extend sealed class"),
-                        )
-                    } else if root.flags & INTERFACE != 0 {
-                        let kind = child.diagnostic_kind();
-                        (
-                            format!("doesnt.implement.sealed: kindname.{kind}, {display}"),
-                            format!("{kind} {display} must implement sealed interface"),
-                        )
-                    } else {
-                        (
-                            format!("doesnt.extend.sealed: {display}"),
-                            format!("{display} must extend sealed class"),
-                        )
-                    };
-                    report(
-                        file,
-                        *offset,
-                        if raw {
-                            format!("compiler.err.invalid.permits.clause: (compiler.misc.{detail})")
-                        } else {
-                            format!("invalid permits clause\n  ({description})")
-                        },
-                    );
-                }
-            }
             check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                 report(file, offset, msg)
             })?;
@@ -1296,41 +1255,202 @@ fn bridge(
     Ok(())
 }
 
-pub(super) fn check_sealing(class: &Class, classes: &Classes<'_>) -> Result<()> {
-    let mut sealed_parent = false;
+/// javac's sealing checks in `Attr.attribClass`: raw and plain messages at their positions. Like
+/// `Log`, only the first error at a position is kept.
+pub(super) fn check_sealing(
+    class: &Class,
+    classes: &Classes<'_>,
+) -> Result<Vec<(usize, String, String)>> {
+    let mut errors: Vec<(usize, String, String)> = vec![];
+    let declaration = class.hierarchy_sites.as_ref().map(|s| s.declaration);
+    let mut report = |offset: Option<usize>, raw: String, plain: String| -> Result<()> {
+        let Some(offset) = offset else {
+            return Err(plain);
+        };
+        if !errors.iter().any(|(o, ..)| *o == offset) {
+            errors.push((offset, raw, plain));
+        }
+        Ok(())
+    };
+    let invalid_permits = |detail: String, description: String| {
+        (
+            format!("compiler.err.invalid.permits.clause: (compiler.misc.{detail})"),
+            format!("invalid permits clause\n  ({description})"),
+        )
+    };
+    let kind = class.diagnostic_kind();
+    let simple = classes.qualified_name(&class.name);
+    let simple = simple.rsplit('.').next().unwrap_or_default().to_string();
+    if let Sealing::Sealed(names) = &class.sealing {
+        if names.is_empty() && class.flags & ENUM == 0 {
+            report(
+                declaration,
+                "compiler.err.sealed.class.must.have.subclasses".into(),
+                "sealed class must have subclasses".into(),
+            )?;
+        }
+        let sites = class
+            .hierarchy_sites
+            .as_ref()
+            .map_or(&[][..], |s| &s.permits[..]);
+        for (i, name) in names.iter().enumerate() {
+            let display = classes.qualified_name(name);
+            let site = sites.get(i).copied();
+            if names[..i].contains(name) {
+                let (raw, plain) = invalid_permits(
+                    format!("is.duplicated: {display}"),
+                    format!("must not contain duplicates: {display}"),
+                );
+                report(site, raw, plain)?;
+                continue;
+            }
+            let Some(child) = classes.find(name)? else {
+                continue;
+            };
+            // javac's `diagnosticPositionFor` in the sealed class: a nested declaration, else the
+            // first reference.
+            let reference = if nested_in(child, &class.name, classes)? {
+                child.hierarchy_sites.as_ref().map(|s| s.declaration)
+            } else {
+                names
+                    .iter()
+                    .position(|n| n == name)
+                    .and_then(|first| sites.get(first).copied())
+            };
+            if package(name) != package(&class.name)
+                && (classes.source_level < 9 || classes.system_modules()?.reader().is_none())
+            {
+                report(
+                    reference,
+                    format!(
+                        "compiler.err.class.in.unnamed.module.cant.extend.sealed.in.diff.package: {}",
+                        classes.qualified_name(&class.name)
+                    ),
+                    format!(
+                        "{kind} {simple} in unnamed module cannot extend a sealed class in a different package"
+                    ),
+                )?;
+            }
+            if name == &class.name || classes.is_subtype(&class.name, name)? {
+                let (raw, plain) = if name == &class.name {
+                    invalid_permits(
+                        "must.not.be.same.class".into(),
+                        "illegal self-reference in permits clause".into(),
+                    )
+                } else {
+                    invalid_permits(
+                        format!("must.not.be.supertype: {display}"),
+                        format!("illegal reference to supertype {display}"),
+                    )
+                };
+                report(sites.first().copied(), raw, plain)?;
+            } else if !child.directly_extends(&class.name) {
+                let (raw, plain) = if classes.compiler_level >= 25 && class.flags & INTERFACE != 0 {
+                    let kind = child.diagnostic_kind();
+                    invalid_permits(
+                        format!("doesnt.implement.sealed: kindname.{kind}, {display}"),
+                        format!("{kind} {display} must implement sealed interface"),
+                    )
+                } else {
+                    invalid_permits(
+                        format!("doesnt.extend.sealed: {display}"),
+                        format!("subclass {display} must extend sealed class"),
+                    )
+                };
+                report(reference, raw, plain)?;
+            } else if package(name) == package(&class.name) {
+                classes.check_access(class, child, child.flags, name)?;
+            }
+        }
+    }
+    let mut sealed_supers = vec![];
     for name in class.parent.iter().chain(&class.interfaces) {
         if name == "java/lang/Object" {
             continue;
         }
-        if let Sealing::Sealed(names) = &classes.get(name)?.sealing {
-            sealed_parent = true;
-            if !names.contains(&class.name) {
-                return Err(format!("{} is not permitted by {name}", class.name));
-            }
+        let parent = classes.get(name)?;
+        if let Sealing::Sealed(names) = &parent.sealing {
+            sealed_supers.push((name, parent, names));
         }
     }
-    match &class.sealing {
-        Sealing::NonSealed if !sealed_parent => {
-            Err("non-sealed type needs a sealed direct supertype".into())
+    if sealed_supers.is_empty() {
+        if matches!(class.sealing, Sealing::NonSealed) {
+            report(
+                declaration,
+                format!(
+                    "compiler.err.non.sealed.with.no.sealed.supertype: {}",
+                    classes.qualified_name(&class.name)
+                ),
+                format!(
+                    "non-sealed modifier not allowed here\n  ({kind} {simple} does not have any sealed supertypes)"
+                ),
+            )?;
         }
-        Sealing::Open if sealed_parent && class.flags & FINAL == 0 => {
-            Err("permitted subtype must be final, sealed or non-sealed".into())
+        return Ok(errors);
+    }
+    let enum_constant = sealed_supers.iter().any(|(_, p, _)| p.flags & ENUM != 0);
+    if !enum_constant && directly_or_indirectly_local(class, classes)? {
+        let kind = if class.anonymous.is_some() {
+            "anonymous"
+        } else {
+            "local"
+        };
+        report(
+            declaration,
+            format!("compiler.err.local.classes.cant.extend.sealed: (compiler.misc.{kind})"),
+            format!("{kind} classes must not extend sealed classes"),
+        )?;
+    }
+    for (name, _, permitted) in &sealed_supers {
+        if !permitted.contains(&class.name) {
+            let display = classes.qualified_name(name);
+            report(
+                declaration,
+                format!("compiler.err.cant.inherit.from.sealed: {display}"),
+                format!(
+                    "class is not allowed to extend sealed class: {display} (as it is not listed in its 'permits' clause)"
+                ),
+            )?;
         }
-        Sealing::Sealed(names) => {
-            for name in names {
-                let child = classes.get(name)?;
-                if name == &class.name
-                    || !child.directly_extends(&class.name)
-                    || class.name.rsplit_once('/').map(|p| p.0)
-                        != name.rsplit_once('/').map(|p| p.0)
-                {
-                    return Err(format!("invalid permitted subtype {name}"));
-                }
-                classes.check_access(class, child, child.flags, name)?;
-            }
-            Ok(())
+    }
+    if matches!(class.sealing, Sealing::Open) && class.flags & FINAL == 0 {
+        let (key, plain) = if class.flags & INTERFACE != 0 {
+            (
+                "non.sealed.or.sealed.expected",
+                "sealed or non-sealed modifiers expected",
+            )
+        } else {
+            (
+                "non.sealed.sealed.or.final.expected",
+                "sealed, non-sealed or final modifiers expected",
+            )
+        };
+        report(declaration, format!("compiler.err.{key}"), plain.into())?;
+    }
+    Ok(errors)
+}
+
+fn nested_in(class: &Class, outer: &str, classes: &Classes<'_>) -> Result<bool> {
+    let mut current = class;
+    while let Some(enclosing) = current.enclosing.as_deref() {
+        if enclosing == outer {
+            return Ok(true);
         }
-        _ => Ok(()),
+        current = classes.get(enclosing)?;
+    }
+    Ok(false)
+}
+
+fn directly_or_indirectly_local(class: &Class, classes: &Classes<'_>) -> Result<bool> {
+    let mut current = class;
+    loop {
+        if current.local.is_some() || current.anonymous.is_some() {
+            return Ok(true);
+        }
+        let Some(enclosing) = current.enclosing.as_deref() else {
+            return Ok(false);
+        };
+        current = classes.get(enclosing)?;
     }
 }
 

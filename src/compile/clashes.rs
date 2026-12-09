@@ -519,11 +519,20 @@ pub(crate) fn check_duplicate_methods(
             .as_ref()
             .map_err(Clone::clone)
     };
+    // javac enters an enum's `values` and `valueOf` before its declared methods.
+    let generated = |m: &Method| {
+        m.source_span.is_none()
+            && owner.is_enum_declaration()
+            && matches!(
+                m.body.as_slice().first().map(|s| &s.kind),
+                Some(Stmt::EnumValues(_) | Stmt::EnumValueOf)
+            )
+    };
     // Only methods with the same name can clash. Most names are distinct.
     let mut names: Vec<_> = owner
         .methods
         .iter()
-        .filter(|m| m.source_span.is_some())
+        .filter(|m| m.source_span.is_some() || generated(m))
         .map(|m| m.name.as_str())
         .collect();
     names.sort_unstable();
@@ -536,6 +545,10 @@ pub(crate) fn check_duplicate_methods(
     };
     for (index, method) in owner.methods.iter().enumerate() {
         let Some(span) = method.source_span.as_deref() else {
+            if generated(method) {
+                let parameters = method.params.iter().map(|(_, t)| t.descriptor()).collect();
+                erased.insert((method.name.as_str(), parameters), index);
+            }
             continue;
         };
         if !shared(&method.name) {

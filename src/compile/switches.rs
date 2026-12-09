@@ -1263,7 +1263,10 @@ impl Context<'_, '_> {
         if let Some((label, key)) = invalid {
             errors.push((0, label_offset(label), key.into()));
         } else if let (Some(source), [_, second, ..]) = (unnamed_source, group.labels.as_slice())
-            && group.labels.iter().all(|l| matches!(l, CaseLabel::Pattern(..)))
+            && group
+                .labels
+                .iter()
+                .all(|l| matches!(l, CaseLabel::Pattern(..)))
         {
             errors.push((
                 0,
