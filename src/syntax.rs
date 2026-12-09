@@ -2550,6 +2550,14 @@ impl Expr {
         )
     }
 
+    pub fn leftmost_name(&self) -> Option<usize> {
+        match self {
+            Self::Name(_, offset) => *offset,
+            Self::Field(owner, ..) => owner.leftmost_name(),
+            _ => None,
+        }
+    }
+
     fn qualified_name(&self) -> bool {
         match self {
             Self::Name(..) | Self::ScopedName(..) | Self::StaticTypeVariable(..) => true,

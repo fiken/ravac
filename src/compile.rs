@@ -6012,6 +6012,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.diagnostics.is_some(),
                 );
             }
+            // javac's `visitApply` attributes the arguments before the qualifier.
+            if let Some(site) = site
+                && let Some(first) = receiver.and_then(Expr::leftmost_name)
+            {
+                for warning in self.classes.warnings.borrow_mut().iter_mut() {
+                    if let crate::lint::WarningKind::Deprecated(usage) = &mut warning.kind
+                        && usage.order.is_none()
+                        && (first..site.selector).contains(&warning.offset)
+                    {
+                        usage.order = Some((site.end, 0, warning.offset));
+                    }
+                }
+            }
             crate::lint::api::method(
                 self.classes,
                 self.class,
