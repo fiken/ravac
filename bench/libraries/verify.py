@@ -1,6 +1,7 @@
 """Check ravac's output for recorded compilations: byte comparison with javac, JVM verification,
 and the library's own tests run against ravac-compiled production classes."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,17 +10,34 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
-from common import RESULTS, ROOT, WORK, java_home, load_record, manifest, module_dir, record_path
+from common import RESULTS, ROOT, WORK, argfile, java_home, load_record, manifest, module_dir, record_path
 
 SUMMARY = re.compile(r"^\[\w+\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)$")
 
 
-def compile_with(compiler, record, out):
+def compile_with(compiler, record, out, key=None):
+    """Compiles into out; with a key, reuses out when an earlier compilation had the same key."""
+    stamp = out / ".key"
+    if key and stamp.is_file() and stamp.read_text() == key:
+        return
     shutil.rmtree(out, ignore_errors=True)
     result = subprocess.run([compiler, "-d", str(out), f"@{record['argfile']}"], cwd=record["cwd"],
                             capture_output=True, text=True)
     if result.returncode:
         raise SystemExit(f"{compiler} failed\n{result.stderr[-3000:]}")
+    if key:
+        stamp.write_text(key)
+
+
+def digest(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def tree_digest(root):
+    h = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file() and p.name != ".key"):
+        h.update(str(path.relative_to(root)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
 
 
 def classes(root):
@@ -116,9 +134,12 @@ def main():
     parser.add_argument("projects", nargs="*")
     parser.add_argument("--ravac", type=Path, default=ROOT / "target/release/ravac")
     parser.add_argument("--skip-tests", action="store_true")
+    parser.add_argument("--full", action="store_true",
+                        help="verify and test even when ravac's class files match an earlier verified run")
     args = parser.parse_args()
     defaults, projects = manifest()
     javac = str(java_home() / "bin/javac")
+    jdk = [str(java_home()), (java_home() / "release").read_text()]
     for name in args.projects or projects:
         project = projects[name]
         report, records, outs = {"project": name, "ref": project["ref"], "modules": {}}, [], []
@@ -127,13 +148,27 @@ def main():
             base = record_path(name, module).parent
             ravac_out, javac_out = base / "ravac-classes", base / "javac-classes"
             compile_with(str(args.ravac.resolve()), record, ravac_out)
-            compile_with(javac, record, javac_out)
-            report["modules"][module] = {"compare": compare(ravac_out, javac_out),
-                                         "jvm_verify": jvm_verify(record, ravac_out)}
+            compile_with(javac, record, javac_out, digest(jdk, record, argfile(record).read_text()))
+            report["modules"][module] = {"compare": compare(ravac_out, javac_out)}
             records.append(record)
             outs.append(ravac_out)
+        # JVM verification and the library's tests only depend on ravac's class files.
+        fingerprint = digest(jdk, project, defaults, [tree_digest(out) for out in outs],
+                             [Path(r["classes"]).as_posix() for r in records])
+        cache_path = WORK / name / "verified.json"
+        runs = json.loads(cache_path.read_text()) if cache_path.is_file() else {}
+        reuse = not args.full and fingerprint in runs
+        cache = runs.pop(fingerprint) if reuse else {"jvm_verify": {}}
+        for module, record, out in zip(project["modules"], records, outs):
+            if module not in cache["jvm_verify"]:
+                cache["jvm_verify"][module] = jvm_verify(record, out)
+            report["modules"][module]["jvm_verify"] = cache["jvm_verify"][module]
         if not args.skip_tests:
-            report["tests"] = run_tests(name, project, defaults, records, outs)
+            if "tests" not in cache:
+                cache["tests"] = run_tests(name, project, defaults, records, outs)
+            report["tests"] = cache["tests"]
+        runs = {**dict(list(runs.items())[-9:]), fingerprint: cache}
+        cache_path.write_text(json.dumps(runs, indent=1) + "\n")
         RESULTS.mkdir(exist_ok=True)
         (RESULTS / f"{name}-verify.json").write_text(json.dumps(report, indent=1) + "\n")
         for module, m in report["modules"].items():
@@ -144,7 +179,8 @@ def main():
         if "tests" in report:
             t = report["tests"]
             print(f"{name}: tests run {t['run']}, failures {t['failures']}, errors {t['errors']}, "
-                  f"skipped {t['skipped']}, build {'ok' if t['build_ok'] else 'FAILED'}")
+                  f"skipped {t['skipped']}, build {'ok' if t['build_ok'] else 'FAILED'}"
+                  + (" (same class files as an earlier verified run)" if reuse else ""))
 
 
 if __name__ == "__main__":
