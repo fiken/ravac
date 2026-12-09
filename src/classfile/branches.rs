@@ -562,7 +562,8 @@ impl Code {
         let switch = self.position();
         self.op(if table { 0xaa } else { 0xab }, -1);
         self.bytes
-            .resize(self.bytes.len() + switch_padding(switch), 0);
+            .resize(self.bytes.len() + switch_padding(self.origin + switch), 0);
+        self.switches = true;
         let base = self.bytes.len();
         let mut defaults = vec![SwitchEdge {
             switch,

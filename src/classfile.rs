@@ -841,6 +841,9 @@ pub struct Code {
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
     fixed: Vec<usize>,
+    /// Expected position of a nested buffer's start, for switch padding.
+    origin: usize,
+    switches: bool,
     distant_jumps: Vec<(usize, usize)>,
     blanks: branches::BlankLocals,
     type_annotations: [Vec<Vec<u8>>; 2],
@@ -872,6 +875,13 @@ impl Code {
         });
     }
     pub fn append_expression(&mut self, expression: Code) -> Result<()> {
+        if expression.switches {
+            // Switch padding assumed the buffer's origin; realign with `nop`s if it moved.
+            while (self.origin + self.position()) % 4 != expression.origin % 4 {
+                self.bytes.push(0x00);
+            }
+            self.switches = true;
+        }
         let base = self.position();
         let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
         self.handlers
@@ -897,6 +907,8 @@ impl Code {
             self.frames.entry(base + pc).or_insert(frame);
         }
         self.labeled_goto |= expression.labeled_goto;
+        self.fixed
+            .extend(expression.fixed.into_iter().map(|pc| base + pc));
         for (attrs, batch) in self
             .type_annotations
             .iter_mut()
@@ -1044,7 +1056,16 @@ impl Code {
     pub fn nested(&self) -> Code {
         Code {
             record_accessors: self.record_accessors.as_ref().map(|_| Vec::new()),
+            origin: self.origin + self.position(),
             ..Code::default()
+        }
+    }
+
+    /// A nested buffer expected to start `ahead` bytes after the current position.
+    pub fn nested_ahead(&self, ahead: usize) -> Code {
+        Code {
+            origin: self.origin + self.position() + ahead,
+            ..self.nested()
         }
     }
 

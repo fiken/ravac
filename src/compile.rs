@@ -3145,7 +3145,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let left = left?;
         let left_erased = self.take_erased_read(yes);
         let yes_state = std::mem::replace(&mut self.finals, before);
-        let (right, mut right_code) = self.nested_code(|s| {
+        // The right arm follows the left one and its `goto`.
+        let ahead = left_code.position() + 3;
+        let (right, mut right_code) = self.nested_code_ahead(ahead, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
             s.scoped(scope, |s| s.conditional_arm(no, context))
         });
@@ -8676,7 +8678,10 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// Compiles into a nested buffer that the caller appends.
     fn nested_code<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Code) {
-        let nested = self.code.nested();
+        self.nested_code_ahead(0, f)
+    }
+    fn nested_code_ahead<T>(&mut self, ahead: usize, f: impl FnOnce(&mut Self) -> T) -> (T, Code) {
+        let nested = self.code.nested_ahead(ahead);
         let outer = std::mem::replace(&mut self.code, nested);
         let result = f(self);
         (result, std::mem::replace(&mut self.code, outer))

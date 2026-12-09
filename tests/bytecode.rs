@@ -915,12 +915,15 @@ public class Main {
         return switch (s) { case "Aa", "BB" -> 1; case "AaAa" -> { int q = s.length(); yield q; } default -> 0; };
     }
     static int collisions(String s) { switch (s) { case "BB": return 1; case "Aa": return 2; } return 0; }
+    static int arms(boolean b, int n) {
+        return b ? switch (n) { case 0 -> 5; case 1 -> 6; default -> 7; } : switch (n) { case 0 -> 5; case 7 -> 6; default -> 7; };
+    }
     public static void main(String[] args) {
         System.out.println(boxed(1) + chars('z') + sparse(300) + arrows(2) + exhaustive(E.B) + partial(E.C));
         System.out.println(mapped(TimeUnit.DAYS) + mappedValue(TimeUnit.SECONDS) + widened(5) + narrowed(3));
         System.out.println(mixed(2) + " " + flag(1));
         loop(4); empty(1); onlyDefault(1); noCases("x"); stringDefault("y");
-        System.out.println(strings("BB") + strings("x") + stringValue("AaAa") + collisions("Aa"));
+        System.out.println(strings("BB") + strings("x") + stringValue("AaAa") + collisions("Aa") + arms(false, 7));
     }
 }
 "#,
@@ -945,6 +948,7 @@ public class Main {
             "strings",
             "stringValue",
             "collisions",
+            "arms",
         ],
     );
 }
