@@ -126,8 +126,9 @@ impl<'a> Context<'a, '_> {
             let serializable = self
                 .classes
                 .is_subtype(&interface.name, "java/io/Serializable")?;
-            let (bridges, invalid_implementation) =
+            let (mut bridges, invalid_implementation) =
                 self.implementation_bridges(&[interface], descriptor.method, target, site)?;
+            self.default_bridges(interface, &descriptor, target, &mut bridges)?;
             let alternate = (serializable || !bridges.is_empty()).then(|| AlternateFactory {
                 serializable,
                 markers: vec![],
@@ -169,6 +170,58 @@ impl<'a> Context<'a, '_> {
                 bridges,
             }),
         })
+    }
+
+    /// Default methods that the parameterized descriptor overrides get bridges too, as in javac's
+    /// `functionalInterfaceBridges` over the functional interface class of the target.
+    fn default_bridges(
+        &self,
+        interface: &Class,
+        descriptor: &FunctionalDescriptor<'a, '_>,
+        target: &Type,
+        bridges: &mut Vec<String>,
+    ) -> Result<()> {
+        if !matches!(target, Type::Parameterized(..)) {
+            return Ok(());
+        }
+        let sam = descriptor.method;
+        let Some((params, _)) =
+            generics::member_signature(self.classes, descriptor.owner, target, sam)?
+        else {
+            return Ok(());
+        };
+        let own = sam.descriptor();
+        let mut pending = vec![interface];
+        let mut seen = vec![];
+        while let Some(class) = pending.pop() {
+            if seen.contains(&class.name) {
+                continue;
+            }
+            seen.push(class.name.clone());
+            for method in &class.methods {
+                if method.name != sam.name
+                    || method.flags & (ABSTRACT | STATIC | PRIVATE | SYNTHETIC) != 0
+                    || method.params.len() != params.len()
+                {
+                    continue;
+                }
+                let erasure = method.descriptor();
+                if erasure == own || bridges.contains(&erasure) {
+                    continue;
+                }
+                let member = generics::member_signature(self.classes, class, target, method)?
+                    .map(|(p, _)| p)
+                    .unwrap_or_else(|| method.params.iter().map(|(_, t)| t.clone()).collect());
+                let erased: Vec<Type> = member.iter().map(Type::erased).collect();
+                if member == params || erased == params {
+                    bridges.push(erasure);
+                }
+            }
+            for name in &class.interfaces {
+                pending.push(self.classes.get(name)?);
+            }
+        }
+        Ok(())
     }
 
     /// Before javac 24, a local class could own a lambda in a field initializer.

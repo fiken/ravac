@@ -845,3 +845,24 @@ fn rejected_lambdas_recover_body_errors_with_partial_parameter_types() {
         &[],
     );
 }
+
+#[test]
+fn lambdas_bridge_default_methods_their_descriptor_overrides() {
+    let out = compare_program(
+        "lambda-default-bridges",
+        r#"package demo;
+        public class Main {
+            interface Foo<T> {
+                default String bar(String s) { return "default " + s; }
+                String bar(T t);
+            }
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            public static void main(String[] args) {
+                Foo<String> strings = t -> "lambda " + t;
+                Foo<Integer> numbers = t -> "lambda " + t;
+                System.out.println(((Foo) strings).bar("s") + ", " + ((Foo) numbers).bar("s"));
+            }
+        }"#,
+    );
+    assert_eq!(out, b"lambda s, default s\n");
+}
