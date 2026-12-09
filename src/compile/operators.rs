@@ -81,6 +81,13 @@ impl Context<'_, '_> {
         }
     }
 
+    /// Marks an erroneous operand at its (possibly parenthesized) position for [`Self::reject_binary`].
+    pub(super) fn note_failed_operand(&mut self, operand: &Expr, offset: usize) {
+        if self.failed_value(operand) {
+            self.failed_value_site = Some(offset);
+        }
+    }
+
     /// Reports an invalid binary operation and removes its operands from the stack. Returns the
     /// expression's [`recovery_type`], or the variable's type for a compound assignment.
     pub(super) fn reject_binary(

@@ -8022,6 +8022,7 @@ impl<'a, 'p> Context<'a, 'p> {
         )?;
         let right = self.unbox_operand(&declared_right)?;
         if !operators::OperatorKind::of(op).accepts(&left, &right) {
+            self.note_failed_operand(rhs, site.right);
             let recovery = self.reject_binary(
                 op.symbol(),
                 site.operator,

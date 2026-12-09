@@ -862,6 +862,7 @@ impl Context<'_, '_> {
         }
         let unboxed = self.unbox_operand(&rhs)?;
         if !(lhs.numeric() && unboxed.numeric()) {
+            self.note_failed_operand(right, site.right);
             let recovery = self.reject_binary(
                 "+",
                 site.operator,
