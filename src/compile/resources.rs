@@ -6,13 +6,46 @@ pub(super) struct CloseError {
     pub(super) thrown: Vec<Thrown>,
 }
 
+/// javac's `GenContext` for a statement whose finalizer runs on exits that leave it.
 pub(super) struct Cleanup {
     pub(super) resource_name: Option<String>,
-    value: Option<usize>,
-    returns: Vec<usize>,
-    return_line: Option<u16>,
+    finalizer: Finalizer,
+    scope: CopyScope,
+    /// javac's `gaps`: ranges of finalizer copies excluded from the handlers.
+    gaps: Vec<usize>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     branches: Vec<(BranchTarget, usize, FinalAssignments)>,
+}
+
+enum Finalizer {
+    /// A `try` without `finally`, which only records gaps.
+    Catches,
+    Monitor(usize),
+    Resource {
+        slot: usize,
+        close: Option<String>,
+        checked: bool,
+    },
+    /// Statements that outlive the cleanup entry.
+    Finally { body: *const [Statement], end: usize },
+}
+
+struct CatchAll {
+    handler: usize,
+    exception: usize,
+    reserved: usize,
+    segment: usize,
+}
+
+/// Lengths of the scopes enclosing the statement, which its finalizer sees.
+#[derive(Clone, Copy)]
+struct CopyScope {
+    locals: usize,
+    catches: usize,
+    loops: usize,
+    breaks: usize,
+    labels: usize,
+    yields: usize,
 }
 
 pub(super) fn warn_interrupted_close(
@@ -75,40 +108,248 @@ impl Context<'_, '_> {
             .is_some_and(|c| c.resource_use.is_some()))
     }
 
+    fn push_cleanup(&mut self, finalizer: Finalizer, resource_name: Option<String>) -> usize {
+        let scope = CopyScope {
+            locals: self.locals.len(),
+            catches: self.catches.len(),
+            loops: self.loops.len(),
+            breaks: self.breaks.len(),
+            labels: self.labels.len(),
+            yields: self.yields.len(),
+        };
+        self.resources.push(Cleanup {
+            resource_name,
+            finalizer,
+            scope,
+            gaps: vec![],
+            missing_return_fields: vec![],
+            branches: vec![],
+        });
+        self.resources.len() - 1
+    }
+
+    pub(super) fn push_catches(&mut self) -> usize {
+        self.push_cleanup(Finalizer::Catches, None)
+    }
+
+    pub(super) fn pop_catches(&mut self) -> Vec<usize> {
+        self.resources.pop().unwrap().gaps
+    }
+
+    /// Whether leaving entries from `depth` runs code.
+    pub(super) fn crosses_cleanup(&self, depth: usize) -> bool {
+        self.resources[depth..]
+            .iter()
+            .any(|c| !matches!(c.finalizer, Finalizer::Catches))
+    }
+
+    /// javac's `unwind`: runs the finalizers from the innermost entry down to `depth`. Returns
+    /// whether the code is still reachable.
+    pub(super) fn unwind(&mut self, depth: usize) -> Result<bool> {
+        for index in (depth..self.resources.len()).rev() {
+            if !self.finalize(index, true)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// javac's `endFinalizerGaps`.
+    pub(super) fn end_gaps(&mut self, depth: usize) {
+        let position = self.code.position();
+        for cleanup in &mut self.resources[depth..] {
+            if cleanup.gaps.len() % 2 == 1 {
+                cleanup.gaps.push(position);
+            }
+        }
+    }
+
+    /// javac's `genFinalizer`.
+    fn finalize(&mut self, index: usize, silent: bool) -> Result<bool> {
+        let position = self.code.position();
+        match &self.resources[index].finalizer {
+            Finalizer::Catches => {
+                self.resources[index].gaps.push(position);
+                Ok(true)
+            }
+            &Finalizer::Monitor(slot) => {
+                self.code.load(slot, &Type::Object("java/lang/Object".into()))?;
+                self.code.op(0xc3, -1);
+                let position = self.code.position();
+                self.resources[index].gaps.push(position);
+                Ok(true)
+            }
+            Finalizer::Resource {
+                slot,
+                close,
+                checked,
+            } => {
+                let (slot, close, checked) = (*slot, close.clone(), *checked);
+                self.resources[index].gaps.push(position);
+                self.close_resource(slot, close.as_deref(), checked)?;
+                Ok(true)
+            }
+            &Finalizer::Finally { body, end } => {
+                self.resources[index].gaps.push(position);
+                // SAFETY: the statements outlive the entry, which `try_finally` pops.
+                let body = unsafe { &*body };
+                self.finally_copy(index, body, end, silent)
+            }
+        }
+    }
+
+    /// Compiles a copy of `finally` statements in the scope enclosing the `try`. A silent copy
+    /// keeps the analysis state and drops its diagnostics: the catch-all copy reports them.
+    fn finally_copy(
+        &mut self,
+        index: usize,
+        body: &[Statement],
+        end: usize,
+        silent: bool,
+    ) -> Result<bool> {
+        let scope = self.resources[index].scope;
+        let inner = self.resources.split_off(index);
+        let loops = self.loops.split_off(scope.loops);
+        let breaks = self.breaks.split_off(scope.breaks);
+        let labels = self.labels.split_off(scope.labels);
+        let yields = self.yields.split_off(scope.yields);
+        let catches = self.catches.split_off(scope.catches);
+        let depth = self.locals.len();
+        let mut hidden = vec![];
+        for (i, (name, _)) in self.locals.iter_mut().enumerate().skip(scope.locals) {
+            hidden.push(std::mem::replace(name, format!("<hidden:{i}>")));
+        }
+        let result = if silent {
+            let finals = self.finals.clone();
+            let flow = (
+                self.reassigned.clone(),
+                self.capture_uses.clone(),
+                self.lambda_inputs.clone(),
+                self.lambda_input_writes.clone(),
+                self.final_locals.clone(),
+                self.local_constants.clone(),
+                self.rethrow_types.clone(),
+                self.failed_value_site,
+            );
+            let thrown = self.thrown.replace(vec![]);
+            let protected = self.protected_writes.clone();
+            let missing = self.missing_return_fields.len();
+            let write_sites = self.final_write_sites.len();
+            let dead = self.dead_code;
+            let diagnostics = self.diagnostic_count();
+            let uncaught = self.uncaught.as_ref().map_or(0, |u| u.len());
+            let classes = self.classes;
+            let warnings = classes.warnings.borrow().len();
+            let plain_attr = classes.plain_attr.borrow().len();
+            let plain_flow = classes.plain_flow.borrow().len();
+            let lower = classes.lower_errors.borrow().len();
+            let erasure = classes.erasure_errors.borrow().len();
+            let preview = classes.preview_errors.borrow().len();
+            let notes = classes.lambda_notes.borrow().len();
+            let result = self.block(body);
+            classes.lambda_notes.borrow_mut().truncate(notes);
+            classes.preview_errors.borrow_mut().truncate(preview);
+            classes.erasure_errors.borrow_mut().truncate(erasure);
+            classes.lower_errors.borrow_mut().truncate(lower);
+            classes.plain_flow.borrow_mut().truncate(plain_flow);
+            classes.plain_attr.borrow_mut().truncate(plain_attr);
+            classes.warnings.borrow_mut().truncate(warnings);
+            if let Some(errors) = &mut self.uncaught {
+                errors.truncate(uncaught);
+            }
+            if let Some(errors) = &mut self.diagnostics {
+                errors.truncate(diagnostics);
+            }
+            self.dead_code = dead;
+            self.final_write_sites.truncate(write_sites);
+            self.missing_return_fields.truncate(missing);
+            self.protected_writes = protected;
+            self.thrown = thrown;
+            (
+                self.reassigned,
+                self.capture_uses,
+                self.lambda_inputs,
+                self.lambda_input_writes,
+                self.final_locals,
+                self.local_constants,
+                self.rethrow_types,
+                self.failed_value_site,
+            ) = flow;
+            self.finals = finals;
+            result
+        } else {
+            self.finally_block(body, end)
+        };
+        if self.locals.len() > depth {
+            self.truncate_locals(depth);
+        }
+        for (i, name) in hidden.into_iter().enumerate() {
+            self.locals[scope.locals + i].0 = name;
+        }
+        self.catches.extend(catches);
+        self.yields.extend(yields);
+        self.labels.extend(labels);
+        self.breaks.extend(breaks);
+        self.loops.extend(loops);
+        self.resources.extend(inner);
+        result
+    }
+
     pub(super) fn branch_to(
         &mut self,
         destination: BranchTarget,
         state: FinalAssignments,
     ) -> Result<()> {
-        let target = match destination {
-            BranchTarget::Break(i) => &mut self.breaks[i],
-            BranchTarget::Continue(i) => &mut self.loops[i],
-            BranchTarget::Label(i) => &mut self.labels[i].exit,
-            BranchTarget::Yield(i, value) => {
-                let edge = self.code.jump(0xa7, 0);
-                if self.yields[i].resources < self.resources.len() {
-                    let cleanup = self.resources.last_mut().unwrap();
-                    cleanup.branches.push((destination, edge, state));
-                } else {
-                    self.yields[i].exit_after_cleanup(edge, value, &state);
-                }
-                return Ok(());
-            }
+        let depth = match destination {
+            BranchTarget::Yield(i, _) => self.yields[i].resources,
+            BranchTarget::Break(i) => self.breaks[i].resources,
+            BranchTarget::Continue(i) => self.loops[i].resources,
+            BranchTarget::Label(i) => self.labels[i].exit.resources,
         };
-        if target.yields != self.yields.len() && !self.code.empty_stack() {
-            return Err("break or continue cannot exit a switch expression".into());
+        if let BranchTarget::Break(i) | BranchTarget::Continue(i) | BranchTarget::Label(i) =
+            destination
+        {
+            let target = match destination {
+                BranchTarget::Break(_) => &self.breaks[i],
+                BranchTarget::Continue(_) => &self.loops[i],
+                _ => &self.labels[i].exit,
+            };
+            if target.yields != self.yields.len() && !self.code.empty_stack() {
+                return Err("break or continue cannot exit a switch expression".into());
+            }
         }
-        let edge = self.code.jump(0xa7, 0);
-        if target.resources < self.resources.len() {
-            self.resources
-                .last_mut()
-                .unwrap()
-                .branches
-                .push((destination, edge, state));
+        if self.unwind(depth)? {
+            let edge = self.code.jump(0xa7, 0);
+            self.end_gaps(depth);
+            self.route(destination, edge, state);
         } else {
-            target.add(edge, &state);
+            self.end_gaps(depth);
         }
         Ok(())
+    }
+
+    /// Delivers an exit's state to its target after the `finally` blocks it crosses.
+    fn route(&mut self, destination: BranchTarget, edge: usize, state: FinalAssignments) {
+        let depth = match destination {
+            BranchTarget::Yield(i, _) => self.yields[i].resources,
+            BranchTarget::Break(i) => self.breaks[i].resources,
+            BranchTarget::Continue(i) => self.loops[i].resources,
+            BranchTarget::Label(i) => self.labels[i].exit.resources,
+        };
+        if let Some(cleanup) = self.resources[depth..]
+            .iter_mut()
+            .rev()
+            .find(|c| matches!(c.finalizer, Finalizer::Finally { .. }))
+        {
+            cleanup.branches.push((destination, edge, state));
+            return;
+        }
+        match destination {
+            BranchTarget::Yield(i, value) => self.yields[i].exit_after_cleanup(edge, value, &state),
+            BranchTarget::Break(i) => self.breaks[i].add(edge, &state),
+            BranchTarget::Continue(i) => self.loops[i].add(edge, &state),
+            BranchTarget::Label(i) => self.labels[i].exit.add(edge, &state),
+        }
     }
 
     pub(super) fn check_return_finals(&mut self, offset: Option<usize>) {
@@ -122,7 +363,12 @@ impl Context<'_, '_> {
     }
 
     fn missing_return_field(&mut self, name: &str, offset: Option<usize>) {
-        if let Some(cleanup) = self.resources.last_mut() {
+        if let Some(cleanup) = self
+            .resources
+            .iter_mut()
+            .rev()
+            .find(|c| matches!(c.finalizer, Finalizer::Finally { .. }))
+        {
             cleanup.missing_return_fields.push((name.into(), offset));
         } else {
             self.missing_return_fields.push((name.into(), offset));
@@ -134,71 +380,124 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn emit_return_at(&mut self, line: Option<u16>) -> Result<()> {
-        let ty = &self.method.ret;
-        if let Some(resource) = self.resources.last_mut() {
-            if let Some(slot) = resource.value {
-                self.code.store(slot, ty)?;
-            }
-            if resource.returns.is_empty() {
-                resource.return_line = line;
-            } else if resource.return_line != line {
-                resource.return_line = None;
-            }
-            resource.returns.push(self.code.jump(0xa7, 0));
+        let ty = self.method.ret.clone();
+        let op = match ty {
+            Type::Void => 0xb1,
+            Type::Float => 0xae,
+            Type::Double => 0xaf,
+            Type::Long => 0xad,
+            ref t if t.reference() => 0xb0,
+            _ => 0xac,
+        };
+        if self.resources.is_empty() {
+            self.code.op(op, -ty.width());
+            return Ok(());
+        }
+        // javac's `hasFinally`: only `try` finalizers need the value out of the way.
+        let scope = self.locals.len();
+        let temporary = if ty != Type::Void
+            && self.resources.iter().any(|c| {
+                matches!(
+                    c.finalizer,
+                    Finalizer::Finally { .. } | Finalizer::Resource { .. }
+                )
+            }) {
+            let slot = self.declare(&format!("<return:{scope}>"), &ty)?;
+            self.code.store(slot, &ty)?;
+            Some(slot)
         } else {
-            let op = match ty {
-                Type::Void => 0xb1,
-                Type::Float => 0xae,
-                Type::Double => 0xaf,
-                Type::Long => 0xad,
-                t if t.reference() => 0xb0,
-                _ => 0xac,
-            };
+            None
+        };
+        if self.unwind(0)? {
+            self.code.mark_line(line);
+            if let Some(slot) = temporary {
+                self.code.load(slot, &ty)?;
+            }
             self.code.op(op, -ty.width());
         }
+        self.end_gaps(0);
+        self.truncate_locals(scope);
         Ok(())
     }
 
-    fn close_resource(&mut self, slot: usize, name: Option<&str>) -> Result<Vec<Thrown>> {
-        self.code.local(0x19, slot, 1)?;
-        let skip = self.code.jump(0xc6, -1);
+    fn close_resource(
+        &mut self,
+        slot: usize,
+        name: Option<&str>,
+        checked: bool,
+    ) -> Result<Vec<Thrown>> {
+        let skip = if checked {
+            self.code.local(0x19, slot, 1)?;
+            Some(self.code.jump(0xc6, -1))
+        } else {
+            None
+        };
         let outer = self.thrown.replace(vec![]);
         if let Some(name) = name {
             let result = self.call(Some(&Expr::Name(name.into(), None)), "close", &[])?;
             self.discard(&result);
         }
         let exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
-        self.land(skip)?;
+        if let Some(skip) = skip {
+            self.land(skip)?;
+        }
         Ok(exceptions)
     }
 
-    fn begin_cleanup(&mut self, name: Option<&str>) -> Result<Option<usize>> {
-        self.code.shared_cleanup();
+    /// Starts javac's catch-all handler for code from `start` minus `gaps`, with the exception
+    /// stored in a new register segment.
+    fn begin_catch_all(&mut self, start: usize, gaps: &[usize]) -> Result<CatchAll> {
+        let handler = self.code.position();
+        self.code.handlers(
+            std::iter::empty(),
+            "java/lang/Throwable",
+            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+        );
+        let mut segment = start;
+        for gap in gaps.chunks(2) {
+            self.code.catch_all(segment, gap[0], handler);
+            segment = gap[1];
+        }
+        let reserved = self.locals.len();
+        while self.local_slots() < self.code.max_locals {
+            let name = format!("<segment:{}>", self.locals.len());
+            self.locals.push((name, Type::Int));
+        }
+        let throwable = Type::Object("java/lang/Throwable".into());
         let scope = self.locals.len();
-        let ret = &self.method.ret;
-        let value = if *ret == Type::Void {
-            None
-        } else {
-            let v = self.declare(&format!("<return:{scope}>"), ret)?;
-            match ret {
-                Type::Float => self.code.op(0x0b, 1),
-                Type::Double => self.code.op(0x0e, 2),
-                Type::Long => self.code.long(0, self.pool),
-                t if t.reference() => self.code.op(0x01, 1),
-                _ => self.code.integer(0, self.pool),
-            }
-            self.code.store(v, ret)?;
-            Some(v)
-        };
-        self.resources.push(Cleanup {
-            resource_name: name.map(str::to_owned),
-            value,
-            returns: vec![],
-            return_line: None,
-            missing_return_fields: vec![],
-            branches: vec![],
-        });
-        Ok(value)
+        let exception = self.declare(&format!("<exception:{scope}>"), &throwable)?;
+        self.code.store(exception, &throwable)?;
+        Ok(CatchAll {
+            handler,
+            exception,
+            reserved,
+            segment,
+        })
+    }
+
+    /// Rethrows after the catch-all's finalizer copy, whose gap starts at `gap`.
+    fn end_catch_all(
+        &mut self,
+        catch_all: CatchAll,
+        gap: usize,
+        falls: bool,
+        line: Option<usize>,
+    ) -> Result<()> {
+        if falls {
+            self.source_line(line);
+            self.code
+                .load(catch_all.exception, &Type::Object("java/lang/Throwable".into()))?;
+            self.code.op(0xbf, -1);
+        }
+        self.code
+            .catch_all(catch_all.segment, gap, catch_all.handler);
+        let mut index = catch_all.reserved;
+        while self.locals[index].0.starts_with("<segment:") {
+            self.code.mark_reserved_local(index, catch_all.handler);
+            index += 1;
+        }
+        self.truncate_locals(catch_all.reserved);
+        Ok(())
     }
 
     pub(super) fn synchronized_block(
@@ -231,167 +530,133 @@ impl Context<'_, '_> {
         self.code.op(0x59, 1);
         self.code.store(slot, &object)?;
         self.code.op(0xc2, -1);
-        let falls = self.try_finally(body, None, |ctx| {
-            ctx.code.load(slot, &object)?;
-            ctx.code.op(0xc3, -1);
-            Ok(true)
-        })?;
+        let index = self.push_cleanup(Finalizer::Monitor(slot), None);
+        let start = self.code.position();
+        let normal = self.block(body)?;
+        let exit = if normal {
+            self.finalize(index, true)?;
+            let edge = self.code.jump(0xa7, 0);
+            self.end_gaps(index);
+            Some(edge)
+        } else {
+            None
+        };
+        let gaps = self.resources[index].gaps.clone();
+        let catch_all = self.begin_catch_all(start, &gaps)?;
+        self.finalize(index, false)?;
+        let gap = self.resources[index].gaps[gaps.len()];
+        self.end_catch_all(catch_all, gap, true, None)?;
+        self.resources.pop();
         self.truncate_locals(scope);
-        Ok(falls)
+        if let Some(exit) = exit {
+            self.land(exit)?;
+        }
+        self.code.resolve_pending();
+        Ok(normal)
     }
 
     pub(super) fn try_finally(
         &mut self,
         body: &[Statement],
-        cleanup_span: Option<(usize, usize)>,
-        cleanup: impl FnOnce(&mut Self) -> Result<bool>,
+        cleanup: &[Statement],
+        end: usize,
     ) -> Result<bool> {
+        let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(end);
         let scope = self.locals.len();
-        let prologue = self.code.position();
-        let value = self.begin_cleanup(None)?;
-        let throwable = Type::Object("java/lang/Throwable".into());
-        let primary = self.declare(&format!("<exception:{scope}>"), &throwable)?;
-        self.code.op(0x01, 1);
-        self.code.store(primary, &throwable)?;
-        let action = self.declare(&format!("<cleanup-action:{scope}>"), &Type::Int)?;
-        self.code.integer(0, self.pool);
-        self.code.store(action, &Type::Int)?;
+        let index = self.push_cleanup(
+            Finalizer::Finally {
+                body: cleanup as *const [Statement],
+                end,
+            },
+            None,
+        );
         let before = self.finals.clone();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
         let outer = self.thrown.replace(vec![]);
-        let normal = self.block(body)?;
+        let (normal, exits) = match body {
+            [
+                Statement {
+                    kind: Stmt::Try(inner, catches),
+                    offset,
+                    ..
+                },
+            ] => {
+                self.source_line(*offset);
+                self.try_catch_exits(inner, catches, Some(index))?
+            }
+            _ => self.try_catch_exits(body, &[], Some(index))?,
+        };
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         let writes = self.protected_writes.pop().unwrap();
-        let protected = self.resources.pop().unwrap();
-        let empty = cleanup_span.is_some() && self.code.empty_since(start);
-        if start == self.code.position() {
-            self.code.op(0x00, 0);
-        }
-        let end = self.code.position();
-        let mut paths = vec![];
-        if normal {
-            paths.push(self.code.jump(0xa7, 0));
-        }
-        let has_return = !protected.returns.is_empty();
-        if has_return {
-            self.land_all(protected.returns)?;
-            self.code.integer(1, self.pool);
-            self.code.store(action, &Type::Int)?;
-            paths.push(self.code.jump(0xa7, 0));
-        }
-        for (i, (_, edge, _)) in protected.branches.iter().enumerate() {
-            self.land(*edge)?;
-            self.code.integer(i as i32 + 2, self.pool);
-            self.code.store(action, &Type::Int)?;
-            paths.push(self.code.jump(0xa7, 0));
-        }
-        let has_paths = !paths.is_empty();
-        let handler = |ctx: &mut Self| -> Result<()> {
-            ctx.source_line(cleanup_span.map(|(first, _)| first));
-            ctx.code.handler(
-                start,
-                end,
-                "java/lang/Throwable",
-                ctx.locals.iter().map(|(_, t)| t.clone()).collect(),
-            );
-            ctx.code.store(primary, &throwable)
-        };
-        if has_paths {
-            self.land_all(paths)?;
-        } else {
-            handler(self)?;
-        }
-        let entry = self.code.position();
+        let empty = self.code.empty_since(start);
         let normal_state = self.finals.clone();
         self.finals.merge(before);
         self.finals.possible.extend(writes.possible);
         self.finals.local_writes.extend(writes.local_writes);
-        for (_, _, state) in &protected.branches {
+        for (_, _, state) in &self.resources[index].branches {
             self.finals.merge(state.clone());
         }
         let cleanup_entry = self.finals.clone();
-        if empty {
-            self.code.discard_empty_try(prologue);
-            self.truncate_locals(scope);
-        }
-        let falls = cleanup(self)?;
-        let dispatch = self.code.position();
-        let mut rethrow = None;
+        let falls = if empty {
+            // Like javac, a `try` without code leaves only its finalizer.
+            self.finalize(index, false)?
+        } else {
+            let gaps = self.resources[index].gaps.clone();
+            self.source_line(Some(first));
+            let catch_all = self.begin_catch_all(start, &gaps)?;
+            let falls = self.finalize(index, false)?;
+            let gap = self.resources[index].gaps[gaps.len()];
+            self.end_catch_all(catch_all, gap, falls, Some(end))?;
+            falls
+        };
+        let cleanup = self.resources.pop().unwrap();
         if falls {
             for event in body_exceptions {
                 self.escape(event)?;
             }
-            if has_paths {
-                self.code.load(primary, &throwable)?;
-                rethrow = Some(self.code.jump(0xc7, -1));
-                let branch_count = protected.branches.len();
-                for (i, (target, _, state)) in protected.branches.into_iter().enumerate() {
-                    let next = if normal || has_return || i + 1 < branch_count {
-                        self.code.load(action, &Type::Int)?;
-                        self.code.integer(i as i32 + 2, self.pool);
-                        Some(self.code.jump(0xa0, -2))
-                    } else {
-                        None
-                    };
-                    let mut after = self.finals.clone();
-                    after.resume_after_cleanup(&state, &cleanup_entry);
-                    self.branch_to(target, after)?;
-                    if let Some(next) = next {
-                        self.land(next)?;
-                    }
-                }
-                if has_return {
-                    for (name, offset) in protected.missing_return_fields {
-                        if !self.finals.definite.contains(&name) {
-                            self.missing_return_field(&name, offset);
-                        }
-                    }
-                    let continuing = if normal {
-                        self.code.load(action, &Type::Int)?;
-                        Some(self.code.jump(0x99, -1))
-                    } else {
-                        None
-                    };
-                    self.code.mark_line(protected.return_line);
-                    if let Some(slot) = value {
-                        self.code.load(slot, &self.method.ret)?;
-                    }
-                    self.emit_return_at(protected.return_line)?;
-                    if let Some(edge) = continuing {
-                        self.land(edge)?;
-                    }
+            for (target, edge, state) in cleanup.branches {
+                let mut after = self.finals.clone();
+                after.resume_after_cleanup(&state, &cleanup_entry);
+                self.route(target, edge, after);
+            }
+            for (name, offset) in cleanup.missing_return_fields {
+                if !self.finals.definite.contains(&name) {
+                    self.missing_return_field(&name, offset);
                 }
             }
         }
-        let continuing = (normal && falls).then(|| {
-            self.source_line(cleanup_span.map(|(_, end)| end));
-            self.code.jump(0xa7, 0)
-        });
-        if has_paths {
-            handler(self)?;
-            self.code.goto(entry)?;
+        self.truncate_locals(scope);
+        self.land_all(exits)?;
+        if !empty {
+            self.code.resolve_pending();
         }
-        if falls {
-            if let Some(edge) = rethrow {
-                self.land(edge)?;
-            }
-            self.source_line(cleanup_span.map(|(_, end)| end));
-            self.code.load(primary, &throwable)?;
-            self.code.op(0xbf, -1);
-        }
-        if let Some(edge) = continuing {
-            self.land(edge)?;
-        }
-        if normal {
+        if normal && falls {
             self.finals
                 .resume_after_cleanup(&normal_state, &cleanup_entry);
         }
-        if empty {
-            self.code.discard_empty_try(dispatch);
-        }
-        self.truncate_locals(scope);
         Ok(normal && falls)
+    }
+
+    /// Copies the finalizer of a `try`'s cleanup entry where a body or catch completes normally,
+    /// and jumps past the handlers if `jump`.
+    pub(super) fn finish_protected(
+        &mut self,
+        finally: Option<usize>,
+        jump: bool,
+        exits: &mut Vec<usize>,
+    ) -> Result<()> {
+        let Some(index) = finally else {
+            if jump {
+                exits.push(self.code.jump(0xa7, 0));
+            }
+            return Ok(());
+        };
+        if self.finalize(index, true)? {
+            exits.push(self.code.jump(0xa7, 0));
+        }
+        self.end_gaps(index);
+        Ok(())
     }
 
     fn existing_resource(&mut self, init: &Expr) -> Result<Option<Type>> {
@@ -519,8 +784,17 @@ impl Context<'_, '_> {
             }
             self.resource_uses.insert(name.into(), Default::default());
         }
-        let value = self.begin_cleanup(Some(name))?;
-        let ret = &self.method.ret;
+        let checked = !(local.is_some()
+            && matches!(init, Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)));
+        let close_name = close.map(str::to_owned);
+        let index = self.push_cleanup(
+            Finalizer::Resource {
+                slot,
+                close: close_name,
+                checked,
+            },
+            Some(name.into()),
+        );
         let start = self.code.position();
         let outer = self.thrown.replace(vec![]);
         let normal = self.block(body)?;
@@ -538,40 +812,45 @@ impl Context<'_, '_> {
                     kind: crate::lint::WarningKind::UnusedResource(name.into(), site),
                 });
         }
-        let resource = self.resources.pop().unwrap();
-        if self.code.position() == start {
-            self.code.op(0x00, 0);
+        if body.is_empty() {
+            // javac drops an empty `try`, leaving the close.
+            self.resources.pop();
+            for event in self
+                .close_resource(slot, close, checked)?
+                .into_iter()
+                .chain(recovered_throws)
+            {
+                self.escape(event.at_close(local.map(|decl| decl.name.as_str()), offset))?;
+            }
+            self.annotate_resource(local, scope_start, slot)?;
+            self.truncate_locals(scope);
+            self.code.resolve_pending();
+            return Ok(normal);
         }
         let end = self.code.position();
+        let gaps = self.resources[index].gaps.clone();
         let normal_exit = if normal {
-            self.close_resource(slot, close)?;
+            self.finalize(index, true)?;
             Some(self.code.jump(0xa7, 0))
         } else {
             None
         };
-
-        for (destination, edge, state) in resource.branches {
-            self.land(edge)?;
-            self.close_resource(slot, close)?;
-            self.branch_to(destination, state)?;
+        let resource = self.resources.pop().unwrap();
+        for (name, offset) in resource.missing_return_fields {
+            self.missing_return_field(&name, offset);
         }
-
-        if !resource.returns.is_empty() {
-            for (name, offset) in resource.missing_return_fields {
-                self.missing_return_field(&name, offset);
-            }
-            self.land_all(resource.returns)?;
-            self.close_resource(slot, close)?;
-            if let Some(v) = value {
-                self.code.load(v, ret)?;
-            }
-            self.emit_return_at(resource.return_line)?;
-        }
-
         let throwable = "java/lang/Throwable";
-        self.code.handler(
-            start,
-            end,
+        let mut segments = vec![];
+        let mut segment = start;
+        for gap in gaps.chunks(2) {
+            segments.push((segment, gap[0], throwable));
+            segment = gap[1];
+        }
+        if segment < end {
+            segments.push((segment, end, throwable));
+        }
+        self.code.handlers(
+            segments,
             throwable,
             self.locals.iter().map(|(_, t)| t.clone()).collect(),
         );
@@ -580,9 +859,15 @@ impl Context<'_, '_> {
             &Type::Object(throwable.into()),
         )?;
         self.code.local(0x3a, primary, -1)?;
+        let skip = if checked {
+            self.code.local(0x19, slot, 1)?;
+            Some(self.code.jump(0xc6, -1))
+        } else {
+            None
+        };
         let close_start = self.code.position();
         for event in self
-            .close_resource(slot, close)?
+            .close_resource(slot, close, false)?
             .into_iter()
             .chain(recovered_throws)
         {
@@ -599,15 +884,39 @@ impl Context<'_, '_> {
             throwable,
             self.locals.iter().map(|(_, t)| t.clone()).collect(),
         );
+        let suppressed = self.declare(
+            &format!("<suppressed:{scope}>"),
+            &Type::Object(throwable.into()),
+        )?;
+        self.code.local(0x3a, suppressed, -1)?;
         self.code.local(0x19, primary, 1)?;
-        self.code.op(0x5f, 0);
+        self.code.local(0x19, suppressed, 1)?;
         let suppress = self
             .pool
             .method(throwable, "addSuppressed", "(Ljava/lang/Throwable;)V");
         self.code.indexed(0xb6, suppress, -2);
+        self.locals.pop();
         self.land(rethrow)?;
+        if let Some(skip) = skip {
+            self.land(skip)?;
+        }
         self.code.local(0x19, primary, 1)?;
         self.code.op(0xbf, -1);
+        self.annotate_resource(local, scope_start, slot)?;
+        self.truncate_locals(scope);
+        if let Some(exit) = normal_exit {
+            self.land(exit)?;
+        }
+        self.code.resolve_pending();
+        Ok(normal)
+    }
+
+    fn annotate_resource(
+        &mut self,
+        local: Option<&LocalDecl>,
+        scope_start: usize,
+        slot: usize,
+    ) -> Result<()> {
         if let Some(local) = local
             && !local.annotations.is_empty()
         {
@@ -620,10 +929,6 @@ impl Context<'_, '_> {
                 self.classes,
             )?;
         }
-        self.truncate_locals(scope);
-        if let Some(exit) = normal_exit {
-            self.land(exit)?;
-        }
-        Ok(normal)
+        Ok(())
     }
 }

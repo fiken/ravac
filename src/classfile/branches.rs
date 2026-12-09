@@ -8,7 +8,6 @@ pub(super) type LocalRanges = HashMap<Scope, Vec<(usize, usize)>>;
 pub(super) struct BlankLocals {
     scopes: Vec<(Scope, Option<usize>)>,
     removed: Vec<std::ops::Range<usize>>,
-    last_cleanup: Option<usize>,
     stores: Vec<(usize, usize)>,
 }
 
@@ -21,7 +20,6 @@ impl BlankLocals {
         self.removed.iter().any(|r| r.end > pc)
             || self.scopes.iter().any(|((_, end, _), _)| *end > pc)
             || self.stores.iter().any(|(at, _)| *at > pc)
-            || self.last_cleanup.is_some_and(|at| at > pc)
     }
 
     pub(super) fn append(&mut self, other: Self, base: usize) {
@@ -31,9 +29,6 @@ impl BlankLocals {
                 .into_iter()
                 .map(|r| base + r.start..base + r.end),
         );
-        if let Some(pc) = other.last_cleanup {
-            self.last_cleanup = Some(base + pc);
-        }
         self.scopes.extend(
             other
                 .scopes
@@ -287,10 +282,6 @@ impl Code {
         }
     }
 
-    pub fn shared_cleanup(&mut self) {
-        self.blanks.last_cleanup = Some(self.position());
-    }
-
     pub fn blank_scope(
         &mut self,
         default: std::ops::Range<usize>,
@@ -300,16 +291,11 @@ impl Code {
     ) {
         let start = default.end;
         let end = self.position();
-        // Shared finally code joins exceptional and normal paths before dispatching on its action.
-        let remove = self.blanks.last_cleanup.is_none_or(|pc| pc < start);
-        if remove {
-            self.blanks.removed.push(default);
-        }
-        let frames = remove
-            && self
-                .frames
-                .range(start..=end)
-                .any(|(_, f)| f.locals.len() > local);
+        self.blanks.removed.push(default);
+        let frames = self
+            .frames
+            .range(start..=end)
+            .any(|(_, f)| f.locals.len() > local);
         if metadata || frames {
             self.blanks
                 .scopes

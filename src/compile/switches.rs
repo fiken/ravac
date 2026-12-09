@@ -1278,7 +1278,8 @@ impl Context<'_, '_> {
             .yields
             .last()
             .ok_or("yield outside switch expression")?;
-        let crossing = entry.resources != self.resources.len();
+        let depth = entry.resources;
+        let crossing = self.crosses_cleanup(depth);
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             let branch = self.condition_jumps_at(
@@ -1303,9 +1304,12 @@ impl Context<'_, '_> {
                 let value = entry.crossing.len() - 1;
                 return self.branch_to(BranchTarget::Yield(index, value), self.finals.clone());
             }
+            self.unwind(depth)?;
+            let jump = self.code.jump(0xa7, 0);
+            self.end_gaps(depth);
             let entry = self.yields.last_mut().unwrap();
             entry.exits.push(YieldExit {
-                jump: self.code.jump(0xa7, 0),
+                jump,
                 ty: Type::Boolean,
                 int_constant: None,
                 stacked: false,
@@ -1401,12 +1405,15 @@ impl Context<'_, '_> {
         }
         // javac's `switchResult` is loaded again before the jump.
         let reload = entry.reload && ty != Type::Void;
+        self.unwind(depth)?;
         if reload && let Some(slot) = slot {
             self.code.load(slot, &ty)?;
         }
+        let jump = self.code.jump(0xa7, 0);
+        self.end_gaps(depth);
         let entry = self.yields.last_mut().unwrap();
         entry.exits.push(YieldExit {
-            jump: self.code.jump(0xa7, 0),
+            jump,
             ty,
             int_constant,
             stacked: slot.is_none() || reload,

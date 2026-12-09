@@ -1499,6 +1499,15 @@ impl Code {
         self.bytes.len()
     }
 
+    /// Adds a catch-all range for the handler at `entry`.
+    pub fn catch_all(&mut self, start: usize, end: usize, entry: usize) {
+        self.handlers.push(Handler {
+            start,
+            end,
+            entry,
+            exception: String::new(),
+        });
+    }
     pub fn handler(&mut self, start: usize, end: usize, exception: &str, locals: Vec<Type>) {
         self.handlers([(start, end, exception)], exception, locals);
     }
@@ -1535,6 +1544,17 @@ impl Code {
         coverage: bool,
     ) -> Result<Vec<u8>> {
         self.compact()?;
+        // javac's `Code.compressCatchTable`.
+        let entries: Vec<usize> = self.handlers.iter().map(|h| h.entry).collect();
+        if self
+            .type_annotations
+            .iter()
+            .all(|batch| batch.iter().all(|a| a[0] != 0x42))
+        {
+            self.handlers.retain(|h| {
+                h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))
+            });
+        }
         if !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
         }
@@ -1554,7 +1574,14 @@ impl Code {
             count(&mut out, h.start)?;
             count(&mut out, h.end)?;
             count(&mut out, h.entry)?;
-            u2(&mut out, pool.class(&h.exception));
+            u2(
+                &mut out,
+                if h.exception.is_empty() {
+                    0
+                } else {
+                    pool.class(&h.exception)
+                },
+            );
         }
         let type_count = self
             .type_annotations

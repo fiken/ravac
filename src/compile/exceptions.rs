@@ -155,6 +155,17 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
+        Ok(self.try_catch_exits(body, catches, None)?.0)
+    }
+
+    /// Compiles a `try` with catches, copying the finalizer of cleanup entry `finally` where the
+    /// body or a catch completes normally. Returns the jumps past the handlers.
+    pub(super) fn try_catch_exits(
+        &mut self,
+        body: &[Statement],
+        catches: &[Catch],
+        finally: Option<usize>,
+    ) -> Result<(bool, Vec<usize>)> {
         let outer = self.catches.len();
         let mut invalid = false;
         let mut common_types = vec![];
@@ -244,7 +255,10 @@ impl Context<'_, '_> {
         let start = self.code.position();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
-        let normal = self.block(body)?;
+        self.push_catches();
+        let normal = self.block(body);
+        let gaps = self.pop_catches();
+        let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
         let mut handled = vec![false; thrown.len()];
         let writes = self.protected_writes.pop().unwrap();
@@ -255,10 +269,22 @@ impl Context<'_, '_> {
         let end = if empty { start } else { self.code.position() };
         self.catches.truncate(outer);
         let mut exits = vec![];
-        if normal {
-            exits.push(self.code.jump(0xa7, 0));
-        }
         let mut joined = normal.then(|| self.finals.clone());
+        if normal && !(empty && finally.is_some()) {
+            self.finish_protected(finally, true, &mut exits)?;
+            if let Some(state) = &joined {
+                self.finals = state.clone();
+            }
+        }
+        let mut ranges = vec![];
+        let mut segment = start;
+        for gap in gaps.chunks(2) {
+            ranges.push((segment, gap[0]));
+            segment = gap[1];
+        }
+        if segment < end {
+            ranges.push((segment, end));
+        }
         let outer_events = self.thrown.replace(vec![]);
         for (i, (catch, (common, pending))) in catches.iter().zip(common_types).enumerate() {
             if let (Some(errors), Some(pending)) = (&mut self.diagnostics, pending) {
@@ -283,7 +309,9 @@ impl Context<'_, '_> {
                 self.classes,
             )?;
             self.code.handlers(
-                valid().map(|alternative| (start, end, alternative.name.as_str())),
+                ranges.iter().flat_map(|&(start, end)| {
+                    valid().map(move |alternative| (start, end, alternative.name.as_str()))
+                }),
                 frame_type,
                 self.locals.iter().map(|(_, t)| t.clone()).collect(),
             );
@@ -356,14 +384,12 @@ impl Context<'_, '_> {
             }
             self.code.local(0x3a, slot, -1)?;
             let start = self.code.position();
-            if self.block(&catch.body)? {
+            let falls = self.block(&catch.body)?;
+            if falls {
                 if let Some(state) = &mut joined {
                     state.merge(self.finals.clone());
                 } else {
                     joined = Some(self.finals.clone());
-                }
-                if i + 1 < catches.len() {
-                    exits.push(self.code.jump(0xa7, 0));
                 }
             }
             self.locals.pop();
@@ -371,6 +397,12 @@ impl Context<'_, '_> {
                 self.code.local_range(start, slot, &catch.name, &ty);
             }
             self.rethrow_types.remove(&catch.name);
+            if falls && !(empty && finally.is_some()) {
+                let state = self.finals.clone();
+                let jump = finally.is_some() || i + 1 < catches.len();
+                self.finish_protected(finally, jump, &mut exits)?;
+                self.finals = state;
+            }
         }
         let catch_events = std::mem::replace(&mut self.thrown, outer_events).unwrap();
         for (event, handled) in thrown.into_iter().zip(handled) {
@@ -383,14 +415,14 @@ impl Context<'_, '_> {
         }
         let continues = joined.is_some();
         self.finals = joined.unwrap_or(initial);
-        for exit in exits {
-            self.land(exit)?;
+        if finally.is_none() {
+            self.land_all(std::mem::take(&mut exits))?;
         }
         self.discarded_catch = outer_discard;
         if let Some(checkpoint) = checkpoint {
             self.code.discard_empty_try(start);
             self.pool.discard_unused(checkpoint);
         }
-        Ok(continues)
+        Ok((continues, exits))
     }
 }

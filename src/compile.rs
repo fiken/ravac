@@ -9283,10 +9283,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Finally(body, cleanup, end) => {
                 self.source_line(body.first().and_then(|stmt| stmt.offset));
-                let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(*end);
-                return self.try_finally(body, Some((first, *end)), |ctx| {
-                    ctx.finally_block(cleanup, *end)
-                });
+                return self.try_finally(body, cleanup, *end);
             }
             Stmt::Synchronized(monitor, body) => {
                 return self.synchronized_block(monitor, body, stmt.offset);

@@ -1056,3 +1056,44 @@ public class Main {
         &["scoped", "unscoped", "skip", "each"],
     );
 }
+
+#[test]
+fn finally_blocks_are_inlined_at_each_exit_like_javac() {
+    compare_methods(
+        "inlined-finally",
+        r#"package demo;
+import java.io.*;
+public class Main {
+    static int f;
+    static void p(Object o) { System.out.println(o); }
+    static int early(int x) { try { if (x > 0) return x; p("a"); } finally { p("fin"); } return 0; }
+    static void caught() { try { p(1); } catch (RuntimeException e) { p(e); } finally { p(2); } }
+    static int gap(int x) { try { return x * 2; } catch (RuntimeException e) { return -1; } }
+    static void locked(Object o) { synchronized (o) { p(o); } }
+    static int lockedReturn(Object o) { synchronized (o) { return o.hashCode(); } }
+    static void resource(String s) throws IOException { try (Reader r = new StringReader(s)) { p(r.read()); } }
+    static int nullable(String s) throws IOException { try (Reader r = s == null ? null : new StringReader(s)) { return r.read(); } }
+    static void loop(int[] xs) { for (int x : xs) { try { if (x == 0) continue; if (x < 0) break; p(x); } finally { p("i"); } } }
+    static int nested(int x) { try { try { return x; } finally { p("in"); } } finally { p("out"); } }
+    static void multi(int x) { try { p(x); } catch (IllegalStateException | IllegalArgumentException e) { p(e); } catch (Exception e) { p("x"); } finally { if (x > 3) p("big"); } }
+    static long wide(long x) { try { return x; } finally { int z = 3; p(z); } }
+    static void two() throws Exception { try (Reader r = new StringReader("x"); Reader s = new StringReader("y")) { p(r.read() + s.read()); } }
+    static void exit(Object o) { while (true) { synchronized (o) { if (o == null) break; p(o); return; } } }
+    static int counted(int x) { while (true) { try { x++; if (x > 3) break; } finally { f += x; } } return x; }
+    static void scoped(int c) { while (c-- > 0) { int y = c * 2; if (y > 3) p(y); } }
+    static void skip(int x) { do { try { continue; } finally { } } while (false); }
+    @SuppressWarnings("finally")
+    static int abrupt(int x) { try { return x; } finally { if (x > 1) return -x; } }
+    public static void main(String[] args) throws Exception {
+        p(early(1)); p(early(0)); caught(); p(gap(3)); locked("x"); p(lockedReturn("y")); resource("z");
+        p(nullable("w")); loop(new int[]{1, 0, 2, -1, 3}); p(nested(5)); multi(4); p(wide(7)); two();
+        exit("s"); p(counted(0)); scoped(4); skip(1); p(abrupt(1)); p(abrupt(2));
+    }
+}
+"#,
+        &[
+            "early", "caught", "gap", "locked", "lockedReturn", "resource", "nullable", "loop",
+            "nested", "multi", "wide", "two", "exit", "counted", "scoped", "skip", "abrupt",
+        ],
+    );
+}
