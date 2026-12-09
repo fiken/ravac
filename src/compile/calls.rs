@@ -3471,29 +3471,33 @@ impl<'a> Context<'a, '_> {
                         } => originals,
                         _ => args,
                     };
-                    match infer::invocation_failure(
-                        self,
-                        method,
-                        receiver_type,
-                        args,
-                        target,
-                        // The formal's own variables lift the call into the enclosing
-                        // inference context.
-                        self.nested_argument_reason.is_some()
-                            && self.call_parens.last() == Some(&self.nested_argument_reason)
-                            && target.contains_variable(&|_| true),
-                    ) {
-                        Some(infer::InvocationFailure::Target(reason)) => Some(reason),
-                        // Argument typing checks a branch only against the erased formal.
-                        Some(infer::InvocationFailure::Inapplicable(reason))
-                            if args.iter().any(|arg| {
-                                matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                            }) =>
-                        {
-                            method.driver_inapplicable = reason;
-                            None
+                    if infer::inferred_by_enclosing(self, method, args, target) {
+                        None
+                    } else {
+                        match infer::invocation_failure(
+                            self,
+                            method,
+                            receiver_type,
+                            args,
+                            target,
+                            // The formal's own variables lift the call into the enclosing
+                            // inference context.
+                            self.nested_argument_reason.is_some()
+                                && self.call_parens.last() == Some(&self.nested_argument_reason)
+                                && target.contains_variable(&|_| true),
+                        ) {
+                            Some(infer::InvocationFailure::Target(reason)) => Some(reason),
+                            // Argument typing checks a branch only against the erased formal.
+                            Some(infer::InvocationFailure::Inapplicable(reason))
+                                if args.iter().any(|arg| {
+                                    matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                                }) =>
+                            {
+                                method.driver_inapplicable = reason;
+                                None
+                            }
+                            _ => None,
                         }
-                        _ => None,
                     }
                 }
                 _ if !method.fixed_parameters

@@ -292,6 +292,48 @@ pub(super) struct Solver<'c, 'l, 'e> {
     fresh_prefix: Option<std::rc::Rc<str>>,
     /// Reduces with the JLS 18.5.2.2 driver.
     jls: bool,
+    /// The nested calls lifted into this bound set, with the methods they invoke.
+    lifted_calls: Option<std::rc::Rc<LiftedCall>>,
+}
+
+struct LiftedCall {
+    site: usize,
+    method: usize,
+    next: Option<std::rc::Rc<LiftedCall>>,
+}
+
+struct LiftStart {
+    deferred: usize,
+    captured: usize,
+    trace: usize,
+    incomplete: usize,
+    steps: usize,
+    failure: Option<(usize, Bound, Bound)>,
+    node_failure: bool,
+    lifted_from: Option<usize>,
+}
+
+/// The variables, bounds and pending nodes one nested call added to a bound set.
+pub(super) struct LiftRecord {
+    first: usize,
+    method: usize,
+    vars: Vec<SharedVar>,
+    deferred: Vec<DeferredRecord>,
+    captured: Vec<CapturedCall>,
+    result: Type,
+    steps: usize,
+    unchecked: bool,
+    unchecked_bounds: bool,
+    failure: Option<(usize, Bound, Bound)>,
+    lifted_from: Option<usize>,
+}
+
+struct DeferredRecord {
+    expr: *const Expr,
+    scopes: BranchScopes,
+    formal: Type,
+    variables: std::ops::Range<usize>,
+    varargs: bool,
 }
 
 #[derive(Clone)]
@@ -367,6 +409,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             failure: None,
             fresh_prefix: None,
             jls: false,
+            lifted_calls: None,
         }
     }
 
@@ -2381,6 +2424,36 @@ fn generic_result(method: &Method) -> bool {
 /// argument not pertinent to applicability is only checked for potential compatibility.
 /// `None` when an argument has no standalone type to check.
 pub(super) fn applicable(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    phase: Phase,
+) -> Option<bool> {
+    if args.is_empty() {
+        return applicable_uncached(ctx, method, receiver, args, phase);
+    }
+    let key = ctx.memo_key(
+        args.as_ptr() as usize,
+        (
+            "applicable",
+            std::ptr::from_ref(method.method) as usize,
+            phase as u8,
+            method.fixed_parameters,
+            &method.params,
+        ),
+        &[receiver],
+    );
+    let probes = ctx.probes.get_or_init(Default::default);
+    if let Some(&cached) = probes.borrow().applicable.get(&key) {
+        return cached;
+    }
+    let result = applicable_uncached(ctx, method, receiver, args, phase);
+    probes.borrow_mut().applicable.insert(key, result);
+    result
+}
+
+fn applicable_uncached(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
@@ -4457,7 +4530,12 @@ impl<'e> Solver<'_, '_, 'e> {
     /// method invocation, returning its return type in terms of those variables.
     fn lift_call(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<Type> {
         let first = self.captured_calls.as_ref().map_or(0, Vec::len);
-        let declared = self.lift_call_result(ctx, call, |_| true)?;
+        let (declared, method) = self.lift_call_cached(ctx, call)?;
+        self.lifted_calls = Some(std::rc::Rc::new(LiftedCall {
+            site: std::ptr::from_ref(call) as usize,
+            method,
+            next: self.lifted_calls.take(),
+        }));
         let capture = wildcarded(&declared) && (!self.infer_captures || !proper(&declared));
         let Some(calls) = &self.captured_calls else {
             return if capture {
@@ -4480,6 +4558,215 @@ impl<'e> Solver<'_, '_, 'e> {
             actual: actual.clone(),
         });
         Some(actual)
+    }
+
+    /// `lift_call_result` for a call whose lifted variables, as javac's argument cache
+    /// keeps a nested call's partially inferred type, are reused by later lifts of the
+    /// same call in the same scope; renumbered when other variables precede them.
+    fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<(Type, usize)> {
+        let scoped_variables = ctx.locals.iter().any(|(_, ty)| !proper(ty));
+        if scoped_variables {
+            return self.lift_call_method(ctx, call, |_| true);
+        }
+        let key = ctx.memo_key(
+            std::ptr::from_ref(call) as usize,
+            (
+                "lift",
+                [
+                    self.applicability_only,
+                    self.infer_captures,
+                    self.proper_first,
+                    self.jls,
+                    self.trace.is_some(),
+                    self.declared_first,
+                    self.unchecked,
+                    self.unchecked_bounds,
+                    self.captured_calls.is_some(),
+                    self.lifted_from.is_some(),
+                    self.incomplete_bounds.is_some(),
+                ],
+                self.fresh_prefix.as_deref(),
+            ),
+            &[],
+        );
+        let probes = ctx.probes.get_or_init(Default::default);
+        let cached = probes.borrow().lifts.get(&key).cloned();
+        if let Some(record) = cached
+            && self.steps + record.steps <= MAX_STEPS
+        {
+            return Some((self.replay(&record), record.method));
+        }
+        let held = self.vars.clone();
+        let start = LiftStart {
+            deferred: self.deferred.len(),
+            captured: self.captured_calls.as_ref().map_or(0, Vec::len),
+            trace: self.trace.as_ref().map_or(0, |t| t.methods.len()),
+            incomplete: self.incomplete_bounds.as_ref().map_or(0, |b| b.len()),
+            steps: self.steps,
+            failure: self.failure,
+            node_failure: self.node_failure.is_some(),
+            lifted_from: self.lifted_from,
+        };
+        let (result, method) = self.lift_call_method(ctx, call, |_| true)?;
+        if let Some(record) = self.record_lift(held, &start, &result, method) {
+            probes
+                .borrow_mut()
+                .lifts
+                .insert(key, std::rc::Rc::new(record));
+        }
+        Some((result, method))
+    }
+
+    fn lifted_method(&self, call: &Expr) -> Option<usize> {
+        let site = std::ptr::from_ref(call) as usize;
+        let mut link = self.lifted_calls.as_deref();
+        while let Some(lifted) = link {
+            if lifted.site == site {
+                return Some(lifted.method);
+            }
+            link = lifted.next.as_deref();
+        }
+        None
+    }
+
+    fn record_lift(
+        &self,
+        held: Vec<SharedVar>,
+        start: &LiftStart,
+        result: &Type,
+        method: usize,
+    ) -> Option<LiftRecord> {
+        let first = held.len();
+        let unchanged = held
+            .iter()
+            .zip(&self.vars)
+            .all(|(a, b)| std::rc::Rc::ptr_eq(&a.0, &b.0));
+        let own = |t: &Type| {
+            let mut own = true;
+            visit(t, &mut |i| own &= i >= first);
+            own
+        };
+        let captured = self.captured_calls.as_deref().unwrap_or_default();
+        let closed = unchanged
+            && self.deferred.len() >= start.deferred
+            && captured.len() >= start.captured
+            && self.trace.as_ref().map_or(0, |t| t.methods.len()) == start.trace
+            && self.incomplete_bounds.as_ref().map_or(0, |b| b.len()) == start.incomplete
+            && (start.failure.is_none() || self.failure == start.failure)
+            && start.node_failure == self.node_failure.is_some()
+            && (start.lifted_from.is_none() || self.lifted_from == start.lifted_from)
+            && self
+                .failure
+                .is_none_or(|(a, ..)| a >= first || start.failure.is_some())
+            && self
+                .lifted_from
+                .is_none_or(|a| a >= first || start.lifted_from.is_some())
+            && own(result)
+            && self.vars[first..].iter().all(|v| {
+                v.capture.is_none() && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
+            })
+            && self.deferred[start.deferred..]
+                .iter()
+                .all(|d| own(&d.formal) && (d.variables.is_empty() || d.variables.start >= first))
+            && captured[start.captured..]
+                .iter()
+                .all(|c| own(&c.target) && own(&c.actual));
+        closed.then(|| LiftRecord {
+            first,
+            method,
+            vars: self.vars[first..].to_vec(),
+            deferred: self.deferred[start.deferred..]
+                .iter()
+                .map(|d| DeferredRecord {
+                    expr: std::ptr::from_ref(d.expr),
+                    scopes: d.scopes.clone(),
+                    formal: d.formal.clone(),
+                    variables: d.variables.clone(),
+                    varargs: d.varargs,
+                })
+                .collect(),
+            captured: captured[start.captured..].to_vec(),
+            result: result.clone(),
+            steps: self.steps - start.steps,
+            unchecked: self.unchecked,
+            unchecked_bounds: self.unchecked_bounds,
+            failure: if start.failure.is_none() {
+                self.failure
+            } else {
+                None
+            },
+            lifted_from: if start.lifted_from.is_none() {
+                self.lifted_from
+            } else {
+                None
+            },
+        })
+    }
+
+    fn replay(&mut self, record: &LiftRecord) -> Type {
+        let first = self.vars.len();
+        let shift = |i: usize| i + first - record.first;
+        let values: Vec<Option<Type>> = if first == record.first {
+            vec![]
+        } else {
+            (0..record.first + record.vars.len())
+                .map(|i| {
+                    (i >= record.first).then(|| {
+                        Type::Variable(format!("{INFERENCE}{}", shift(i)), object().into())
+                    })
+                })
+                .collect()
+        };
+        let map = |t: &Type| {
+            if values.is_empty() {
+                t.clone()
+            } else {
+                substitute(t, &values)
+            }
+        };
+        for var in &record.vars {
+            if values.is_empty() {
+                self.vars.push(var.clone());
+            } else {
+                let mut var = (**var).clone();
+                for list in [&mut var.eq, &mut var.upper, &mut var.lower] {
+                    *list = list.iter().map(map).collect();
+                }
+                self.vars.push(var.into());
+            }
+        }
+        for d in &record.deferred {
+            self.deferred.push(Deferred {
+                // SAFETY: the record is keyed by the call it was lifted from, which owns
+                // the nested expressions and outlives this solver.
+                expr: unsafe { &*d.expr },
+                scopes: d.scopes.clone(),
+                formal: map(&d.formal),
+                variables: if d.variables.is_empty() {
+                    d.variables.clone()
+                } else {
+                    shift(d.variables.start)..shift(d.variables.end)
+                },
+                varargs: d.varargs,
+            });
+        }
+        if let Some(calls) = &mut self.captured_calls {
+            calls.extend(record.captured.iter().map(|c| CapturedCall {
+                site: c.site,
+                target: map(&c.target),
+                actual: map(&c.actual),
+            }));
+        }
+        self.steps += record.steps;
+        self.unchecked |= record.unchecked;
+        self.unchecked_bounds |= record.unchecked_bounds;
+        if self.failure.is_none() {
+            self.failure = record.failure.map(|(a, x, y)| (shift(a), x, y));
+        }
+        if self.lifted_from.is_none() {
+            self.lifted_from = record.lifted_from.map(shift);
+        }
+        map(&record.result)
     }
 
     fn result_captures(&self, ty: &Type) -> Vec<usize> {
@@ -4537,6 +4824,17 @@ impl<'e> Solver<'_, '_, 'e> {
         call: &'e Expr,
         accepts: impl FnOnce(&Type) -> bool,
     ) -> Option<Type> {
+        self.lift_call_method(ctx, call, accepts)
+            .map(|(result, _)| result)
+    }
+
+    /// `lift_call_result`, also returning the address of the invoked method.
+    fn lift_call_method(
+        &mut self,
+        ctx: &Context<'_, '_>,
+        call: &'e Expr,
+        accepts: impl FnOnce(&Type) -> bool,
+    ) -> Option<(Type, usize)> {
         let Expr::Call(receiver, name, args, None, _) = call else {
             return None;
         };
@@ -4616,7 +4914,7 @@ impl<'e> Solver<'_, '_, 'e> {
             roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
             self.minimize(first, roots);
         }
-        Some(result)
+        Some((result, std::ptr::from_ref(method.method) as usize))
     }
 
     /// javac's `InferenceContext.min`: of the variables from `first` on, which a nested
@@ -5661,6 +5959,28 @@ fn argument_target_uncached(
         .map(|t| Solver::apply(&t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
     let formal = Solver::apply(&f, &values);
+    if solver.jls {
+        let cover = |call: &Expr, target: &Type| {
+            if let Expr::Call(_, _, args, None, _) = call
+                && !args.is_empty()
+                && let Some(method) = solver.lifted_method(call)
+            {
+                let key = covered_key(ctx, method, args, target);
+                let probes = ctx.probes.get_or_init(Default::default);
+                probes.borrow_mut().covered.insert(key);
+            }
+        };
+        for target in own.iter().chain([&formal]) {
+            cover(arg, &uncapture(target, arg));
+        }
+        if let Expr::Lambda(lambda) = arg
+            && lambda.params.is_empty()
+            && let LambdaBody::Value(body) = &lambda.body
+            && let Ok((_, _, result)) = ctx.functional_signature(&uncapture(&formal, arg))
+        {
+            cover(&body.expr, &result);
+        }
+    }
     // An implicit lambda's body is attributed against the inferred inputs, even when
     // the body itself contains an error.
     if solver.jls && implicit_lambda(arg)
@@ -5678,6 +5998,30 @@ fn argument_target_uncached(
             let mut pool = Pool::default();
             ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
                 || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
+        })
+}
+
+fn covered_key(ctx: &Context<'_, '_>, method: usize, args: &[Expr], target: &Type) -> (usize, u64) {
+    ctx.memo_key(args.as_ptr() as usize, ("covered", method), &[Some(target)])
+}
+
+/// Whether the invocation type of the call with `args` was inferred against `target` as
+/// part of the enclosing invocation: javac checks a nested generic call only within the
+/// enclosing inference context, so its own inference cannot fail against that target.
+pub(super) fn inferred_by_enclosing(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    args: &[Expr],
+    target: &Type,
+) -> bool {
+    !args.is_empty()
+        && ctx.probes.get().is_some_and(|probes| {
+            probes.borrow().covered.contains(&covered_key(
+                ctx,
+                std::ptr::from_ref(method.method) as usize,
+                args,
+                target,
+            ))
         })
 }
 

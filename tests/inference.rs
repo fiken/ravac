@@ -1222,6 +1222,39 @@ public class Main {{
 }
 
 #[test]
+fn overloaded_generic_calls_nested_through_lambdas_choose_like_javac() {
+    // JDK-8078093: each level reuses the lifted inner chain and the enclosing inference.
+    let mut chain = String::from("\"end\"");
+    for i in 0..24 {
+        let arg = ["\"s\"", "1", "new StringBuilder()"][i % 3];
+        chain = format!("m({arg}, () -> {chain})");
+    }
+    let source = format!(
+        r#"package demo;
+import java.util.concurrent.Callable;
+public class Main {{
+    static StringBuilder trace = new StringBuilder();
+    static <Z extends CharSequence> Z m(CharSequence t, Callable<Z> c) throws Exception {{
+        trace.append('c');
+        return c.call();
+    }}
+    static <Z> Z m(Object o, Callable<Z> c) throws Exception {{
+        trace.append('o');
+        return c.call();
+    }}
+    public static void main(String[] args) throws Exception {{
+        String s = {chain};
+        System.out.println(s + " " + trace);
+    }}
+}}"#
+    );
+    assert_eq!(
+        compare_program("inference-nested-lambda-overloads", &source),
+        b"end coccoccoccoccoccoccoccoc\n"
+    );
+}
+
+#[test]
 fn deeply_nested_generic_calls_infer_from_the_innermost_argument() {
     let nested = |inner: &str| format!("{}{inner}{}", "compute(".repeat(17), ")".repeat(17));
     let source = format!(
