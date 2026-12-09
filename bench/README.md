@@ -91,6 +91,12 @@ All 3,931 active OpenJDK 25 GA javac tests passed on December 5, 2026. Of these,
 
 In a separate run of the four ignored OpenJDK 25 tests, `Paths/AbsolutePathTest` and `referenceinfos/Lambda` passed with both compilers. `referenceinfos/NestedTypes` uses the JDK compiler API and 36 of 376 subtests failed with both. The reference for `warnings/suppress/TypeAnnotations` cites line 12 for an annotation on line 17. Both compilers reported line 17.
 
+## Cargo tests with memoized JDK tools
+
+`python3 bench/cargo_test.py [cargo test arguments]` runs `cargo test` with `JAVA_HOME` set to a view of the JDK in `target/test-jdk`. Its `javac`, `java` and `javap` are `bench/jtreg-shim` in tool mode. A tool run inside a test's `ravac-<name>-<pid>` directory is replayed from `~/.cache/ravac/test-memo` when its arguments, environment and every file in that directory and in other paths it names are unchanged. Output, exit code and file changes are replayed. Ravac always runs, and so does every tool run that reads ravac's changed output. Runs that name a possible output outside the directory, and Java runs with `--patch-module` or `-m` (ravac's annotation processing host), are not memoized. `--no-memo` runs plain `cargo test`.
+
+With JDK 21 at load about 30 on 18 cores, a warm run took 41 s (220 s CPU) instead of 171 s (1,610 s CPU). About 170 of 3,950 tool runs read inputs that differ on each run and 225 are not memoizable. A mutant that compiles `i--` as `i -= 2` failed the same two tests with and without the memo.
+
 ## Open source libraries
 
 `bench/libraries/` times ravac against javac on pinned releases of open source libraries listed in `projects.toml`. Use Python 3.11+, Git, Maven and a JDK in `JAVA_HOME` (JDK 25 for Spring), and build ravac with `cargo build --release`.

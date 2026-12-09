@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 mod memo;
+mod tools;
 
 fn main() {
     let exe = std::env::current_exe().expect("current_exe");
@@ -22,8 +23,10 @@ fn main() {
         .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    std::process::exit(match exe.file_name().and_then(|n| n.to_str()) {
-        Some("java") => memo::java(&out, &conf, arguments),
+    let tool = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    std::process::exit(match tool {
+        _ if conf.get("mode").is_some_and(|m| m == "tools") => tools::run(&out, tool, &conf, arguments),
+        "java" => memo::java(&out, &conf, arguments),
         _ => compiler(&out, &conf, arguments),
     });
 }
