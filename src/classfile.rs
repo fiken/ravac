@@ -1363,7 +1363,6 @@ impl Code {
             0,
         );
         if matches!(ty, Type::Array(_)) {
-            self.indexed(0xc0, pool.class(&descriptor), 0);
             ty
         } else {
             Type::Object("java/lang/Object".into())

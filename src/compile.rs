@@ -5136,7 +5136,17 @@ impl<'a, 'p> Context<'a, 'p> {
                                     self.classes,
                                 )?;
                             }
-                            return Ok(self.code.clone_array(ty, self.pool));
+                            // TransTypes casts the erased `Object` result to the array type
+                            // only where the target needs it.
+                            let result = self.code.clone_array(ty, self.pool);
+                            if matches!(context, CallContext::Discard) {
+                                return Ok(Type::Object("java/lang/Object".into()));
+                            }
+                            if matches!(result, Type::Array(_)) {
+                                let object = Type::Object("java/lang/Object".into());
+                                self.read_cast(&result, &object, site.map(|s| s.arguments))?;
+                            }
+                            return Ok(result);
                         }
                         self.classes.get("java/lang/Object")?
                     } else {
