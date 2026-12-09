@@ -9049,6 +9049,24 @@ impl<'a, 'p> Context<'a, 'p> {
         let target = self.loops.pop().unwrap();
         self.finish_jumps(target, falls)
     }
+    /// javac's `visitForeachLoop` attributes a `var` element type as a synthetic type tree, so an
+    /// inaccessible class in it is reported (without a position before JDK 22).
+    fn check_foreach_var_access(&mut self, local: &LocalDecl, element: &Type) -> Result<()> {
+        if local.ty.is_none()
+            && self.pool.emitting
+            && !self.probing_types
+            && let Some(error) = self.type_access_error(element, TypeAccess::Inferred)?
+        {
+            let error = if self.classes.compiler_level <= 21 {
+                BodyError::ImplicitParameterType(Box::new(error))
+            } else {
+                error
+            };
+            self.attribution_error(local.type_offset, error);
+        }
+        Ok(())
+    }
+
     fn for_each(
         &mut self,
         local: &LocalDecl,
@@ -9102,6 +9120,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let Type::Array(element) = &array else {
             return self.for_each_iterable(&array, local, body, erroneous, iterable.offset);
         };
+        if !erroneous {
+            self.check_foreach_var_access(local, element)?;
+        }
         let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
@@ -9165,6 +9186,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        if !erroneous {
+            self.check_foreach_var_access(local, &element)?;
+        }
         let ty = local.ty.as_ref().unwrap_or(&element);
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
