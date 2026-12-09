@@ -3382,7 +3382,10 @@ pub(super) fn applicability_error(
                 solver = attempt;
                 Some(result)
             });
-        if solver.argument_compatible(lower.as_ref().unwrap_or(a), p).is_err() {
+        if solver
+            .argument_compatible(lower.as_ref().unwrap_or(a), p)
+            .is_err()
+        {
             if solver.failure.is_none() {
                 if site == InferenceSite::Diamond {
                     return Some(ApplicabilityError::Argument {

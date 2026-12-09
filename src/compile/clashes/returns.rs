@@ -343,9 +343,9 @@ impl Inheritance<'_> {
                     let inherited_warning = class_receiver && problem.is_none();
                     // javac's checkImplementations checks every inherited implementation.
                     let implementation = problem.is_some()
-                        && self.class.is_some_and(|c| {
-                            (c.flags ^ m.owner.flags) & INTERFACE == 0
-                        });
+                        && self
+                            .class
+                            .is_some_and(|c| (c.flags ^ m.owner.flags) & INTERFACE == 0);
                     if (problem.is_some() || !warnings.is_empty())
                         && (inherited_warning
                             || implementation

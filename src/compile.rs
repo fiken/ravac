@@ -1395,14 +1395,14 @@ pub fn compile_shared<'a>(
                 hierarchy::Implementations::Invalid(message)
                 | hierarchy::Implementations::Missing(message),
             ) = hierarchy::check_implementations(
-                    class,
-                    &supers,
-                    &interfaces,
-                    &mut bridges,
-                    classes,
-                    &mut pool,
-                    raw,
-                )
+                class,
+                &supers,
+                &interfaces,
+                &mut bridges,
+                classes,
+                &mut pool,
+                raw,
+            )
             && message.starts_with("compiler.err.does.not.override.abstract")
         {
             let mut index = 0;
@@ -3693,7 +3693,10 @@ impl<'a, 'p> Context<'a, 'p> {
                         && !(ty == &Type::Int && self.int_constant_fits(expr, target)?)
                     {
                         let found = generics::capture_conversion(self.classes, ty.clone(), expr);
-                        self.report_body_error(pos, BodyError::TypeMismatch(found, target.clone()))?;
+                        self.report_body_error(
+                            pos,
+                            BodyError::TypeMismatch(found, target.clone()),
+                        )?;
                     }
                 } else if *ty == Type::Void {
                     self.report_body_error(pos, BodyError::VoidNotAllowed)?;
@@ -7711,8 +7714,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(ty.clone());
                 }
                 if !reference_cast(self.classes, &actual, ty)? {
-                    let captured =
-                        generics::capture_value(self.classes, actual.clone(), value);
+                    let captured = generics::capture_value(self.classes, actual.clone(), value);
                     if self.report_mismatch(&captured, ty, Some(site.operand)) {
                         // javac's failed cast has an erroneous type.
                         self.failed_value_site = Some(site.cast);

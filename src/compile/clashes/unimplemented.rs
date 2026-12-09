@@ -168,8 +168,11 @@ fn first_supertype_incompatibility<'a>(
         origin,
         site: receiver.clone(),
     };
-    let mut supertypes: Vec<&Class> =
-        origin.interfaces.iter().filter_map(|i| finder.find(i)).collect();
+    let mut supertypes: Vec<&Class> = origin
+        .interfaces
+        .iter()
+        .filter_map(|i| finder.find(i))
+        .collect();
     if let Some(parent) = origin.parent.as_deref().and_then(|p| finder.find(p))
         && parent.flags & ABSTRACT != 0
     {
@@ -230,7 +233,9 @@ impl<'a> Finder<'a, '_> {
     }
 
     fn clash_member(&self, s: Symbol<'a>) -> bool {
-        s.1.flags & SYNTHETIC == 0 && !s.1.name.starts_with('<') && self.inherited_in(s, self.origin)
+        s.1.flags & SYNTHETIC == 0
+            && !s.1.name.starts_with('<')
+            && self.inherited_in(s, self.origin)
     }
 
     fn first_direct_incompatibility(
@@ -441,7 +446,12 @@ impl<'a> Finder<'a, '_> {
                 && self.inherited_in(sym, clazz)
     }
 
-    fn signatures(&self, site: &Type, a: Symbol<'_>, b: Symbol<'_>) -> Option<(Signature, Signature)> {
+    fn signatures(
+        &self,
+        site: &Type,
+        a: Symbol<'_>,
+        b: Symbol<'_>,
+    ) -> Option<(Signature, Signature)> {
         let a = Member::new(a.0, a.1).adapt(self.classes, site, "M")?;
         let b = Member::new(b.0, b.1).adapt(self.classes, site, "M")?;
         Some((a, b))
@@ -461,7 +471,9 @@ impl<'a> Finder<'a, '_> {
         }
         let classes = self.classes;
         if self.overridable_in(other, this.0)
-            && classes.is_subtype(&this.0.name, &other.0.name).unwrap_or(false)
+            && classes
+                .is_subtype(&this.0.name, &other.0.name)
+                .unwrap_or(false)
             && let Ok(site) = generics::instance_type(classes, this.0)
             && let Some((mt, ot)) = self.signatures(&site, this, other)
             && mt.subsignature(&ot)
@@ -470,7 +482,8 @@ impl<'a> Finder<'a, '_> {
             return true;
         }
         // javac flags default methods ABSTRACT too.
-        let default = |(owner, m): Symbol<'_>| interface(owner) && m.flags & (STATIC | PRIVATE) == 0;
+        let default =
+            |(owner, m): Symbol<'_>| interface(owner) && m.flags & (STATIC | PRIVATE) == 0;
         if this.1.flags & ABSTRACT != 0
             || default(this)
             || other.1.flags & ABSTRACT == 0 && !default(other)
@@ -479,9 +492,10 @@ impl<'a> Finder<'a, '_> {
         {
             return false;
         }
-        self.signatures(&self.site, this, other).is_some_and(|(mt, ot)| {
-            mt.subsignature(&ot) && (!check_result || returns::can_return(classes, &mt, &ot))
-        })
+        self.signatures(&self.site, this, other)
+            .is_some_and(|(mt, ot)| {
+                mt.subsignature(&ot) && (!check_result || returns::can_return(classes, &mt, &ot))
+            })
     }
 
     /// `Types.membersClosure` order: own members, the superclass closure, then the interfaces'

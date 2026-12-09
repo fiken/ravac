@@ -3,7 +3,6 @@ mod overrides;
 pub(super) use overrides::incompatible_throws;
 mod returns;
 mod unimplemented;
-pub(super) use unimplemented::{first_unimplemented_abstract, overridden_in, override_clash};
 use super::*;
 use crate::classpath::DuplicateMethod;
 use crate::diagnostics::print_types;
@@ -12,6 +11,7 @@ use overrides::declared_problem;
 use returns::Inheritance;
 pub(super) use returns::{class_label, missing_method};
 use std::cell::OnceCell;
+pub(super) use unimplemented::{first_unimplemented_abstract, overridden_in, override_clash};
 
 struct Signature {
     throws: Vec<Type>,
@@ -769,9 +769,8 @@ fn declared_clash(
         }
         let conflict = ancestors.iter().find(|other| {
             // javac's `checkHideClashes` compares a static method with every superclass member.
-            let hides = direct
-                && m.method.flags & STATIC != 0
-                && other.owner.flags & INTERFACE == 0;
+            let hides =
+                direct && m.method.flags & STATIC != 0 && other.owner.flags & INTERFACE == 0;
             if std::ptr::eq(*other, overridden)
                 || (other.method.flags ^ m.method.flags) & STATIC != 0 && !hides
                 || (m.method.binary_signature.is_none()
@@ -1162,7 +1161,8 @@ pub(super) fn check(
         {
             if !supertypes_checked {
                 supertypes_checked = true;
-                if let Some(message) = unimplemented::supertype_clash(classes, class, &receiver, raw)
+                if let Some(message) =
+                    unimplemented::supertype_clash(classes, class, &receiver, raw)
                 {
                     errors.push((sites.declaration, message));
                     recoverable_errors += 1;
@@ -1200,7 +1200,9 @@ pub(super) fn check(
     // An erasure clash between inherited methods is reported as javac's
     // checkCompatibleSupertypes finds it.
     if let Some(issue) = &mut inherited_problem
-        && (issue.message.starts_with("compiler.err.name.clash.same.erasure")
+        && (issue
+            .message
+            .starts_with("compiler.err.name.clash.same.erasure")
             || issue.message.ends_with("clash after type erasure"))
     {
         match unimplemented::supertype_clash(classes, class, &receiver, raw) {
@@ -1209,7 +1211,9 @@ pub(super) fn check(
         }
     } else if let Some(issue) = &inherited_problem
         && issue.message.starts_with("compiler.err.types.incompatible")
-        && issue.message.contains("(compiler.misc.incompatible.diff.ret:")
+        && issue
+            .message
+            .contains("(compiler.misc.incompatible.diff.ret:")
         && !unimplemented::supertype_return_conflict(classes, class, &receiver)
     {
         inherited_problem = None;

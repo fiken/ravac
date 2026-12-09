@@ -2610,40 +2610,39 @@ impl<'a> Context<'a, '_> {
         } else {
             method_name
         };
-        let alternatives = if inaccessible_receiver
-            || matches!(candidates, RejectedCandidates::Selected(_))
-        {
-            attempted.to_vec()
-        } else if constructor {
-            self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
-        } else if inaccessible {
-            self.inaccessible_call_candidates(owner, receiver, method_name)?
-        } else if imported {
-            let mut methods = self.imported_methods(method_name, None)?;
-            methods.sort_by_key(|m| std::ptr::eq(m.owner, m.qualifier));
-            methods
-        } else {
-            // javac's findMethod checks applicability before access, so inherited members
-            // that are not accessible are listed too.
-            let package = |name: &str| name.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
-            let mut methods: Vec<_> = self
-                .call_candidates(owner, receiver, method_name, None, MethodAccess::All)?
-                .into_iter()
-                .filter(|m| {
-                    std::ptr::eq(m.owner, owner)
-                        || m.flags & PRIVATE == 0
-                            && (m.flags & (PUBLIC | PROTECTED) != 0
-                                || package(&m.owner.name) == package(&owner.name))
-                })
-                .collect();
-            for m in attempted {
-                if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
-                    methods.push(m.clone());
+        let alternatives =
+            if inaccessible_receiver || matches!(candidates, RejectedCandidates::Selected(_)) {
+                attempted.to_vec()
+            } else if constructor {
+                self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
+            } else if inaccessible {
+                self.inaccessible_call_candidates(owner, receiver, method_name)?
+            } else if imported {
+                let mut methods = self.imported_methods(method_name, None)?;
+                methods.sort_by_key(|m| std::ptr::eq(m.owner, m.qualifier));
+                methods
+            } else {
+                // javac's findMethod checks applicability before access, so inherited members
+                // that are not accessible are listed too.
+                let package = |name: &str| name.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
+                let mut methods: Vec<_> = self
+                    .call_candidates(owner, receiver, method_name, None, MethodAccess::All)?
+                    .into_iter()
+                    .filter(|m| {
+                        std::ptr::eq(m.owner, owner)
+                            || m.flags & PRIVATE == 0
+                                && (m.flags & (PUBLIC | PROTECTED) != 0
+                                    || package(&m.owner.name) == package(&owner.name))
+                    })
+                    .collect();
+                for m in attempted {
+                    if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
+                        methods.push(m.clone());
+                    }
                 }
-            }
-            self.order_rejected_methods(owner, receiver, &mut methods)?;
-            methods
-        };
+                self.order_rejected_methods(owner, receiver, &mut methods)?;
+                methods
+            };
         let with_where = top_level && self.classes.where_clauses;
         let caller = Declaration(self.class, Some(self.lexical_method));
         let member_scope = |m: &Candidate<'a>, name: &str| {
@@ -2907,7 +2906,9 @@ impl<'a> Context<'a, '_> {
                         )?
                     || !constructor
                         && m.flags & PROTECTED == 0
-                        && !self.classes.member_accessible(self.class, m.owner, m.flags)?
+                        && !self
+                            .classes
+                            .member_accessible(self.class, m.owner, m.flags)?
                     || !constructor
                         && !self.classes.protected_receiver_accessible(
                             m.access_from,
