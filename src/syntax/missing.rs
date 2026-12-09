@@ -369,7 +369,10 @@ impl EnterIssue {
                 self.problem,
                 Problem::TypeArity(_)
                     | Problem::InvalidTypeUse(
-                        DeclarationError::ClassRequired(_) | DeclarationError::InvalidSupertype(_)
+                        DeclarationError::ClassRequired(_)
+                            | DeclarationError::InvalidSupertype(_)
+                            | DeclarationError::ReferenceBoundRequired(_)
+                            | DeclarationError::InterfaceExpected
                     )
             )
     }

@@ -724,3 +724,23 @@ fn intersection_casts_check_inherited_interface_arguments() {
     );
     assert!(diagnostics.contains("compiler.err.cant.inherit.diff.arg"));
 }
+
+#[test]
+fn intersection_casts_are_checked_like_javac_check_intersection() {
+    compare_diagnostics(
+        "intersection-cast-bounds",
+        &[(
+            "X.java",
+            r#"interface I { void doit(); default void doitalso() {} }
+            interface J { void doit(); default void doitalso() {} }
+            public class X {
+                Object p = (int & I & J) () -> {};
+                Object q = (I & X) () -> {};
+                Object r = (I & J) () -> {};
+                Object s = (I & java.lang.Object) () -> {};
+                Object t = (I & J) null;
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}

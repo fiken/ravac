@@ -253,6 +253,8 @@ pub enum DeclarationError {
     RepeatedInterface,
     BoundAfterVariable,
     InterfaceExpected,
+    /// A primitive first bound of an intersection cast.
+    ReferenceBoundRequired(String),
     VariableAsInterface(String),
     /// Tokens expected by javac as reported by `JavacParser.accept`.
     Expected(Vec<String>),
@@ -758,6 +760,12 @@ impl DeclarationError {
             }
             (Self::BoundAfterVariable, false) => {
                 "a type variable cannot be followed by another bound".into()
+            }
+            (Self::ReferenceBoundRequired(ty), true) => {
+                format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.ref)")
+            }
+            (Self::ReferenceBoundRequired(ty), false) => {
+                format!("unexpected type\n  required: reference\n  found:    {ty}")
             }
             (Self::InterfaceExpected, true) => "compiler.err.intf.expected.here".into(),
             (Self::InterfaceExpected, false) => "expected an interface bound".into(),

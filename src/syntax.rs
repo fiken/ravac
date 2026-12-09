@@ -4439,6 +4439,43 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// javac's `checkIntersection`: bounds after the first must be distinct interfaces.
+    /// Returns whether the bound made the cast erroneous.
+    fn interface_cast_bound(&mut self, start: usize, bound: &Type, prior: &[Type]) -> Result<bool> {
+        let (Type::Object(name) | Type::Parameterized(name, _)) = bound else {
+            return Ok(false);
+        };
+        let Some(flags) = (self.lookup.flags)(name)? else {
+            return Ok(false);
+        };
+        // The position of the outermost type tree: its last type arguments or member select.
+        let mut depth = 0usize;
+        let mut position = self.words[start].0;
+        for &(offset, token) in &self.words[start..self.pos] {
+            match token {
+                "<" => {
+                    if depth == 0 {
+                        position = offset;
+                    }
+                    depth += 1;
+                }
+                ">" => depth = depth.saturating_sub(1),
+                ">>" => depth = depth.saturating_sub(2),
+                ">>>" => depth = depth.saturating_sub(3),
+                "." if depth == 0 => position = offset,
+                _ => {}
+            }
+        }
+        if flags & INTERFACE == 0 {
+            self.invalid_type_use(position, DeclarationError::InterfaceExpected);
+            return Ok(true);
+        }
+        if prior.iter().any(|t| t.class_name().as_deref() == Some(name.as_str())) {
+            self.invalid_type_use(position, DeclarationError::RepeatedInterface);
+        }
+        Ok(false)
+    }
+
     fn intersection_cast(&self, end: usize) -> bool {
         let after = self.type_arguments_end(end).unwrap_or(end);
         if self.words.get(after).map(|t| t.1) != Some("&") {
@@ -9781,7 +9818,15 @@ impl<'a> Parser<'a> {
                 if self.peek() == "&" {
                     // javac's `Attr.checkIntersection` requires class bounds and stops after an
                     // invalid first bound.
-                    let invalid_head = self.array_cast_bound(cast_type_start, &ty);
+                    let mut invalid_head = self.array_cast_bound(cast_type_start, &ty);
+                    if !ty.reference() && ty != Type::Void {
+                        let found = (self.lookup.print_type)(&ty);
+                        self.invalid_type_use(
+                            self.words[cast_type_start].0,
+                            DeclarationError::ReferenceBoundRequired(found),
+                        );
+                        invalid_head = true;
+                    }
                     let mut bounds = vec![ty];
                     while self.take("&") {
                         let index = u8::try_from(bounds.len()).map_err(|_| "too many bounds")?;
@@ -9789,8 +9834,8 @@ impl<'a> Parser<'a> {
                         let bound = self.locate_type_arguments(None, |p| {
                             p.positioned_type(&mut annotations, TypeTarget::Cast(index), false)
                         })?;
-                        if !invalid_head {
-                            self.array_cast_bound(bound_start, &bound);
+                        if !invalid_head && !self.array_cast_bound(bound_start, &bound) {
+                            invalid_head = self.interface_cast_bound(bound_start, &bound, &bounds)?;
                         }
                         bounds.push(bound);
                     }

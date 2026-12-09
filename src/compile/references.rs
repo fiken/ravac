@@ -765,6 +765,11 @@ impl<'a> Context<'a, '_> {
             if let Some(message) = conflict {
                 return self.case_error(site, BodyError::MethodDeclaration(message));
             }
+            // javac attributes the intersection as a class: its inherited methods must agree.
+            let package = self.class.name.rsplit_once('/').map_or("", |(p, _)| p);
+            if let Some(message) = clashes::bound_conflict(site, self.classes, bounds, package, raw)? {
+                return self.case_error(site, BodyError::MethodDeclaration(message));
+            }
         }
         if self.pool.emitting
             && !self.probing_types
