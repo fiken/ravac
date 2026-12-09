@@ -23,6 +23,8 @@ JDKS = {
     25: Path(os.environ.get("ECJ_JDK25", "/Library/Java/JavaVirtualMachines/openjdk-25.jdk/Contents/Home")),
 }
 JAVA_OPTS = ["-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8"]
+# Cases left out of runs. Both javac and ravac overflow the stack on undecidable subtyping (disabled in ECJ too).
+DISABLED = {"GenericTypeTest._test1397"}
 
 
 def fetch(args):
@@ -272,7 +274,7 @@ def run(args):
     if not args.plain:
         RAW.append("-XDrawDiagnostics")
     cases = [json.loads(line) for line in args.cases.read_text().splitlines()]
-    cases = [c for c in cases if "error" not in c and c["files"]]
+    cases = [c for c in cases if "error" not in c and c["files"] and c["id"] not in DISABLED]
     if args.filter:
         cases = [c for c in cases if re.search(args.filter, c["id"])]
     work = args.work.resolve()
