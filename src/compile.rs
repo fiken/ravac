@@ -8480,6 +8480,21 @@ impl<'a, 'p> Context<'a, 'p> {
                     Stmt::Local(local, _) => Some(local.name_offset),
                     _ => statement.offset,
                 };
+                if !unreachable {
+                    // AssignAnalyzer's `markDead` makes every variable assigned in dead code.
+                    let blank_fields = self
+                        .class
+                        .fields
+                        .iter()
+                        .filter(|f| self.tracks_final(f))
+                        .map(|f| f.name.clone())
+                        .collect::<Vec<_>>();
+                    self.finals.first_repeating_loop = self.next_loop;
+                    self.finals.unassigned.clear();
+                    self.finals.possible.clear();
+                    self.finals.local_writes.clear();
+                    self.finals.definite.extend(blank_fields);
+                }
                 unreachable = true;
                 self.unreachable_statement(offset)
             } else {

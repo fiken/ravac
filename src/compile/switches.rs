@@ -137,6 +137,8 @@ enum Key {
 struct Arm {
     switch_edges: Vec<crate::classfile::SwitchEdge>,
     jumps: Vec<usize>,
+    /// Locals Flow found unassigned at a label, which `checkInit` then marks assigned.
+    label_inits: Vec<String>,
     bindings: Vec<CaseBinding>,
 }
 
@@ -384,11 +386,16 @@ impl Context<'_, '_> {
             Some(value) => Some(value.ty()),
             None if self.class_qualifier(expr).ok().flatten().is_some() => None,
             None => {
+                let reported = self.diagnostic_count();
                 let ty = self.expr(expr)?;
                 if self.discard_failed_value(expr, &ty) {
                     return Ok(None);
                 }
                 self.discard(&ty);
+                // An erroneous label has javac's error type, which converts to the selector.
+                if self.diagnostic_count() > reported {
+                    return Ok(None);
+                }
                 Some(ty)
             }
         };
@@ -1086,6 +1093,7 @@ impl Context<'_, '_> {
                 };
                 if let Some(name) = uninitialized {
                     self.assignment_error(AssignmentError::Uninitialized, name, Some(*offset))?;
+                    groups[index].label_inits.push(name.to_string());
                 }
                 let duplicate_site = if matches!(&key, Key::Null | Key::Enum(..)) {
                     *start
@@ -2761,6 +2769,9 @@ impl Context<'_, '_> {
                 self.finals.merge(direct.clone());
             } else {
                 self.finals = direct.clone();
+            }
+            for name in &arm.label_inits {
+                self.finals.unassigned.remove(name);
             }
             // Like javac's Attr, report mixed case forms once at the first mismatch.
             if !mixed && group.arrow != switch.groups[0].arrow {
