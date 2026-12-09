@@ -917,7 +917,14 @@ pub(super) fn check_implementations<'a>(
                 // checks report it.
                 if erroneous
                     || declared.is_some_and(|(c, m)| {
-                        m.flags & ABSTRACT == 0 && (m.flags & PRIVATE == 0 || c.name == class.name)
+                        m.flags & ABSTRACT == 0
+                            && (m.flags & PRIVATE == 0 || c.name == class.name)
+                            && (m.flags & 0x0040 != 0
+                                || m.binary_signature.is_none()
+                                    && required.binary_signature.is_none()
+                                || clashes::adapted_return(
+                                    classes, &receiver, c, m, owner, required,
+                                ))
                     })
                 {
                     continue;
