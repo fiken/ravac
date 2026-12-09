@@ -37,6 +37,38 @@ pub(in crate::compile) fn first_unimplemented_abstract(
     Some(missing_method(classes, origin, owner, method, raw))
 }
 
+/// The negation of javac's `Resolve.notOverriddenIn`: `method` has an implementation in `origin`
+/// that hides it from lookup.
+pub(in crate::compile) fn overridden_in(
+    classes: &Classes<'_>,
+    receiver: Option<&Type>,
+    origin: &Class,
+    owner: &Class,
+    method: &Method,
+) -> bool {
+    if method.flags & STATIC != 0 || method.name.starts_with('<') {
+        return false;
+    }
+    let Ok(site) = generics::instance_type(classes, origin) else {
+        return false;
+    };
+    let finder = Finder {
+        classes,
+        origin,
+        site,
+    };
+    let sym = (owner, method);
+    let Some(implementation) = finder.implementation(sym) else {
+        return false;
+    };
+    !same(implementation, sym)
+        && implementation.0.name != owner.name
+        && !(interface(owner) && implementation.0.name == "java/lang/Object")
+        && finder
+            .signatures(receiver.unwrap_or(&finder.site), implementation, sym)
+            .is_some_and(|(a, b)| a.subsignature(&b))
+}
+
 impl<'a> Finder<'a, '_> {
     fn find(&self, name: &str) -> Option<&'a Class> {
         self.classes.find(name).ok().flatten()

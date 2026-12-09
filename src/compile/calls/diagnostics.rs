@@ -2608,8 +2608,19 @@ impl<'a> Context<'a, '_> {
             methods.sort_by_key(|m| std::ptr::eq(m.owner, m.qualifier));
             methods
         } else {
-            let mut methods =
-                self.call_candidates(owner, receiver, method_name, None, MethodAccess::Reference)?;
+            // javac's findMethod checks applicability before access, so inherited members
+            // that are not accessible are listed too.
+            let package = |name: &str| name.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
+            let mut methods: Vec<_> = self
+                .call_candidates(owner, receiver, method_name, None, MethodAccess::All)?
+                .into_iter()
+                .filter(|m| {
+                    std::ptr::eq(m.owner, owner)
+                        || m.flags & PRIVATE == 0
+                            && (m.flags & (PUBLIC | PROTECTED) != 0
+                                || package(&m.owner.name) == package(&owner.name))
+                })
+                .collect();
             for m in attempted {
                 if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
                     methods.push(m.clone());
@@ -2879,6 +2890,9 @@ impl<'a> Context<'a, '_> {
                             m.owner,
                             m.flags & !PROTECTED,
                         )?
+                    || !constructor
+                        && m.flags & PROTECTED == 0
+                        && !self.classes.member_accessible(self.class, m.owner, m.flags)?
                     || !constructor
                         && !self.classes.protected_receiver_accessible(
                             m.access_from,

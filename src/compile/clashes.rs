@@ -3,7 +3,7 @@ mod overrides;
 pub(super) use overrides::incompatible_throws;
 mod returns;
 mod unimplemented;
-pub(super) use unimplemented::first_unimplemented_abstract;
+pub(super) use unimplemented::{first_unimplemented_abstract, overridden_in};
 use super::*;
 use crate::classpath::DuplicateMethod;
 use crate::diagnostics::print_types;
@@ -611,7 +611,14 @@ pub(crate) fn check_duplicate_methods(
             }
             continue;
         };
-        if !shared(&method.name) {
+        // javac's `checkUnique` accepts a member with an erroneous type.
+        if !shared(&method.name)
+            || classes.recover_missing
+                && method
+                    .params
+                    .iter()
+                    .any(|(_, t)| classes.erroneous_type(t).unwrap_or(false))
+        {
             continue;
         }
         // javac's `Check.checkUnique` skips methods with erroneous types.
@@ -1070,7 +1077,8 @@ pub(super) fn check(
                 }
                 match problem {
                     overrides::OverrideProblem::Forbidden(_)
-                    | overrides::OverrideProblem::Throws(_) => {
+                    | overrides::OverrideProblem::Throws(_)
+                    | overrides::OverrideProblem::Return => {
                         invalid_overrides.push(site);
                         recoverable_errors += 1;
                     }

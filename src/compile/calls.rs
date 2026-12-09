@@ -1504,7 +1504,17 @@ impl<'a> Context<'a, '_> {
                             break;
                         }
                     }
-                    if overridden {
+                    if overridden
+                        || (method.flags & ABSTRACT != 0 || declaring.flags & INTERFACE != 0)
+                            && !std::ptr::eq(declaring, owner)
+                            && clashes::overridden_in(
+                                self.classes,
+                                receiver,
+                                owner,
+                                declaring,
+                                method,
+                            )
+                    {
                         continue;
                     }
                     let mut candidate = Candidate {

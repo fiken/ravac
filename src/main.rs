@@ -2544,7 +2544,6 @@ fn compile_sources(
         {
             recoverable = true;
         }
-        diagnostics[start..].sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     let mut invalid_header = false;
     let mut report = |file, offset, msg| {
@@ -2685,6 +2684,9 @@ fn compile_sources(
                     .iter()
                     .position(|(file, offset, _)| (*file, *offset) > (error.0, error.1))
                     .map_or(diagnostics.len(), |i| before_declarations + i);
+                for slot in import_slots.borrow_mut().iter_mut().filter(|s| **s > at) {
+                    *slot += 1;
+                }
                 diagnostics.insert(at, error);
             }
             let declaration_errors = diagnostics.len() - before_declarations;

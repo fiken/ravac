@@ -654,6 +654,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 };
                 if se.reference() && te.reference() {
                     self.subtype(&se, te)
+                } else if let Some(a) = ivar(te)
+                    && !se.reference()
+                {
+                    // javac's isSameType adds the primitive element as an equality bound, which
+                    // conflicts with the reference upper bounds.
+                    self.vars[a].eq.push(se);
+                    self.bound_error(a, Bound::Eq, Bound::Upper)
                 } else if se == **te {
                     Ok(())
                 } else {
