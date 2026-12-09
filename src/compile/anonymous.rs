@@ -176,16 +176,37 @@ impl<'a> Context<'a, '_> {
         let access_site = self.attribution_site.unwrap_or(args.offset);
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
-        if self.classes.recover_missing && self.classes.find(class.anonymous_parent())?.is_none() {
+        let enum_parent = class.flags & ENUM == 0
+            && self.diagnostics.is_some()
+            && !self.probing_types
+            && self
+                .classes
+                .find(class.anonymous_parent())?
+                .is_some_and(|p| p.flags & ENUM != 0);
+        if enum_parent {
             self.diagnose_argument_expressions(&args.values, false);
+            self.case_error(
+                args.offset,
+                BodyError::Invocation("compiler.err.enum.cant.be.instantiated".into()),
+            )?;
+        }
+        if enum_parent
+            || self.classes.recover_missing
+                && self.classes.find(class.anonymous_parent())?.is_none()
+        {
+            if !enum_parent {
+                self.diagnose_argument_expressions(&args.values, false);
+            }
             // javac attributes the body of an anonymous class with an erroneous supertype.
             if self.diagnostics.is_some()
                 && self.pool.emitting
                 && !self.probing_types
                 && anon.bindings.get().is_none()
             {
-                self.classes
-                    .recover_supertype(class.anonymous_parent(), false);
+                if !enum_parent {
+                    self.classes
+                        .recover_supertype(class.anonymous_parent(), false);
+                }
                 let parent = self.classes.get(class.anonymous_parent())?;
                 let has_outer = self.local_class_has_outer(class);
                 super::local_classes::set_has_outer(&anon.has_outer, has_outer);

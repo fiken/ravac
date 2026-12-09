@@ -106,9 +106,11 @@ pub(crate) fn check_inheritance(
                 recovered.push((file, site.offset, error.message(classes, raw)));
             }
         } else {
-            check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
-                report(file, offset, msg)
-            })?;
+            if root.local.is_none() && root.anonymous.is_none() {
+                check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
+                    report(file, offset, msg)
+                })?;
+            }
         }
         let mut cycles = Vec::new();
         pending.push((root, false, root));
@@ -457,7 +459,7 @@ fn inheritance_dependencies(class: &Class) -> impl Iterator<Item = &String> {
         .chain(qualifiers)
 }
 
-fn check_supertype_kinds(
+pub(super) fn check_supertype_kinds(
     root: &Class,
     sites: &HierarchySites,
     classes: &Classes<'_>,

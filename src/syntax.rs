@@ -5489,9 +5489,11 @@ impl<'a> Parser<'a> {
         let mut interfaces = vec![];
         if let Some(definition) = &mut definition {
             if self.take("extends") {
-                definition.supertype = self
-                    .supertype(&name, &mut annotations, 0)?
+                let extended = self.supertype(&name, &mut annotations, 0)?;
+                definition.supertype = extended
+                    .as_ref()
                     .map(|(_, site)| site.application.unwrap_or(site.offset));
+                definition.extended = extended.and_then(|(ty, _)| ty.declared_name().map(Into::into));
                 while self.take(",") {
                     self.supertype(&name, &mut annotations, 0)?;
                 }

@@ -1002,29 +1002,45 @@ pub fn compile_shared<'a>(
             kind: BodyError::MethodDeclaration(raw),
         });
     }
+    // javac completes a local or anonymous class during Attr and reports its supertypes there.
+    let mut local_header = false;
+    if (class.local.is_some() || class.anonymous.is_some())
+        && let Some(sites) = &class.hierarchy_sites
+    {
+        let mut found = vec![];
+        hierarchy::check_supertype_kinds(class, sites, classes, true, |offset, message| {
+            found.push((offset, message))
+        })?;
+        if let Some(&(offset, _)) = found.first() {
+            let Some(errors) = diagnostics.as_deref_mut() else {
+                let mut plain = vec![];
+                hierarchy::check_supertype_kinds(class, sites, classes, false, |_, message| {
+                    plain.push(message)
+                })?;
+                let raw = found.swap_remove(0).1;
+                return Err(classes.plain_error(offset, plain.swap_remove(0), || raw));
+            };
+            for (offset, message) in found {
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::MethodDeclaration(message),
+                });
+            }
+            local_header = true;
+        }
+    }
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
         && parent.flags & (FINAL | 0x0200) != 0
     {
-        // With missing types, javac reports a final superclass and attributes the class; a local
-        // or anonymous class completes during Attr.
-        let Some(errors) = diagnostics
-            .as_deref_mut()
-            .filter(|_| classes.recover_missing && parent.flags & 0x0200 == 0)
-        else {
-            return Err(format!("invalid superclass {}", parent.name));
-        };
-        if (class.local.is_some() || class.anonymous.is_some())
-            && let Some(site) = class
-                .hierarchy_sites
-                .as_ref()
-                .and_then(|s| s.parent.as_ref())
+        if local_header && parent.flags & 0x0200 != 0 {
+            return Ok(None);
+        }
+        // With missing types, javac reports a final superclass and attributes the class.
+        if diagnostics.is_none()
+            || !local_header && (!classes.recover_missing || parent.flags & 0x0200 != 0)
         {
-            let error = crate::diagnostics::bounds::SupertypeKind::Final(parent.name.clone());
-            errors.push(BodyDiagnostic {
-                offset: site.offset,
-                kind: BodyError::MethodDeclaration(error.message(classes, true)),
-            });
+            return Err(format!("invalid superclass {}", parent.name));
         }
     }
     let interfaces = hierarchy::interfaces(class, &supers, classes)?;
@@ -1046,6 +1062,21 @@ pub fn compile_shared<'a>(
             }),
         ];
         for (offset, error) in misuses.into_iter().flatten() {
+            // javac's header reports a class after `extends` first, at the same position.
+            if matches!(error, DeclarationError::AnnotationExtends)
+                && let Some(name) = &definition.extended
+                && classes.find(name)?.is_some_and(|c| c.flags & INTERFACE == 0)
+            {
+                let kind = crate::diagnostics::bounds::SupertypeKind::Interface;
+                let Some(errors) = diagnostics.as_deref_mut() else {
+                    return Err(kind.message(classes, false));
+                };
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::MethodDeclaration(kind.message(classes, true)),
+                });
+                continue;
+            }
             declaration_error(&mut diagnostics, offset, &error)?;
         }
     }

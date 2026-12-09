@@ -494,6 +494,8 @@ pub struct Definition {
     pub elements: HashMap<String, Element>,
     pub type_parameters: Option<usize>,
     pub supertype: Option<usize>,
+    /// The first type after `extends`, which javac's `TypeEnter` attributes as an interface.
+    pub extended: Option<String>,
 }
 
 pub struct Element {
