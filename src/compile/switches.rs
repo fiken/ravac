@@ -2316,9 +2316,17 @@ impl Context<'_, '_> {
             self.enter_case(cases, arm, falls, group.body.is_empty())?;
             let number = dispatch.indy.as_ref().and_then(|info| info.numbers[index]);
             // Like TransPatterns, a case entered by fallthrough skips its pattern test.
-            if let (Some(number), Some(restart), false) = (number, restart, falls) {
+            if let (Some(number), Some(restart)) = (number, restart)
+                && (!falls || group.guard.is_some())
+            {
                 restarted |=
                     self.indy_case(group, cases, bindings, (slot, &ty), number, restart)?;
+            } else if !group.body.is_empty() {
+                // Only reachable with javac's flows.through.to.pattern; keep the names resolvable.
+                for binding in bindings {
+                    self.push_local(&binding.name, &binding.ty);
+                    self.match_bindings.insert(self.locals.len() - 1);
+                }
             }
             let bound = self.locals.len();
             if group.arrow {
@@ -2338,7 +2346,34 @@ impl Context<'_, '_> {
                     self.truncate_locals(previous);
                 }
             } else {
-                falls = self.scoped(previous, |s| s.statements(&group.body))?;
+                // javac 22+ (`patchCompletingNormallyCases`): falling into a guarded case runs a
+                // copy of the following statements instead of the guard.
+                let copied = &switch.groups[index + 1..];
+                let copy = indy
+                    && copied.first().is_some_and(|g| {
+                        g.guard.is_some()
+                            && g.labels.iter().all(|l| {
+                                !matches!(l, CaseLabel::Pattern(Pattern::Bind(local, _), _)
+                                    if local.name != "_")
+                            })
+                    });
+                falls = self.scoped(previous, |s| {
+                    let mut falls = s.statements(&group.body)?;
+                    if copy {
+                        for next in copied {
+                            if !falls {
+                                break;
+                            }
+                            falls = s.statements(&next.body)?;
+                        }
+                    }
+                    Ok(falls)
+                })?;
+                if copy && falls {
+                    merge_state(&mut joined, &self.finals);
+                    exits.push(self.code.jump(0xa7, 0));
+                    falls = false;
+                }
                 let mut keep = if indy { bound } else { previous };
                 for (i, (name, _)) in self.locals[previous..keep].iter_mut().enumerate() {
                     *name = format!("<case-slot:{}>", previous + i);
@@ -2380,6 +2415,12 @@ impl Context<'_, '_> {
                 exits.push(self.code.jump(0xa7, 0));
                 falls = false;
             }
+        }
+        if indy && falls && !expression {
+            // TransPatterns appends a `break` to a last case that completes normally.
+            merge_state(&mut joined, &self.finals);
+            exits.push(self.code.jump(0xa7, 0));
+            falls = false;
         }
         if restarted {
             // javac resolves the restart jumps after the cases, which keeps the final exit jump.
