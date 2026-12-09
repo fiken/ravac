@@ -706,7 +706,9 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
         )?;
         let flags = match outcome {
             Implementations::Complete(flags) => flags,
-            Implementations::Invalid(message) => return Err(message),
+            Implementations::Invalid(message) | Implementations::Missing(message) => {
+                return Err(message);
+            }
         };
         if let Some(sites) = &class.hierarchy_sites {
             sites.implicit_enum_abstract.set(flags & ABSTRACT != 0);
@@ -718,6 +720,8 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
 pub(super) enum Implementations {
     Complete(u16),
     Invalid(String),
+    /// javac's `checkAllDefined`.
+    Missing(String),
 }
 
 #[derive(Default)]
@@ -745,9 +749,10 @@ pub(super) fn check_implementations<'a>(
             .iter()
             .rfind(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
     {
-        return Ok(Implementations::Invalid(clashes::missing_method(
-            classes, class, class, own, raw,
-        )));
+        return Ok(Implementations::Missing(
+            clashes::first_unimplemented_abstract(classes, class, raw)
+                .unwrap_or_else(|| clashes::missing_method(classes, class, class, own, raw)),
+        ));
     }
     // javac's `firstUnimplementedAbstract` does not search above a concrete superclass.
     let concrete = supers
@@ -929,9 +934,11 @@ pub(super) fn check_implementations<'a>(
                 {
                     continue;
                 }
-                return Ok(Implementations::Invalid(clashes::missing_method(
-                    classes, class, owner, required, raw,
-                )));
+                return Ok(Implementations::Missing(
+                    clashes::first_unimplemented_abstract(classes, class, raw).unwrap_or_else(
+                        || clashes::missing_method(classes, class, owner, required, raw),
+                    ),
+                ));
             }
         }
     }

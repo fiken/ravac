@@ -1026,6 +1026,24 @@ pub fn compile_shared<'a>(
         class_issue_count,
         mut invalid_overrides,
     } = clashes::check(class, &inherited, classes, raw)?;
+    // javac's `checkAllDefined` runs first and hides later errors at the class position.
+    if let Some(sites) = &class.hierarchy_sites
+        && !issues.is_empty()
+        && class.flags & (ABSTRACT | INTERFACE) == 0
+        && let Some(message) = clashes::first_unimplemented_abstract(classes, class, raw)
+    {
+        let site = sites.declaration;
+        if let Some(issue) = issues.iter_mut().find(|(pos, _)| *pos == site) {
+            issue.1 = message;
+        } else {
+            let index = issues
+                .iter()
+                .position(|(pos, _)| *pos > site)
+                .unwrap_or(issues.len());
+            issues.insert(index, (site, message));
+        }
+        recoverable = false;
+    }
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()
         && let Some(sites) = &class.hierarchy_sites
@@ -1330,8 +1348,10 @@ pub fn compile_shared<'a>(
         if class.flags & (ABSTRACT | INTERFACE) == 0
             && (!clash || reported("compiler.err.does.not.override.abstract"))
             && let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics)
-            && let Ok(hierarchy::Implementations::Invalid(message)) =
-                hierarchy::check_implementations(
+            && let Ok(
+                hierarchy::Implementations::Invalid(message)
+                | hierarchy::Implementations::Missing(message),
+            ) = hierarchy::check_implementations(
                     class,
                     &supers,
                     &interfaces,
@@ -1357,7 +1377,8 @@ pub fn compile_shared<'a>(
         }
         return Ok(None);
     }
-    if let hierarchy::Implementations::Invalid(message) = hierarchy::check_implementations(
+    if let hierarchy::Implementations::Invalid(message)
+    | hierarchy::Implementations::Missing(message) = hierarchy::check_implementations(
         class,
         &supers,
         &interfaces,

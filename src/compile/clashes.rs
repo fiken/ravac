@@ -2,6 +2,8 @@ pub(crate) mod overloads;
 mod overrides;
 pub(super) use overrides::incompatible_throws;
 mod returns;
+mod unimplemented;
+pub(super) use unimplemented::first_unimplemented_abstract;
 use super::*;
 use crate::classpath::DuplicateMethod;
 use crate::diagnostics::print_types;
