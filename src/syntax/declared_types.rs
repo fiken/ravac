@@ -1083,8 +1083,15 @@ impl Parser<'_> {
             && self
                 .words
                 .get(self.pos + 1)
-                .is_some_and(|(_, n)| *n == "@" || type_identifier(n, self.release))
+                .is_some_and(|(_, n)| matches!(*n, "@" | "this") || type_identifier(n, self.release))
         {
+            if self.words[self.pos + 1].1 == "this" {
+                // javac's `ident()` reports `this` and takes it as an erroneous name.
+                self.report_syntax_error(self.words[self.pos + 1].0, DeclarationError::ThisAsIdentifier);
+                self.pos += 2;
+                erroneous = true;
+                continue;
+            }
             let invalid_qualifier = creation.as_ref().is_some_and(|c| c.diamond);
             if invalid_qualifier {
                 self.report_syntax_error(

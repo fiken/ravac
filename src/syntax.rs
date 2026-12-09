@@ -7906,7 +7906,14 @@ impl<'a> Parser<'a> {
                             None
                         };
                         let init_start = self.words[self.pos].0;
-                        let (init, offset) = self.operand(0, ExpressionMode::Assignment)?;
+                        let (init, offset) = match &local {
+                            Some(decl) if self.peek() == "{" => {
+                                let any = Type::Object("java/lang/Object".into()).array_of(1);
+                                let ty = decl.ty.clone().unwrap_or(any);
+                                (self.initializer(&ty)?, init_start)
+                            }
+                            _ => self.operand(0, ExpressionMode::Assignment)?,
+                        };
                         if let Some(decl) = local {
                             self.attach_doc_comments(docs, decl.name_offset);
                             self.warnings
@@ -8154,16 +8161,40 @@ impl<'a> Parser<'a> {
     /// position of an earlier one inside the type.
     fn recover_reference_type_statement(&mut self, start: usize) -> bool {
         let here = self.words[self.pos].0;
-        if !identifier(self.words[start].1)
-            || self.peek().is_empty()
-            || !matches!(&self.syntax_error, Some((_, lookahead, DeclarationError::Expected(tokens)))
+        if !identifier(self.words[start].1) || self.peek().is_empty() {
+            return false;
+        }
+        let name_end = self.end_of_name_at(start);
+        // javac's `typeArguments` leaves an illegal argument for `blockStatement` to skip.
+        let type_arguments = self.words[name_end].1 == "<"
+            && matches!(&self.syntax_error, Some((_, lookahead, error))
+                if *lookahead == here && match error {
+                    DeclarationError::IllegalStartOfType => true,
+                    DeclarationError::Expected(tokens) => tokens == &[">", ","],
+                    _ => false,
+                });
+        if !type_arguments
+            && !matches!(&self.syntax_error, Some((_, lookahead, DeclarationError::Expected(tokens)))
                 if tokens == &["<identifier>"] && *lookahead == here)
         {
             return false;
         }
-        self.syntax_error = None;
-        let start_offset = self.words[start].0;
-        if self.error_end.is_none_or(|end| end < start_offset) {
+        if type_arguments {
+            let error = self.syntax_error.as_ref().map_or(here, |e| e.0);
+            self.recover_syntax_error();
+            // `a<b[]` continues as an array type at `[`.
+            let bracket = self.words.binary_search_by_key(&error, |w| w.0).ok();
+            let tree = if bracket.is_some_and(|i| self.words[i].1 == "[" && self.words[i + 1].1 == "]") {
+                error
+            } else {
+                self.words[name_end].0
+            };
+            if !self.declaration_errors.iter().any(|e| e.0 == tree) {
+                self.declaration_errors
+                    .push((tree, DeclarationError::NotStatement(here)));
+            }
+        } else {
+            self.syntax_error = None;
             // An annotated array type starts at its first annotation.
             let annotated = (start..self.pos).find(|&i| {
                 self.words[i].1 == "@" && self.words[self.after_annotations(i)].1 == "["
@@ -8174,8 +8205,14 @@ impl<'a> Parser<'a> {
                 }
                 _ => self.type_tree_position(start, self.pos, true),
             };
-            self.declaration_errors
-                .push((tree, DeclarationError::NotStatement(here)));
+            // An array type after an error in its type arguments is at the `[`.
+            let error_at = |offset: usize| self.declaration_errors.iter().any(|e| e.0 == offset);
+            let array_error = (start..self.pos)
+                .any(|i| self.words[i].1 == "[" && error_at(self.words[i].0));
+            if !error_at(tree) && !array_error {
+                self.declaration_errors
+                    .push((tree, DeclarationError::NotStatement(here)));
+            }
         }
         self.end_statement();
         true
@@ -8244,7 +8281,8 @@ impl<'a> Parser<'a> {
             self.peek(),
             "int" | "byte" | "short" | "char" | "boolean" | "long" | "double" | "float"
         ) || identifier(self.peek())
-            && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<" | "@"), ..])
+            && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "@"), ..])
+                || matches!(after, [(at, "<"), (next, second), ..] if !(*second == "<" && *next == at + 1))
                 || after[0].1 == "_"
                 || identifier(after[0].1))
     }
@@ -9223,7 +9261,14 @@ impl<'a> Parser<'a> {
                     return true;
                 }
                 j = self.end_of_name_at(j);
-                self.words[j].1 != ")" || cast_follows(self.words[j + 1].1)
+                match self.words[j].1 {
+                    ")" => cast_follows(self.words[j + 1].1),
+                    "<" => self.type_arguments_end(j).is_some(),
+                    "[" => self.words[j + 1].1 == "]",
+                    "&" => identifier(self.words[j + 1].1),
+                    "@" => true,
+                    _ => false,
+                }
             };
             let is_cast = primitive
                 || self.peek() == "@"
