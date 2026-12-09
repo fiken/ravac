@@ -739,7 +739,7 @@ impl Context<'_, '_> {
                 Some(ty) => ty,
                 None => {
                     self.declaring = declaring;
-                    return self.block(body);
+                    return self.handler_block(body);
                 }
             },
             Some(LocalDecl { ty: Some(ty), .. }) => {
@@ -772,7 +772,7 @@ impl Context<'_, '_> {
                 self.final_locals
                     .insert(name.into(), (self.loops.len(), AssignmentError::Resource));
             }
-            let normal = self.block(body)?;
+            let normal = self.handler_block(body)?;
             self.truncate_locals(scope);
             return Ok(normal);
         }
@@ -821,7 +821,7 @@ impl Context<'_, '_> {
         );
         let start = self.code.position();
         let outer = self.thrown.replace(vec![]);
-        let normal = self.block(body)?;
+        let normal = self.handler_block(body)?;
         let body_exceptions = std::mem::replace(&mut self.thrown, outer).unwrap();
         if lint_resource
             && let Some(used) = self.resource_uses.remove(name)

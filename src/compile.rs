@@ -8192,7 +8192,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn initializer(&mut self, body: &[Statement], offset: usize) -> Result<bool> {
         self.in_initializer_block = true;
-        let normal = self.block(body)?;
+        let normal = self.handler_block(body)?;
         self.in_initializer_block = false;
         if !normal {
             self.flow_issue(Some(offset), BodyError::InitializerCompletion, || {
@@ -8290,6 +8290,14 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(falls_through)
     }
     fn block(&mut self, statements: &[Statement]) -> Result<bool> {
+        let scope = self.locals.len();
+        let falls_through = self.statements(statements)?;
+        self.close_block(scope)?;
+        Ok(falls_through)
+    }
+    /// A block that TransPatterns gives its own MatchException handler: a `try` body or an
+    /// initializer block.
+    fn handler_block(&mut self, statements: &[Statement]) -> Result<bool> {
         let scope = self.locals.len();
         let enclosing = self.code.record_accessors.replace(Vec::new());
         let falls_through = self.statements(statements)?;
@@ -9187,6 +9195,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.hide_bindings(scope);
                 self.land_all(misses)?;
                 (vec![hit], true)
+            }
+            // `expr instanceof T $temp && <exactness of $temp>`, whose operands jump on false.
+            Expr::InstanceOf(value, ty, _, site)
+                if !when_true && !ty.reference() && self.erased_operand(value).is_some() =>
+            {
+                let Some(source) = self.type_test_operand(value, ty, None, *site)? else {
+                    return Err("expected an erased primitive test".into());
+                };
+                let erased = self.erased_test.take();
+                self.primitive_test_value(&source, ty)?;
+                let mut jumps = erased.map(|(_, misses)| misses).unwrap_or_default();
+                jumps.push(self.code.jump(0x99, -1));
+                (jumps, true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
             Expr::Unary(UnaryOp::Not, value, site)

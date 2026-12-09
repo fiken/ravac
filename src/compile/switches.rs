@@ -1,5 +1,6 @@
 use super::patterns::TypedPattern;
 use super::*;
+use crate::classfile::PrimitiveLabel;
 use crate::constant::Constant;
 use std::borrow::Cow;
 
@@ -846,14 +847,22 @@ impl Context<'_, '_> {
                         && let Some(target) = principal_type
                     {
                         let erased = target.erased();
-                        let principal = if assignable(self.classes, &ty.erased(), &erased)? {
-                            ty.erased()
+                        let label = if !erased.reference() {
+                            self.pool
+                                .primitive_label(PrimitiveLabel::Class(erased.descriptor()))?
                         } else {
-                            erased
+                            let principal = if ty.reference()
+                                && assignable(self.classes, &ty.erased(), &erased)?
+                            {
+                                ty.erased()
+                            } else {
+                                erased
+                            };
+                            let name = principal.class_name().ok_or("pattern requires a class")?;
+                            self.pool.class(&name)
                         };
-                        let name = principal.class_name().ok_or("pattern requires a class")?;
                         let number = info.labels.len() as i32;
-                        info.labels.push(self.pool.class(&name));
+                        info.labels.push(label);
                         info.keys.push((number, index));
                         info.numbers[index].get_or_insert(number);
                     }
@@ -1115,7 +1124,13 @@ impl Context<'_, '_> {
                         }
                         Key::Integer(n) => self.pool.int(*n),
                         Key::Text(text) => self.pool.string(text),
-                        _ => return Err("unsupported constant in a pattern switch".into()),
+                        Key::Long(n) => self.pool.primitive_label(PrimitiveLabel::Long(*n))?,
+                        Key::Float(n) => self.pool.primitive_label(PrimitiveLabel::Float(*n))?,
+                        Key::Double(n) => self.pool.primitive_label(PrimitiveLabel::Double(*n))?,
+                        Key::Boolean(b) => {
+                            self.pool.primitive_label(PrimitiveLabel::Boolean(*b))?
+                        }
+                        Key::Null => return Err("unsupported constant in a pattern switch".into()),
                     });
                     info.keys.push((number, index));
                 } else if let Some(info) = &mut info {
@@ -1826,19 +1841,18 @@ impl Context<'_, '_> {
     /// A pattern switch that javac's `TransPatterns` translates and ravac supports: type patterns
     /// and constants, at most one pattern per case and guards without bindings.
     fn indy_switch(&mut self, switch: &Switch, ty: &Type) -> Result<bool> {
+        let primitive = self.primitive_type_switch();
         // Constants of these wrappers are primitive patterns, which ravac lowers itself.
-        let primitive_constants = conversions::wrapper_primitive(ty)
-            .is_some_and(|p| matches!(p, Type::Long | Type::Float | Type::Double | Type::Boolean))
+        let primitive_constants = !primitive
+            && conversions::wrapper_primitive(ty).is_some_and(|p| {
+                matches!(p, Type::Long | Type::Float | Type::Double | Type::Boolean)
+            })
             && switch.groups.iter().any(|g| {
                 g.labels.iter().any(
                     |l| matches!(l, CaseLabel::Value { expr, .. } if !matches!(expr, Expr::Null)),
                 )
             });
-        if self.classes.source_level < 21
-            || !ty.reference()
-            || *ty == Type::Null
-            || primitive_constants
-        {
+        if self.classes.source_level < 21 || !ty.reference() && !primitive || primitive_constants {
             return Ok(false);
         }
         let mut patterns = false;
@@ -1851,7 +1865,7 @@ impl Context<'_, '_> {
                         let Some(target) = &local.ty else {
                             return Ok(false);
                         };
-                        if !target.reference()
+                        if !target.reference() && !primitive
                             || local.erroneous_type
                             || !local.annotations.is_empty()
                             || !self.classes.resolved_type(target)?
@@ -1885,6 +1899,11 @@ impl Context<'_, '_> {
             return Ok(false);
         }
         Ok(patterns || !self.direct_selector(switch, ty)?)
+    }
+
+    /// javac 23+ for targets 23+ passes primitive selectors and labels to `typeSwitch`.
+    pub(super) fn primitive_type_switch(&self) -> bool {
+        self.classes.compiler_level >= 23 && self.classes.target_level >= 23
     }
 
     /// A record pattern whose types are all resolved.
@@ -1981,9 +2000,22 @@ impl Context<'_, '_> {
             if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
                 return Err(format!("duplicate local '{name}'"));
             }
-            self.code.load(slot, selector)?;
-            if !assignable(self.classes, &selector.erased(), &ty.erased())? {
-                self.checkcast(&ty)?;
+            if !selector.reference() || !ty.reference() {
+                let (converted, code) =
+                    self.nested_code(|s| s.primitive_binding_value(slot, selector, &ty));
+                match converted {
+                    Ok(()) if !erroneous => self.code.append_expression(code)?,
+                    // The label reported an inconvertible pattern.
+                    _ if erroneous || self.diagnostics.as_ref().is_some_and(|d| !d.is_empty()) => {
+                        self.code.default_value(&ty)
+                    }
+                    result => result?,
+                }
+            } else {
+                self.code.load(slot, selector)?;
+                if !assignable(self.classes, &selector.erased(), &ty.erased())? {
+                    self.checkcast(&ty)?;
+                }
             }
             let binding = self.push_local(&name, &ty);
             self.code.store(binding, &ty)?;
@@ -2468,6 +2500,10 @@ impl Context<'_, '_> {
             && !unresolved
             && (stack || !expression)
             && self.indy_switch(switch, &ty)?;
+        if indy && ty == Type::Null {
+            // TransPatterns tests a `null` selector as an `Object`.
+            ty = Type::Object("java/lang/Object".into());
+        }
         let merge_plan = if indy {
             self.merge_plan(switch)?.filter(|plan| plan.merges())
         } else {
@@ -2477,7 +2513,7 @@ impl Context<'_, '_> {
         let slot = if direct.is_some() {
             usize::MAX
         } else {
-            if indy && !Self::handles_null(switch) {
+            if indy && !Self::handles_null(switch) && ty.reference() {
                 self.code.op(0x59, 1);
                 self.null_check();
             }
@@ -2575,7 +2611,7 @@ impl Context<'_, '_> {
             )?;
             self.code.load(slot, &ty)?;
             self.code.load(index, &Type::Int)?;
-            self.code.invoke_dynamic(call, -1);
+            self.code.invoke_dynamic(call, -ty.width());
             let (edges, defaults) = self.code.integer_switch(&mut info.keys);
             for (group, edge) in edges {
                 dispatch.groups[group].switch_edges.push(edge);

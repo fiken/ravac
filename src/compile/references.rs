@@ -1623,6 +1623,9 @@ impl<'a> Context<'a, '_> {
                             BodyError::MissingLambdaReturn(result.clone(), Some(lambda.offset)),
                         )?;
                         inner.code.default_value(&result);
+                    } else {
+                        // Gen ends the body block, with its handler, before the implicit return.
+                        inner.finish_record_region(record_scope, true)?;
                     }
                     inner.source_line(Some(lambda.body_end));
                     inner.emit_return()?;

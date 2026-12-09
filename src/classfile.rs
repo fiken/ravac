@@ -79,6 +79,15 @@ enum Constant {
     Package(u16),
 }
 
+pub enum PrimitiveLabel {
+    Long(i64),
+    Float(u32),
+    Double(u64),
+    Boolean(bool),
+    /// A primitive type by its descriptor.
+    Class(String),
+}
+
 /// `LambdaMetafactory.altMetafactory` supports serialization, marker interfaces and bridges whose
 /// erasure differs from the functional method's.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
@@ -649,6 +658,46 @@ impl Pool {
             (handle, args),
             Constant::InvokeDynamic,
         )
+    }
+    /// A `typeSwitch` label of javac 23+ for a primitive constant or a primitive type pattern.
+    pub fn primitive_label(&mut self, label: PrimitiveLabel) -> Result<u16> {
+        self.bootstrap_phase = true;
+        let index = match label {
+            PrimitiveLabel::Long(value) => Ok(self.add(Constant::Long(value))),
+            PrimitiveLabel::Float(bits) => Ok(self.add(Constant::Float(bits))),
+            PrimitiveLabel::Double(bits) => Ok(self.add(Constant::Double(bits))),
+            PrimitiveLabel::Boolean(value) => {
+                let bootstrap = self.method(
+                    "java/lang/invoke/ConstantBootstraps",
+                    "getStaticFinal",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",
+                );
+                let handle = self.add(Constant::Handle(6, bootstrap));
+                let name = if value { "TRUE" } else { "FALSE" };
+                self.dynamic(
+                    name,
+                    "Ljava/lang/Boolean;",
+                    (handle, vec![]),
+                    Constant::Dynamic,
+                )
+            }
+            PrimitiveLabel::Class(descriptor) => {
+                let bootstrap = self.method(
+                    "java/lang/invoke/ConstantBootstraps",
+                    "primitiveClass",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Class;",
+                );
+                let handle = self.add(Constant::Handle(6, bootstrap));
+                self.dynamic(
+                    &descriptor,
+                    "Ljava/lang/Class;",
+                    (handle, vec![]),
+                    Constant::Dynamic,
+                )
+            }
+        };
+        self.bootstrap_phase = false;
+        index
     }
     pub fn enum_label(&mut self, owner: &str, name: &str, exact: bool) -> Result<u16> {
         self.bootstrap_phase = true;

@@ -261,7 +261,7 @@ impl Context<'_, '_> {
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
         self.push_catches();
-        let normal = self.block(body);
+        let normal = self.handler_block(body);
         self.code.resolve_pending();
         let gaps = self.pop_catches();
         let normal = normal?;
