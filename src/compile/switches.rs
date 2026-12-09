@@ -16,6 +16,9 @@ pub(super) enum YieldContext {
     ReturnEvidence,
     /// Boolean switch in a condition. Each `yield` branches out when its value matches the flag.
     Condition(bool),
+    /// javac's `Gen.pt` for an unparenthesized primitive switch: each value is generated for the
+    /// first type, after Lower unboxed it to the switch's own type, the second.
+    Coerce(Type, Type),
 }
 
 pub(super) struct YieldTarget {
@@ -1345,6 +1348,7 @@ impl Context<'_, '_> {
             YieldContext::Assignment(_)
                 | YieldContext::Argument(_)
                 | YieldContext::Applicability(_)
+                | YieldContext::Coerce(..)
         );
         let ty = match entry.context.clone() {
             YieldContext::BranchScopes(scopes) => {
@@ -1375,6 +1379,7 @@ impl Context<'_, '_> {
             YieldContext::ReturnEvidence => self.probe_return(expr)?,
             YieldContext::Standalone | YieldContext::PendingArgument => self.expr(expr)?,
             YieldContext::AnonymousQualifier => self.anonymous_qualifier(expr)?,
+            YieldContext::Coerce(pt, own) => self.coerced_value(expr, &pt, &own)?,
             YieldContext::Condition(_) => unreachable!(),
         };
         if ty == Type::Void {
@@ -1543,6 +1548,46 @@ impl Context<'_, '_> {
         }
         entry.taken.extend(taken);
         Ok(())
+    }
+
+    /// javac's `genExpr(value, pt)`: a constant becomes an immediate of type `pt`, and any other
+    /// value is coerced to it.
+    pub(super) fn coerced_value(&mut self, expr: &Expr, pt: &Type, own: &Type) -> Result<Type> {
+        if let Some(value) = self.constant(expr)?
+            && let Some(literal) = immediate(&value, pt)
+        {
+            // Compile the operand only for its diagnostics.
+            let outer = std::mem::take(&mut self.code);
+            let result = self.expr(expr);
+            let code = std::mem::replace(&mut self.code, outer);
+            result?;
+            self.code.max_locals = self.code.max_locals.max(code.max_locals);
+            self.code.literal(&literal, self.pool);
+            return Ok(pt.clone());
+        }
+        let mut ty = self.expr(expr)?;
+        if let Some(primitive) = conversions::unboxed(&ty) {
+            self.convert(&ty, &primitive)?;
+            ty = primitive;
+            if ty != *own && own.numeric() {
+                self.coerce_numeric(&ty, own);
+                ty = own.clone();
+            }
+        }
+        if ty.numeric() && pt.numeric() {
+            self.coerce_numeric(&ty, pt);
+            return Ok(pt.clone());
+        }
+        Ok(ty)
+    }
+
+    /// javac's `Item.coerce` between primitive types.
+    fn coerce_numeric(&mut self, from: &Type, to: &Type) {
+        if from == to {
+            return;
+        }
+        self.convert_numeric(from, to);
+        self.narrow_integer(to);
     }
 
     fn reload_switch_result(
@@ -2480,7 +2525,8 @@ impl Context<'_, '_> {
             Some(
                 YieldContext::Assignment(ty)
                 | YieldContext::Argument(ty)
-                | YieldContext::Applicability(ty),
+                | YieldContext::Applicability(ty)
+                | YieldContext::Coerce(ty, _),
             ) => Some(ty.clone()),
             Some(YieldContext::Condition(_)) | None => None,
             Some(_) if result.is_some() => None,
@@ -3053,7 +3099,8 @@ impl Context<'_, '_> {
                 let ty = match target.context {
                     YieldContext::Assignment(t)
                     | YieldContext::Argument(t)
-                    | YieldContext::Applicability(t) => t,
+                    | YieldContext::Applicability(t)
+                    | YieldContext::Coerce(t, _) => t,
                     YieldContext::Condition(_) => Type::Boolean,
                     _ => Type::Object("java/lang/Object".into()),
                 };
@@ -3219,4 +3266,33 @@ fn block_local<'s>(
             _ => None,
         })
         .last()
+}
+
+/// javac's `makeImmediateItem(pt, value)`: the constant read as a number of type `pt`.
+fn immediate(value: &Constant, pt: &Type) -> Option<Literal> {
+    let (int, long, double) = match *value {
+        Constant::Byte(n) => (n.into(), n.into(), n.into()),
+        Constant::Short(n) => (n.into(), n.into(), n.into()),
+        Constant::Char(n) => (n.into(), n.into(), n.into()),
+        Constant::Int(n) => (n, n.into(), n.into()),
+        Constant::Long(n) => (n as i32, n, n as f64),
+        Constant::Float(n) => (n as i32, n as i64, n.into()),
+        Constant::Double(n) => (n as i32, n as i64, n),
+        Constant::Bool(_) | Constant::Text(_) => return None,
+    };
+    Some(match pt {
+        Type::Int => Literal::Int(int),
+        Type::Short => Literal::Int((int as i16).into()),
+        Type::Byte => Literal::Int((int as i8).into()),
+        Type::Char => Literal::Int((int as u16).into()),
+        Type::Long => Literal::Long(long),
+        Type::Float => Literal::Float((match *value {
+            Constant::Long(n) => n as f32,
+            Constant::Double(n) => n as f32,
+            Constant::Float(n) => n,
+            _ => int as f32,
+        }).to_bits()),
+        Type::Double => Literal::Double(double.to_bits()),
+        _ => return None,
+    })
 }

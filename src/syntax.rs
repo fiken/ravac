@@ -2499,6 +2499,8 @@ pub struct CastSite {
     pub end: usize,
     pub cast: usize,
     pub operand: usize,
+    /// The operand is a parenthesized expression, which resets javac's `Gen.pt`.
+    pub grouped: bool,
 }
 
 impl Expr {
@@ -9771,6 +9773,7 @@ impl<'a> Parser<'a> {
                         || issue.phase == missing::Phase::Body && issue.recover_missing_type();
                 }
                 let mut operand_offset = self.words[self.pos].0;
+                let operand_start = operand_offset;
                 let value = if ty.reference()
                     && mode != ExpressionMode::SwitchLabel
                     && self.lambda_head()
@@ -9789,6 +9792,7 @@ impl<'a> Parser<'a> {
                             end: self.previous_end(),
                             cast: start,
                             operand: operand_offset,
+                            grouped: self.last_group == Some((operand_start, self.pos)),
                         },
                         annotations.into_boxed_slice(),
                     )

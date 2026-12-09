@@ -1541,6 +1541,8 @@ enum ConditionalContext<'a> {
     /// A method argument typed before its target is known.
     PendingArgument,
     StringOperand,
+    /// javac's `Gen.pt` for a standalone numeric conditional.
+    Coerce(&'a Type),
 }
 
 #[derive(Clone, Copy)]
@@ -3456,10 +3458,16 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("conditional expression requires an empty operand stack".into());
         }
         // JLS 15.25: a numeric or boolean conditional is standalone; its arms ignore the target.
+        let mut pt = None;
         let context = match context {
-            ConditionalContext::Assignment(_) | ConditionalContext::Argument(_)
+            ConditionalContext::Assignment(target) | ConditionalContext::Argument(target)
                 if infer::standalone_conditional(self, yes, no) =>
             {
+                pt = Some(target);
+                ConditionalContext::Standalone
+            }
+            ConditionalContext::Coerce(target) => {
+                pt = Some(target);
                 ConditionalContext::Standalone
             }
             _ => context,
@@ -3584,6 +3592,27 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(result);
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
+        // javac's Gen generates each arm for the consumer's type, which may widen the conditional's.
+        if let Some(pt) = pt.filter(|pt| *pt != &ty && widens(&ty, pt)) {
+            self.within_code(&mut right_code, |s| {
+                s.coerce_erased_read(no, &ty)?;
+                s.coerce_arm(no, &right, pt)
+            })?;
+            self.finals.merge(yes_state);
+            self.within_code(&mut left_code, |s| {
+                if let Some(read) = left_erased {
+                    s.coerce_read(&read, &ty)?;
+                }
+                s.coerce_arm(yes, &left, pt)
+            })?;
+            self.code.append_expression(left_code)?;
+            let end = self.code.jump(0xa7, -pt.width());
+            self.land_all(otherwise.jumps)?;
+            self.code.append_expression(right_code)?;
+            self.code.land_value(end, pt, self.frame_locals())?;
+            wrap_errors(self);
+            return Ok(pt.clone());
+        }
         if matches!(context, ConditionalContext::Argument(_)) {
             self.record_unchecked(
                 &left,
@@ -3630,6 +3659,24 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.land_value(end, &ty, self.frame_locals())?;
         wrap_errors(self);
         Ok(ty)
+    }
+    /// javac's `genExpr(arm, pt)` for a conditional arm already on the stack.
+    fn coerce_arm(&mut self, expr: &Expr, ty: &Type, pt: &Type) -> Result<()> {
+        if self.constant(expr)?.is_some()
+            && let Some(value) = self.code.take_constant_push()
+        {
+            self.code.numeric_constant(value, pt, self.pool);
+            return Ok(());
+        }
+        let primitive = conversions::unboxed(ty).unwrap_or_else(|| ty.clone());
+        if primitive != *ty {
+            self.convert(ty, &primitive)?;
+        }
+        if primitive != *pt {
+            self.convert_numeric(&primitive, pt);
+            self.narrow_integer(pt);
+        }
+        Ok(())
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
         if !matches!(ty, Type::Array(_))
@@ -7408,6 +7455,16 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
                 }
+                if ty.numeric()
+                    && let Expr::Switch(switch) = value.as_ref()
+                    && !site.grouped
+                    && site.operand == switch.offset
+                    && let Some(own) = self.coerced_switch_type(switch, ty)?
+                {
+                    self.switch_value(switch, YieldContext::Coerce(ty.clone(), own))?;
+                    self.instruction_annotations(annotations)?;
+                    return Ok(ty.clone());
+                }
                 let (actual, erased) = self.cast_operand(value, ty, *site, annotations)?;
                 if ty.numeric() || *ty == Type::Boolean {
                     if self.discard_failed_value(value, &actual) {
@@ -7742,7 +7799,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let promotes = !matches!(op, BinaryOp::Shift(_));
         let (left, declared_right) =
-            self.binary_operands(lhs.clone(), rhs, |ctx, left, right| {
+            self.binary_operands(lhs.clone(), rhs, promotes.then_some(site.right), |ctx, left, right| {
                 let left = ctx.unbox_operand(left)?;
                 Ok(if promotes {
                     ctx.promote_left(&left, right)
@@ -9749,12 +9806,56 @@ impl<'a, 'p> Context<'a, 'p> {
         probe
     }
 
+    /// The primitive type of a switch without `try` whose values javac's Gen generates for `pt`,
+    /// if that changes them.
+    fn coerced_switch_type(&self, switch: &Switch, pt: &Type) -> Result<Option<Type>> {
+        if self.probing_types || switch.has_try() {
+            return Ok(None);
+        }
+        let own = self
+            .type_probe(&mut Pool::default())
+            .switch_value(switch, YieldContext::Standalone)
+            .ok();
+        Ok(own.filter(|own| own.numeric() && own != pt))
+    }
+
     fn binary_operands(
         &mut self,
         left: Type,
         rhs: &Expr,
+        coerce_at: Option<usize>,
         prepare_left: impl FnOnce(&mut Self, &Type, &Type) -> Result<Type>,
     ) -> Result<(Type, Type)> {
+        // javac's `completeBinop` generates the operand for the operator's parameter type.
+        if let (Some(at), Expr::Switch(switch)) = (coerce_at, rhs)
+            && at == switch.offset
+            && let Some(own) = self.coerced_switch_type(switch, &Type::Void)?
+        {
+            let left = prepare_left(self, &left, &own)?;
+            let context = YieldContext::Coerce(left.clone(), own.clone());
+            let right = if left.numeric() && left != own {
+                self.with_saved_operand(&left, |ctx| ctx.switch_value(switch, context))?
+            } else {
+                self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?
+            };
+            return Ok((left, right));
+        }
+        if let (Some(at), Expr::Conditional(condition, yes, no, offsets)) = (coerce_at, rhs)
+            && at >= offsets.start
+            && !self.probing_types
+            && !rhs.contains_switch()
+            && infer::standalone_conditional(self, yes, no)
+        {
+            let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
+            let left = prepare_left(self, &left, &right)?;
+            let outer = std::mem::take(&mut self.code);
+            let context = ConditionalContext::Coerce(&left);
+            let right = self.conditional_value(condition, yes, no, Some(offsets), context);
+            let code = std::mem::replace(&mut self.code, outer);
+            let right = right?;
+            self.code.append_above(&left, code)?;
+            return Ok((left, right));
+        }
         if !rhs.contains_switch() {
             let outer = std::mem::take(&mut self.code);
             // Record accessors in the operand join the enclosing handler.
@@ -9824,7 +9925,7 @@ impl<'a, 'p> Context<'a, 'p> {
             declared_left.clone()
         };
         let (mut left, declared_right) =
-            self.binary_operands(stacked_left, rhs, |ctx, left, right| {
+            self.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
                 if let Some(read) = left_read {
                     let object = Type::Object("java/lang/Object".into());
                     ctx.coerce_read(&read, if right.reference() { &object } else { left })?;
@@ -10894,4 +10995,17 @@ pub(crate) enum AllocationOuter {
         enclosing: bool,
         qualifier: Option<(Code, Type)>,
     },
+}
+
+/// Primitive widening (JLS 5.1.2) between distinct numeric types.
+fn widens(from: &Type, to: &Type) -> bool {
+    if !from.numeric() || !to.numeric() {
+        return false;
+    }
+    match (from, to) {
+        (Type::Byte, Type::Short) => true,
+        (Type::Byte | Type::Short | Type::Char, Type::Byte | Type::Short | Type::Char) => false,
+        _ => from.numeric_kind() < to.numeric_kind()
+            || from.numeric_kind() == 0 && *to == Type::Int && *from != Type::Int,
+    }
 }

@@ -822,7 +822,7 @@ impl Context<'_, '_> {
             return self.concat_from_value(left, site.left, terms, &compound);
         }
         let mut concat = false;
-        let (lhs, rhs) = self.binary_operands(left.clone(), right, |ctx, lhs, rhs| {
+        let (lhs, rhs) = self.binary_operands(left.clone(), right, Some(site.right), |ctx, lhs, rhs| {
             if *lhs == Type::Void || *rhs == Type::Void {
                 return Ok(lhs.clone());
             }
