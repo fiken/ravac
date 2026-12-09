@@ -327,6 +327,14 @@ impl Parser<'_> {
             self.raw_type_use(type_start, ty, &[])?;
         }
         let name_offset = self.words[self.pos].0;
+        let modifier_issues = first_issue
+            - self.checks.enter_issues[..first_issue]
+                .iter()
+                .rev()
+                .take_while(|i| i.offset >= offset)
+                .count();
+        let type_offset = self.words[type_start].0;
+        self.local_variable_issues(modifier_issues, first_issue, type_offset, name_offset);
         let name = if self.take_unnamed(self.pos + usize::from(bare)) {
             "_".into()
         } else if nested && matches!(self.peek(), ")" | ",") {

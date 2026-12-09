@@ -3402,6 +3402,16 @@ struct Parser<'a> {
     statement_start: Option<usize>,
     warnings: crate::lint::SourceWarnings,
     raw_argument_depth: usize,
+    /// First issue of the leading type annotations of the type being parsed. javac attributes them
+    /// after the annotations on the qualifiers and dimensions.
+    leading_issues: Option<usize>,
+    /// First issue of the last element type and the word after it. javac attributes the array
+    /// dimensions that follow before it.
+    prefix_end: Option<(usize, usize)>,
+    /// First issue of the local variable declaration being parsed.
+    local_issues: Option<usize>,
+    /// Where javac attributes the annotations being parsed in a body, see `EnterIssue::anchor`.
+    annotation_anchor: Option<usize>,
     raw_validations: Vec<usize>,
     locate_bounds: bool,
     header_context: Option<(String, HeaderPart)>,
@@ -3764,6 +3774,10 @@ impl<'a> Source<'a> {
             statement_start: None,
             warnings: Default::default(),
             raw_argument_depth: 0,
+            leading_issues: None,
+            prefix_end: None,
+            local_issues: None,
+            annotation_anchor: None,
             raw_validations: Vec::new(),
             locate_bounds: false,
             header_context: None,
@@ -5672,7 +5686,7 @@ impl<'a> Parser<'a> {
         let outer = (self.class_lambdas, self.in_local_class);
         self.class_lambdas = self.lambda_names.len();
         self.in_local_class |= class.local.is_some() || class.anonymous.is_some();
-        let class = self.class_members(class, simple);
+        let class = self.with_annotation_anchor(None, |p| p.class_members(class, simple));
         (self.class_lambdas, self.in_local_class) = outer;
         class
     }
@@ -6262,6 +6276,7 @@ impl<'a> Parser<'a> {
                 let mut name_offset = name_offset;
                 loop {
                     let mut field_annotations = annotations.clone();
+                    let dimension_issues = self.checks.enter_issues.len();
                     let (dims, _) = self.declared_dimensions(
                         &mut field_annotations,
                         if name_offset == first_name {
@@ -6270,6 +6285,9 @@ impl<'a> Parser<'a> {
                             DimensionMode::LaterDeclarator
                         },
                     )?;
+                    if name_offset == first_name {
+                        self.issues_first(type_issues.start, dimension_issues);
+                    }
                     let docs =
                         self.save_doc_comments(Some(declaration_start), self.words[self.pos].0);
                     let field_type = self.array_type(ty.clone(), dims, name_offset);
@@ -6294,8 +6312,11 @@ impl<'a> Parser<'a> {
                             field: Some(name_offset),
                         });
                         let first_group = self.checks.repeated_groups.len();
-                        let expr = self.with_annotation_scan(Some(name_offset), |p| {
-                            p.located_initializer(&field_type)
+                        let anchor = Some(self.words[self.pos].0);
+                        let expr = self.with_annotation_anchor(anchor, |p| {
+                            p.with_annotation_scan(Some(name_offset), |p| {
+                                p.located_initializer(&field_type)
+                            })
                         });
                         self.anchor_repeated_groups(first_group, name_offset);
                         self.initializer_lambda = outer;
@@ -6670,7 +6691,9 @@ impl<'a> Parser<'a> {
                         final_params.insert(name.clone());
                     }
                     let dimension_issues = self.declaration_errors.len();
+                    let declarator_issues = self.checks.enter_issues.len();
                     let after_name = self.parameter_dimensions(&mut positioned, varargs, false)?;
+                    self.issues_first(issues_before, declarator_issues);
                     if void_parameter
                         && self.declaration_errors[dimension_issues..]
                             .iter()
@@ -7268,7 +7291,10 @@ impl<'a> Parser<'a> {
     fn member_block(&mut self) -> Result<Vec<Statement>> {
         let start = self.words[self.pos].0;
         let first = self.checks.repeated_groups.len();
-        let body = self.with_annotation_scan(Some(start + 1), Self::block)?;
+        // javac's `TypeAnnotate` scans the body before attributing it.
+        let body = self.with_annotation_anchor(Some(start), |p| {
+            p.with_annotation_scan(Some(start + 1), Self::block)
+        })?;
         self.anchor_repeated_groups(first, start);
         Ok(body)
     }
@@ -7317,6 +7343,17 @@ impl<'a> Parser<'a> {
                 }
             })
         })
+    }
+
+    fn with_annotation_anchor<T>(
+        &mut self,
+        anchor: Option<usize>,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = std::mem::replace(&mut self.annotation_anchor, anchor);
+        let result = parse(self);
+        self.annotation_anchor = previous;
+        result
     }
 
     fn with_annotation_scan<T>(
@@ -7574,13 +7611,11 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
     }
-    pub(super) fn block_statement(&mut self, statements: &mut Vec<Statement>) -> Result<()> {
-        if self.release >= 17 {
-            self.skip_local_sealing();
-        }
-        let offset = self.words[self.pos].0;
-        let mut annotations = annotations::ModifierAnnotations::default();
-        self.declaration_annotations(&mut annotations)?;
+    fn statement_modifiers(
+        &mut self,
+        annotations: &mut annotations::ModifierAnnotations,
+    ) -> Result<u16> {
+        self.declaration_annotations(annotations)?;
         let mut flags = 0;
         loop {
             let flag = match self.peek() {
@@ -7596,8 +7631,21 @@ impl<'a> Parser<'a> {
             }
             flags |= flag;
             self.pos += 1;
-            self.declaration_annotations(&mut annotations)?;
+            self.declaration_annotations(annotations)?;
         }
+        Ok(flags)
+    }
+    pub(super) fn block_statement(&mut self, statements: &mut Vec<Statement>) -> Result<()> {
+        if self.release >= 17 {
+            self.skip_local_sealing();
+        }
+        let offset = self.words[self.pos].0;
+        let mut annotations = annotations::ModifierAnnotations::default();
+        let anchor = self.annotation_anchor.map(|_| offset);
+        let outer = std::mem::replace(&mut self.annotation_anchor, anchor);
+        let modifiers = self.statement_modifiers(&mut annotations);
+        self.annotation_anchor = outer;
+        let flags = modifiers?;
         if matches!(self.peek(), "class" | "enum" | "interface")
             || self.record_declaration_start()
             || self.annotation_declaration()
@@ -7777,10 +7825,12 @@ impl<'a> Parser<'a> {
     fn catch_clause(&mut self) -> Result<Catch> {
         let catch_offset = self.words[self.pos - 1].0;
         self.need("(")?;
+        let modifier_issues = self.checks.enter_issues.len();
         let mut annotations = self.annotations()?;
         let explicit_final = self.take("final");
         self.extend_annotations(&mut annotations)?;
         let first_issue = self.checks.enter_issues.len();
+        let catch_type = self.words[self.pos].0;
         let mut alternatives = vec![];
         // The single alternative's type and its deferred `checkClassType` error, since brackets
         // after the name make javac check the array type instead.
@@ -7900,6 +7950,8 @@ impl<'a> Parser<'a> {
             }
         }
         self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
+        let type_offset = catch_type;
+        self.local_variable_issues(modifier_issues, first_issue, type_offset, name_offset);
         if (name.starts_with("<unnamed:") || name.starts_with("<error:")) && self.peek() == "[" {
             self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
         }
@@ -8568,14 +8620,70 @@ impl<'a> Parser<'a> {
         i
     }
     fn local_declaration(&mut self, resource: bool) -> Result<Option<LocalDecl>> {
-        let mut annotations = self.annotations()?;
-        let readonly = self.take("final");
-        if readonly {
-            self.extend_annotations(&mut annotations)?;
-        }
-        self.local_after_modifiers(annotations, readonly, resource)
+        let anchor = self.annotation_anchor.map(|_| self.words[self.pos].0);
+        self.with_annotation_anchor(anchor, |p| {
+            let mut annotations = p.annotations()?;
+            let readonly = p.take("final");
+            if readonly {
+                p.extend_annotations(&mut annotations)?;
+            }
+            p.local_after_modifiers(annotations, readonly, resource)
+        })
     }
     fn local_after_modifiers(
+        &mut self,
+        annotations: Vec<Annotation>,
+        readonly: bool,
+        resource: bool,
+    ) -> Result<Option<LocalDecl>> {
+        let issues = self.checks.enter_issues.len();
+        let local = self.local_variable(annotations, readonly, resource)?;
+        if let Some(decl) = &local
+            && let Some(modifiers) = self.local_issues
+        {
+            self.local_variable_issues(modifiers, issues, decl.type_offset, decl.name_offset);
+        }
+        Ok(local)
+    }
+    /// javac attributes a variable declaration in a body when it reaches it, the type before the
+    /// modifiers, after the `TypeAnnotate` scan of the member.
+    pub(super) fn local_variable_issues(
+        &mut self,
+        modifiers: usize,
+        type_issues: usize,
+        type_offset: usize,
+        name_offset: usize,
+    ) {
+        if self.annotation_anchor.is_some() {
+            for (i, issue) in self
+                .checks
+                .enter_issues
+                .iter_mut()
+                .enumerate()
+                .skip(modifiers)
+            {
+                if issue.phase == missing::Phase::Body && issue.is_annotation() {
+                    issue.anchor = Some(if i < type_issues {
+                        name_offset - 1
+                    } else {
+                        type_offset
+                    });
+                }
+            }
+        }
+        self.issues_first(modifiers, type_issues);
+    }
+    /// Anchors the body annotation issues from `start` on, see `EnterIssue::anchor`.
+    fn anchor_issues(&mut self, start: usize, anchor: Option<usize>) {
+        if let Some(anchor) = anchor {
+            for issue in self.checks.enter_issues.iter_mut().skip(start) {
+                if issue.phase == missing::Phase::Body && issue.is_annotation() {
+                    issue.anchor = Some(anchor);
+                }
+            }
+        }
+    }
+    fn local_variable(
         &mut self,
         mut annotations: Vec<Annotation>,
         readonly: bool,
@@ -8624,6 +8732,21 @@ impl<'a> Parser<'a> {
             self.expected_after_token(DeclarationError::MissingIdentifier);
             return Ok(None);
         }
+        // javac attributes a local variable's type before its modifiers.
+        let modifier_issues = annotations
+            .iter()
+            .filter_map(|a| a.offset)
+            .min()
+            .filter(|&first| first < type_start)
+            .map_or(issues, |first| {
+                issues
+                    - self.checks.enter_issues[..issues]
+                        .iter()
+                        .rev()
+                        .take_while(|i| i.offset >= first)
+                        .count()
+            });
+        self.local_issues = Some(modifier_issues);
         let modified = !resource && (readonly || !annotations.is_empty());
         if modified
             && ty.is_some()
@@ -8668,7 +8791,7 @@ impl<'a> Parser<'a> {
             .scope(&annotations, type_start..self.words[self.pos].0);
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
         let erroneous_type =
-            !resource && self.peek() != ":" && self.recover_local_type(type_token, issues);
+            !resource && self.peek() != ":" && self.recover_local_type(type_token, modifier_issues);
         let identity_span = (self.warnings.check_identity
             && ty
                 .as_ref()
@@ -8728,6 +8851,7 @@ impl<'a> Parser<'a> {
             self.local_type_doc_comments(start, base.name_offset);
         }
         let mut local = base.clone();
+        let local_issues = self.local_issues.take();
         let var = base.ty.is_none().then(|| {
             self.words
                 .partition_point(|&(offset, _)| offset < base.name_offset)
@@ -8737,14 +8861,20 @@ impl<'a> Parser<'a> {
             if matches!(self.peek(), "[" | "@") {
                 if let Some(ty) = local.ty.take() {
                     let site = self.words[self.pos - 1].0;
-                    let (dims, _) = self.declared_dimensions(
-                        &mut local.annotations,
-                        if locals.is_empty() {
-                            DimensionMode::Type
-                        } else {
-                            DimensionMode::LaterDeclarator
-                        },
-                    )?;
+                    let dimension_issues = self.checks.enter_issues.len();
+                    let mode = if locals.is_empty() {
+                        DimensionMode::Type
+                    } else {
+                        DimensionMode::LaterDeclarator
+                    };
+                    let anchor = self.annotation_anchor.map(|_| local.type_offset);
+                    let (dims, _) = self.with_annotation_anchor(anchor, |p| {
+                        p.declared_dimensions(&mut local.annotations, mode)
+                    })?;
+                    self.anchor_issues(dimension_issues, anchor);
+                    if let Some(start) = local_issues.filter(|_| locals.is_empty()) {
+                        self.issues_first(start, dimension_issues);
+                    }
                     local.ty = Some(self.array_type(ty, dims, site));
                 } else {
                     self.var_dimensions(var.unwrap(), &mut local.annotations)?;
@@ -9117,7 +9247,18 @@ impl<'a> Parser<'a> {
     }
 
     fn lambda(&mut self) -> Result<Expr> {
+        let outer = self.annotation_anchor;
+        let lambda = self.lambda_expression();
+        self.annotation_anchor = outer;
+        lambda
+    }
+
+    fn lambda_expression(&mut self) -> Result<Expr> {
         let offset = self.words[self.pos].0;
+        // javac attributes explicit parameter types with the lambda, after its `TypeAnnotate` scan.
+        let outer_anchor = self.annotation_anchor;
+        let parameter_issues = self.checks.enter_issues.len();
+        self.annotation_anchor = outer_anchor.map(|_| offset);
         let mut params = vec![];
         let mut parameter_offsets = vec![];
         let mut parameter_type_offsets = vec![];
@@ -9302,6 +9443,8 @@ impl<'a> Parser<'a> {
             parameter_offsets.push(self.words[self.pos].0);
             params.push(self.binding_name()?);
         }
+        self.anchor_issues(parameter_issues, self.annotation_anchor);
+        self.annotation_anchor = outer_anchor;
         self.accept("->");
         self.lambda_names.push(Default::default());
         let body_offset = self.words[self.pos].0;
@@ -9696,6 +9839,7 @@ impl<'a> Parser<'a> {
                     }
                     None => None,
                 };
+                let element_issues = self.checks.enter_issues.len();
                 let mut annotations = self.type_annotations(TypeTarget::New)?;
                 if constructor_types.is_some() && primitive_keyword(self.peek()) {
                     self.report_syntax_error(
@@ -9732,13 +9876,18 @@ impl<'a> Parser<'a> {
                 let end = self.end_of_name();
                 let simple = end == self.pos + 1;
                 let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
-                let checks = self.type_checks();
+                let mut checks = self.type_checks();
+                checks.leading = element_issues;
                 let mut annotated_names = vec![];
                 // javac skips restricted type name checks in `new`.
                 self.allow_restricted_type = true;
                 self.restricted_names = RestrictedNames::Unchecked;
-                let mut base =
-                    self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
+                let mut base = self.annotated_base_at(
+                    &mut annotations,
+                    None,
+                    &mut annotated_names,
+                    Some(element_issues),
+                )?;
                 let base_issues = &self.checks.enter_issues[checks.enter..];
                 let ambiguous = base_issues.iter().any(|issue| issue.ambiguous_type());
                 let unresolved = base_issues.iter().any(|i| i.erroneous_type());
@@ -9826,7 +9975,7 @@ impl<'a> Parser<'a> {
                 }
                 self.order_raw_validations(checks.validations);
                 if matches!(self.peek(), "[" | "@") {
-                    let array = self.new_array(ty, annotations, start)?;
+                    let array = self.new_array(ty, annotations, start, element_issues)?;
                     if let Some(site) = creation.arguments.filter(|_| diamond) {
                         self.report_syntax_error(site, DeclarationError::ArrayDiamond);
                         Expr::erroneous(start)
@@ -9852,11 +10001,17 @@ impl<'a> Parser<'a> {
                     for issue in &mut self.checks.enter_issues[constructor_issues..] {
                         erroneous_type |= issue.recover_missing_type() || issue.erroneous_type();
                     }
+                    let class_issues = self.checks.enter_issues.len();
                     let (mut args, first_argument) = self.arguments_with_site(start)?;
                     args.diamond = creation.arguments.filter(|_| diamond);
                     args.type_arguments = creation.arguments.filter(|_| !diamond);
                     args.constructor_types = constructor_types;
                     if self.peek() == "{" {
+                        // javac attributes an anonymous class's supertype with the class, outside
+                        // the `TypeAnnotate` scan.
+                        for issue in &mut self.checks.enter_issues[element_issues..class_issues] {
+                            issue.anchor = None;
+                        }
                         self.variable_use("this");
                         let nested = self.anonymous_class(
                             Some(ty),

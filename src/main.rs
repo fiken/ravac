@@ -2568,6 +2568,7 @@ fn compile_sources(
     }
     let mut import_errors = Vec::new();
     let mut body_issues = 0..0;
+    let mut body_anchored = false;
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
         import_errors.push(located(f, p, m))
     })?;
@@ -2604,9 +2605,12 @@ fn compile_sources(
         if entered {
             use syntax::missing::Phase;
             let import_slots = std::cell::RefCell::new(vec![]);
+            let anchored = std::cell::Cell::new(false);
             let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                 for (file, checks) in source_checks.iter().enumerate() {
                     let mut slot = None;
+                    let begin = diagnostics.len();
+                    let mut file_anchored = false;
                     for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
                         if slot.is_none() && !issue.in_first_class() {
                             slot = Some(diagnostics.len());
@@ -2624,9 +2628,17 @@ fn compile_sources(
                             issue.keyed_diagnostic(&classes, draw_diagnostics, track_keys)?
                         {
                             let mut entry = located(file, issue.offset, message.text);
+                            if let Some(anchor) = issue.anchor.filter(|_| phase == Phase::Body) {
+                                entry.1 = anchor;
+                                anchored.set(true);
+                                file_anchored = true;
+                            }
                             entry.2.key = message.key;
                             diagnostics.push(entry);
                         }
+                    }
+                    if file_anchored {
+                        diagnostics[begin..].sort_by_key(|entry| entry.1);
                     }
                     // Static imports can complete later classes of the file before the check.
                     let static_import = checks
@@ -2688,6 +2700,7 @@ fn compile_sources(
                     .any(|checks| checks.enter_issues.iter().any(|i| i.blocks_attribution()));
             phases(&mut diagnostics, Phase::Body)?;
             body_issues = start..diagnostics.len();
+            body_anchored = anchored.get();
             for (file, offset, _) in &diagnostics[body_issues.clone()] {
                 let events = &mut warnings[*file].events;
                 if let Some(i) = events.iter().position(|w| {
@@ -2905,6 +2918,9 @@ fn compile_sources(
             index += 1;
             parameter
         }));
+        deferred.sort_by_key(|(file, offset, _)| (*file, *offset));
+    }
+    if body_anchored {
         deferred.sort_by_key(|(file, offset, _)| (*file, *offset));
     }
     if !annotation_validation.body_anchors.is_empty() {

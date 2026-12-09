@@ -176,6 +176,7 @@ impl Parser<'_> {
         for issue in &mut self.checks.enter_issues[issues..] {
             issue.mark_annotation(target.is_none());
         }
+        let anchor = self.annotation_anchor;
         let mut values = vec![];
         let mut arguments = vec![];
         if self.take("(") && !self.take(")") {
@@ -267,6 +268,13 @@ impl Parser<'_> {
             name: super::shared_name(&name),
             arguments,
         });
+        if let Some(anchor) = anchor {
+            for issue in &mut self.checks.enter_issues[issues..] {
+                if issue.phase == super::missing::Phase::Body {
+                    issue.anchor.get_or_insert(anchor);
+                }
+            }
+        }
         Ok(Annotation {
             offset: Some(offset),
             type_use: target.map(|target| TypeUse {

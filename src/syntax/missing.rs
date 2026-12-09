@@ -34,6 +34,9 @@ pub enum Phase {
 pub struct EnterIssue {
     pub offset: usize,
     pub phase: Phase,
+    /// Where javac attributes an annotation in a body: its `TypeAnnotate` scan of the member or
+    /// the attribution of a variable declaration.
+    pub anchor: Option<usize>,
     class: usize,
     /// Name of an annotation rather than a type in the declaration.
     annotation: bool,
@@ -343,6 +346,10 @@ impl EnterIssue {
                         DeclarationError::ClassRequired(_) | DeclarationError::InvalidSupertype(_)
                     )
             )
+    }
+
+    pub(super) fn is_annotation(&self) -> bool {
+        self.annotation
     }
 
     pub(super) fn ambiguous_type(&self) -> bool {
@@ -1185,6 +1192,7 @@ impl Parser<'_> {
         self.checks.enter_issues.push(EnterIssue {
             offset,
             phase,
+            anchor: None,
             class,
             annotation: false,
             recoverable,

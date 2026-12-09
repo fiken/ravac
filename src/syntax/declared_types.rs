@@ -19,6 +19,8 @@ pub(super) struct TypeChecks {
     declarations: usize,
     pub(super) validations: usize,
     pub(super) enter: usize,
+    /// First issue of the type, with its leading annotations.
+    pub(super) leading: usize,
 }
 
 impl Parser<'_> {
@@ -27,6 +29,7 @@ impl Parser<'_> {
             declarations: self.declaration_errors.len(),
             validations: self.raw_validations.len(),
             enter: self.checks.enter_issues.len(),
+            leading: self.checks.enter_issues.len(),
         }
     }
 
@@ -620,9 +623,11 @@ impl Parser<'_> {
         check_raw: bool,
         mut site: Option<&mut usize>,
     ) -> Result<Type> {
+        let issues = self.checks.enter_issues.len();
         let mut annotations = self.type_annotations(target)?;
         let leading = annotations.first().and_then(|a| a.offset);
         let name = self.words[self.pos].0;
+        self.leading_issues = Some(issues);
         let ty = self.declared_value_type(
             &mut annotations,
             check_raw,
@@ -868,11 +873,18 @@ impl Parser<'_> {
     ) -> Result<Type> {
         let start = self.pos;
         let end = self.end_of_name();
+        let leading_issues = self.leading_issues.take();
+        let issue_start = leading_issues.unwrap_or(self.checks.enter_issues.len());
         let leading = annotations.len();
-        let checks = self.type_checks();
+        let mut checks = self.type_checks();
+        checks.leading = issue_start;
         let mut annotated_names = vec![];
-        let base =
-            self.annotated_base_at(annotations, site.as_deref_mut(), &mut annotated_names)?;
+        let base = self.annotated_base_at(
+            annotations,
+            site.as_deref_mut(),
+            &mut annotated_names,
+            leading_issues,
+        )?;
         if let Some(reads) = &mut self.checks.header_reads
             && let Some(name) = base.strip_prefix('L').and_then(|s| s.strip_suffix(';'))
         {
@@ -950,6 +962,7 @@ impl Parser<'_> {
             .iter()
             .any(|i| i.invalid_type_tree())
         {
+            self.prefix_end = Some((issue_start, self.pos));
             return Ok(ty.erased());
         }
         if check_raw {
@@ -959,6 +972,7 @@ impl Parser<'_> {
         if self.raw_argument_depth == 0 {
             self.order_raw_validations(checks.validations);
         }
+        self.prefix_end = Some((issue_start, self.pos));
         Ok(ty)
     }
 
@@ -1161,7 +1175,11 @@ impl Parser<'_> {
             let dot = self.words[self.pos].0;
             self.pos += 1;
             let before = annotations.len();
+            let issues = self.checks.enter_issues.len();
             annotations.extend(self.type_annotations(TypeTarget::Declared)?);
+            // javac nests the earlier segments with their type arguments inside this one.
+            let annotated = issues..self.checks.enter_issues.len();
+            self.hoist_issues(checks.leading, &[annotated]);
             let name = self.type_identifier()?;
             let binary = if erroneous {
                 "java/lang/Object".to_string()
@@ -1456,11 +1474,55 @@ impl Parser<'_> {
         }
     }
 
+    /// Moves the issues from `split` on before those from `start`, as javac attributes the
+    /// enclosing tree of a type first.
+    pub(super) fn issues_first(&mut self, start: usize, split: usize) {
+        let issues = &mut self.checks.enter_issues;
+        if start < split && split <= issues.len() {
+            issues[start..].rotate_left(split - start);
+        }
+    }
+
+    /// javac's tree for `@L a.@B b.@C C` nests the annotated qualifiers outermost first and the
+    /// leading annotations around `a`, so it attributes `@C`, `@B`, then `@L`.
+    fn order_qualifier_issues(
+        &mut self,
+        leading: Option<usize>,
+        start: usize,
+        levels: &[std::ops::Range<usize>],
+    ) {
+        if levels.iter().all(|l| l.is_empty()) {
+            return;
+        }
+        let from = leading.map_or(start, |l| l.min(start));
+        let blocks: Vec<_> = levels.iter().rev().cloned().chain([from..start]).collect();
+        self.hoist_issues(from, &blocks);
+    }
+
+    /// Moves the issues in `blocks`, in that order, to `from`, followed by the other issues from
+    /// `from` on.
+    fn hoist_issues(&mut self, from: usize, blocks: &[std::ops::Range<usize>]) {
+        let issues = &mut self.checks.enter_issues;
+        if issues.len() < from
+            || blocks
+                .iter()
+                .any(|b| b.start < from || b.end > issues.len())
+        {
+            return;
+        }
+        let mut tail: Vec<_> = issues.drain(from..).map(Some).collect();
+        for block in blocks {
+            issues.extend(block.clone().filter_map(|i| tail[i - from].take()));
+        }
+        issues.extend(tail.into_iter().flatten());
+    }
+
     pub(super) fn annotated_base_at(
         &mut self,
         annotations: &mut Vec<Annotation>,
         mut site: Option<&mut SupertypeSite>,
         annotated_names: &mut Vec<usize>,
+        leading_issues: Option<usize>,
     ) -> Result<String> {
         if !identifier(self.peek()) && !primitive_keyword(self.peek()) {
             return Err(self.illegal_start(false));
@@ -1545,6 +1607,8 @@ impl Parser<'_> {
             let mut invalid_scopes = Vec::new();
             annotated_names.extend((start..end).step_by(2));
             let mut dots = vec![];
+            let loop_issues = self.checks.enter_issues.len();
+            let mut levels = vec![];
             while self.take(".") {
                 if dots.is_empty() {
                     dots.extend((start + 1..end).step_by(2));
@@ -1554,7 +1618,9 @@ impl Parser<'_> {
                     site.offset = self.words[self.pos - 1].0;
                 }
                 let uses = self.checks.annotations.len();
+                let level_issues = self.checks.enter_issues.len();
                 let mut level = self.type_annotations(TypeTarget::Declared)?;
+                levels.push(level_issues..self.checks.enter_issues.len());
                 name.push('/');
                 annotated_names.push(self.pos);
                 name.push_str(&self.name()?);
@@ -1577,6 +1643,7 @@ impl Parser<'_> {
                     annotations.extend(level);
                 }
             }
+            self.order_qualifier_issues(leading_issues, loop_issues, &levels);
             if missing_qualifier {
                 self.checks
                     .scoping_annotations
@@ -1624,14 +1691,19 @@ impl Parser<'_> {
         element: Type,
         mut annotations: Vec<Annotation>,
         offset: usize,
+        element_issues: usize,
     ) -> Result<Expr> {
+        let dimension_issues = self.checks.enter_issues.len();
+        let mut level_issues = vec![];
         let mut lengths = vec![];
         let mut dimensions = 0;
         let mut invalid_dimension = false;
         let mut levels = vec![];
         let first_dim = self.checks.repeated_groups.len();
         while matches!(self.peek(), "[" | "@") {
+            let issues = self.checks.enter_issues.len();
             let mut level = self.type_annotations(TypeTarget::New)?;
+            level_issues.push(issues..self.checks.enter_issues.len());
             prepend(&mut level, [0, 0], dimensions);
             levels.extend(level);
             self.need("[")?;
@@ -1650,6 +1722,9 @@ impl Parser<'_> {
             }
             dimensions += 1;
         }
+        // javac's `TypeAnnotate` scans the dimensions before the element type.
+        level_issues.push(element_issues..dimension_issues);
+        self.hoist_issues(element_issues, &level_issues);
         self.order_array_groups(&annotations, &levels, first_dim, true);
         prepend(&mut annotations, [0, 0], dimensions);
         for annotation in &mut annotations {
@@ -1769,6 +1844,7 @@ impl Parser<'_> {
             return Ok(args);
         }
         loop {
+            let issues = self.checks.enter_issues.len();
             let mut annotations = self.type_annotations(TypeTarget::Declared)?;
             let mut offset = self.words[self.pos].0;
             let ty = if self.take("?") {
@@ -1796,6 +1872,7 @@ impl Parser<'_> {
                 self.pos += 1;
                 Type::Object("java/lang/Object".into())
             } else {
+                self.leading_issues = Some(issues);
                 self.declared_value_type(
                     &mut annotations,
                     check_raw,
@@ -1912,6 +1989,11 @@ impl Parser<'_> {
     ) -> Result<(usize, bool)> {
         let first_dim = self.checks.repeated_groups.len();
         let allow_varargs = mode == DimensionMode::Varargs;
+        let element = self
+            .prefix_end
+            .filter(|&(_, end)| end == self.pos)
+            .map(|(i, _)| i);
+        let dimension_issues = self.checks.enter_issues.len();
         let mut depth = 0;
         let mut dimensions = vec![];
         let mut varargs = false;
@@ -1948,6 +2030,9 @@ impl Parser<'_> {
         }
         prepend(leaf, [0, 0], depth);
         leaf.extend(dimensions);
+        if let Some(element) = element {
+            self.issues_first(element, dimension_issues);
+        }
         Ok((depth, varargs))
     }
 }
