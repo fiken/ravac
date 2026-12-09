@@ -859,3 +859,30 @@ class F {
         &[],
     );
 }
+
+#[test]
+fn generic_methods_and_other_arities_follow_javacs_overriding() {
+    compare_diagnostics(
+        "override-generic-and-arity",
+        &[(
+            "X.java",
+            r#"interface I { <T> void foo(T... p); }
+abstract class A implements I { public void foo(Object[] p) {} }
+public class X extends A {
+  void m(A a, BB b, CC c, M2<Integer> m) {
+    a.foo("hello", "world");
+    b.test(new N());
+    c.test(new N());
+    m.id(Integer.valueOf(111));
+  }
+}
+class AA<T> { void test(T t) {} }
+class BB extends AA<N> { <U> void test(N n) {} }
+class CC extends AA<N> { @Override void test(N n) {} }
+class N {}
+class C2<T extends Number> { public void id(T t) {} }
+class M2<TT> extends C2<Integer> { public <ZZ> void id(Integer i) {} }"#,
+        )],
+        &[],
+    );
+}

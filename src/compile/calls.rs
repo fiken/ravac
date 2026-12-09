@@ -1339,19 +1339,24 @@ impl<'a> Context<'a, '_> {
         };
         let mut group = MethodGroups::default();
         let mut seen = HashMap::default();
+        // Methods of the wrong arity still override the varargs methods they hide.
+        let mut other_arity: Vec<(&Class, &Method)> = vec![];
         for declaring in owners.iter().copied() {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if !lookup_method(declaring, method)
                     || self.classes.duplicate_method(declaring, method)
                         == Some(crate::classpath::DuplicateMethod::Hidden)
-                    || arity.is_some_and(|n| {
-                        method.params.len() != n
-                            && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
-                    })
                 {
                     continue;
                 }
                 if !hierarchy::method_in_scope(method, declaring, owner, owners) {
+                    continue;
+                }
+                if arity.is_some_and(|n| {
+                    method.params.len() != n
+                        && !(method.flags & VARARGS != 0 && method.params.len() <= n + 1)
+                }) {
+                    other_arity.push((declaring, method));
                     continue;
                 }
                 // Descriptors are prefix-free, so their concatenation distinguishes signatures.
@@ -1375,23 +1380,48 @@ impl<'a> Context<'a, '_> {
                                 )
                             });
                     let mut overridden = false;
-                    for prior in &group.methods {
-                        if prior.owner.name == declaring.name || prior.params.len() != params.len()
+                    let mut priors: Vec<_> = group
+                        .methods
+                        .iter()
+                        .map(|c| (c.owner, c.method, std::borrow::Cow::Borrowed(&c.params)))
+                        .collect();
+                    if method.flags & VARARGS != 0 {
+                        for &(prior_owner, prior_method) in &other_arity {
+                            if prior_method.params.len() == params.len() {
+                                let prior_params = generics::method_types(
+                                    self.classes,
+                                    prior_owner,
+                                    receiver,
+                                    prior_method,
+                                )?
+                                .map_or_else(
+                                    || prior_method.params.iter().map(|(_, t)| t.clone()).collect(),
+                                    |(params, _)| params,
+                                );
+                                priors.push((prior_owner, prior_method, std::borrow::Cow::Owned(prior_params)));
+                            }
+                        }
+                    }
+                    for (prior_owner, prior_method, prior_params) in priors {
+                        if prior_owner.name == declaring.name || prior_params.len() != params.len()
                         {
                             continue;
                         }
-                        let matching_parameters = prior.params == params
-                            || prior.owner.flags & INTERFACE == 0
-                                && erased_parameters(&prior.params, &params);
+                        // javac's `isSubSignature`: a generic method does not override a
+                        // non-generic one.
+                        let matching_parameters = !(prior_method.generic() && !method.generic())
+                            && (*prior_params == params
+                                || prior_owner.flags & INTERFACE == 0
+                                    && erased_parameters(&prior_params, &params));
                         if (matching_parameters || method.generic())
                             && self
                                 .classes
-                                .is_subtype(&prior.owner.name, &declaring.name)?
+                                .is_subtype(&prior_owner.name, &declaring.name)?
                             && (matching_parameters
                                 || clashes::declared_subsignature(
                                     self.classes,
-                                    prior.owner,
-                                    prior.method,
+                                    prior_owner,
+                                    prior_method,
                                     declaring,
                                     method,
                                 ))
