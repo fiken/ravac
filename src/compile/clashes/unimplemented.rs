@@ -71,7 +71,7 @@ pub(in crate::compile) fn overridden_in(
 
 /// javac's `checkOverrideClashes` for the instance method `sym` declared in `origin`. `clashed`
 /// holds the methods of `origin` that already reported a clash.
-pub(super) fn override_clash(
+pub(in crate::compile) fn override_clash(
     classes: &Classes<'_>,
     origin: &Class,
     receiver: &Type,

@@ -2452,8 +2452,8 @@ fn common_argument(classes: &Classes<'_>, args: &[Type], visiting: &mut HashSet<
             .map_or(Type::Wildcard, |t| Type::Super(Box::new((**t).clone())));
     }
     let bounds: Vec<_> = args.into_iter().map(|t| t.clone().read_type()).collect();
+    // javac's `merge` keeps `? extends Object`.
     match common_type(classes, &bounds, visiting) {
-        Some(Type::Object(n)) if n == "java/lang/Object" => Type::Wildcard,
         Some(upper) => Type::Extends(Box::new(upper)),
         None => Type::Wildcard,
     }

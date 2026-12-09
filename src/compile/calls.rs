@@ -4171,16 +4171,55 @@ impl<'a> Context<'a, '_> {
 
     /// JLS 15.12.2.5 selects the sole concrete override-equivalent method, or the abstract or
     /// default method with the most specific return type.
+    /// Whether javac has attributed the declaration of `method` before the current method, as
+    /// it attributes classes in source order and members in declaration order.
+    fn attributed_before(&self, owner: &Class, method: &Method) -> bool {
+        let (Some(span), Some(sites), Some(current)) = (
+            method.source_span.as_deref(),
+            owner.hierarchy_sites.as_ref(),
+            self.class.hierarchy_sites.as_ref(),
+        ) else {
+            return false;
+        };
+        if !matches!((&owner.source, &self.class.source), (Some(a), Some(b)) if std::rc::Rc::ptr_eq(a, b))
+        {
+            return false;
+        }
+        if std::ptr::eq(owner, self.class) {
+            self.lexical_method
+                .source_span
+                .as_deref()
+                .is_none_or(|own| span.name <= own.name)
+        } else {
+            sites.declaration < current.declaration
+        }
+    }
+
     pub(super) fn override_equivalent_choice(
         &self,
         applicable: &[(&Candidate<'_>, std::borrow::Cow<'_, [Type]>)],
         mut maximal: Vec<usize>,
         receiver: Option<&Type>,
     ) -> Result<Vec<usize>> {
-        if maximal.len() > 1 && !self.classes.duplicate_methods.is_empty() {
+        // javac's ambiguityError prefers a method without the CLASH flag of a reported
+        // erasure clash.
+        if maximal.len() > 1 {
             let unclashed = |&i: &usize| {
                 let m = applicable[i].0;
                 self.classes.duplicate_method(m.owner, m.method).is_none()
+                    && !(self.attributed_before(m.owner, m.method)
+                        && m.method.flags & STATIC == 0
+                        && generics::instance_type(self.classes, m.owner).is_ok_and(|site| {
+                            clashes::override_clash(
+                                self.classes,
+                                m.owner,
+                                &site,
+                                m.method,
+                                &[],
+                                true,
+                            )
+                            .is_some()
+                        }))
             };
             if maximal.iter().any(unclashed) {
                 maximal.retain(unclashed);
@@ -4238,6 +4277,39 @@ impl<'a> Context<'a, '_> {
             } else {
                 maximal
             });
+        }
+        // javac's mostSpecific prefers the method that overrides the other.
+        let overrides = |i: usize, j: usize| -> Result<bool> {
+            let (m1, m2) = (applicable[i].0, applicable[j].0);
+            Ok(!std::ptr::eq(m1.owner, m2.owner)
+                && self.classes.is_subtype(&m1.owner.name, &m2.owner.name)?
+                && (m1.owner.flags & INTERFACE == 0 || m2.owner.flags & INTERFACE != 0)
+                && clashes::declared_subsignature(
+                    self.classes,
+                    m1.owner,
+                    m1.method,
+                    m2.owner,
+                    m2.method,
+                ))
+        };
+        let mut kept = Vec::with_capacity(maximal.len());
+        for &j in &maximal {
+            let mut overridden = false;
+            for &i in &maximal {
+                if i != j && overrides(i, j)? {
+                    overridden = true;
+                    break;
+                }
+            }
+            if !overridden {
+                kept.push(j);
+            }
+        }
+        if !kept.is_empty() {
+            maximal = kept;
+        }
+        if maximal.len() == 1 {
+            return Ok(maximal);
         }
         for &i in &maximal {
             let result = &applicable[i].0.result;
