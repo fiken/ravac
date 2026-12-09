@@ -1322,6 +1322,34 @@ pub fn compile_shared<'a>(
         });
     }
     if invalid_members {
+        // javac's checkAllDefined comes first, and Log drops later errors at its position.
+        if class.flags & (ABSTRACT | INTERFACE) == 0
+            && let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics)
+            && let Ok(hierarchy::Implementations::Invalid(message)) =
+                hierarchy::check_implementations(
+                    class,
+                    &supers,
+                    &interfaces,
+                    &mut bridges,
+                    classes,
+                    &mut pool,
+                    raw,
+                )
+            && message.starts_with("compiler.err.does.not.override.abstract")
+        {
+            let mut index = 0;
+            errors.retain(|e| {
+                index += 1;
+                index <= header_start || e.offset != sites.declaration
+            });
+            errors.insert(
+                header_start,
+                BodyDiagnostic {
+                    offset: sites.declaration,
+                    kind: BodyError::MethodDeclaration(message),
+                },
+            );
+        }
         return Ok(None);
     }
     if let hierarchy::Implementations::Invalid(message) = hierarchy::check_implementations(
