@@ -2724,7 +2724,6 @@ impl Context<'_, '_> {
                 resources: self.resources.len(),
             });
         }
-        let before = std::mem::replace(&mut self.conditional, true);
         let initial = self.finals.clone();
         let mut direct = initial.clone();
         let mut exits = vec![];
@@ -3007,7 +3006,6 @@ impl Context<'_, '_> {
                 merge_state(&mut joined, &initial);
             }
         }
-        self.conditional = before;
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         if expression {
