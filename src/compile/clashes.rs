@@ -1070,6 +1070,10 @@ pub(super) fn check(
                         recoverable_errors += 1;
                     }
                     overrides::OverrideProblem::Access(_) if !incompatible_return => {
+                        // javac's `Check.isOverrider` ignores access, even of private methods.
+                        if m.method.flags & PRIVATE != 0 {
+                            invalid_overrides.push(site);
+                        }
                         recoverable_errors += 1;
                     }
                     _ => {}
