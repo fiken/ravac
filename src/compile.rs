@@ -5949,7 +5949,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         None => return Err(message),
                     }
                 }
-                self.code.op(0x57, -1)
+                // javac's Gen loads no `super` for a static method.
+                let unloaded = super_target.is_some_and(|t| t.site.is_none())
+                    && self.code.retract_push(0x2a);
+                if !unloaded {
+                    self.code.op(0x57, -1);
+                }
             }
             (Some(true), false) => {
                 if let Some(ty) = &receiver_type {

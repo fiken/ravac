@@ -207,10 +207,17 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(Member::Missing);
         }
-        let actual = self.load_super_receiver(target)?;
+        let (actual, receiver) = self.nested_code(|s| s.load_super_receiver(target));
+        let actual = actual?;
         let search = self
             .classes
             .search_super_field(target.owner, name, target.host)?;
+        // javac's Gen loads no `super` for a static field.
+        let unloaded = target.site.is_none()
+            && matches!(search, FieldSearch::Found(_, field) if field.flags & STATIC != 0);
+        if !unloaded {
+            self.code.append_expression(receiver)?;
+        }
         if let FieldSearch::Inaccessible(declaring, field) = search {
             self.code.op(0x57, -1);
             return self.inaccessible_field(declaring, field, offset);
@@ -254,10 +261,13 @@ impl<'a> Context<'a, '_> {
                 self.pool
                     .field(&target.owner.name, name, &field.ty.descriptor()),
             )
+        } else if field.flags & STATIC != 0 {
+            // Gen skips binaryQualifier for a static field in a super access method.
+            FieldRef::Bridged(target.host, &owner.name, true)
         } else {
             FieldRef::Bridged(target.host, &target.owner.name, true)
         };
-        if field.flags & STATIC != 0 {
+        if field.flags & STATIC != 0 && !unloaded {
             self.code.op(0x57, -1);
         }
         let site = if target.host.name != self.class.name
@@ -341,9 +351,15 @@ impl<'a> Context<'a, '_> {
         target: SuperReceiver<'a>,
         method: &calls::Candidate<'_>,
     ) -> u16 {
+        // Gen skips binaryQualifier for a static method in a super access method.
+        let owner = if method.flags & STATIC != 0 {
+            &method.owner.name
+        } else {
+            &method.binary_owner().name
+        };
         self.protected_index(
             target.host,
-            (&method.binary_owner().name, &method.name),
+            (owner, &method.name),
             method.descriptor(),
             if method.flags & STATIC != 0 {
                 0xb8
