@@ -2013,10 +2013,12 @@ impl Switch {
                 Stmt::Try(body, _) => !body.is_empty(),
                 Stmt::Finally(body, cleanup, _) => match body.as_slice() {
                     _ if cleanup.is_empty() => any(body),
-                    [Statement {
-                        kind: Stmt::Try(inner, _),
-                        ..
-                    }] if inner.is_empty() => any(cleanup),
+                    [
+                        Statement {
+                            kind: Stmt::Try(inner, _),
+                            ..
+                        },
+                    ] if inner.is_empty() => any(cleanup),
                     [] => any(cleanup),
                     _ => true,
                 },
@@ -2628,6 +2630,18 @@ impl Expr {
         bindings
     }
 
+    /// Whether a record pattern matches for `outcome`, which TransPatterns binds to synthetic
+    /// variables.
+    pub fn tests_record(&self, outcome: bool) -> bool {
+        match self {
+            Self::Matches(_, Pattern::Record(..), _) => outcome,
+            Self::Unary(UnaryOp::Not, value, _) => value.tests_record(!outcome),
+            Self::And(a, b, _) if outcome => a.tests_record(true) || b.tests_record(true),
+            Self::Or(a, b, _) if !outcome => a.tests_record(false) || b.tests_record(false),
+            _ => false,
+        }
+    }
+
     /// The operand under any `!` operators.
     pub fn without_negations(&self) -> &Expr {
         match self {
@@ -2765,9 +2779,7 @@ impl Expr {
             Self::Call(receiver, _, args, ..) => {
                 any(&mut receiver.as_deref().into_iter().chain(args.iter()))
             }
-            Self::MemberNew(base, new) => {
-                base.any_operand(f) || any(&mut new.args.values.iter())
-            }
+            Self::MemberNew(base, new) => base.any_operand(f) || any(&mut new.args.values.iter()),
             Self::New(_, args, _, _)
             | Self::Anonymous(_, args)
             | Self::EnumNew(args)

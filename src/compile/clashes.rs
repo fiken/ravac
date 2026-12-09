@@ -90,8 +90,10 @@ fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
                 .map(|(parameters, _)| parameters)
                 .unwrap_or_default();
             // The formals in a bound stand for any type, so a wildcard covers them.
-            let wildcards: crate::signature::Bindings<'_> =
-                formals.iter().map(|(name, _)| (*name, Type::Wildcard)).collect();
+            let wildcards: crate::signature::Bindings<'_> = formals
+                .iter()
+                .map(|(name, _)| (*name, Type::Wildcard))
+                .collect();
             let args = args
                 .iter()
                 .enumerate()
@@ -304,7 +306,10 @@ impl<'a> Member<'a> {
         Some(Signature {
             throws,
             result,
-            keys: params.iter().map(|t| unbounded_wildcards(classes, t)).collect(),
+            keys: params
+                .iter()
+                .map(|t| unbounded_wildcards(classes, t))
+                .collect(),
             params,
             bounds,
             names,
@@ -1018,9 +1023,7 @@ pub(super) fn check(
                 // The clashing method does not implement an inherited abstract one.
                 if class.flags & (ABSTRACT | INTERFACE) == 0
                     && n == 1
-                    && group[n..]
-                        .iter()
-                        .all(|p| p.method.flags & ABSTRACT != 0)
+                    && group[n..].iter().all(|p| p.method.flags & ABSTRACT != 0)
                     && let Some(prior) = group[n..].first()
                     && let Some(sites) = &class.hierarchy_sites
                     && !errors.iter().any(|(pos, _)| *pos == sites.declaration)

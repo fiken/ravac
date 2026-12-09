@@ -45,7 +45,7 @@ impl Scan<'_, '_, '_> {
     /// javac 22+ parses a lone `_` as an any pattern, which declares nothing.
     fn bind(&mut self, local: &LocalDecl, ty: Option<Type>) {
         let unnamed = local.name == "_";
-        if unnamed && local.ty.is_none() && self.ctx.classes.compiler_level >= 22 {
+        if local.any_pattern(self.ctx.classes.compiler_level) {
             return;
         }
         let ty = ty.unwrap_or_else(|| Type::Object("java/lang/Object".into()));
@@ -63,10 +63,7 @@ impl Scan<'_, '_, '_> {
                 self.bind(local, ty);
             }
             Pattern::Record(record) if self.records => {
-                self.declare(
-                    record_key(record),
-                    Type::Object("java/lang/Object".into()),
-                );
+                self.declare(record_key(record), Type::Object("java/lang/Object".into()));
                 self.record_guard(record);
             }
             Pattern::Record(_) => {}
@@ -88,10 +85,9 @@ impl Scan<'_, '_, '_> {
             });
         for (i, child) in record.components.iter().enumerate() {
             match child {
-                Pattern::Record(nested) => self.declare(
-                    record_key(nested),
-                    Type::Object("java/lang/Object".into()),
-                ),
+                Pattern::Record(nested) => {
+                    self.declare(record_key(nested), Type::Object("java/lang/Object".into()))
+                }
                 Pattern::Bind(local, _) => {
                     let ty = local
                         .binding_type()
@@ -273,9 +269,11 @@ fn children(expr: &Expr) -> Vec<Child<'_>> {
             out
         }
         Expr::New(_, args, ..) => vec![A(args)],
-        Expr::Call(receiver, _, args, ..) => {
-            receiver.iter().map(|r| E(&**r)).chain(args.iter().map(E)).collect()
-        }
+        Expr::Call(receiver, _, args, ..) => receiver
+            .iter()
+            .map(|r| E(&**r))
+            .chain(args.iter().map(E))
+            .collect(),
         _ => vec![],
     }
 }
@@ -573,7 +571,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut scan = self.scan();
         scan.declare(record_key(record), Type::Object("java/lang/Object".into()));
         scan.record_guard(record);
-        let records = scan.decls.iter().filter(|d| d.key & RECORD_KEY != 0).count();
+        let records = scan
+            .decls
+            .iter()
+            .filter(|d| d.key & RECORD_KEY != 0)
+            .count();
         let bindings = scan
             .decls
             .iter()
@@ -646,7 +648,11 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Registers a record pattern outside any registered context as its own: an `instanceof`
     /// declares in reverse order, a `case` label in declaration order.
     pub(super) fn hoist_record(&mut self, record: &RecordPattern, expression: bool) {
-        if self.hoist_disabled || self.hoist_roots.contains_key(&self.hoist_key(record_key(record))) {
+        if self.hoist_disabled
+            || self
+                .hoist_roots
+                .contains_key(&self.hoist_key(record_key(record)))
+        {
             return;
         }
         let mut scan = self.scan();

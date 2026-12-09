@@ -56,7 +56,13 @@ impl Parser<'_> {
         }
         let next = self.pos + if non_sealed { 3 } else { 1 };
         let allowed = match self.words.get(next).map_or("", |w| w.1) {
-            "@" => non_sealed || self.words.get(self.pos + 2).is_none_or(|w| w.1 != "interface"),
+            "@" => {
+                non_sealed
+                    || self
+                        .words
+                        .get(self.pos + 2)
+                        .is_none_or(|w| w.1 != "interface")
+            }
             "abstract" | "final" | "strictfp" | "class" | "interface" | "enum" => true,
             _ => false,
         };
@@ -70,7 +76,13 @@ impl Parser<'_> {
     /// javac's `allowedAfterSealedOrNonSealed` for a member or top-level declaration.
     fn allowed_after_sealing(&self, next: usize, non_sealed: bool) -> bool {
         match self.words.get(next).map_or("", |w| w.1) {
-            "@" => non_sealed || self.words.get(self.pos + 2).is_none_or(|w| w.1 != "interface"),
+            "@" => {
+                non_sealed
+                    || self
+                        .words
+                        .get(self.pos + 2)
+                        .is_none_or(|w| w.1 != "interface")
+            }
             "public" | "protected" | "private" | "abstract" | "static" | "final" | "strictfp"
             | "class" | "interface" | "enum" => true,
             "sealed" => true,

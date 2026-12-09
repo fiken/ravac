@@ -617,10 +617,7 @@ impl Context<'_, '_> {
         for (group, edge) in edges {
             groups[group].switch_edges.push(edge);
         }
-        self.code.land_switch(
-            &defaults,
-            self.frame_locals(),
-        );
+        self.code.land_switch(&defaults, self.frame_locals());
         Ok(())
     }
 
@@ -1271,10 +1268,8 @@ impl Context<'_, '_> {
             .last()
             .ok_or("yield outside switch expression")?;
         let depth = entry.resources;
-        let crossing = self.crosses_cleanup(
-            depth,
-            !matches!(entry.context, YieldContext::Condition(_)),
-        );
+        let crossing =
+            self.crosses_cleanup(depth, !matches!(entry.context, YieldContext::Condition(_)));
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             // Like javac's `visitYield`, the value jumps when false and the true path comes first.
@@ -1292,13 +1287,25 @@ impl Context<'_, '_> {
                 return self.add_condition_exits(when_true, fall, vec![], &branch.taken, !crossing);
             }
             if !crossing && stash.is_empty() {
-                return self.add_condition_exits(when_true, fall, branch.jumps, &branch.taken, true);
+                return self.add_condition_exits(
+                    when_true,
+                    fall,
+                    branch.jumps,
+                    &branch.taken,
+                    true,
+                );
             }
             let fall_state = std::mem::replace(&mut self.finals, branch.taken);
             self.land_all(branch.jumps)?;
             let jump = self.condition_exit(index, depth, crossing, false, &stash)?;
             let jump_state = std::mem::replace(&mut self.finals, fall_state);
-            self.add_condition_exits(when_true, fall, jump.into_iter().collect(), &jump_state, !crossing)?;
+            self.add_condition_exits(
+                when_true,
+                fall,
+                jump.into_iter().collect(),
+                &jump_state,
+                !crossing,
+            )?;
             self.finals = jump_state;
             return Ok(());
         }
@@ -1516,7 +1523,8 @@ impl Context<'_, '_> {
         for (at, stashed) in stash {
             self.code.load(*at, stashed)?;
         }
-        self.code.load(slot.ok_or("reloaded switch result without a slot")?, ty)
+        self.code
+            .load(slot.ok_or("reloaded switch result without a slot")?, ty)
     }
 
     /// javac's `doHandleSwitchExpression` for a switch containing `try`: stores the operand stack
@@ -1818,13 +1826,7 @@ impl Context<'_, '_> {
     /// A pattern switch that javac's `TransPatterns` translates and ravac supports: type patterns
     /// and constants, at most one pattern per case and guards without bindings.
     fn indy_switch(&mut self, switch: &Switch, ty: &Type) -> Result<bool> {
-        if self.classes.source_level < 21
-            || !ty.reference()
-            || *ty == Type::Null
-            || conversions::wrapper_primitive(ty).is_some_and(|p| {
-                matches!(p, Type::Long | Type::Float | Type::Double | Type::Boolean)
-            })
-        {
+        if self.classes.source_level < 21 || !ty.reference() || *ty == Type::Null {
             return Ok(false);
         }
         let mut patterns = false;
@@ -2048,7 +2050,11 @@ impl Context<'_, '_> {
         let hidden = self.hide_bindings(scope);
         let count = hidden.len();
         self.land_all(misses)?;
-        let labels = if records { group.labels.len() } else { types.len().max(1) };
+        let labels = if records {
+            group.labels.len()
+        } else {
+            types.len().max(1)
+        };
         self.code.integer(number + labels as i32, self.pool);
         self.code.store(index, &Type::Int)?;
         self.code.goto(restart)?;
@@ -2262,7 +2268,7 @@ impl Context<'_, '_> {
             .collect())
     }
 
-    fn throw_unmatched(&mut self) {
+    pub(super) fn throw_unmatched(&mut self) {
         let (name, constructor, args) = if self.classes.source_level < 21 {
             ("java/lang/IncompatibleClassChangeError", "()V", 0)
         } else {
@@ -2349,7 +2355,10 @@ impl Context<'_, '_> {
         // Lower evaluates a string selector and its temporaries before the switch on them.
         let string_selector = result.is_some()
             && !patterns
-            && self.type_probe(&mut Pool::default()).expr(&switch.selector).ok()
+            && self
+                .type_probe(&mut Pool::default())
+                .expr(&switch.selector)
+                .ok()
                 == Some(Type::Object("java/lang/String".into()));
         let mut deferred = None;
         let mut result = match result {
@@ -2704,14 +2713,19 @@ impl Context<'_, '_> {
                     [CaseLabel::Pattern(Pattern::Record(record), _)] => &**record,
                     _ => return Err("merged case without a record label".into()),
                 };
-                if schedule.before.iter().any(|e| matches!(e, merged_cases::MergeEvent::Top)) {
+                if schedule
+                    .before
+                    .iter()
+                    .any(|e| matches!(e, merged_cases::MergeEvent::Top))
+                {
                     merge.previous = previous;
                     merge_top = number.ok_or("merged case without a label")?;
                     let run = plan.run_of(index).ok_or("merged case outside its run")?;
                     let mut records = HashMap::default();
                     let mut cases = vec![];
                     for (g, other) in switch.groups.iter().enumerate() {
-                        if let [CaseLabel::Pattern(Pattern::Record(r), _)] = other.labels.as_slice() {
+                        if let [CaseLabel::Pattern(Pattern::Record(r), _)] = other.labels.as_slice()
+                        {
                             records.insert(g, hoisting::record_key(r));
                             if run.contains(&g) {
                                 cases.push((&**r, other.guard.as_ref().map(|(guard, _)| guard)));
@@ -2723,12 +2737,12 @@ impl Context<'_, '_> {
                 let checks = &plan.checks[&index];
                 self.merge_before(&schedule.before, checks, record, &mut merge, (slot, &ty))?;
                 previous = self.locals.len();
-                let (nested, current) =
-                    merge.innermost().ok_or("merged case outside a nested switch")?;
+                let (nested, current) = merge
+                    .innermost()
+                    .ok_or("merged case outside a nested switch")?;
                 // The shared record is bound; the switch's selector only types its pattern.
                 self.merged_prefix = Some(Self::consumed_paths(checks, schedule.depth));
-                let restarts =
-                    self.indy_case(group, cases, bindings, (slot, &ty), current, nested);
+                let restarts = self.indy_case(group, cases, bindings, (slot, &ty), current, nested);
                 self.merged_prefix = None;
                 if restarts? {
                     merge.levels.last_mut().unwrap().restarted = true;
@@ -3055,7 +3069,7 @@ impl Context<'_, '_> {
             let continues = joined.is_some();
             self.finals = joined.unwrap_or(initial);
             let falls = self.finish_break_target(continues)?;
-            if indy && falls {
+            if indy {
                 // javac's `endScopes` for TransPatterns' selector and index reads the position.
                 self.code.resolve_pending();
             }

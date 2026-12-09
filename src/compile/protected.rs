@@ -177,7 +177,13 @@ impl<'a> Context<'a, '_> {
                     binary_metadata: None,
                     source_span: None,
                     name: format!("access${number}{}{}", code / 10, code % 10),
-                    flags: STATIC | 0x1000 | if host.flags & INTERFACE != 0 { PUBLIC } else { 0 },
+                    flags: STATIC
+                        | 0x1000
+                        | if host.flags & INTERFACE != 0 {
+                            PUBLIC
+                        } else {
+                            0
+                        },
                     params,
                     ret,
                     binary_signature: None,
@@ -348,8 +354,7 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
         } else {
             call.bridge.ret.width()
         };
-        ctx.code
-            .indexed(call.opcode, index, produced - slot as i32);
+        ctx.code.indexed(call.opcode, index, produced - slot as i32);
         ctx.emit_return()?;
         let code = ctx.code;
         pool.add_access_method(call.bridge, code);

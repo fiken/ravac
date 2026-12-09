@@ -2627,14 +2627,14 @@ fn compile_sources(
                         }
                     }
                     // Static imports can complete later classes of the file before the check.
-                    let static_import = checks.imports.iter().any(|(_, c)| {
-                        matches!(c, syntax::imports::Check::Static { .. })
-                    });
+                    let static_import = checks
+                        .imports
+                        .iter()
+                        .any(|(_, c)| matches!(c, syntax::imports::Check::Static { .. }));
                     if phase == Phase::Declaration {
-                        import_slots.borrow_mut().push(
-                            slot.filter(|_| !static_import)
-                                .unwrap_or(diagnostics.len()),
-                        );
+                        import_slots
+                            .borrow_mut()
+                            .push(slot.filter(|_| !static_import).unwrap_or(diagnostics.len()));
                     }
                 }
                 Ok(())
@@ -4537,7 +4537,11 @@ impl<'u> WriteOrder<'u> {
 /// instance.
 /// For each position in `sequence`, the top-level class whose attribution ends there. Local
 /// static classes compile after their host but belong to its top-level class.
-fn group_ends(units: &[Class], sequence: &[usize], classes: &classpath::Classes) -> Vec<Option<usize>> {
+fn group_ends(
+    units: &[Class],
+    sequence: &[usize],
+    classes: &classpath::Classes,
+) -> Vec<Option<usize>> {
     let index: crate::hash::HashMap<_, _> = units
         .iter()
         .enumerate()

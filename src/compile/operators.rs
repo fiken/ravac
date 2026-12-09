@@ -234,12 +234,8 @@ impl Context<'_, '_> {
                 let on_true = self.code.jump(0x9a, -1);
                 self.code.op(0x04, 1);
                 let end = self.code.jump(0xa7, -1);
-                self.code.finish_condition(
-                    vec![on_true],
-                    false,
-                    end,
-                    self.frame_locals(),
-                )?;
+                self.code
+                    .finish_condition(vec![on_true], false, end, self.frame_locals())?;
                 Ok(Type::Boolean)
             }
             UnaryOp::Complement => {

@@ -39,7 +39,8 @@ impl BlankLocals {
         );
         self.stores
             .extend(other.stores.into_iter().map(|(pc, slot)| (base + pc, slot)));
-        self.jumps.extend(other.jumps.into_iter().map(|pc| base + pc));
+        self.jumps
+            .extend(other.jumps.into_iter().map(|pc| base + pc));
     }
 }
 
@@ -268,16 +269,18 @@ impl Code {
             return true;
         };
         let bytes = &self.bytes;
-        ops.iter().filter(|op| op.pc >= start).any(|op| match op.op {
-            0x36..=0x3a => usize::from(bytes[op.pc + 1]) == slot,
-            0x3b..=0x4e => usize::from((op.op - 0x3b) % 4) == slot,
-            0xc4 => {
-                matches!(bytes[op.pc + 1], 0x36..=0x3a)
-                    && usize::from(u16::from_be_bytes([bytes[op.pc + 2], bytes[op.pc + 3]]))
-                        == slot
-            }
-            _ => false,
-        })
+        ops.iter()
+            .filter(|op| op.pc >= start)
+            .any(|op| match op.op {
+                0x36..=0x3a => usize::from(bytes[op.pc + 1]) == slot,
+                0x3b..=0x4e => usize::from((op.op - 0x3b) % 4) == slot,
+                0xc4 => {
+                    matches!(bytes[op.pc + 1], 0x36..=0x3a)
+                        && usize::from(u16::from_be_bytes([bytes[op.pc + 2], bytes[op.pc + 3]]))
+                            == slot
+                }
+                _ => false,
+            })
     }
 
     pub fn empty_since(&self, start: usize) -> bool {
@@ -502,7 +505,8 @@ impl Code {
                     && op.target.is_some_and(|t| {
                         t > op.pc
                             && offsets[t] == size
-                            && (blank || !fixed.contains(&t) && !elided_at.as_ref().is_some_and(kept))
+                            && (blank
+                                || !fixed.contains(&t) && !elided_at.as_ref().is_some_and(kept))
                     })
                 {
                     if !blank {

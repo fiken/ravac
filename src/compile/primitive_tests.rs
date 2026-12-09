@@ -84,7 +84,11 @@ impl Context<'_, '_> {
         let operand = self.scratch_slot();
         self.code.store(operand, from)?;
         self.code.load(operand, from)?;
-        let class = from.erased().class_name().ok_or("expected a class")?.into_owned();
+        let class = from
+            .erased()
+            .class_name()
+            .ok_or("expected a class")?
+            .into_owned();
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let misses = vec![self.code.jump(0x99, -1)];
         self.code.load(operand, from)?;
@@ -172,7 +176,11 @@ impl Context<'_, '_> {
     }
 
     fn exactness_call(&mut self, from: &Type, to: &Type) -> Result<()> {
-        let parameter = if from.int_subrange() { &Type::Int } else { from };
+        let parameter = if from.int_subrange() {
+            &Type::Int
+        } else {
+            from
+        };
         let name = format!("is{}To{}Exact", exact_name(parameter)?, exact_name(to)?);
         let descriptor = format!("({})Z", parameter.descriptor());
         let method = self.pool.method(

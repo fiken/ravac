@@ -1443,7 +1443,11 @@ impl<'a> Context<'a, '_> {
                             }
                             let erased: Vec<_> =
                                 method.params.iter().map(|(_, t)| t.erased()).collect();
-                            prior_method.params.iter().map(|(_, t)| t.erased()).eq(erased)
+                            prior_method
+                                .params
+                                .iter()
+                                .map(|(_, t)| t.erased())
+                                .eq(erased)
                                 || clashes::declared_subsignature(
                                     self.classes,
                                     prior_owner,

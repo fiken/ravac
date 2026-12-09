@@ -103,7 +103,14 @@ pub(super) fn field(flags: &mut u16, interface: bool) -> Option<DeclarationError
 }
 
 pub(super) fn constructor(flags: &mut u16, enumeration: bool) -> Option<DeclarationError> {
-    checked(flags, if enumeration { PRIVATE } else { PUBLIC | PRIVATE | PROTECTED })
+    checked(
+        flags,
+        if enumeration {
+            PRIVATE
+        } else {
+            PUBLIC | PRIVATE | PROTECTED
+        },
+    )
 }
 
 pub(super) fn method(

@@ -41,7 +41,9 @@ pub(super) enum MergeEvent {
     /// Binds the shared record of a top-level merged case.
     Top,
     /// Starts the nested switch at `level`, with each case's label type.
-    Open(usize, Vec<Type>),
+    /// Level, case labels, whether the last one also takes null (javac 21) and whether the
+    /// default then throws instead of restarting.
+    Open(usize, Vec<Type>, bool, bool),
     /// Enters case `number` of the nested switch at `level` and binds its label.
     Case(usize, usize),
     /// Ends the nested switch at `level` with its default case.
@@ -61,6 +63,8 @@ pub(super) struct GroupSchedule {
 pub(super) struct MergePlan {
     pub(super) nodes: Vec<MergeNode>,
     pub(super) checks: HashMap<usize, Vec<MergeCheck>>,
+    /// Groups with a `when` guard.
+    pub(super) guarded: Vec<bool>,
 }
 
 pub(super) struct NestedLevel {
@@ -75,6 +79,7 @@ pub(super) struct NestedLevel {
     outer: usize,
     current: usize,
     pub(super) restarted: bool,
+    throws: bool,
 }
 
 #[derive(Default)]
@@ -96,7 +101,9 @@ impl MergeState {
 
 impl MergePlan {
     pub(super) fn merges(&self) -> bool {
-        self.nodes.iter().any(|n| matches!(n, MergeNode::Merged(..)))
+        self.nodes
+            .iter()
+            .any(|n| matches!(n, MergeNode::Merged(..)))
     }
 
     /// Groups after the first of each top-level merged case.
@@ -139,15 +146,32 @@ impl MergePlan {
             .iter()
             .map(|n| self.checks[&first(n)][level - 1].label.clone())
             .collect();
-        out[first(&nodes[0])].before.push(MergeEvent::Open(level, labels));
+        let tail = nodes.last().unwrap();
+        let nullable = self.checks[&first(tail)][level - 1].nullable;
+        // javac's processCases adds no continuing default after an unconditional last case
+        // without a guard of its own.
+        let guarded = match tail {
+            MergeNode::Merged(..) => true,
+            MergeNode::Single(g) => self.guarded[*g] || self.checks[g].len() > level,
+        };
+        out[first(&nodes[0])].before.push(MergeEvent::Open(
+            level,
+            labels,
+            nullable,
+            nullable && !guarded,
+        ));
         for (number, node) in nodes.iter().enumerate() {
-            out[first(node)].before.push(MergeEvent::Case(level, number));
+            out[first(node)]
+                .before
+                .push(MergeEvent::Case(level, number));
             match node {
                 MergeNode::Single(g) => out[*g].depth = level,
                 MergeNode::Merged(_, children) => self.schedule_level(children, level + 1, out),
             }
         }
-        out[last(nodes.last().unwrap())].after.push(MergeEvent::Close(level));
+        out[last(nodes.last().unwrap())]
+            .after
+            .push(MergeEvent::Close(level));
     }
 
     /// The hoisting keys javac's `ReplaceVar` replaces with the first case's label binding.
@@ -256,7 +280,13 @@ impl Context<'_, '_> {
                         return Ok(false);
                     };
                     nested.push((i, &**inner));
-                    (inner_ty.erased(), false, Some(hoisting::record_key(inner)), true, false)
+                    (
+                        inner_ty.erased(),
+                        false,
+                        Some(hoisting::record_key(inner)),
+                        true,
+                        false,
+                    )
                 }
                 Pattern::Bind(local, _) => {
                     if local.any_pattern(self.classes.compiler_level) {
@@ -272,7 +302,13 @@ impl Context<'_, '_> {
                         };
                         // javac's `isSubtype`: a primitive component never accepts null.
                         let nullable = ty.reference() && assignable(self.classes, &ty, &boxed)?;
-                        (label, nullable, Some(local.name_offset), false, local.name == "_")
+                        (
+                            label,
+                            nullable,
+                            Some(local.name_offset),
+                            false,
+                            local.name == "_",
+                        )
                     }
                 }
             };
@@ -313,6 +349,7 @@ impl Context<'_, '_> {
         let mut plan = MergePlan {
             nodes: vec![],
             checks,
+            guarded: switch.groups.iter().map(|g| g.guard.is_some()).collect(),
         };
         let Some(nodes) = self.plan_level(switch, &plan, &groups, 0)? else {
             return Ok(None);
@@ -412,12 +449,10 @@ impl Context<'_, '_> {
                     // ravac does not translate primitive or unnamed shared labels.
                     let check = &plan.checks[&g][level];
                     let first = &plan.checks[&accumulated[0]][level];
-                    // javac 21 makes a nested switch with a nullable last case unconditional.
                     // javac 22+ tests primitive labels exactly.
                     if [check, first]
                         .iter()
                         .any(|c| c.primitive && (javac22 || c.cast != c.label))
-                        || check.nullable
                         || level > 0 && plan.checks[&g][level - 1].unnamed
                         || !switch.groups[g].arrow
                     {
@@ -456,7 +491,11 @@ impl Context<'_, '_> {
         for event in events {
             match event {
                 MergeEvent::Top => {
-                    let ty = record.ty.declared().ok_or("record case without a type")?.erased();
+                    let ty = record
+                        .ty
+                        .declared()
+                        .ok_or("record case without a type")?
+                        .erased();
                     let target = self
                         .hoisted_slot(hoisting::record_key(record))
                         .ok_or("merged case without a hoisted slot")?;
@@ -466,10 +505,13 @@ impl Context<'_, '_> {
                     }
                     self.bind_merged(target, &ty)?;
                 }
-                MergeEvent::Open(level, labels) => {
+                MergeEvent::Open(level, labels, nullable, throws) => {
                     let check = &checks[level - 1];
                     let source = if check.source.is_empty() {
-                        (hoisting::record_key(record), record.ty.declared().unwrap().erased())
+                        (
+                            hoisting::record_key(record),
+                            record.ty.declared().unwrap().erased(),
+                        )
                     } else {
                         let parent = checks
                             .iter()
@@ -477,7 +519,7 @@ impl Context<'_, '_> {
                             .ok_or("merged check without its record")?;
                         (parent.key.unwrap(), parent.label.clone())
                     };
-                    self.open_nested(*level, check, source, labels, state)?;
+                    self.open_nested(*level, check, source, (labels, *nullable, *throws), state)?;
                 }
                 MergeEvent::Case(level, number) => {
                     let nested = &mut state.levels[level - 1];
@@ -519,7 +561,7 @@ impl Context<'_, '_> {
         level: usize,
         check: &MergeCheck,
         (source_key, source_ty): (usize, Type),
-        labels: &[Type],
+        (labels, nullable, throws): (&[Type], bool, bool),
         state: &mut MergeState,
     ) -> Result<()> {
         let base = self.locals.len();
@@ -527,15 +569,16 @@ impl Context<'_, '_> {
             .hoisted_slot(source_key)
             .ok_or("merged source without a hoisted slot")?;
         let owner = self.object(source_ty.clone())?;
-        let component = &owner.components.as_deref().ok_or("merged source is not a record")?
-            [check.component];
+        let component = &owner
+            .components
+            .as_deref()
+            .ok_or("merged source is not a record")?[check.component];
         let descriptor = format!("(){}", component.ty.descriptor());
         self.code.load(source, &source_ty)?;
         let start = self.code.position();
         self.code.indexed(
             0xb6,
-            self.pool
-                .method(&owner.name, &component.name, &descriptor),
+            self.pool.method(&owner.name, &component.name, &descriptor),
             check.cast.width() - 1,
         );
         let end = self.code.position();
@@ -553,7 +596,11 @@ impl Context<'_, '_> {
         } else {
             check.cast.clone()
         };
-        let bootstrap = if javac22 { ty.descriptor() } else { object.descriptor() };
+        let bootstrap = if javac22 {
+            ty.descriptor()
+        } else {
+            object.descriptor()
+        };
         let temp = self.declare(&format!("<merged-selector:{base}>"), &ty)?;
         self.code.store(temp, &ty)?;
         let index = self.declare(&format!("<merged-index:{base}>"), &Type::Int)?;
@@ -582,14 +629,18 @@ impl Context<'_, '_> {
         self.code.load(temp, &ty)?;
         if let Some((class, _)) = conversions::wrapper(&ty) {
             let sig = format!("({})L{class};", ty.descriptor());
-            self.code
-                .indexed(0xb8, self.pool.method(class, "valueOf", &sig), 1 - ty.width());
+            self.code.indexed(
+                0xb8,
+                self.pool.method(class, "valueOf", &sig),
+                1 - ty.width(),
+            );
         }
         self.code.load(index, &Type::Int)?;
         self.code.invoke_dynamic(call, -1);
         let cases = labels.len();
         let mut keys: Vec<(i32, usize)> = (0..cases).map(|i| (i as i32, i)).collect();
-        keys.push((-1, cases));
+        // javac 21 lets an unconditional last case take null too.
+        keys.push((-1, if nullable { cases - 1 } else { cases }));
         let (edges, mut defaults) = self.code.integer_switch(&mut keys);
         let mut by_case: Vec<Vec<SwitchEdge>> = (0..=cases).map(|_| vec![]).collect();
         for (case, edge) in edges {
@@ -597,6 +648,11 @@ impl Context<'_, '_> {
         }
         let mut null = by_case.pop().unwrap();
         null.append(&mut defaults);
+        if throws {
+            let locals = self.frame_locals();
+            self.code.land_switch(&std::mem::take(&mut null), locals);
+            self.throw_unmatched();
+        }
         let outer = match state.levels.last() {
             Some(enclosing) => enclosing.current,
             None => usize::MAX,
@@ -613,6 +669,7 @@ impl Context<'_, '_> {
             outer,
             current: 0,
             restarted: false,
+            throws,
         });
         debug_assert_eq!(state.levels.len(), level);
         Ok(())
@@ -632,15 +689,18 @@ impl Context<'_, '_> {
             debug_assert_eq!(state.levels.len(), *level);
             let nested = state.levels.pop().unwrap();
             self.truncate_locals(nested.dispatch);
+            if nested.throws {
+                // The nested switch's endScopes fixes the position.
+                self.code.fix_position();
+                self.truncate_locals(nested.base);
+                continue;
+            }
             let locals = self.frame_locals();
             self.code.land_switch(&nested.defaults, locals);
             let (number, (index, restart)) = match state.levels.last_mut() {
                 Some(enclosing) => {
                     enclosing.restarted = true;
-                    (
-                        nested.outer as i32,
-                        (enclosing.index, enclosing.restart),
-                    )
+                    (nested.outer as i32, (enclosing.index, enclosing.restart))
                 }
                 None => {
                     state.top_restarted = true;

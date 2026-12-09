@@ -356,7 +356,11 @@ impl DebugTables {
         for (pc, _) in &mut self.lines {
             *pc = map(*pc);
         }
-        for var in self.locals.iter_mut().chain(self.open.iter_mut().map(|(_, v)| v)) {
+        for var in self
+            .locals
+            .iter_mut()
+            .chain(self.open.iter_mut().map(|(_, v)| v))
+        {
             var.start = map(var.start);
             var.end = map(var.end);
         }

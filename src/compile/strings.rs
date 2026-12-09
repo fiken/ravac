@@ -470,7 +470,11 @@ impl Context<'_, '_> {
             first = lhs;
         }
         let mut flat = Vec::new();
-        for (term, site) in terms.into_iter().rev().chain(std::iter::once((right, site))) {
+        for (term, site) in terms
+            .into_iter()
+            .rev()
+            .chain(std::iter::once((right, site)))
+        {
             self.flatten_concat(term, site, &mut flat)?;
         }
         let mut terms = flat.into_iter().peekable();
@@ -682,9 +686,7 @@ impl Context<'_, '_> {
         let string = Type::Object(STRING.into());
         for (expr, site) in terms {
             let stacked = expr.branches();
-            if call.slots > MAX_CONCAT_SLOTS - 2
-                || call.recipe.len() >= RECIPE_LIMIT
-            {
+            if call.slots > MAX_CONCAT_SLOTS - 2 || call.recipe.len() >= RECIPE_LIMIT {
                 let result = call.result.clone();
                 std::mem::take(&mut call).emit(self)?;
                 call.result = result;

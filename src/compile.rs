@@ -25,9 +25,9 @@ pub(crate) use hierarchy::{
     check_inheritance, check_interface_bounds, object_completion_site, resolve_enum_modifiers,
 };
 pub(crate) use inner_statics::check_inner_statics;
-mod operators;
 mod hoisting;
 mod merged_cases;
+mod operators;
 mod patterns;
 mod primitive_tests;
 use patterns::PatternSite;
@@ -2594,7 +2594,12 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// javac's `Gen.visitVarDef` emits nothing for a constant variable without `-g:vars`.
     /// `LambdaToMethod` copies a lambda body's locals without their constant values.
-    fn slotless_constant(&mut self, local: &LocalDecl, ty: &Type, init: &LocatedExpr) -> Result<bool> {
+    fn slotless_constant(
+        &mut self,
+        local: &LocalDecl,
+        ty: &Type,
+        init: &LocatedExpr,
+    ) -> Result<bool> {
         if self.classes.debug.vars
             || self.lambda_site.is_some()
             || !local.readonly
@@ -3450,11 +3455,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = self.code.jump(0xa7, -ty.width());
         self.land_with_bindings(otherwise.jumps, &false_bindings)?;
         self.code.append_expression(right_code)?;
-        self.code.land_value(
-            end,
-            &ty,
-            self.frame_locals(),
-        )?;
+        self.code.land_value(end, &ty, self.frame_locals())?;
         wrap_errors(self);
         Ok(ty)
     }
@@ -8337,17 +8338,13 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.code.elide_goto(branch) {
             return Ok(());
         }
-        self.code.land(
-            branch,
-            self.frame_locals(),
-        )
+        self.code.land(branch, self.frame_locals())
     }
     /// javac's `Code.entryPoint` reads the position at the loop start.
     fn loop_head(&mut self) -> usize {
         self.code.resolve_pending();
         self.code.enter();
-        self.code
-            .mark(self.frame_locals())
+        self.code.mark(self.frame_locals())
     }
     /// javac resolves the back edge to the loop start, which fixes the position after it.
     fn back_edge(&mut self, head: usize) -> Result<()> {
@@ -9001,9 +8998,23 @@ impl<'a, 'p> Context<'a, 'p> {
                 if self.class.local_captures().any(|c| c.local == *name));
         let hoisted = self.hoisted_slot(local.name_offset).is_some();
         let temp = self.local_slots() + usize::from(!hoisted);
+        // Gen loads the temporary of a constant expression as the constant.
+        let text = match self.constant(value)? {
+            Some(crate::constant::Constant::Text(text)) if source.is_none() && !captured => {
+                Some(self.pool.string(&text))
+            }
+            _ => None,
+        };
+        let reload = |this: &mut Self| -> Result<()> {
+            match text {
+                Some(index) => this.code.ldc(index),
+                None => this.code.local(0x19, temp, 1)?,
+            }
+            Ok(())
+        };
         if source.is_none() && !captured {
             self.code.local(0x3a, temp, -1)?;
-            self.code.local(0x19, temp, 1)?;
+            reload(self)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
@@ -9014,7 +9025,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             None if captured => Some(self.expr(value)?),
             None => {
-                self.code.local(0x19, temp, 1)?;
+                reload(self)?;
                 self.type_test_source.take()
             }
         };
@@ -9040,12 +9051,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = self.code.jump(0xa7, -1);
         self.finish_scoped_locals(scoped_start)?;
         self.truncate_locals(scope);
-        self.code.finish_condition(
-            branch.jumps,
-            taken,
-            end,
-            self.frame_locals(),
-        )?;
+        self.code
+            .finish_condition(branch.jumps, taken, end, self.frame_locals())?;
         Ok(Type::Boolean)
     }
     /// javac's `Lower.isTrue`/`isFalse`, which also folds `==` and `!=` of `null` and a literal.
@@ -9066,9 +9073,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let eq = matches!(op, Compare::Eq);
         Ok(match (&**a, &**b) {
             (Expr::Null, Expr::Null) => Some(eq),
-            (Expr::Null, other) | (other, Expr::Null) if self.lowered_literal(other)? => {
-                Some(!eq)
-            }
+            (Expr::Null, other) | (other, Expr::Null) if self.lowered_literal(other)? => Some(!eq),
             _ => None,
         })
     }
@@ -9993,12 +9998,14 @@ impl<'a, 'p> Context<'a, 'p> {
                             let slot = self.push_declared_local(local, ty, true);
                             self.finals.unassigned.insert(local.name.clone());
                             self.finals.local_writes.insert(local.name.clone());
+                            // Gen gives the variable no value before its initializer.
+                            let at = self.code.position();
                             self.code.default_value(ty);
                             self.code.store(slot, ty)?;
                             if erroneous {
                                 self.erroneous_locals.insert(self.locals.len() - 1);
                             }
-                            reserved = Some(slot);
+                            reserved = Some((slot, at..self.code.position()));
                         }
                         if erroneous {
                             self.check_erroneous_initializer(&expr.expr)?;
@@ -10032,7 +10039,30 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     (None, init) => {
                         self.initializing = Some(local.name.clone());
+                        // Gen gives the variable its slot before the initializer, like a typed one.
+                        let probed = match init {
+                            Some(expr)
+                                if expr.expr.branches() || expr.expr.has_update_temporaries() =>
+                            {
+                                self.type_probe(&mut Pool::default())
+                                    .inferred_local_type(local, Some(expr))
+                                    .ok()
+                                    .filter(|(ty, erroneous)| !erroneous && ty.width() > 0)
+                                    .map(|(ty, _)| ty)
+                            }
+                            _ => None,
+                        };
+                        let depth = self.locals.len();
+                        let frame_depth = self.frame_index(depth);
+                        let start = self.code.position();
+                        if let Some(ty) = &probed {
+                            self.locals.push(("<initializer>".into(), ty.clone()));
+                        }
                         let inferred = self.inferred_local_type(local, init.as_ref());
+                        if probed.is_some() {
+                            self.truncate_locals(depth);
+                            self.code.mark_reserved_local(frame_depth, start);
+                        }
                         self.initializing = None;
                         let ty;
                         (ty, erroneous) = inferred?;
@@ -10073,13 +10103,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 if slotless {
                     self.push_virtual_local(local, &ty);
                 } else {
-                    let slot = if let Some(slot) = reserved {
+                    let slot = if let Some((slot, _)) = &reserved {
                         self.finals.unassigned.remove(&local.name);
-                        slot
+                        *slot
                     } else {
                         self.push_declared_local(local, &ty, init.is_some())
                     };
                     self.store_declared_local(local, &ty, init.is_some(), slot, self.locals.len())?;
+                    if let Some((_, default)) = reserved {
+                        let depth = self.frame_index(self.locals.len() - 1);
+                        self.code.blank_scope(default, slot, depth, false);
+                    }
                 }
                 if erroneous {
                     self.erroneous_locals.insert(self.locals.len() - 1);
@@ -10361,7 +10395,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.impossible_loop_exit();
                 }
-                return self.finish_break_target(falls);
+                let falls = self.finish_break_target(falls)?;
+                // TransPatterns declares the bindings in a block around the loop, whose
+                // `endScopes` reads the position.
+                if condition
+                    .as_ref()
+                    .is_some_and(|test| !test.bindings(true).is_empty() || test.tests_record(true))
+                {
+                    self.code.resolve_pending();
+                }
+                return Ok(falls);
             }
             Stmt::If(condition, yes, no, _) => {
                 let scope = self.locals.len();
@@ -10427,7 +10470,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 // TransPatterns declares the bindings in a block around the `if`. Its `endScopes`
                 // reads the position while the last branch emitted still has them defined.
-                if !condition.bindings(no.is_empty()).is_empty() {
+                if !condition.bindings(no.is_empty()).is_empty()
+                    || condition.tests_record(no.is_empty())
+                {
                     self.code.resolve_pending();
                 }
                 return Ok(yes_continues || no_continues);

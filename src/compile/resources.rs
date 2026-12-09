@@ -27,7 +27,10 @@ enum Finalizer {
         checked: bool,
     },
     /// Statements that outlive the cleanup entry.
-    Finally { body: *const [Statement], end: usize },
+    Finally {
+        body: *const [Statement],
+        end: usize,
+    },
 }
 
 struct CatchAll {
@@ -176,7 +179,8 @@ impl Context<'_, '_> {
                 Ok(true)
             }
             &Finalizer::Monitor(slot) => {
-                self.code.load(slot, &Type::Object("java/lang/Object".into()))?;
+                self.code
+                    .load(slot, &Type::Object("java/lang/Object".into()))?;
                 self.code.op(0xc3, -1);
                 let position = self.code.position();
                 self.resources[index].gaps.push(position);
@@ -332,7 +336,12 @@ impl Context<'_, '_> {
     }
 
     /// Delivers an exit's state to its target after the `finally` blocks it crosses.
-    pub(super) fn route(&mut self, destination: BranchTarget, edge: usize, state: FinalAssignments) {
+    pub(super) fn route(
+        &mut self,
+        destination: BranchTarget,
+        edge: usize,
+        state: FinalAssignments,
+    ) {
         let depth = match destination {
             BranchTarget::Yield(i, _) => self.yields[i].resources,
             BranchTarget::Break(i) => self.breaks[i].resources,
@@ -488,8 +497,10 @@ impl Context<'_, '_> {
     ) -> Result<()> {
         if falls {
             self.source_line(line);
-            self.code
-                .load(catch_all.exception, &Type::Object("java/lang/Throwable".into()))?;
+            self.code.load(
+                catch_all.exception,
+                &Type::Object("java/lang/Throwable".into()),
+            )?;
             self.code.op(0xbf, -1);
         }
         self.code
@@ -795,7 +806,10 @@ impl Context<'_, '_> {
             self.resource_uses.insert(name.into(), Default::default());
         }
         let checked = !(local.is_some()
-            && matches!(init, Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)));
+            && matches!(
+                init,
+                Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+            ));
         let close_name = close.map(str::to_owned);
         let index = self.push_cleanup(
             Finalizer::Resource {
@@ -859,11 +873,7 @@ impl Context<'_, '_> {
         if segment < end {
             segments.push((segment, end, throwable));
         }
-        self.code.handlers(
-            segments,
-            throwable,
-            self.frame_locals(),
-        );
+        self.code.handlers(segments, throwable, self.frame_locals());
         let primary = self.declare(
             &format!("<primary:{scope}>"),
             &Type::Object(throwable.into()),
@@ -888,12 +898,8 @@ impl Context<'_, '_> {
         }
         let close_end = self.code.position();
         let rethrow = self.code.jump(0xa7, 0);
-        self.code.handler(
-            close_start,
-            close_end,
-            throwable,
-            self.frame_locals(),
-        );
+        self.code
+            .handler(close_start, close_end, throwable, self.frame_locals());
         let suppressed = self.declare(
             &format!("<suppressed:{scope}>"),
             &Type::Object(throwable.into()),

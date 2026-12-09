@@ -116,7 +116,6 @@ struct RecordInput<'a> {
     mismatch: Option<String>,
 }
 
-
 impl LocalDecl {
     pub(super) fn binding_type(&self) -> Option<std::borrow::Cow<'_, Type>> {
         self.ty.as_ref().map(|ty| {
@@ -319,7 +318,11 @@ impl<'a> Context<'a, '_> {
         Ok(pattern.misses)
     }
 
-    pub(super) fn record_accessor_ranges(&mut self, accessors: Vec<(usize, usize)>, scope: usize) -> Result<()> {
+    pub(super) fn record_accessor_ranges(
+        &mut self,
+        accessors: Vec<(usize, usize)>,
+        scope: usize,
+    ) -> Result<()> {
         if accessors.is_empty() {
             return Ok(());
         }
@@ -433,7 +436,9 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         self.code.load(slot, source)?;
-        if !std::mem::take(&mut pattern.erased_operand) && self.needless_checkcast(source, target)? {
+        if !std::mem::take(&mut pattern.erased_operand)
+            && self.needless_checkcast(source, target)?
+        {
             return Ok(());
         }
         self.checkcast(target)
@@ -589,7 +594,10 @@ impl<'a> Context<'a, '_> {
         // type from the value, so javac finds no unchecked test.
         let raw = matches!(declared, Type::Object(_));
         let mismatch = self.pattern_cast_error(source, target, !raw)?;
-        let slot = match (self.hoisted_slot(hoisting::record_key(record)), &mut pattern.record_temp) {
+        let slot = match (
+            self.hoisted_slot(hoisting::record_key(record)),
+            &mut pattern.record_temp,
+        ) {
             (Some(slot), _) => slot,
             (None, Some(next)) => {
                 *next += 1;
@@ -646,7 +654,9 @@ impl<'a> Context<'a, '_> {
         }
         let mut nested = Vec::new();
         let mut children = Vec::with_capacity(patterns.len());
-        for (index, ((component, descriptor, ty), child)) in accessors.iter().zip(patterns).enumerate() {
+        for (index, ((component, descriptor, ty), child)) in
+            accessors.iter().zip(patterns).enumerate()
+        {
             pattern.path.push(index);
             let consumed = pattern.consumed.contains(&pattern.path);
             if !consumed {
