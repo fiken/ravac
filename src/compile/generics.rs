@@ -266,7 +266,11 @@ fn compatible_upper_bounds(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<
     if let Type::Intersection(_) = b {
         return compatible_upper_bounds(classes, b, a);
     }
-    if interface_bound(classes, a)? || interface_bound(classes, b)? {
+    // javac's `union` of closures keeps one parameterization of a class.
+    if interface_bound(classes, a)?
+        || interface_bound(classes, b)?
+        || matches!((a, b), (Type::Parameterized(x, _), Type::Parameterized(y, _)) if x == y)
+    {
         return Ok(true);
     }
     if let Type::Capture(c) = a
