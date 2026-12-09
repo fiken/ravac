@@ -1121,6 +1121,7 @@ pub enum BodyError {
     InvalidFunctionalGround(Type),
     UnexpectedFunctional(&'static str),
     ExactTypeRequired(Type),
+    ForeachNotApplicable(Type),
     TypeTestOperand(Type),
     PrimitivePatternTarget(Type),
     PrimitivePatternsDisabled,
@@ -1319,6 +1320,10 @@ impl BodyError {
                 "unexpected type\n  required: reference\n  found:    {}",
                 TypePrinter::new(classes).print(ty)
             ),
+            Self::ForeachNotApplicable(ty) => format!(
+                "for-each not applicable to expression type\n  required: array or java.lang.Iterable\n  found:    {}",
+                TypePrinter::new(classes).print(ty)
+            ),
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
@@ -1488,6 +1493,12 @@ impl BodyError {
                 "compiler.err.type.found.req: {}, (compiler.misc.type.req.ref)",
                 TypePrinter::new(classes).print(ty)
             ),
+            Self::ForeachNotApplicable(ty) => {
+                return format!(
+                    "compiler.err.foreach.not.applicable.to.type: {}, (compiler.misc.type.req.array.or.iterable)",
+                    TypePrinter::new(classes).print(ty)
+                );
+            }
             Self::ExactTypeRequired(ty) => {
                 return format!(
                     "compiler.err.type.found.req: {}, (compiler.misc.type.req.exact)",

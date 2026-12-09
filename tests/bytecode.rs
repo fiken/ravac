@@ -1019,3 +1019,20 @@ public class Main {
         &["$deserializeLambda$"],
     );
 }
+
+#[test]
+fn for_each_iterates_a_captured_array() {
+    compare_program(
+        "for-each-captured-array",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static class W<T> { public String toString() { return "w"; } }
+    @SuppressWarnings("unchecked")
+    static Optional<? extends W<String>[]> o() { return Optional.of(new W[] { new W<String>() }); }
+    public static void main(String[] args) {
+        for (W<String> w : o().get()) { System.out.println(w); }
+    }
+}"#,
+    );
+}

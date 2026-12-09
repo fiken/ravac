@@ -8182,11 +8182,44 @@ impl<'a, 'p> Context<'a, 'p> {
         let target = self.loops.pop().unwrap();
         self.finish_jumps(target, falls)
     }
-    fn for_each(&mut self, local: &LocalDecl, iterable: &Expr, body: &[Statement]) -> Result<()> {
+    fn for_each(
+        &mut self,
+        local: &LocalDecl,
+        iterable: &LocatedExpr,
+        offset: Option<usize>,
+        body: &[Statement],
+    ) -> Result<()> {
         let scope = self.locals.len();
         let failed = self.failed_value_site;
-        let mut array = self.materialized_expr(iterable)?;
-        let erroneous = array == Type::Null && self.failed_value_site != failed;
+        let mut array = self.materialized_expr(&iterable.expr)?;
+        if let Type::Capture(c) = &array
+            && matches!(c.upper, Type::Array(_))
+        {
+            array = c.upper.clone();
+        }
+        let mut erroneous = array == Type::Null && self.failed_value_site != failed;
+        // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.
+        if !erroneous
+            && let Some(site) = iterable.offset
+            && !matches!(array, Type::Array(_))
+            && (array == Type::Void
+                || !array.reference()
+                || generics::as_super(self.classes, &array, "java/lang/Iterable")?.is_none())
+        {
+            if array == Type::Void
+                && let Some(offset) = offset
+            {
+                self.report_body_error(offset, BodyError::VoidNotAllowed)?;
+            }
+            self.report_body_error(site, BodyError::ForeachNotApplicable(array.clone()))?;
+            match array.width() {
+                0 => {}
+                2 => self.code.op(0x58, -2),
+                _ => self.code.op(0x57, -1),
+            }
+            self.code.op(0x01, 1);
+            erroneous = true;
+        }
         // An expression that already produced an error has javac's error type and is accepted as a
         // collection.
         if erroneous {
@@ -9205,7 +9238,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::ForEach(local, iterable, body) => {
                 let before = std::mem::replace(&mut self.conditional, true);
-                self.for_each(local, &iterable.expr, body)?;
+                self.for_each(local, iterable, stmt.offset, body)?;
                 self.conditional = before;
             }
             Stmt::Throw(expr) => {

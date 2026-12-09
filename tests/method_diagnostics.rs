@@ -838,3 +838,24 @@ fn enum_methods_clash_with_the_generated_values_and_value_of() {
         &[],
     );
 }
+
+#[test]
+fn for_each_requires_an_array_or_iterable() {
+    compare_diagnostics(
+        "for-each-not-applicable",
+        &[(
+            "F.java",
+            r#"import java.util.*;
+class F {
+    static void foo() {}
+    void m(Object obj, int i, Map<String,String> map) {
+        for (var v : foo()) { }
+        for (Object x : obj) { }
+        for (int x : i) { }
+        for (String s : map) { s.length(); }
+    }
+}"#,
+        )],
+        &[],
+    );
+}
