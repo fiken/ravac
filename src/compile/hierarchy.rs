@@ -49,6 +49,7 @@ pub(crate) fn check_inheritance(
     incomplete: bool,
     missing_supers: &mut Vec<(usize, usize, BodyError)>,
     recovered: &mut Vec<(usize, usize, String)>,
+    local: &mut Vec<(usize, usize, String)>,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
     let mut roots: Vec<_> = units
@@ -106,9 +107,14 @@ pub(crate) fn check_inheritance(
                 recovered.push((file, site.offset, error.message(classes, raw)));
             }
         } else {
+            // Attr checks local and anonymous classes with their bodies.
             if root.local.is_none() && root.anonymous.is_none() {
                 check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                     report(file, offset, msg)
+                })?;
+            } else {
+                check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
+                    local.push((file, offset, msg))
                 })?;
             }
         }
@@ -959,32 +965,43 @@ pub(super) fn check_implementations<'a>(
                 // javac's `implementation` also takes a static or weaker member; the override
                 // checks report it.
                 let overrides = |c: &Class, m: &Method| {
-                    m.flags & ABSTRACT == 0
-                        && (m.flags & PRIVATE == 0 || c.name == class.name)
+                    (m.flags & PRIVATE == 0 || c.name == class.name)
                         && (m.flags & 0x0040 != 0
                             || m.binary_signature.is_none()
                                 && required.binary_signature.is_none()
                                 && m.descriptor() == signature
                             || clashes::adapted_return(classes, &receiver, c, m, owner, required))
                 };
-                // javac's `implementation` takes any member that overrides, not just the erased match.
-                if erroneous
-                    || interface_candidate(class, owner, required, classes)?
-                    || declared.is_some_and(|(c, m)| overrides(c, m))
-                    || std::iter::once(class)
-                        .chain(supers.iter().copied())
-                        .filter(|c| {
-                            required.flags & (PUBLIC | PROTECTED) != 0
-                                || package(&c.name) == package(&owner.name)
-                        })
-                        .any(|c| {
-                            c.methods.iter().any(|m| {
-                                m.name == required.name
+                // javac's `implementation` takes the first class with an overriding member, which
+                // may be the abstract method itself.
+                let implementation = std::iter::once(class)
+                    .chain(supers.iter().copied())
+                    .filter(|c| {
+                        required.flags & (PUBLIC | PROTECTED) != 0
+                            || package(&c.name) == package(&owner.name)
+                    })
+                    .find_map(|c| {
+                        // Outside the subtypes of the owner only a concrete method is inherited.
+                        let direct = classes.is_subtype(&c.name, &owner.name).unwrap_or(false);
+                        let mut found = c.methods.iter().filter(|m| {
+                            std::ptr::eq(*m, required)
+                                || m.name == required.name
                                     && m.params.len() == required.params.len()
                                     && m.flags & STATIC == 0
+                                    && (direct || m.flags & ABSTRACT == 0)
                                     && overrides(c, m)
-                            })
+                        });
+                        let first = found.next()?;
+                        Some(if first.flags & ABSTRACT == 0 {
+                            first
+                        } else {
+                            found.find(|m| m.flags & ABSTRACT == 0).unwrap_or(first)
                         })
+                    });
+                if erroneous
+                    || interface_candidate(class, owner, required, classes)?
+                    || declared.is_some_and(|(c, m)| m.flags & ABSTRACT == 0 && overrides(c, m))
+                    || implementation.is_some_and(|m| !std::ptr::eq(m, required))
                 {
                     continue;
                 }

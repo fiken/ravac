@@ -2554,6 +2554,7 @@ fn compile_sources(
     };
     let mut missing_supers = vec![];
     let mut final_supers = vec![];
+    let mut local_supers = vec![];
     compile::check_inheritance(
         &units,
         &origins,
@@ -2562,6 +2563,7 @@ fn compile_sources(
         missing_types,
         &mut missing_supers,
         &mut final_supers,
+        &mut local_supers,
         &mut report,
     )?;
     recoverable &= !invalid_header && errors.is_empty();
@@ -2931,6 +2933,12 @@ fn compile_sources(
         return Ok(ExitCode::SUCCESS);
     }
     if !diagnostics.is_empty() && (!recoverable || diagnostics.len() != entered_issues) {
+        // Without attribution, still report the supertypes of local and anonymous classes.
+        for (file, offset, msg) in local_supers {
+            if !reported_positions.contains(&(file, offset)) {
+                diagnostics.push(located(file, offset, msg));
+            }
+        }
         let report = lint.report(
             &mut warnings,
             inputs,
