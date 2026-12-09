@@ -939,6 +939,10 @@ fn missing_supertype_overrides(
     Ok(())
 }
 
+fn errors_since(errors: Option<&Vec<BodyDiagnostic>>, start: usize) -> &[BodyDiagnostic] {
+    errors.map_or(&[], |errors| &errors[start.min(errors.len())..])
+}
+
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
     match method.override_site {
         Some(site) if method.flags & STATIC != 0 => (
@@ -1323,7 +1327,15 @@ pub fn compile_shared<'a>(
     }
     if invalid_members {
         // javac's checkAllDefined comes first, and Log drops later errors at its position.
+        // Implementations matched by erasure are unreliable after a same-erasure clash.
+        let reported = |key: &str| {
+            errors_since(diagnostics.as_deref(), header_start)
+                .iter()
+                .any(|e| matches!(&e.kind, BodyError::MethodDeclaration(m) if m.starts_with(key)))
+        };
+        let clash = reported("compiler.err.name.clash.same.erasure.no.override");
         if class.flags & (ABSTRACT | INTERFACE) == 0
+            && (!clash || reported("compiler.err.does.not.override.abstract"))
             && let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics)
             && let Ok(hierarchy::Implementations::Invalid(message)) =
                 hierarchy::check_implementations(
