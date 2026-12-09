@@ -94,19 +94,7 @@ impl Parser<'_> {
             let outer = std::mem::replace(&mut self.static_boundary, self.generic_owners.len());
             let args = self.args(site);
             self.static_boundary = outer;
-            match args {
-                Ok(args) => args,
-                Err(_)
-                    if matches!(&self.syntax_error,
-                        Some((_, _, DeclarationError::Expected(tokens))) if tokens == &[")", ","]
-                    ) =>
-                {
-                    self.recover_syntax_error();
-                    self.skip_to_statement();
-                    return Ok(true);
-                }
-                Err(err) => return Err(err),
-            }
+            args?
         } else {
             InvocationArgs {
                 diamond: None,
@@ -143,6 +131,10 @@ impl Parser<'_> {
             args,
             subclass,
         });
+        if self.error_end.is_some_and(|end| self.words[self.pos].0 <= end) {
+            self.skip_to(RecoveryTarget::Member);
+            return Ok(true);
+        }
         if !self.take(",") && !matches!(self.peek(), ";" | "}" | "") {
             self.expected(&[",", "}", ";"]);
             self.recover_syntax_error();

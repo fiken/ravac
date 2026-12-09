@@ -3414,6 +3414,10 @@ struct Parser<'a> {
     /// Token where an erroneous primary ends after javac's in-place recovery, like `?` in
     /// `m.<?>f()`. The expression continues there.
     resume_expression: Option<usize>,
+    /// Parse one member of a class without braces: a top-level method or field.
+    single_member: bool,
+    /// Whether a top-level method or field made javac 21 parse an unnamed class.
+    unnamed_member: bool,
     /// Errors javac discovers only during class attribution.
     generic_owners: Vec<Type>,
     static_boundary: usize,
@@ -3744,6 +3748,8 @@ impl<'a> Source<'a> {
             syntax_error_end: None,
             error_end: None,
             resume_expression: None,
+            single_member: false,
+            unnamed_member: false,
             generic_owners: vec![],
             static_boundary: 0,
             inner_depths: vec![],
@@ -4780,11 +4786,46 @@ impl<'a> Parser<'a> {
             result.append(&mut self.generated);
             result.push(class);
         }
+        if self.unnamed_member
+            && let Some(offset) = self.source.package_offset()
+        {
+            self.declaration_errors
+                .push((offset, DeclarationError::UnnamedClassPackage));
+        }
         imports
             .file
             .check_singles(&result, &mut self.checks.imports);
         sealed::infer_permits(&mut result)?;
         Ok(result)
+    }
+
+    /// javac 21's speculative `topLevelMethodOrFieldDeclaration`: `[<..>] [@A] (void | Type) name`
+    /// followed by `(`, or by `=` or `;` for a field.
+    fn top_level_member_start(&self) -> bool {
+        let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
+        let mut i = self.pos;
+        let generic = word(i) == "<";
+        if generic {
+            let Some(end) = self.type_arguments_end(i) else {
+                return false;
+            };
+            i = end;
+        }
+        i = self.after_annotations(i);
+        let void = word(i) == "void";
+        if void || primitive_keyword(word(i)) {
+            i += 1;
+        } else if identifier(word(i)) {
+            i = self.end_of_name_at(i);
+        } else {
+            return false;
+        }
+        if !void {
+            i = self.type_expression_end(i).1;
+        }
+        identifier(word(i))
+            && (word(i + 1) == "("
+                || !void && !generic && matches!(word(i + 1), "=" | ";"))
     }
 
     fn skip_top_level(&mut self, before_types: bool) {
@@ -4795,6 +4836,10 @@ impl<'a> Parser<'a> {
                     return;
                 }
                 "" | "@" | "class" | "enum" | "interface" | "public" | "final" | "abstract" => {
+                    return;
+                }
+                // The closing brace of an unnamed class.
+                "}" if self.pos + 2 == self.words.len() && !self.source.unnamed_sites.is_empty() => {
                     return;
                 }
                 "import" if before_types => return,
@@ -4844,6 +4889,7 @@ impl<'a> Parser<'a> {
     }
 
     fn top_level_type(&mut self) -> Result<Option<Class>> {
+        let first = self.pos;
         let start = self.words[self.pos].0;
         let mut annotations = annotations::ModifierAnnotations::default();
         let mut flags = 0;
@@ -4874,6 +4920,34 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             flags |= flag;
         }
+        let word = self.peek();
+        if self.release == 21
+            && self.source.compiler_release < 25
+            && self.source.unnamed_sites.is_empty()
+            && !matches!(word, "class" | "interface" | "enum")
+            && !(word == "record" && identifier_token(self.words[self.pos + 1].1))
+            && self.top_level_member_start()
+        {
+            // javac 21 parses the member into an unnamed class. Without one from the start, an
+            // earlier syntax error has ended the class early, so the member is only checked.
+            if !self.source.preview && !self.unnamed_member {
+                self.declaration_errors
+                    .push((self.words[self.pos].0, DeclarationError::UnnamedClassPreview));
+            }
+            self.unnamed_member = true;
+            self.pos = first;
+            let mut member = Class::descriptor(
+                "<unnamed>".into(),
+                Some("java/lang/Object".into()),
+                FINAL,
+                vec![],
+                self.imports.clone(),
+            );
+            member.local = None;
+            self.single_member = true;
+            self.class_members(member, "<unnamed>")?;
+            return Ok(None);
+        }
         let illegal = flags & !(ABSTRACT | STRICTFP | PUBLIC | FINAL);
         if illegal != 0 {
             let names: Vec<_> = [
@@ -4889,13 +4963,14 @@ impl<'a> Parser<'a> {
             .filter(|(flag, _)| illegal & flag != 0)
             .map(|(_, name)| name)
             .collect();
+            // javac's class tree starts at `interface` in `@interface`.
+            let at = self.pos + usize::from(self.peek() == "@");
             self.declaration_errors.push((
-                self.words[self.pos].0,
+                self.words[at].0,
                 DeclarationError::IllegalModifier(names.join(",")),
             ));
             flags &= !illegal;
         }
-        let word = self.peek();
         if !matches!(word, "class" | "interface" | "enum" | "@")
             && !(word == "record" && identifier_token(self.words[self.pos + 1].1))
         {
@@ -5565,13 +5640,18 @@ impl<'a> Parser<'a> {
         let class_variables = self.type_variables.clone();
         let mut fields = HashSet::default();
         let mut static_init = vec![];
+        let single = std::mem::take(&mut self.single_member);
+        let mut parsed_member = false;
         // javac's `classInterfaceOrRecordBody` skips to the body after a header error and leaves
         // the class empty without one.
         let mut no_body = false;
         if self.peek().is_empty() {
             return Err(self.expected(&["{"]));
         }
-        if !self.accept("{") || self.error_end.is_some_and(|end| self.words[self.pos].0 <= end) {
+        if single {
+        } else if !self.accept("{")
+            || self.error_end.is_some_and(|end| self.words[self.pos].0 <= end)
+        {
             self.skip_to(RecoveryTarget::MethodBody);
             no_body = !self.take("{");
         }
@@ -5589,6 +5669,24 @@ impl<'a> Parser<'a> {
             if let Some(docs) = compact_member_docs.take() {
                 self.pending_docs = docs;
                 self.discard_doc_comments();
+            }
+            if single {
+                if parsed_member {
+                    break;
+                }
+                parsed_member = true;
+            }
+            if self.peek() == "}"
+                && self.pos + 2 != self.words.len()
+                && class.enclosing.is_none()
+                && class.local.is_none()
+                && class.anonymous.is_none()
+                && !self.source.unnamed_sites.is_empty()
+            {
+                // A `}` that closes nothing in a file with an unnamed class, reported with the
+                // other invalid top-level items.
+                self.pos += 1;
+                continue;
             }
             if no_body || self.take("}") {
                 break;
@@ -5941,7 +6039,11 @@ impl<'a> Parser<'a> {
                 self.skip_to(RecoveryTarget::Member);
                 continue;
             }
-            let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
+            // javac's `constructorOrMethodOrFieldDeclaration` takes anything but `(` as a field.
+            let field = !constructor
+                && self.peek() != "("
+                && ty != Type::Void
+                && formals.is_empty();
             let modifier_error = if field {
                 modifiers::field(&mut flags, is_interface)
             } else if constructor {
@@ -6047,7 +6149,14 @@ impl<'a> Parser<'a> {
                         self.save_doc_comments(Some(declaration_start), self.words[self.pos].0);
                     let field_type = self.array_type(ty.clone(), dims, name_offset);
                     if is_interface && self.peek() != "=" {
-                        return Err(self.expected_here(&["="]));
+                        let here = self.words[self.pos].0;
+                        self.set_error_end(here);
+                        let error = if self.peek().is_empty() {
+                            DeclarationError::PrematureEof
+                        } else {
+                            DeclarationError::Expected(vec!["=".into()])
+                        };
+                        self.report_syntax_error_at(here, here, error);
                     }
                     let mut initializer = None;
                     if self.take("=") {
@@ -6150,6 +6259,10 @@ impl<'a> Parser<'a> {
                     });
                     if !self.take(",") {
                         if !self.take(";") {
+                            if self.peek().is_empty() {
+                                return Err(self.expected(&[";"]));
+                            }
+                            self.set_error_end(self.words[self.pos].0);
                             self.report_syntax_error(
                                 self.previous_end(),
                                 DeclarationError::MissingSemicolon,
@@ -6165,7 +6278,11 @@ impl<'a> Parser<'a> {
                             .push((name_offset, DeclarationError::UnderscoreAsIdentifier(true)));
                         "_".into()
                     } else {
-                        self.name()?
+                        match self.name() {
+                            Ok(name) => name,
+                            Err(_) if self.recover_syntax_error() => format!("<error:{}>", self.pos),
+                            Err(err) => return Err(err),
+                        }
                     };
                 }
                 if invalid_record_field {
@@ -6342,6 +6459,7 @@ impl<'a> Parser<'a> {
                     let method_name = &name;
                     parameter_names.push(self.words[self.pos].0);
                     let missing_name = void_parameter && matches!(self.peek(), "[" | "@");
+                    let mut recovered_name = false;
                     let mut name = if missing_name {
                         self.report_syntax_error(
                             self.previous_end(),
@@ -6349,7 +6467,15 @@ impl<'a> Parser<'a> {
                         );
                         format!("<error:{}>", self.pos)
                     } else {
-                        self.name()?
+                        match self.name() {
+                            Ok(name) => name,
+                            // javac's `ident()` reports the name and continues.
+                            Err(_) if self.recover_syntax_error() => {
+                                recovered_name = true;
+                                format!("<error:{}>", self.pos)
+                            }
+                            Err(err) => return Err(err),
+                        }
                     };
                     // The first parameter can be a receiver. A qualified name without `this` is an
                     // error.
@@ -6419,7 +6545,7 @@ impl<'a> Parser<'a> {
                             vararg_site = first_parameter;
                         }
                     }
-                    if missing_name && !matches!(self.peek(), "," | ")") {
+                    if (missing_name || recovered_name) && !matches!(self.peek(), "," | ")") {
                         self.report_syntax_error(
                             self.previous_end(),
                             DeclarationError::ParameterDelimiter,
@@ -7459,6 +7585,9 @@ impl<'a> Parser<'a> {
         self.extend_annotations(&mut annotations)?;
         let first_issue = self.checks.enter_issues.len();
         let mut alternatives = vec![];
+        // The single alternative's type and its deferred `checkClassType` error, since brackets
+        // after the name make javac check the array type instead.
+        let mut single;
         loop {
             let mut site = SupertypeSite::default();
             let start = self.pos;
@@ -7468,6 +7597,7 @@ impl<'a> Parser<'a> {
                 ty = self.array_type(ty, dimensions, self.words[start].0);
             }
             self.scoping_annotations(start, &ty, &annotations, true)?;
+            single = Some((ty.clone(), None));
             let mut erroneous = false;
             let name = match ty {
                 Type::Object(name) => name,
@@ -7482,10 +7612,12 @@ impl<'a> Parser<'a> {
                         .find(|&i| matches!(ty, Type::Array(_)) && self.words[i].1 == "[")
                         .unwrap_or(start);
                     let found = (self.lookup.print_type)(&ty);
-                    self.invalid_type_use(
-                        self.words[tree].0,
-                        DeclarationError::InvalidSupertype(found),
-                    );
+                    let error = DeclarationError::InvalidSupertype(found);
+                    if self.peek() == "|" {
+                        self.invalid_type_use(self.words[tree].0, error);
+                    } else if let Some((_, pending)) = &mut single {
+                        *pending = Some((self.words[tree].0, error));
+                    }
                     erroneous = true;
                     "java/lang/Throwable".into()
                 }
@@ -7514,6 +7646,26 @@ impl<'a> Parser<'a> {
         } else {
             self.binding_name()?
         };
+        if let Some((ty, mut pending)) = single.take().filter(|_| alternatives.len() == 1) {
+            if self.peek() == "["
+                && !name.starts_with("<unnamed:")
+                && matches!(
+                    ty,
+                    Type::Object(_) | Type::Parameterized(..) | Type::Array(_)
+                )
+            {
+                let bracket = self.words[self.pos].0;
+                let (dimensions, _) = self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
+                let ty = self.array_type(ty, dimensions, bracket);
+                let found = (self.lookup.print_type)(&ty);
+                pending = Some((bracket, DeclarationError::InvalidSupertype(found)));
+                alternatives[0].erroneous = true;
+                alternatives[0].name = "java/lang/Throwable".into();
+            }
+            if let Some((offset, error)) = pending {
+                self.invalid_type_use(offset, error);
+            }
+        }
         self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
         if name.starts_with("<unnamed:") && self.peek() == "[" {
             self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
@@ -7869,6 +8021,13 @@ impl<'a> Parser<'a> {
                 parenthesized,
             });
         }
+        if let Some((tree, end)) = self.generic_type_statement() {
+            self.pos = end;
+            self.declaration_errors
+                .push((tree, DeclarationError::NotStatement(self.words[end].0)));
+            self.end_statement();
+            return Ok(Stmt::Eval(Expr::erroneous(tree)));
+        }
         let start = self.pos;
         let stmt = match self.local_declaration(false) {
             Ok(Some(local)) => self.local_declarations(local, false, self.words[start].0)?,
@@ -7985,6 +8144,34 @@ impl<'a> Parser<'a> {
             && (matches!(after, [(_, "["), (_, "]"), ..] | [(_, "<" | "@"), ..])
                 || after[0].1 == "_"
                 || identifier(after[0].1))
+    }
+    /// A parameterized type that javac's `term(EXPR | TYPE)` parses as a statement without a
+    /// declarator name after it: its tree position and end.
+    fn generic_type_statement(&self) -> Option<(usize, usize)> {
+        let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
+        if !identifier(self.peek()) {
+            return None;
+        }
+        let name_end = self.end_of_name();
+        let mut tree = None;
+        let mut i = name_end;
+        while let Some(after) = self.type_arguments_end(i) {
+            tree = Some(self.words[i].0);
+            i = after;
+            while word(i) == "." && identifier(word(i + 1)) {
+                tree = Some(self.words[i].0);
+                i += 2;
+            }
+        }
+        let tree = tree?;
+        let (type_end, end) = self.type_expression_end(name_end);
+        if type_end != i
+            || identifier(word(end))
+            || matches!(word(end), "_" | "." | "@")
+        {
+            return None;
+        }
+        Some((if end > type_end { self.words[type_end].0 } else { tree }, end))
     }
     /// End of a qualified name with type annotations (`a.@A B.C`) starting at `i`.
     fn annotated_name_end(&self, mut i: usize) -> usize {
@@ -8345,18 +8532,16 @@ impl<'a> Parser<'a> {
             other => Stmt::Eval(other),
         })
     }
+    /// javac's `accept` for a list's closing token.
     fn missing_list_separator(&mut self, expected: &[&str]) -> Result<()> {
-        if !self.peek().is_empty()
-            && (self
-                .syntax_error_end
-                .is_some_and(|end| self.previous_end() <= end)
-                || self
-                    .source
-                    .lexer_suppresses(self.previous_end(), self.words[self.pos].0))
-        {
-            return Ok(());
+        if self.peek().is_empty() {
+            return Err(self.expected(expected));
         }
-        Err(self.expected(expected))
+        let here = self.words[self.pos].0;
+        self.set_error_end(here);
+        let error = DeclarationError::Expected(expected.iter().map(|t| t.to_string()).collect());
+        self.report_syntax_error_at(self.previous_end(), here, error);
+        Ok(())
     }
 
     fn array_initializer(

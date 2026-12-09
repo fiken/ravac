@@ -272,6 +272,8 @@ pub enum DeclarationError {
     UnderscoreNotVariable,
     UnderscoreBrackets,
     UnnamedPreviewDisabled,
+    UnnamedClassPreview,
+    UnnamedClassPackage,
     MissingUnnamedInitializer,
     KeywordAsIdentifier(&'static str),
 }
@@ -339,6 +341,8 @@ impl DeclarationError {
                 | Self::ThisAsIdentifier
                 | Self::UnderscoreNotVariable
                 | Self::UnnamedPreviewDisabled
+                | Self::UnnamedClassPreview
+                | Self::UnnamedClassPackage
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
@@ -762,6 +766,10 @@ impl DeclarationError {
             (Self::UnderscoreAsIdentifier(false), false) => "as of release 9, '_' is a keyword, and may not be used as an identifier".into(),
             (Self::UnderscoreAsIdentifier(true), true) => "compiler.err.use.of.underscore.not.allowed".into(),
             (Self::UnderscoreAsIdentifier(true), false) => "as of release 21, the underscore keyword '_' is only allowed to declare\n  unnamed patterns, local variables, exception parameters or lambda parameters".into(),
+            (Self::UnnamedClassPreview, true) => "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.unnamed.classes)".into(),
+            (Self::UnnamedClassPreview, false) => "unnamed classes are a preview feature and are disabled by default.\n  (use --enable-preview to enable unnamed classes)".into(),
+            (Self::UnnamedClassPackage, true) => "compiler.err.unnamed.class.should.not.have.package.declaration".into(),
+            (Self::UnnamedClassPackage, false) => "unnamed class should not have package declaration".into(),
             (Self::UnnamedPreviewDisabled, true) => "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.unnamed.variables)".into(),
             (Self::UnnamedPreviewDisabled, false) => "unnamed variables are a preview feature and are disabled by default.\n  (use --enable-preview to enable unnamed variables)".into(),
             (Self::MissingUnnamedInitializer, _) => Self::Expected(vec!["=".into()]).message(raw),
