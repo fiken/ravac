@@ -1765,6 +1765,24 @@ impl Parser<'_> {
                 args.shrink_to_fit();
                 return Ok(args);
             }
+            if self.peek() == "."
+                && !identifier(self.words[self.pos + 1].1)
+                && !matches!(self.words[self.pos + 1].1, "@" | "<" | "")
+            {
+                // javac's type name takes the `.` and reports the missing identifier after it.
+                self.pos += 1;
+                let here = self.words[self.pos].0;
+                self.set_error_end(here);
+                let error = DeclarationError::Expected(vec!["<identifier>".into()]);
+                self.report_syntax_error_at(self.previous_end(), here, error);
+                while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                    self.pos += 2;
+                }
+                if self.take(">") {
+                    args.shrink_to_fit();
+                    return Ok(args);
+                }
+            }
             if !self.take(",") {
                 let err = self.expected_here(&[">", ","]);
                 if !self.recover_syntax_error() {
