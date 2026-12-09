@@ -2628,6 +2628,14 @@ impl Expr {
         bindings
     }
 
+    /// The operand under any `!` operators.
+    pub fn without_negations(&self) -> &Expr {
+        match self {
+            Self::Unary(UnaryOp::Not, operand, _) => operand.without_negations(),
+            _ => self,
+        }
+    }
+
     /// `bindings` with those javac leaves in scope after a `match.binding.exists` error.
     pub fn recovered_bindings(&self, outcome: bool) -> Vec<&LocalDecl> {
         let mut bindings = vec![];

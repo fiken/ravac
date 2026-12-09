@@ -1719,6 +1719,8 @@ struct Context<'a, 'p> {
     match_bindings: HashSet<usize>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
+    /// Static type of the last type test's operand.
+    type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
     /// Binding contexts by binding key, as `hoisting` registered them.
@@ -1846,6 +1848,7 @@ impl<'a, 'p> Context<'a, 'p> {
             forbidden_locals: HashSet::default(),
             match_bindings: HashSet::default(),
             declared_bindings: HashMap::default(),
+            type_test_source: None,
             slot_aliases: HashMap::default(),
             hoist_roots: HashMap::default(),
             pending_alias: None,
@@ -7457,8 +7460,13 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Expr::Unary(UnaryOp::Not, operand, _)
                 if matches!(
-                    **operand,
-                    Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..)
+                    operand.without_negations(),
+                    Expr::Compare(..)
+                        | Expr::And(..)
+                        | Expr::Or(..)
+                        | Expr::Matches(..)
+                        | Expr::Switch(..)
+                        | Expr::Conditional(..)
                 ) =>
             {
                 self.boolean_value(expr)
@@ -8846,6 +8854,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let source = self
             .type_test_value(value, site.value)?
             .map(|source| generics::capture_conversion(self.classes, source, value));
+        self.type_test_source.clone_from(&source);
         if self.classes.erroneous_type(ty)? {
             return Ok(None);
         }
@@ -8936,7 +8945,17 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x03, 1);
             return Ok(vec![self.code.jump(0x99, -1)]);
         }
-        if let Some(source) = self.type_test_operand(value, ty, Some(local), site.positions())? {
+        // TransPatterns declares the binding and a temporary before the tested expression.
+        let reserved = (local.name != "_" && !matches!(value, Expr::Name(..)) && value.branches())
+            .then(|| {
+                let hoisted = self.hoisted_slot(local.name_offset).is_some();
+                self.reserve_slots(1 + if hoisted { 0 } else { ty.width() as usize })
+            });
+        let operand = self.type_test_operand(value, ty, Some(local), site.positions());
+        if let Some(scope) = reserved {
+            self.locals.truncate(scope);
+        }
+        if let Some(source) = operand? {
             // javac's TransPatterns tests a local without a temporary; Lower then copies it.
             let erased = self.erased_test.take();
             let operand = match value {
@@ -8975,19 +8994,36 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
         };
+        // TransPatterns tests any local variable without a temporary, so Lower reads a captured
+        // one twice.
+        let captured = source.is_none()
+            && matches!(value, Expr::Name(name, _)
+                if self.class.local_captures().any(|c| c.local == *name));
         let hoisted = self.hoisted_slot(local.name_offset).is_some();
         let temp = self.local_slots() + usize::from(!hoisted);
-        if source.is_none() {
+        if source.is_none() && !captured {
             self.code.local(0x3a, temp, -1)?;
             self.code.local(0x19, temp, 1)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
-        match source {
-            Some((slot, source)) => self.code.load(slot, &source)?,
-            None => self.code.local(0x19, temp, 1)?,
+        let tested = match source {
+            Some((slot, source)) => {
+                self.code.load(slot, &source)?;
+                Some(source)
+            }
+            None if captured => Some(self.expr(value)?),
+            None => {
+                self.code.local(0x19, temp, 1)?;
+                self.type_test_source.take()
+            }
+        };
+        // Gen drops TransPatterns' cast where the tested type is already a subtype.
+        if !tested.is_some_and(|from| {
+            from.class_name().is_some() && self.needless_checkcast(&from, ty).unwrap_or(false)
+        }) {
+            self.checkcast(ty)?;
         }
-        self.checkcast(ty)?;
         self.store_binding(local, ty)?;
         Ok(vec![no])
     }
@@ -8997,7 +9033,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let scope = self.locals.len();
         let scoped_start = self.scoped_locals.len();
-        let taken = expr.any_binding(false, &|_| true);
+        let taken = false;
         let branch = self.condition_jumps(expr, taken)?;
         self.finals.merge(branch.taken);
         self.code.op(if taken { 0x03 } else { 0x04 }, 1);
@@ -10352,7 +10388,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 let mut yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty() && lowered.is_none())
                     .then(|| self.code.jump(0xa7, 0));
-                self.push_outcome_bindings(&false_bindings, true);
+                // Where the `then` branch falls through, it joins without the bindings.
+                if end.is_some() || !yes_continues {
+                    self.push_outcome_bindings(&false_bindings, true);
+                }
                 self.land_all(otherwise.jumps)?;
                 let no_continues = self
                     .pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.block(no)))?;

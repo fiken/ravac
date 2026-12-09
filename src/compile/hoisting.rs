@@ -424,6 +424,15 @@ impl<'a, 'p> Context<'a, 'p> {
         Some(self.slot_at(index))
     }
 
+    /// Reserves `width` slots like javac's `newLocal` before the variable's initializer runs.
+    pub(super) fn reserve_slots(&mut self, width: usize) -> usize {
+        let scope = self.locals.len();
+        for i in 0..width {
+            self.push_local(&format!("{PLACEHOLDER}reserved{i}>"), &Type::Int);
+        }
+        scope
+    }
+
     fn register(&mut self, decls: Vec<HoistDecl>) {
         let decls: std::rc::Rc<[HoistDecl]> = decls.into();
         for decl in decls.iter() {
