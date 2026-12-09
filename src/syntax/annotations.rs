@@ -259,6 +259,7 @@ impl Parser<'_> {
             scope,
             in_body: self.block_depth > 0,
             static_field: false,
+            parameters: None,
             type_variable,
             depth: self.attribution_depth(),
             class: self.class_order.last().copied().unwrap_or(0),

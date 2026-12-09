@@ -5493,7 +5493,8 @@ impl<'a> Parser<'a> {
                 definition.supertype = extended
                     .as_ref()
                     .map(|(_, site)| site.application.unwrap_or(site.offset));
-                definition.extended = extended.and_then(|(ty, _)| ty.declared_name().map(Into::into));
+                definition.extended =
+                    extended.and_then(|(ty, _)| ty.declared_name().map(Into::into));
                 while self.take(",") {
                     self.supertype(&name, &mut annotations, 0)?;
                 }
@@ -7019,6 +7020,18 @@ impl<'a> Parser<'a> {
                 );
                 self.skip_to(RecoveryTarget::MethodBody);
                 missing_body = self.peek() != "{";
+            }
+            if !params.is_empty() {
+                let names: std::rc::Rc<[String]> =
+                    params.iter().map(|(name, _)| name.clone()).collect();
+                for site in self.checks.annotations.iter_mut().rev() {
+                    if site.offset < declaration_start {
+                        break;
+                    }
+                    if !site.nested && !site.in_body {
+                        site.parameters = Some(names.clone());
+                    }
+                }
             }
             let mut body = if parameter_semicolon.is_some() {
                 vec![]

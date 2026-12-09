@@ -57,6 +57,8 @@ pub struct UseSite {
     pub in_body: bool,
     /// The annotation is on a static field, where javac checks forward references.
     pub static_field: bool,
+    /// Parameters of the annotated method, which javac's `Annotate` sees in the method's scope.
+    pub parameters: Option<std::rc::Rc<[String]>>,
     /// The name resolves to a type variable rather than an annotation type.
     pub type_variable: bool,
     /// Enclosing bodies and initializers. Zero denotes annotations validated by javac's Enter

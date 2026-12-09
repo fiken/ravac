@@ -311,6 +311,7 @@ pub(super) struct Attribution<'u, 'c, 'e> {
     /// The current annotation occurs in a method body, so unknown names may be local variables.
     body: bool,
     static_field: bool,
+    parameters: Option<std::rc::Rc<[String]>>,
     pub(super) local_declaration: Option<usize>,
     emit: &'e mut dyn FnMut(usize, String),
     warn_preview: &'e mut dyn FnMut(usize, String),
@@ -334,6 +335,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             raw,
             body: false,
             static_field: false,
+            parameters: None,
             local_declaration: None,
             emit,
             warn_preview,
@@ -360,6 +362,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         if expected.is_none() {
             self.body = site.in_body;
             self.static_field = site.static_field;
+            self.parameters.clone_from(&site.parameters);
         }
         // Name lookup fails at the first component or at a dot within the name.
         let name = site.offset..=site.name_offset;
@@ -457,6 +460,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
     pub(super) fn default(&mut self, default: &DefaultSite) -> Result<()> {
         self.body = false;
         self.static_field = false;
+        self.parameters = None;
         let ty = self.resolved(&default.ty)?.then_some(&default.ty);
         self.value(ty, &default.value, default.scope.as_deref())
     }
@@ -859,6 +863,14 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
     ) -> Result<Member<'c>> {
         if self.body {
             return Ok(Member::Unknown);
+        }
+        // A parameter is no constant.
+        if self
+            .parameters
+            .as_deref()
+            .is_some_and(|names| names.iter().any(|n| n == name))
+        {
+            return Ok(Member::Value);
         }
         let mut current = scope;
         while let Some(class) = current {
