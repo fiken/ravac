@@ -323,7 +323,7 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    fn warn_assignment(
+    pub(super) fn warn_assignment(
         &self,
         from: &Type,
         to: &Type,

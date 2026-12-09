@@ -8847,6 +8847,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
+        if let Some(site) = iterable.offset {
+            self.warn_assignment(element, ty, site, None)?;
+        }
         self.convert_at(element, ty, iterable.offset, None)?;
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
@@ -8907,6 +8910,9 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .interface_method("java/util/Iterator", "next", "()Ljava/lang/Object;");
         self.code.invoke_interface(next, 0, 0)?;
+        if let Some(site) = site {
+            self.warn_assignment(&element, ty, site, None)?;
+        }
         if ty.reference() {
             if !assignable(self.classes, &element, ty)? {
                 self.convert_at(&element, ty, site, None)?;
