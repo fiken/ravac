@@ -55,21 +55,21 @@ impl TypedPattern {
 }
 
 #[derive(Default)]
-struct RecordMatch<'p> {
-    next_temp: usize,
+struct RecordMatch {
+    /// javac's `let` temporary for an operand that is not a local.
+    operand_temp: usize,
+    /// javac's `let` temporary for each component value.
+    component_temp: usize,
+    /// The next `record_input` reads the instanceof or case operand.
+    top: bool,
     /// Local holding the instanceof operand, which javac tests without a temporary.
     source_local: Option<(usize, Type)>,
-    bindings: Vec<PendingBinding<'p>>,
     misses: Vec<usize>,
     accessors: Vec<(usize, usize)>,
-}
-
-struct PendingBinding<'p> {
-    local: &'p LocalDecl,
-    ty: Type,
-    value: usize,
-    slot: usize,
-    depth: usize,
+    /// Next slot for a synthetic record outside javac's hoisted contexts.
+    record_temp: Option<usize>,
+    /// Slot and type of a `typeSwitch` selector that the record `case` label binds.
+    case_selector: Option<(usize, Type)>,
 }
 
 #[derive(Default)]
@@ -108,13 +108,6 @@ struct RecordInput<'a> {
     mismatch: Option<String>,
 }
 
-impl RecordMatch<'_> {
-    fn temporary(&mut self, ty: &Type) -> usize {
-        let slot = self.next_temp;
-        self.next_temp += ty.width() as usize;
-        slot
-    }
-}
 
 impl LocalDecl {
     pub(super) fn binding_type(&self) -> Option<std::borrow::Cow<'_, Type>> {
@@ -142,7 +135,7 @@ impl<'a> Context<'a, '_> {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
         };
-        let (_, misses) = self.record_match(&source, record, outer, local)?;
+        let (_, misses) = self.record_match(&source, record, outer, local, true)?;
         if when_true {
             let yes = self.code.jump(0xa7, 0);
             self.truncate_locals(scope);
@@ -240,7 +233,7 @@ impl<'a> Context<'a, '_> {
         record: &RecordPattern,
         outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
-        self.record_match(source, record, outer, None)
+        self.record_match(source, record, outer, None, false)
     }
 
     fn record_match(
@@ -249,58 +242,77 @@ impl<'a> Context<'a, '_> {
         record: &RecordPattern,
         outer: usize,
         source_local: Option<(usize, Type)>,
+        expression: bool,
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
+        if expression {
+            self.hoist_record(record, true);
+        }
+        let hoisted = self.hoisted_slot(hoisting::record_key(record)).is_some();
+        let operand_temp = self.local_slots();
+        // Without hoisting, synthetic records follow the bindings like javac 21's temporaries.
+        let (bindings, records) = self.record_slots(record);
+        let component_temp = operand_temp
+            + if !hoisted {
+                bindings + records
+            } else if source_local.is_some() {
+                0
+            } else {
+                source.width() as usize
+            };
         let mut pattern = RecordMatch {
             source_local,
-            next_temp: self.local_slots()
-                + self.record_binding_slots(record.ty.declared(), &record.components),
+            operand_temp,
+            component_temp,
+            record_temp: (!hoisted).then_some(operand_temp + bindings),
+            top: true,
             ..RecordMatch::default()
         };
         let shape = self.deconstruct(source, record, outer, &mut pattern)?;
-        for binding in pattern.bindings {
-            self.code.load(binding.value, &binding.ty)?;
-            self.store_declared_local(
-                binding.local,
-                &binding.ty,
-                true,
-                binding.slot,
-                binding.depth,
-            )?;
-        }
-        if !pattern.accessors.is_empty() {
-            if let Some(ranges) = self
-                .code
-                .record_accessors
-                .as_mut()
-                .filter(|_| !self.before_super)
-            {
-                ranges.extend(pattern.accessors);
-            } else {
-                self.record_handler(pattern.accessors, scope, true)?;
-            }
-        }
+        self.record_accessor_ranges(pattern.accessors, scope)?;
         Ok((shape, pattern.misses))
     }
 
-    fn record_binding_slots(&self, declared: Option<&Type>, patterns: &[Pattern]) -> usize {
-        let components =
-            declared.and_then(|ty| self.object(ty.clone()).ok()?.components.as_deref());
-        patterns
-            .iter()
-            .enumerate()
-            .map(|(i, p)| match p {
-                Pattern::Bind(local, _) if local.name == "_" => 0,
-                Pattern::Bind(local, _) => local
-                    .ty
-                    .as_ref()
-                    .or_else(|| Some(&components?.get(i)?.ty))
-                    .map_or(1, |ty| ty.width() as usize),
-                Pattern::Record(record) => {
-                    self.record_binding_slots(record.ty.declared(), &record.components)
-                }
-            })
-            .sum()
+    /// javac's `handleSwitch` for a record `case` label: the selector binds to the record's
+    /// synthetic local and the unrolled guard tests the components. Returns the jumps taken when a
+    /// component does not match.
+    pub(super) fn record_case_label(
+        &mut self,
+        (slot, selector): (usize, &Type),
+        record: &RecordPattern,
+    ) -> Result<Vec<usize>> {
+        let scope = self.locals.len();
+        self.hoist_record(record, false);
+        self.hoisted_slot(hoisting::record_key(record))
+            .ok_or("record case without a hoisted slot")?;
+        let temp = self.local_slots();
+        let mut pattern = RecordMatch {
+            operand_temp: temp,
+            component_temp: temp,
+            top: true,
+            case_selector: Some((slot, selector.clone())),
+            ..RecordMatch::default()
+        };
+        self.deconstruct(selector, record, record.span.start, &mut pattern)?;
+        self.record_accessor_ranges(pattern.accessors, scope)?;
+        Ok(pattern.misses)
+    }
+
+    fn record_accessor_ranges(&mut self, accessors: Vec<(usize, usize)>, scope: usize) -> Result<()> {
+        if accessors.is_empty() {
+            return Ok(());
+        }
+        if let Some(ranges) = self
+            .code
+            .record_accessors
+            .as_mut()
+            .filter(|_| !self.before_super)
+        {
+            ranges.extend(accessors);
+            Ok(())
+        } else {
+            self.record_handler(accessors, scope, true)
+        }
     }
 
     pub(super) fn finish_record_region(&mut self, scope: usize, falls: bool) -> Result<()> {
@@ -318,17 +330,21 @@ impl<'a> Context<'a, '_> {
         scope: usize,
         falls: bool,
     ) -> Result<()> {
-        let continuation = falls.then(|| self.code.jump(0xa7, 0));
+        let continuation = falls.then(|| {
+            self.code.resolve_pending();
+            self.code.jump(0xa7, 0)
+        });
         let throwable = "java/lang/Throwable";
         self.code.handlers(
             ranges
                 .into_iter()
                 .map(|(start, end)| (start, end, throwable)),
             throwable,
-            self.locals[..scope]
-                .iter()
-                .map(|(_, t)| t.clone())
-                .collect(),
+            {
+                let mut locals = self.frame_locals();
+                locals.truncate(self.frame_index(scope));
+                locals
+            },
         );
         let cause = self.scratch_slot();
         let ty = Type::Object(throwable.into());
@@ -360,15 +376,19 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    /// javac's test of a `let` temporary (or the operand local) against a pattern type, leaving
+    /// the narrowed value on the stack unless `discard`.
     fn narrow_pattern(
         &mut self,
         source: &Type,
         target: &Type,
         pattern: &mut RecordMatch,
         local: Option<(usize, Type)>,
+        temp: usize,
+        discard: bool,
     ) -> Result<()> {
         if self.primitive_tests_enabled() && (!source.reference() || !target.reference()) {
-            let slot = pattern.temporary(source);
+            let slot = temp;
             self.code.store(slot, source)?;
             self.primitive_test_misses(slot, source, target, &mut pattern.misses)?;
             return self.primitive_binding_value(slot, source, target);
@@ -380,7 +400,7 @@ impl<'a> Context<'a, '_> {
         let (slot, source) = match local {
             Some(local) => local,
             None => {
-                let slot = pattern.temporary(source);
+                let slot = temp;
                 self.code.store(slot, source)?;
                 self.code.load(slot, source)?;
                 (slot, source.clone())
@@ -389,6 +409,9 @@ impl<'a> Context<'a, '_> {
         let source = &source;
         self.code.indexed(0xc1, self.pool.class(&name), 0);
         pattern.misses.push(self.code.jump(0x99, -1));
+        if discard {
+            return Ok(());
+        }
         self.code.load(slot, source)?;
         if self.needless_checkcast(source, target)? {
             return Ok(());
@@ -403,7 +426,7 @@ impl<'a> Context<'a, '_> {
         source: &Type,
         record: &'p RecordPattern,
         outer: usize,
-        pattern: &mut RecordMatch<'p>,
+        pattern: &mut RecordMatch,
     ) -> Result<TypedPattern> {
         self.scoped(self.locals.len(), |s| {
             let Some(input) = s.record_input(source, record, pattern)? else {
@@ -469,7 +492,7 @@ impl<'a> Context<'a, '_> {
     fn erroneous_bindings<'p>(
         &mut self,
         patterns: &'p [Pattern],
-        pattern: &mut RecordMatch<'p>,
+        pattern: &mut RecordMatch,
     ) -> Result<()> {
         for child in patterns {
             match child {
@@ -500,10 +523,19 @@ impl<'a> Context<'a, '_> {
         &mut self,
         source: &Type,
         record: &'p RecordPattern,
-        pattern: &mut RecordMatch<'p>,
+        pattern: &mut RecordMatch,
     ) -> Result<Option<RecordInput<'a>>> {
         let offset = record.span.start;
+        let case_selector = pattern.case_selector.take();
+        if let Some((slot, ty)) = &case_selector {
+            self.code.load(*slot, ty)?;
+        }
         let local = pattern.source_local.take();
+        let temp = if std::mem::take(&mut pattern.top) {
+            pattern.operand_temp
+        } else {
+            pattern.component_temp
+        };
         let Some(declared) = self.record_type(&record.ty, offset)? else {
             self.discard(source);
             self.erroneous_bindings(&record.components, pattern)?;
@@ -536,9 +568,20 @@ impl<'a> Context<'a, '_> {
         // type from the value, so javac finds no unchecked test.
         let raw = matches!(declared, Type::Object(_));
         let mismatch = self.pattern_cast_error(source, target, !raw)?;
-        let slot = pattern.temporary(target);
-        if mismatch.is_none() {
-            self.narrow_pattern(source, target, pattern, local)?;
+        let slot = match (self.hoisted_slot(hoisting::record_key(record)), &mut pattern.record_temp) {
+            (Some(slot), _) => slot,
+            (None, Some(next)) => {
+                *next += 1;
+                *next - 1
+            }
+            (None, None) => return Err("record pattern without a slot".into()),
+        };
+        if mismatch.is_none() && case_selector.is_some() {
+            if !assignable(self.classes, &source.erased(), &target.erased())? {
+                self.checkcast(target)?;
+            }
+        } else if mismatch.is_none() {
+            self.narrow_pattern(source, target, pattern, local, temp, false)?;
         } else {
             self.discard(source);
             self.code.op(0x01, 1);
@@ -557,7 +600,7 @@ impl<'a> Context<'a, '_> {
         input: RecordInput<'a>,
         record: &'p RecordPattern,
         outer: usize,
-        pattern: &mut RecordMatch<'p>,
+        pattern: &mut RecordMatch,
     ) -> Result<TypedPattern> {
         let patterns = &record.components;
         let owner = input.owner;
@@ -618,6 +661,8 @@ impl<'a> Context<'a, '_> {
                 Pattern::Bind(local, at) => {
                     let binding = local.binding_type();
                     let target = binding.as_deref().unwrap_or(ty);
+                    let unnamed = local.name == "_";
+                    let mut on_stack = true;
                     if local.erroneous_type || !self.classes.resolved_type(target)? {
                         // javac already reported the type. Its error type matches anything.
                         self.discard(ty);
@@ -642,30 +687,39 @@ impl<'a> Context<'a, '_> {
                                 self.discard(ty);
                                 self.code.default_value(target);
                             } else {
-                                self.narrow_pattern(ty, target, pattern, None)?;
+                                let discard = unnamed && !primitive;
+                                let temp = pattern.component_temp;
+                                self.narrow_pattern(ty, target, pattern, None, temp, discard)?;
+                                on_stack = !discard;
                             }
                         }
+                    } else {
+                        // javac's `let` temporary for a component its pattern accepts.
+                        let temp = pattern.component_temp;
+                        self.code.store(temp, ty)?;
+                        if self.classes.compiler_level >= 23 && !ty.reference() {
+                            // javac 25 Lower: `let tmp = temp; true` for an exact primitive test.
+                            self.code.load(temp, ty)?;
+                            self.code.store(temp + ty.width() as usize, ty)?;
+                            self.code.op(0x04, 1);
+                            pattern.misses.push(self.code.jump(0x99, -1));
+                        }
+                        if !unnamed {
+                            self.code.load(temp, ty)?;
+                        }
+                        on_stack = !unnamed;
                     }
-                    if local.name == "_" {
-                        self.code.op(
-                            if target.width() == 2 { 0x58 } else { 0x57 },
-                            -target.width(),
-                        );
+                    if unnamed {
+                        if on_stack {
+                            self.code.op(
+                                if target.width() == 2 { 0x58 } else { 0x57 },
+                                -target.width(),
+                            );
+                        }
                     } else {
                         self.check_declared_type(target, Some(TypeUseSite::At(local.name_offset)))?;
                         self.check_binding(local)?;
-                        let value = pattern.temporary(target);
-                        self.code.store(value, target)?;
-                        let slot = self.push_declared_local(local, target, true);
-                        let depth = self.locals.len();
-                        self.match_bindings.insert(depth - 1);
-                        pattern.bindings.push(PendingBinding {
-                            local,
-                            ty: target.clone(),
-                            value,
-                            slot,
-                            depth,
-                        });
+                        self.store_binding(local, target)?;
                     }
                     TypedPattern::binding(target)
                 }
@@ -677,11 +731,9 @@ impl<'a> Context<'a, '_> {
         }
         if patterns.len() > components.len() {
             let scope = self.locals.len();
-            let bindings = pattern.bindings.len();
             for extra in &patterns[components.len()..] {
                 self.erroneous_bindings(std::slice::from_ref(extra), pattern)?;
                 self.truncate_locals(scope);
-                pattern.bindings.truncate(bindings);
             }
         }
         let wrong_count = components.len() != patterns.len();

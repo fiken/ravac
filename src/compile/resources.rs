@@ -451,7 +451,7 @@ impl Context<'_, '_> {
         self.code.handlers(
             std::iter::empty(),
             "java/lang/Throwable",
-            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+            self.frame_locals(),
         );
         let mut segment = start;
         for gap in gaps.chunks(2) {
@@ -493,7 +493,8 @@ impl Context<'_, '_> {
             .catch_all(catch_all.segment, gap, catch_all.handler);
         let mut index = catch_all.reserved;
         while self.locals[index].0.starts_with("<segment:") {
-            self.code.mark_reserved_local(index, catch_all.handler);
+            self.code
+                .mark_reserved_local(self.frame_index(index), catch_all.handler);
             index += 1;
         }
         self.truncate_locals(catch_all.reserved);
@@ -858,7 +859,7 @@ impl Context<'_, '_> {
         self.code.handlers(
             segments,
             throwable,
-            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+            self.frame_locals(),
         );
         let primary = self.declare(
             &format!("<primary:{scope}>"),
@@ -888,7 +889,7 @@ impl Context<'_, '_> {
             close_start,
             close_end,
             throwable,
-            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+            self.frame_locals(),
         );
         let suppressed = self.declare(
             &format!("<suppressed:{scope}>"),

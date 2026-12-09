@@ -849,7 +849,9 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut Pool) -> Result<
             u2(table, pool.class(&ty.descriptor()));
         }
         Type::Null => table.push(5),
-        Type::Void | Type::Extends(_) | Type::Super(_) | Type::Wildcard => {
+        // An unassigned local reserved for a hoisted pattern binding.
+        Type::Wildcard => table.push(0),
+        Type::Void | Type::Extends(_) | Type::Super(_) => {
             return Err("invalid verification type".into());
         }
     }

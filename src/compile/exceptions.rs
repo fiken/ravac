@@ -324,7 +324,7 @@ impl Context<'_, '_> {
                     valid().map(move |alternative| (start, end, alternative.name.as_str()))
                 }),
                 frame_type,
-                self.locals.iter().map(|(_, t)| t.clone()).collect(),
+                self.frame_locals(),
             );
             let alternatives: Vec<_> = valid().map(|a| Type::Object(a.name.clone())).collect();
             let ty = match alternatives.as_slice() {

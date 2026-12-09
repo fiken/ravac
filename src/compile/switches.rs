@@ -72,6 +72,11 @@ fn has_handler(body: &[Statement]) -> bool {
 }
 
 /// Statements whose cleanup a `yield` crosses.
+fn declares_locals(body: &[Statement]) -> bool {
+    body.iter()
+        .any(|stmt| matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)))
+}
+
 fn has_cleanup(body: &[Statement]) -> bool {
     body.iter().any(|statement| match &statement.kind {
         Stmt::Finally(..) | Stmt::Resource(..) | Stmt::Synchronized(..) => true,
@@ -647,7 +652,7 @@ impl Context<'_, '_> {
         }
         self.code.land_switch(
             &defaults,
-            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+            self.frame_locals(),
         );
         Ok(())
     }
@@ -869,9 +874,12 @@ impl Context<'_, '_> {
                     continue;
                 }
                 if let CaseLabel::Pattern(pattern, pos) = label {
+                    let principal_type = match pattern {
+                        Pattern::Bind(local, _) => local.ty.as_ref(),
+                        Pattern::Record(record) => record.ty.declared(),
+                    };
                     if let Some(info) = &mut info
-                        && let Pattern::Bind(local, _) = pattern
-                        && let Some(target) = &local.ty
+                        && let Some(target) = principal_type
                     {
                         let erased = target.erased();
                         let principal = if assignable(self.classes, &ty.erased(), &erased)? {
@@ -1575,7 +1583,7 @@ impl Context<'_, '_> {
         self.locals
             .extend(arm.bindings.iter().map(|b| (b.name.clone(), b.ty.clone())));
         if !arm.switch_edges.is_empty() {
-            let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+            let locals = self.frame_locals();
             self.code.land_switch(&arm.switch_edges, locals);
         }
         self.land_all(arm.jumps)?;
@@ -1733,7 +1741,15 @@ impl Context<'_, '_> {
                             return Ok(false);
                         }
                     }
-                    CaseLabel::Pattern(..) => return Ok(false),
+                    CaseLabel::Pattern(Pattern::Record(record), _) => {
+                        count += 1;
+                        if group.labels.len() > 1
+                            || !group.arrow && declares_locals(&group.body)
+                            || !self.indy_record(record)?
+                        {
+                            return Ok(false);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1748,7 +1764,99 @@ impl Context<'_, '_> {
                 return Ok(false);
             }
         }
+        if self.merges_record_cases(switch)? {
+            return Ok(false);
+        }
         Ok(patterns || !self.direct_selector(switch, ty)?)
+    }
+
+    /// A record pattern whose types are all resolved.
+    fn indy_record(&mut self, record: &RecordPattern) -> Result<bool> {
+        let Some(ty) = record.ty.declared() else {
+            return Ok(false);
+        };
+        if !self.classes.resolved_type(ty)? {
+            return Ok(false);
+        }
+        for component in &record.components {
+            match component {
+                Pattern::Record(nested) => {
+                    if !self.indy_record(nested)? {
+                        return Ok(false);
+                    }
+                }
+                Pattern::Bind(local, _) => {
+                    if local.erroneous_type
+                        || !local.annotations.is_empty()
+                        || local
+                            .ty
+                            .as_ref()
+                            .is_some_and(|t| !self.classes.resolved_type(t).unwrap_or(false))
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether javac's `processCases` nests consecutive cases of the same record in a switch on
+    /// the first component.
+    fn merges_record_cases(&mut self, switch: &Switch) -> Result<bool> {
+        let mut previous: Option<(String, bool)> = None;
+        for group in &switch.groups {
+            let current = match group.labels.as_slice() {
+                [CaseLabel::Pattern(Pattern::Record(record), _)] => {
+                    self.record_case_head(record)?
+                }
+                _ => None,
+            };
+            if let (Some((class, nullable)), Some((next, _))) = (&previous, &current)
+                && class == next
+                && !nullable
+            {
+                return Ok(true);
+            }
+            previous = current;
+        }
+        Ok(false)
+    }
+
+    /// The record class of a case label whose unrolled guard starts with a binding test of the
+    /// first component, and whether that test accepts null.
+    fn record_case_head(&mut self, record: &RecordPattern) -> Result<Option<(String, bool)>> {
+        let Some(class) = record.ty.declared().and_then(|t| t.erased().class_name().map(|n| n.into_owned())) else {
+            return Ok(None);
+        };
+        let nullable = match record.components.first() {
+            None => return Ok(None),
+            Some(Pattern::Record(_)) => false,
+            Some(Pattern::Bind(local, _)) => {
+                if local.name == "_" && local.ty.is_none() && self.classes.compiler_level >= 22 {
+                    return Ok(None);
+                }
+                let component = self
+                    .object(Type::Object(class.clone()))?
+                    .components
+                    .as_ref()
+                    .and_then(|c| c.first())
+                    .map(|c| c.ty.erased());
+                match (local.binding_type(), component) {
+                    (None, _) => true,
+                    (Some(binding), Some(component)) => {
+                        let binding = binding.erased();
+                        let boxed = match conversions::wrapper(&binding) {
+                            Some((name, _)) => Type::Object(name.into()),
+                            None => binding,
+                        };
+                        assignable(self.classes, &component, &boxed)?
+                    }
+                    (Some(_), None) => false,
+                }
+            }
+        };
+        Ok(Some((class, nullable)))
     }
 
     /// Binds a pattern case's variables from the selector and tests its guard. A failed guard
@@ -1763,13 +1871,34 @@ impl Context<'_, '_> {
         (index, restart): (usize, usize),
     ) -> Result<bool> {
         let shared = self.locals.len();
+        let mut misses = vec![];
+        let mut tests = vec![];
+        let record = match group.labels.as_slice() {
+            [CaseLabel::Pattern(Pattern::Record(record), _)] => Some(record),
+            _ => None,
+        };
+        if let Some(record) = record {
+            // The labels already reported the pattern's errors.
+            let reported = self.diagnostics.as_ref().map_or(0, |d| d.len());
+            let label = self.record_case_label((slot, selector), record);
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                diagnostics.truncate(reported);
+            }
+            misses = label?;
+            let guarded = group.guard.as_ref().is_some_and(|(guard, _)| {
+                !matches!(self.constant(guard), Ok(Some(Constant::Bool(true))))
+            });
+            if !misses.is_empty() && !guarded {
+                tests.push(self.code.jump(0xa7, 0));
+            }
+        }
         for CaseBinding {
             erroneous,
             name,
             ty,
             readonly,
             guard_reads,
-        } in bindings
+        } in bindings.into_iter().filter(|_| record.is_none())
         {
             if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
                 return Err(format!("duplicate local '{name}'"));
@@ -1808,8 +1937,6 @@ impl Context<'_, '_> {
                 _ => None,
             })
             .collect();
-        let mut misses = vec![];
-        let mut tests = vec![];
         if types.len() > 1 {
             for (i, ty) in types.iter().enumerate() {
                 self.code.load(slot, selector)?;
@@ -1850,6 +1977,8 @@ impl Context<'_, '_> {
         if body.is_empty() && misses.is_empty() && !guarded {
             return Ok(false);
         }
+        // A record's bindings may be unassigned where its components fail.
+        let scope = if record.is_some() { shared } else { scope };
         let hidden = self.hide_bindings(scope);
         let count = hidden.len();
         self.land_all(misses)?;
@@ -1953,7 +2082,7 @@ impl Context<'_, '_> {
                 .or_default()
                 .push((text, *position));
         }
-        let locals: Vec<Type> = self.locals.iter().map(|(_, t)| t.clone()).collect();
+        let locals: Vec<Type> = self.frame_locals();
         let mut exits = vec![];
         let defaults = if hashes.is_empty() {
             self.code.op(0x57, -1);
@@ -2190,7 +2319,7 @@ impl Context<'_, '_> {
             if !cleanup && let Some((slot, ty)) = &mut result {
                 *slot = self.declare_switch_result(scope, ty, true)?;
             }
-            let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+            let locals = self.frame_locals();
             Some((index, self.code.mark(locals)))
         } else {
             None
@@ -2200,6 +2329,7 @@ impl Context<'_, '_> {
         } else if indy {
             // Labels emit no code here. Patterns bind in their cases.
             let outer = std::mem::take(&mut self.code);
+            let hoisting = std::mem::replace(&mut self.hoist_disabled, true);
             let dispatch = self.switch_dispatch(
                 switch,
                 &Expr::Name(selector_name, None),
@@ -2210,6 +2340,7 @@ impl Context<'_, '_> {
                 direct,
                 true,
             );
+            self.hoist_disabled = hoisting;
             self.code = outer;
             let mut dispatch = dispatch?;
             let info = dispatch
@@ -2251,7 +2382,8 @@ impl Context<'_, '_> {
             }
             dispatch
         } else {
-            self.switch_dispatch(
+            let hoisting = std::mem::replace(&mut self.hoist_disabled, true);
+            let dispatch = self.switch_dispatch(
                 switch,
                 &Expr::Name(selector_name, None),
                 slot,
@@ -2260,7 +2392,9 @@ impl Context<'_, '_> {
                 map_slot,
                 direct,
                 false,
-            )?
+            );
+            self.hoist_disabled = hoisting;
+            dispatch?
         };
         let cases = self.locals.len();
         let mut restarted = false;
@@ -2284,7 +2418,7 @@ impl Context<'_, '_> {
         if (expression || indy) && !dispatch.unmatched_switch.is_empty() {
             // Like javac's `Lower.addDefaultIfNeeded`, the default comes first.
             let edges = std::mem::take(&mut dispatch.unmatched_switch);
-            let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+            let locals = self.frame_locals();
             self.code.land_switch(&edges, locals);
             self.throw_unmatched();
         }
@@ -2383,10 +2517,8 @@ impl Context<'_, '_> {
                 falls = self.scoped(start, |s| s.block(&group.body))?;
                 if indy {
                     // Like javac, bindings keep their slots until the switch ends.
-                    for (i, (name, _)) in self.locals[previous..bound].iter_mut().enumerate() {
-                        *name = format!("<case-slot:{}>", previous + i);
-                    }
                     self.truncate_locals(bound);
+                    self.retire_case_locals(previous);
                 } else {
                     self.truncate_locals(previous);
                 }
@@ -2420,8 +2552,17 @@ impl Context<'_, '_> {
                     falls = false;
                 }
                 let mut keep = if indy { bound } else { previous };
-                for (i, (name, _)) in self.locals[previous..keep].iter_mut().enumerate() {
-                    *name = format!("<case-slot:{}>", previous + i);
+                if !declares_locals(&group.body)
+                    && self.slot_aliases.keys().any(|&i| i >= previous && i < keep)
+                {
+                    // `indy_switch` keeps record cases with body locals out of this path.
+                    self.truncate_locals(keep);
+                    self.retire_case_locals(previous);
+                    keep = self.locals.len();
+                } else {
+                    for (i, (name, _)) in self.locals[previous..keep].iter_mut().enumerate() {
+                        *name = format!("<case-slot:{}>", previous + i);
+                    }
                 }
                 for stmt in group.body.iter().flat_map(|stmt| match &stmt.kind {
                     Stmt::Locals(items) => items.as_slice(),
@@ -2578,7 +2719,7 @@ impl Context<'_, '_> {
                         }
                     }
                 }
-                let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+                let locals = self.frame_locals();
                 self.code.land_values(
                     target.exits.into_iter().map(|e| e.jump).collect(),
                     locals,
@@ -2594,7 +2735,7 @@ impl Context<'_, '_> {
                     self.land_all(stored.into_iter().map(|e| e.jump).collect())?;
                     self.code.load(slot, &result)?;
                 }
-                let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+                let locals = self.frame_locals();
                 self.code.land_values(
                     stacked.into_iter().map(|e| e.jump).collect(),
                     locals,
@@ -2654,7 +2795,7 @@ impl Context<'_, '_> {
             self.finals = joined.unwrap_or(initial);
             let falls = self.finish_break_target(continues)?;
             if !dispatch.unmatched_switch.is_empty() {
-                let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+                let locals = self.frame_locals();
                 self.code.land_switch(&dispatch.unmatched_switch, locals);
             }
             Ok(SwitchOutcome::Statement(falls))

@@ -78,7 +78,7 @@ impl Context<'_, '_> {
                 misses,
                 false,
                 end,
-                self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+                self.frame_locals(),
             )?;
         }
         Ok(Type::Boolean)

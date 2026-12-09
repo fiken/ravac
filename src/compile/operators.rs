@@ -238,7 +238,7 @@ impl Context<'_, '_> {
                     vec![on_true],
                     false,
                     end,
-                    self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+                    self.frame_locals(),
                 )?;
                 Ok(Type::Boolean)
             }

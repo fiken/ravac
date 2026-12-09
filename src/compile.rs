@@ -26,6 +26,7 @@ pub(crate) use hierarchy::{
 };
 pub(crate) use inner_statics::check_inner_statics;
 mod operators;
+mod hoisting;
 mod patterns;
 mod primitive_tests;
 use patterns::PatternSite;
@@ -1531,6 +1532,7 @@ enum BranchTarget {
 }
 
 struct HiddenBinding {
+    alias: Option<usize>,
     erroneous: bool,
     name: String,
     ty: Type,
@@ -1700,6 +1702,14 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
+    slot_aliases: HashMap<usize, usize>,
+    /// Binding contexts by binding key, as `hoisting` registered them.
+    hoist_roots: HashMap<usize, std::rc::Rc<[hoisting::HoistDecl]>>,
+    /// The slot the next `push_local` aliases.
+    pending_alias: Option<usize>,
+    /// Ordinary switch dispatch places case bindings by position.
+    hoist_disabled: bool,
     /// Start of javac's innermost scope in `locals` (block, binding environment, `for`, `case` or
     /// record pattern).
     binding_scope: usize,
@@ -1808,6 +1818,10 @@ impl<'a, 'p> Context<'a, 'p> {
             reassigned: HashSet::default(),
             forbidden_locals: HashSet::default(),
             match_bindings: HashSet::default(),
+            slot_aliases: HashMap::default(),
+            hoist_roots: HashMap::default(),
+            pending_alias: None,
+            hoist_disabled: false,
             binding_scope: 0,
             erroneous_locals: HashSet::default(),
             clashed_bindings: HashSet::default(),
@@ -2531,18 +2545,15 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
         let index = self.locals.iter().rposition(|(n, _)| n == name)?;
-        let slot = self.locals[..index]
-            .iter()
-            .map(|(_, ty)| ty.width() as usize)
-            .sum();
-        Some((slot, self.locals[index].1.clone()))
+        Some((self.slot_at(index), self.locals[index].1.clone()))
     }
     fn truncate_locals(&mut self, scope: usize) {
         self.code.close_locals(scope);
         self.locals.truncate(scope);
+        self.forget_aliases_from(scope);
     }
     fn local_slots(&self) -> usize {
-        self.locals.iter().map(|(_, t)| t.width() as usize).sum()
+        self.positional_slots()
     }
     fn scratch_slot(&self) -> usize {
         self.local_slots().max(
@@ -2646,6 +2657,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.match_bindings.remove(&self.locals.len());
         self.erroneous_locals.remove(&self.locals.len());
+        self.forget_aliases_from(self.locals.len());
         self.reassigned.remove(name);
         self.capture_uses.remove(name);
         self.final_locals.remove(name);
@@ -2653,6 +2665,13 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finals.local_writes.remove(name);
         self.finals.unassigned.remove(name);
         let slot = self.local_slots();
+        let slot = match self.pending_alias.take() {
+            Some(alias) => {
+                self.slot_aliases.insert(self.locals.len(), alias);
+                alias
+            }
+            None => slot,
+        };
         self.locals.push((name.into(), ty.clone()));
         self.code.max_locals = self.code.max_locals.max(slot + ty.width() as usize);
         slot
@@ -3359,7 +3378,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.land_value(
             end,
             &ty,
-            self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+            self.frame_locals(),
         )?;
         wrap_errors(self);
         Ok(ty)
@@ -5738,7 +5757,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.store(slot, &ty)?;
                 saved = self.save_call_arguments(args, &params, false)?;
                 self.code.load(slot, &ty)?;
-                self.code.mark_uninitialized_local(scope, allocation);
+                self.code
+                    .mark_uninitialized_local(self.frame_index(scope), allocation);
             }
             saved.names.as_slice()
         } else {
@@ -7550,6 +7570,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// Stores a pattern variable approved by `check_binding`.
     fn store_binding(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
+        self.pending_alias = self.hoisted_slot(local.name_offset);
         let slot = self.push_declared_local(local, ty, true);
         self.match_bindings.insert(self.locals.len() - 1);
         self.store_declared_local(local, ty, true, slot, self.locals.len())
@@ -7627,7 +7648,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.blank_scope(
                     default..local.start,
                     local.slot,
-                    local.depth - 1,
+                    self.frame_index(local.depth - 1),
                     self.classes.debug.vars || !local.declaration.annotations.is_empty(),
                 );
                 if self.classes.debug.vars {
@@ -8166,6 +8187,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.close_scoped_locals(scope)?;
         self.code.close_locals(scope);
+        self.forget_aliases_from(scope);
         for (n, _) in self.locals.drain(scope..) {
             self.finals.unassigned.remove(&n);
         }
@@ -8196,7 +8218,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.land(
             branch,
-            self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+            self.frame_locals(),
         )
     }
     /// javac's `Code.entryPoint` reads the position at the loop start.
@@ -8204,7 +8226,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.resolve_pending();
         self.code.enter();
         self.code
-            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect())
+            .mark(self.frame_locals())
     }
     /// javac resolves the back edge to the loop start, which fixes the position after it.
     fn back_edge(&mut self, head: usize) -> Result<()> {
@@ -8340,6 +8362,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// normally.
     fn restore_bindings(&mut self, scope: usize, bindings: Vec<HiddenBinding>) {
         for (i, binding) in bindings.into_iter().enumerate() {
+            self.pending_alias = binding.alias;
             let slot = self.push_local(&binding.name, &binding.ty);
             if binding.erroneous {
                 self.erroneous_locals.insert(scope + i);
@@ -8363,11 +8386,16 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Removes condition bindings from scope while compiling branches where they are invisible.
     fn hide_bindings(&mut self, scope: usize) -> Vec<HiddenBinding> {
         self.match_bindings.retain(|&i| i < scope);
+        let aliases: Vec<_> = (scope..self.locals.len())
+            .map(|i| self.slot_aliases.get(&i).copied())
+            .collect();
+        self.forget_aliases_from(scope);
         self.locals
             .split_off(scope)
             .into_iter()
             .enumerate()
             .map(|(i, (name, ty))| HiddenBinding {
+                alias: aliases[i],
                 erroneous: self.erroneous_locals.remove(&(scope + i)),
                 readonly: self.final_locals.remove(&name),
                 captures: self.capture_uses.remove(&name),
@@ -8774,7 +8802,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
         };
-        let temp = self.local_slots() + 1;
+        let hoisted = self.hoisted_slot(local.name_offset).is_some();
+        let temp = self.local_slots() + usize::from(!hoisted);
         if source.is_none() {
             self.code.local(0x3a, temp, -1)?;
             self.code.local(0x19, temp, 1)?;
@@ -8806,7 +8835,7 @@ impl<'a, 'p> Context<'a, 'p> {
             branch.jumps,
             taken,
             end,
-            self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+            self.frame_locals(),
         )?;
         Ok(Type::Boolean)
     }
@@ -9465,6 +9494,15 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn compile_statement(&mut self, stmt: &Statement) -> Result<bool> {
+        let hoisted = self.hoist_statement(stmt);
+        let result = self.compile_statement_inner(stmt);
+        if let Some(start) = hoisted {
+            self.end_hoisted_statement(start);
+        }
+        result
+    }
+
+    fn compile_statement_inner(&mut self, stmt: &Statement) -> Result<bool> {
         self.source_line(stmt.offset);
         match &stmt.kind {
             Stmt::LocalClass(binary) => {
@@ -9703,12 +9741,13 @@ impl<'a, 'p> Context<'a, 'p> {
                                     && matches!(expr.expr, Expr::MethodReference(..)))
                         {
                             let depth = self.locals.len();
+                            let frame_depth = self.frame_index(depth);
                             let start = self.code.position();
                             self.locals.push(("<initializer>".into(), ty.clone()));
                             let result = self.located_assignment(expr, ty);
                             self.truncate_locals(depth);
                             result?;
-                            self.code.mark_reserved_local(depth, start);
+                            self.code.mark_reserved_local(frame_depth, start);
                         } else {
                             self.located_assignment(expr, ty)?;
                         }

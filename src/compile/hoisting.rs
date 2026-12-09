@@ -1,0 +1,554 @@
+//! javac's `TransPatterns` hoists pattern bindings to the outermost binding context below the
+//! nearest block or lambda: an `if`, loop or `do` statement declares them before the statement in
+//! declaration order; a binary, conditional or `instanceof` expression declares them in a `let`
+//! around itself, in reverse order. ravac reserves their slots with placeholder locals and makes
+//! each binding an alias of its placeholder.
+
+use super::*;
+
+const PLACEHOLDER: &str = "<hoist:";
+/// Keys of the synthetic binding javac declares for a record pattern.
+const RECORD_KEY: usize = 1 << 40;
+
+#[derive(Clone)]
+pub(super) struct HoistDecl {
+    key: usize,
+    ty: Type,
+    unnamed: bool,
+}
+
+pub(super) fn record_key(record: &RecordPattern) -> usize {
+    record.span.start | RECORD_KEY
+}
+
+struct Scan<'c, 'a, 'p> {
+    ctx: &'c Context<'a, 'p>,
+    decls: Vec<HoistDecl>,
+    records: bool,
+}
+
+impl Scan<'_, '_, '_> {
+    fn declare(&mut self, key: usize, ty: Type) {
+        self.decls.push(HoistDecl {
+            key,
+            ty,
+            unnamed: false,
+        });
+    }
+
+    /// javac 22+ parses a lone `_` as an any pattern, which declares nothing.
+    fn bind(&mut self, local: &LocalDecl, ty: Option<Type>) {
+        let unnamed = local.name == "_";
+        if unnamed && local.ty.is_none() && self.ctx.classes.compiler_level >= 22 {
+            return;
+        }
+        let ty = ty.unwrap_or_else(|| Type::Object("java/lang/Object".into()));
+        self.decls.push(HoistDecl {
+            key: local.name_offset,
+            ty,
+            unnamed,
+        });
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) {
+        match pattern {
+            Pattern::Bind(local, _) => {
+                let ty = local.binding_type().map(|t| t.into_owned());
+                self.bind(local, ty);
+            }
+            Pattern::Record(record) if self.records => {
+                self.declare(
+                    record_key(record),
+                    Type::Object("java/lang/Object".into()),
+                );
+                self.record_guard(record);
+            }
+            Pattern::Record(_) => {}
+        }
+    }
+
+    /// Declarations of javac's unrolled record guard: first-level component tests, then nested
+    /// records' guards.
+    fn record_guard(&mut self, record: &RecordPattern) {
+        let components = record
+            .ty
+            .declared()
+            .and_then(|ty| self.ctx.object(ty.clone()).ok())
+            .and_then(|class| {
+                class
+                    .components
+                    .as_ref()
+                    .map(|c| c.iter().map(|c| c.ty.erased()).collect::<Vec<_>>())
+            });
+        for (i, child) in record.components.iter().enumerate() {
+            match child {
+                Pattern::Record(nested) => self.declare(
+                    record_key(nested),
+                    Type::Object("java/lang/Object".into()),
+                ),
+                Pattern::Bind(local, _) => {
+                    let ty = local
+                        .binding_type()
+                        .map(|t| t.into_owned())
+                        .or_else(|| components.as_ref()?.get(i).cloned());
+                    self.bind(local, ty);
+                }
+            }
+        }
+        for child in &record.components {
+            if let Pattern::Record(nested) = child {
+                self.record_guard(nested);
+            }
+        }
+    }
+
+    fn statements(&mut self, statements: &[Statement]) {
+        for statement in statements {
+            self.statement(statement);
+        }
+    }
+
+    fn statement(&mut self, statement: &Statement) {
+        match &statement.kind {
+            Stmt::If(condition, yes, no, _) => {
+                self.expr(condition);
+                self.statements(yes);
+                self.statements(no);
+            }
+            Stmt::Loop(condition, body, updates, _) => {
+                if let Some(condition) = condition {
+                    self.expr(condition);
+                }
+                self.statements(updates);
+                self.statements(body);
+            }
+            Stmt::DoWhile(body, condition) => {
+                self.statements(body);
+                self.expr(condition);
+            }
+            Stmt::For(statements) | Stmt::Locals(statements) => self.statements(statements),
+            Stmt::Labeled(_, _, body) => self.statements(body),
+            Stmt::ForEach(_, value, body) => {
+                self.expr(&value.expr);
+                self.statements(body);
+            }
+            Stmt::Local(_, Some(value))
+            | Stmt::InitStatic(_, value)
+            | Stmt::Yield { value, .. }
+            | Stmt::Return {
+                value: Some(value), ..
+            } => self.expr(&value.expr),
+            Stmt::Assign(target, value) => {
+                self.expr(target);
+                self.expr(&value.expr);
+            }
+            Stmt::Eval(value) | Stmt::Throw(value) => self.expr(value),
+            Stmt::Assert(condition, message) => {
+                self.expr(condition);
+                if let Some(message) = message {
+                    self.expr(message);
+                }
+            }
+            Stmt::Synchronized(lock, _) => self.expr(lock),
+            Stmt::Resource(_, value, _, _) => self.expr(value),
+            Stmt::Switch(switch) => self.switch(switch),
+            _ => {}
+        }
+    }
+
+    fn switch(&mut self, switch: &Switch) {
+        self.expr(&switch.selector);
+        for group in &switch.groups {
+            for label in &group.labels {
+                match label {
+                    CaseLabel::Pattern(pattern, _) => self.pattern(pattern),
+                    CaseLabel::Value { expr, .. } => self.expr(expr),
+                    CaseLabel::Default(_) => {}
+                }
+            }
+            if let Some((guard, _)) = &group.guard {
+                self.expr(guard);
+            }
+            if !group.block {
+                self.statements(&group.body);
+            }
+        }
+    }
+
+    fn args(&mut self, args: &InvocationArgs) {
+        for value in &args.values {
+            self.expr(value);
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        for child in children(expr) {
+            match child {
+                Child::E(e) => self.expr(e),
+                Child::P(p) => self.pattern(p),
+                Child::S(s) => self.switch(s),
+                Child::A(a) => self.args(a),
+            }
+        }
+    }
+}
+
+enum Child<'e> {
+    E(&'e Expr),
+    P(&'e Pattern),
+    S(&'e Switch),
+    A(&'e InvocationArgs),
+}
+
+/// Subtrees javac's `TreeTranslator` visits in order, without lambda and class bodies.
+fn children(expr: &Expr) -> Vec<Child<'_>> {
+    use Child::{A, E, P, S};
+    match expr {
+        Expr::Switch(switch) => vec![S(switch)],
+        Expr::ArrayInit(_, values, ..) => values.iter().map(E).collect(),
+        Expr::NewArray(_, dims, _) => dims.iter().map(|d| E(&d.expr)).collect(),
+        Expr::Anonymous(_, args) => vec![A(args)],
+        Expr::Index(a, b, _)
+        | Expr::Compound(a, _, b, _)
+        | Expr::And(a, b, _)
+        | Expr::Or(a, b, _)
+        | Expr::Compare(a, _, b, _)
+        | Expr::Binary(a, _, b, _) => vec![E(a), E(b)],
+        Expr::MemberNew(outer, new) => vec![E(outer), A(&new.args)],
+        Expr::MethodReference(receiver, ..) => vec![E(receiver)],
+        Expr::Conditional(c, y, n, _) => vec![E(c), E(y), E(n)],
+        Expr::InstanceOf(value, ..)
+        | Expr::Increment(value, ..)
+        | Expr::ReferenceCast(_, value, ..)
+        | Expr::Unary(_, value, _)
+        | Expr::Field(value, ..) => vec![E(value)],
+        Expr::Matches(value, pattern, _) => vec![E(value), P(pattern)],
+        Expr::Assign(target, value, _) => vec![E(target), E(&value.expr)],
+        Expr::TemplateLiteral(_, values) => values.iter().map(E).collect(),
+        Expr::TemplateProcessor { receiver, .. } => vec![E(receiver)],
+        Expr::ConstructorInvocation(receiver, args) => {
+            let mut out = vec![];
+            if let ConstructorReceiver::Super(Some(outer)) = receiver {
+                out.push(E(outer));
+            }
+            out.push(A(args));
+            out
+        }
+        Expr::Erroneous(_, values) => values.iter().map(E).collect(),
+        Expr::InvalidWrite(a, b, _) => {
+            let mut out = vec![E(&**a)];
+            if let Some(b) = b {
+                out.push(E(b));
+            }
+            out
+        }
+        Expr::New(_, args, ..) => vec![A(args)],
+        Expr::Call(receiver, _, args, ..) => {
+            receiver.iter().map(|r| E(&**r)).chain(args.iter().map(E)).collect()
+        }
+        _ => vec![],
+    }
+}
+
+fn root_kind(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::And(..)
+            | Expr::Or(..)
+            | Expr::Compare(..)
+            | Expr::Binary(..)
+            | Expr::Conditional(..)
+            | Expr::Matches(..)
+    )
+}
+
+impl<'a, 'p> Context<'a, 'p> {
+    fn scan(&self) -> Scan<'_, 'a, 'p> {
+        Scan {
+            ctx: self,
+            decls: vec![],
+            records: true,
+        }
+    }
+
+    /// Entries in `locals` that hold no slot of their own.
+    fn alias_slot(&self, index: usize) -> Option<usize> {
+        self.slot_aliases.get(&index).copied()
+    }
+
+    pub(super) fn slot_at(&self, index: usize) -> usize {
+        if let Some(slot) = self.alias_slot(index) {
+            return slot;
+        }
+        if self.slot_aliases.is_empty() {
+            return self.locals[..index]
+                .iter()
+                .map(|(_, ty)| ty.width() as usize)
+                .sum();
+        }
+        self.locals[..index]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.slot_aliases.contains_key(i))
+            .map(|(_, (_, ty))| ty.width() as usize)
+            .sum()
+    }
+
+    pub(super) fn positional_slots(&self) -> usize {
+        self.slot_at(self.locals.len())
+    }
+
+    /// Local types as recorded in stack map frames: aliases share their placeholder's entry, and
+    /// an unassigned placeholder is `top`.
+    pub(super) fn frame_locals(&self) -> Vec<Type> {
+        if self.slot_aliases.is_empty() && self.hoist_roots.is_empty() {
+            return self.locals.iter().map(|(_, ty)| ty.clone()).collect();
+        }
+        let mut out = Vec::with_capacity(self.locals.len());
+        let mut slot = 0;
+        for (i, (name, ty)) in self.locals.iter().enumerate() {
+            if self.slot_aliases.contains_key(&i) {
+                continue;
+            }
+            if name.starts_with(PLACEHOLDER) {
+                let alias = self
+                    .slot_aliases
+                    .iter()
+                    .filter(|&(&i, &s)| s == slot && i < self.locals.len())
+                    .map(|(&index, _)| index)
+                    .max();
+                match alias {
+                    Some(index) => out.push(self.locals[index].1.clone()),
+                    None => out.extend((0..ty.width()).map(|_| Type::Wildcard)),
+                }
+            } else {
+                out.push(ty.clone());
+            }
+            slot += ty.width() as usize;
+        }
+        out
+    }
+
+    /// Position in `frame_locals` of the local at `index`.
+    pub(super) fn frame_index(&self, index: usize) -> usize {
+        if self.slot_aliases.is_empty() && self.hoist_roots.is_empty() {
+            return index;
+        }
+        let end = index.min(self.locals.len());
+        let mut position = 0;
+        let mut slot = 0;
+        for (i, (name, ty)) in self.locals[..end].iter().enumerate() {
+            if self.slot_aliases.contains_key(&i) {
+                continue;
+            }
+            let unassigned = name.starts_with(PLACEHOLDER)
+                && !self
+                    .slot_aliases
+                    .iter()
+                    .any(|(&i, &s)| s == slot && i < self.locals.len());
+            position += if unassigned { ty.width() as usize } else { 1 };
+            slot += ty.width() as usize;
+        }
+        position + index - end
+    }
+
+    pub(super) fn forget_aliases_from(&mut self, len: usize) {
+        if !self.slot_aliases.is_empty() {
+            self.slot_aliases.retain(|&i, _| i < len);
+        }
+    }
+
+    fn placeholder(&self, key: usize) -> Option<usize> {
+        let name = format!("{PLACEHOLDER}{key}>");
+        self.locals.iter().rposition(|(n, _)| *n == name)
+    }
+
+    /// The slot javac gives the binding with `key`, reserving its context's slots if needed.
+    pub(super) fn hoisted_slot(&mut self, key: usize) -> Option<usize> {
+        if self.hoist_disabled {
+            return None;
+        }
+        let decls = self.hoist_roots.get(&key)?.clone();
+        if let Some(index) = self.placeholder(key) {
+            return Some(self.slot_at(index));
+        }
+        for decl in decls.iter() {
+            if self.placeholder(decl.key).is_none() {
+                let name = format!("{PLACEHOLDER}{}>", decl.key);
+                self.push_local(&name, &decl.ty);
+            }
+        }
+        let index = self.placeholder(key)?;
+        Some(self.slot_at(index))
+    }
+
+    fn register(&mut self, decls: Vec<HoistDecl>) {
+        let decls: std::rc::Rc<[HoistDecl]> = decls.into();
+        for decl in decls.iter() {
+            self.hoist_roots.insert(decl.key, decls.clone());
+        }
+    }
+
+    fn unnamed_hoisted(&self) -> bool {
+        self.classes.compiler_level < 22
+    }
+
+    /// Reserves the bindings of an `if`, loop or `do` statement before it, unless an enclosing
+    /// context declares them. Returns the first placeholder.
+    pub(super) fn hoist_statement(&mut self, statement: &Statement) -> Option<usize> {
+        if !matches!(
+            statement.kind,
+            Stmt::If(..) | Stmt::Loop(..) | Stmt::DoWhile(..) | Stmt::For(..)
+        ) {
+            self.hoist_expressions(statement);
+            return None;
+        }
+        let mut scan = self.scan();
+        scan.statement(statement);
+        let mut decls = scan.decls;
+        if decls.is_empty() || decls.iter().any(|d| self.placeholder(d.key).is_some()) {
+            return None;
+        }
+        if !self.unnamed_hoisted() {
+            decls.retain(|d| !d.unnamed);
+        }
+        if decls.is_empty() {
+            return None;
+        }
+        let start = self.locals.len();
+        let first = decls[0].key;
+        self.register(decls);
+        self.hoisted_slot(first);
+        Some(start)
+    }
+
+    /// Registers the binary, conditional and `instanceof` contexts in a statement's own
+    /// expressions. Their slots are reserved when the first binding is matched.
+    fn hoist_expressions(&mut self, statement: &Statement) {
+        let mut exprs: Vec<&Expr> = vec![];
+        match &statement.kind {
+            Stmt::Local(_, Some(value))
+            | Stmt::InitStatic(_, value)
+            | Stmt::Yield { value, .. }
+            | Stmt::Return {
+                value: Some(value), ..
+            } => exprs.push(&value.expr),
+            Stmt::ForEach(_, value, _) => exprs.push(&value.expr),
+            Stmt::Assign(target, value) => {
+                exprs.push(target);
+                exprs.push(&value.expr);
+            }
+            Stmt::Eval(value) | Stmt::Throw(value) | Stmt::Synchronized(value, _) => {
+                exprs.push(value)
+            }
+            Stmt::Resource(_, value, _, _) => exprs.push(value),
+            Stmt::Assert(condition, message) => {
+                exprs.push(condition);
+                exprs.extend(message.iter());
+            }
+            Stmt::Switch(switch) => exprs.push(&switch.selector),
+            _ => {}
+        }
+        let mut roots = vec![];
+        for expr in exprs {
+            self.expression_roots(expr, &mut roots);
+        }
+        for mut decls in roots {
+            if decls.iter().any(|d| self.placeholder(d.key).is_some()) {
+                continue;
+            }
+            decls.reverse();
+            self.register(decls);
+        }
+    }
+
+    fn expression_roots(&self, expr: &Expr, roots: &mut Vec<Vec<HoistDecl>>) {
+        if root_kind(expr) {
+            let mut scan = self.scan();
+            scan.expr(expr);
+            if !scan.decls.is_empty() {
+                roots.push(scan.decls);
+            }
+            return;
+        }
+        for child in children(expr) {
+            match child {
+                Child::E(e) => self.expression_roots(e, roots),
+                Child::S(s) => self.expression_roots(&s.selector, roots),
+                Child::A(a) => {
+                    for value in &a.values {
+                        self.expression_roots(value, roots);
+                    }
+                }
+                Child::P(_) => {}
+            }
+        }
+    }
+
+    /// Renames case locals from `start` so they keep their slots until the switch ends. Hoisted
+    /// bindings leave with their names; their placeholders keep the slots.
+    pub(super) fn retire_case_locals(&mut self, start: usize) {
+        if !self.slot_aliases.keys().any(|&i| i >= start) {
+            for (i, (name, _)) in self.locals[start..].iter_mut().enumerate() {
+                *name = format!("<case-slot:{}>", start + i);
+            }
+            return;
+        }
+        self.code.close_locals(start);
+        let tail = self.locals.split_off(start);
+        let mut kept = vec![];
+        for (i, (_, ty)) in tail.into_iter().enumerate() {
+            if !self.slot_aliases.contains_key(&(start + i)) {
+                kept.push((format!("<case-slot:{}>", start + kept.len()), ty));
+            }
+        }
+        self.forget_aliases_from(start);
+        self.match_bindings.retain(|&i| i < start);
+        self.erroneous_locals.retain(|&i| i < start);
+        self.locals.extend(kept);
+    }
+
+    /// Slots of a record pattern's bindings and of its synthetic records.
+    pub(super) fn record_slots(&self, record: &RecordPattern) -> (usize, usize) {
+        let mut scan = self.scan();
+        scan.declare(record_key(record), Type::Object("java/lang/Object".into()));
+        scan.record_guard(record);
+        let records = scan.decls.iter().filter(|d| d.key & RECORD_KEY != 0).count();
+        let bindings = scan
+            .decls
+            .iter()
+            .filter(|d| d.key & RECORD_KEY == 0)
+            .map(|d| d.ty.width() as usize)
+            .sum();
+        (bindings, records)
+    }
+
+    /// Registers a record pattern outside any registered context as its own: an `instanceof`
+    /// declares in reverse order, a `case` label in declaration order.
+    pub(super) fn hoist_record(&mut self, record: &RecordPattern, expression: bool) {
+        if self.hoist_disabled || self.hoist_roots.contains_key(&record_key(record)) {
+            return;
+        }
+        let mut scan = self.scan();
+        scan.declare(record_key(record), Type::Object("java/lang/Object".into()));
+        scan.record_guard(record);
+        let mut decls = scan.decls;
+        if expression {
+            decls.reverse();
+        } else if !self.unnamed_hoisted() {
+            decls.retain(|d| !d.unnamed);
+        }
+        self.register(decls);
+    }
+
+    /// Ends a statement's hoisting context. Bindings still in scope keep their slots until the
+    /// enclosing block ends.
+    pub(super) fn end_hoisted_statement(&mut self, start: usize) {
+        let live = self.locals[start.min(self.locals.len())..]
+            .iter()
+            .any(|(name, _)| !name.starts_with(PLACEHOLDER));
+        if !live && start <= self.locals.len() {
+            self.truncate_locals(start);
+        }
+    }
+}
