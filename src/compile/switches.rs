@@ -3234,8 +3234,11 @@ impl Context<'_, '_> {
             let continues = joined.is_some() || switch.groups.is_empty();
             self.finals = joined.unwrap_or(initial);
             let falls = self.finish_break_target(continues)?;
-            if indy {
-                // javac's `endScopes` for TransPatterns' selector and index reads the position.
+            // javac's `endScopes` for the selector and index temporaries of TransPatterns or
+            // Lower's string switch reads the position.
+            let string_temps = ty == Type::Object("java/lang/String".into())
+                && !switch.groups.is_empty();
+            if indy || string_temps {
                 self.code.resolve_pending();
             }
             if !dispatch.unmatched_switch.is_empty() {
