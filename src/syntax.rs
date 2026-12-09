@@ -4764,6 +4764,13 @@ impl<'a> Parser<'a> {
             if self.take(";") {
                 continue;
             }
+            if self.error_end.is_some_and(|end| self.words[self.pos].0 <= end) {
+                // javac's `parseCompilationUnit` skips ahead after an error.
+                self.skip_top_level(false);
+                if self.peek().is_empty() {
+                    break;
+                }
+            }
             self.imports.clone_from(&imports);
             self.type_variables.clear();
             let Some(mut class) = self.top_level_type()? else {
@@ -5558,7 +5565,16 @@ impl<'a> Parser<'a> {
         let class_variables = self.type_variables.clone();
         let mut fields = HashSet::default();
         let mut static_init = vec![];
-        self.need("{")?;
+        // javac's `classInterfaceOrRecordBody` skips to the body after a header error and leaves
+        // the class empty without one.
+        let mut no_body = false;
+        if self.peek().is_empty() {
+            return Err(self.expected(&["{"]));
+        }
+        if !self.accept("{") || self.error_end.is_some_and(|end| self.words[self.pos].0 <= end) {
+            self.skip_to(RecoveryTarget::MethodBody);
+            no_body = !self.take("{");
+        }
         let mut enum_body = enums::Body::default();
         if is_enum && self.take(",") && !matches!(self.peek(), ";" | "}") {
             let error = self.expected(&["}", ";"]);
@@ -5574,7 +5590,7 @@ impl<'a> Parser<'a> {
                 self.pending_docs = docs;
                 self.discard_doc_comments();
             }
-            if self.take("}") {
+            if no_body || self.take("}") {
                 break;
             }
             if self.peek().is_empty() {
@@ -8745,6 +8761,21 @@ impl<'a> Parser<'a> {
         } else {
             (">>", 2)
         })
+    }
+
+    /// Whether the `>` at `index` starts a longer javac token, such as the rest of `>>` after
+    /// type arguments took its first character. javac lexes a run of `>` greedily in pieces of up
+    /// to three and splits only in type arguments.
+    fn in_shift_token(&self, index: usize) -> bool {
+        let adjacent = |i: usize| {
+            i > 0 && self.words[i].1 == ">" && self.words[i - 1] == (self.words[i].0 - 1, ">")
+        };
+        let mut start = index;
+        while adjacent(start) {
+            start -= 1;
+        }
+        let piece_end = start + ((index - start) / 3 + 1) * 3;
+        index + 1 < piece_end && adjacent(index + 1)
     }
 
     fn skip_illegal_tokens(&mut self) -> bool {

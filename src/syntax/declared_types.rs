@@ -331,6 +331,14 @@ impl Parser<'_> {
                 variable.bound = Type::from_bounds(bounds).into();
                 variable.bounds_known = true;
             }
+            if self.peek() == ">" && self.in_shift_token(self.pos) {
+                // javac's `accept(GT)` sees `>>` or `>>>` and reports a missing `>`.
+                let here = self.words[self.pos].0;
+                self.set_error_end(here);
+                let error = DeclarationError::Expected(vec![">".into()]);
+                self.report_syntax_error_at(self.previous_end(), here, error);
+                break;
+            }
             if self.take(">") {
                 break;
             }
