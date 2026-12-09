@@ -454,7 +454,10 @@ impl Context<'_, '_> {
                         .iter()
                         .any(|c| c.primitive && (javac22 || c.cast != c.label))
                         || level > 0 && plan.checks[&g][level - 1].unnamed
-                        || !switch.groups[g].arrow
+                        || [accumulated[0], g].iter().any(|&g| {
+                            let group = &switch.groups[g];
+                            !group.arrow && completes_normally(&group.body) != Some(false)
+                        })
                     {
                         return Ok(None);
                     }
