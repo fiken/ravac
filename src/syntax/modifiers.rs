@@ -74,10 +74,10 @@ const STANDARD: u16 = PUBLIC
     | VOLATILE
     | TRANSIENT
     | NATIVE
-    | ABSTRACT
-    | STRICTFP;
+    | ABSTRACT;
 
-/// javac's `Check.checkFlags`: modifiers outside `mask`, else conflicting ones.
+/// javac's `Check.checkFlags`: modifiers outside `mask`, else conflicting ones. The caller
+/// reports `strictfp`, which also warns.
 fn checked(flags: &mut u16, mask: u16) -> Option<DeclarationError> {
     let illegal = *flags & STANDARD & !mask;
     if illegal != 0 {
