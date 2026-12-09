@@ -1291,6 +1291,9 @@ pub fn compile_shared<'a>(
     }
     let owners = hierarchy::bridge_search_order(class, classes);
     pool.sort_bridges(|bridge| hierarchy::bridge_rank(&owners, bridge));
+    if classes.compiler_level < 24 {
+        pool.order_lambdas();
+    }
     let deserialize = serialization::deserialize_method(&mut pool)?;
     pool.finish_lambda_methods(deserialize);
     let mut oversized = false;

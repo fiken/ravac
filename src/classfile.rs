@@ -142,7 +142,9 @@ pub struct Pool {
     code_annotation_pool: Option<Box<Pool>>,
     synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
     access_methods: Vec<(crate::syntax::Method, Option<Code>)>,
-    lambda_methods: Vec<(crate::syntax::Method, Option<Code>)>,
+    lambda_methods: Vec<(crate::syntax::Method, Option<Code>, usize)>,
+    /// Names from the class-wide lambda counter with their source order.
+    counted_lambdas: Vec<(String, usize)>,
     synthetic_bodies: HashMap<(usize, String), LambdaMember>,
     pub long_string_reported: bool,
     pub invalid_parameters: bool,
@@ -156,9 +158,66 @@ pub struct Pool {
     /// Entries used only by bootstrap methods. javac writes these last.
     bootstrap_entries: HashSet<u16>,
     bootstrap_phase: bool,
+    /// Bootstrap methods in the order the written code first uses them.
+    bootstrap_uses: indexmap::IndexSet<u16>,
 }
 
 impl Pool {
+    /// Notes the bootstrap methods `code` uses, through `invokedynamic` and `ldc` of a dynamic
+    /// constant.
+    fn note_bootstrap_uses(&mut self, code: &[u8]) {
+        let mut pc = 0;
+        while pc < code.len() {
+            let index = match code[pc] {
+                0xba | 0x13 | 0x14 => Some(u16::from_be_bytes([code[pc + 1], code[pc + 2]])),
+                0x12 => Some(u16::from(code[pc + 1])),
+                _ => None,
+            };
+            if let Some(index) = index
+                && let Some(Constant::InvokeDynamic(bootstrap, _) | Constant::Dynamic(bootstrap, _)) =
+                    self.items.get(usize::from(index).wrapping_sub(1))
+            {
+                self.bootstrap_uses.insert(*bootstrap);
+            }
+            pc += branches::instruction_length(code, pc);
+        }
+    }
+
+    /// Like javac's `PoolWriter`, numbers bootstrap methods by first use in the written methods.
+    fn order_bootstraps(&mut self) {
+        let uses = std::mem::take(&mut self.bootstrap_uses);
+        let count = self.bootstraps.len();
+        let mut order: Vec<usize> = uses
+            .into_iter()
+            .map(usize::from)
+            .filter(|&i| i < count)
+            .collect();
+        let used: HashSet<usize> = order.iter().copied().collect();
+        order.extend((0..count).filter(|i| !used.contains(i)));
+        if order.iter().enumerate().all(|(new, &old)| new == old) {
+            return;
+        }
+        let mut renumber = vec![0u16; count];
+        for (new, &old) in order.iter().enumerate() {
+            renumber[old] = new as u16;
+        }
+        let old = std::mem::take(&mut self.bootstraps);
+        let mut slots: Vec<Option<bootstrap::Bootstrap>> = old.into_iter().map(Some).collect();
+        self.bootstraps = order.iter().map(|&i| slots[i].take().unwrap()).collect();
+        for item in &mut self.items {
+            let renumbered = match *item {
+                Constant::InvokeDynamic(b, nat) => {
+                    Constant::InvokeDynamic(renumber[usize::from(b)], nat)
+                }
+                Constant::Dynamic(b, nat) => Constant::Dynamic(renumber[usize::from(b)], nat),
+                _ => continue,
+            };
+            let old = std::mem::replace(item, renumbered.clone());
+            if let Some(index) = self.indices.remove(&old) {
+                self.indices.insert(renumbered, index);
+            }
+        }
+    }
     fn dependent_count(&self) -> usize {
         self.synthetic_methods.len()
             + self.access_methods.len()
@@ -203,6 +262,7 @@ impl Pool {
         enclosing: &str,
         descriptor: &str,
         per_method: bool,
+        order: usize,
     ) -> String {
         let prefix = format!("lambda${enclosing}$");
         let next = if per_method {
@@ -218,6 +278,9 @@ impl Pool {
                 .iter()
                 .any(|m| m.name == name && (!per_method || m.descriptor() == descriptor))
             {
+                if !per_method {
+                    self.counted_lambdas.push((name.clone(), order));
+                }
                 return name;
             }
         }
@@ -280,8 +343,8 @@ impl Pool {
     pub fn add_access_method(&mut self, method: crate::syntax::Method, code: Code) {
         self.access_methods.push((method, Some(code)));
     }
-    pub fn add_lambda_method(&mut self, method: crate::syntax::Method, code: Code) {
-        self.lambda_methods.push((method, Some(code)));
+    pub fn add_lambda_method(&mut self, method: crate::syntax::Method, code: Code, order: usize) {
+        self.lambda_methods.push((method, Some(code), order));
     }
     /// Lambda methods in javac order (`LambdaToMethod` prepends them), with `$deserializeLambda$`
     /// first.
@@ -289,7 +352,65 @@ impl Pool {
         let lambdas = std::mem::take(&mut self.lambda_methods);
         self.synthetic_methods
             .extend(deserialize.map(|(method, code)| (method, Some(code))));
-        self.synthetic_methods.extend(lambdas.into_iter().rev());
+        self.synthetic_methods.extend(
+            lambdas
+                .into_iter()
+                .rev()
+                .map(|(method, code, _)| (method, code)),
+        );
+    }
+    /// javac 21 numbers lambdas as its `LambdaToMethod` analyzer completes them, after their
+    /// bodies and in source order across the class's members. Ravac compiles field initializers
+    /// with each constructor, so renumber the class-wide counter by source order and list the
+    /// lambda methods to match.
+    pub fn order_lambdas(&mut self) {
+        let mut counted = std::mem::take(&mut self.counted_lambdas);
+        self.lambda_methods.sort_by_key(|(_, _, order)| *order);
+        if counted.len() < 2 {
+            return;
+        }
+        let split = |name: &str| -> Option<(String, usize)> {
+            let (prefix, number) = name.rsplit_once('$')?;
+            Some((prefix.to_owned(), number.parse().ok()?))
+        };
+        let Some(parts) = counted
+            .iter()
+            .map(|(name, _)| split(name))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let mut numbers: Vec<usize> = parts.iter().map(|(_, n)| *n).collect();
+        numbers.sort_unstable();
+        let mut by_order: Vec<usize> = (0..counted.len()).collect();
+        by_order.sort_by_key(|&i| (counted[i].1, i));
+        let mut renames = HashMap::default();
+        for (&i, number) in by_order.iter().zip(numbers) {
+            let name = format!("{}${number}", parts[i].0);
+            if name != counted[i].0 {
+                renames.insert(std::mem::take(&mut counted[i].0), name);
+            }
+        }
+        for (method, ..) in &mut self.lambda_methods {
+            if let Some(name) = renames.get(&method.name) {
+                method.name = name.clone();
+            }
+        }
+        self.bootstraps = std::mem::take(&mut self.bootstraps)
+            .into_iter()
+            .map(|bootstrap| bootstrap.renamed(&renames))
+            .collect();
+        let mut renamed = vec![];
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if let Constant::Utf8(text) = item
+                && let Some(name) = renames.get(&**text)
+            {
+                self.utf_indices.remove(&**text);
+                *text = name.as_str().into();
+                renamed.push((text.clone(), (index + 1) as u16));
+            }
+        }
+        self.utf_indices.extend(renamed);
     }
     fn add(&mut self, constant: Constant) -> u16 {
         let constant = match constant {
@@ -1652,6 +1773,7 @@ impl Code {
             return Err("method exceeds JVM code size limit".into());
         }
         debug_assert_eq!(self.depth, 0);
+        pool.note_bootstrap_uses(&self.bytes);
         let mut out = vec![];
         let store_stack = self.outer_this_store.map_or(0, |store| store.stack);
         count(&mut out, self.max_stack.max(store_stack) as usize)?;
@@ -2556,6 +2678,7 @@ pub fn encode(
             n += 1;
         }
     }
+    pool.order_bootstraps();
     let bootstrap_methods = pool.write_bootstraps()?;
     n += u16::from(!bootstrap_methods.is_empty());
     let mut inner_classes = vec![];

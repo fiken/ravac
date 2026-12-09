@@ -4322,6 +4322,11 @@ impl<'a> Context<'a, '_> {
             self.code.append_expression(arg.code)?;
             if let Some(read) = arg.erased_read {
                 self.coerce_read(&read, param)?;
+            } else if let (Type::Object(from), Type::Object(to)) = (ty.erased(), param.erased())
+                && !self.classes.is_subtype(&from, &to)?
+            {
+                // Like javac's `TransTypes.translateArgs`, coerce to the erased instantiated type.
+                self.checkcast(&Type::Object(to))?;
             }
             self.convert(ty, param)?;
             if branching {

@@ -19,6 +19,8 @@ enum SyntheticBody {
         key: usize,
         signature: String,
         name: String,
+        /// Source position ordering javac's lambda numbering.
+        order: usize,
     },
 }
 
@@ -1078,11 +1080,14 @@ impl<'a> Context<'a, '_> {
         }
         for name in &lambda.names {
             if let Some(class) = name.strip_prefix("<new>") {
-                if self
-                    .classes
-                    .find(class)?
-                    .is_none_or(|c| c.outer_instance().is_some())
-                {
+                let class = match self.classes.find(class)? {
+                    Some(class) => Some(class),
+                    None => self
+                        .type_name(class)
+                        .ok()
+                        .and_then(|binary| self.classes.find(&binary).ok().flatten()),
+                };
+                if class.is_none_or(|c| c.outer_instance().is_some()) {
                     return Ok(true);
                 }
                 continue;
@@ -1451,8 +1456,15 @@ impl<'a> Context<'a, '_> {
             )
         });
         // javac 24 assigns the name before translating the nested lambda body.
-        let early_body = (self.classes.compiler_level >= 24)
-            .then(|| self.prepare_synthetic(LambdaOrigin::Expression, key, &method, serial.take()));
+        let early_body = (self.classes.compiler_level >= 24).then(|| {
+            self.prepare_synthetic(
+                LambdaOrigin::Expression,
+                key,
+                lambda.body_end,
+                &method,
+                serial.take(),
+            )
+        });
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.method_owners = self.method_owners.clone();
@@ -1663,7 +1675,13 @@ impl<'a> Context<'a, '_> {
         )?;
         let interface = self.class.flags & INTERFACE != 0;
         let body = early_body.unwrap_or_else(|| {
-            self.prepare_synthetic(LambdaOrigin::Expression, key, &method, serial)
+            self.prepare_synthetic(
+                LambdaOrigin::Expression,
+                key,
+                lambda.body_end,
+                &method,
+                serial,
+            )
         });
         let source = self.classes.source_output.as_ref().filter(|_| {
             self.pool.emitting && !self.probing_types && functional.alternate.is_none()
@@ -3208,11 +3226,7 @@ impl<'a> Context<'a, '_> {
             flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),
             params: vec![("length".into(), Type::Int)],
             // javac's lambda has the erased function descriptor's return type.
-            ret: if result == Type::Void {
-                array.clone()
-            } else {
-                result.erased()
-            },
+            ret: result.erased(),
             annotations: Default::default(),
             parameter_annotations: Default::default(),
             final_params: Default::default(),
@@ -3226,12 +3240,18 @@ impl<'a> Context<'a, '_> {
         code.local(0x15, 0, 1)?;
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
-        code.op(0xb0, -1);
+        if result == Type::Void {
+            code.op(0x57, -1);
+            code.op(0xb1, 0);
+        } else {
+            code.op(0xb0, -1);
+        }
         let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &[]));
-        let body = self.prepare_synthetic(LambdaOrigin::MethodReference, key, &method, serial);
+        let body =
+            self.prepare_synthetic(LambdaOrigin::MethodReference, key, offset, &method, serial);
         let member = self.shared_synthetic(body, method, code, None)?;
         self.code.annotate_instruction(
             annotations,
@@ -3252,6 +3272,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         origin: LambdaOrigin,
         key: usize,
+        order: usize,
         method: &Method,
         serial: Option<String>,
     ) -> SyntheticBody {
@@ -3269,6 +3290,7 @@ impl<'a> Context<'a, '_> {
                     &enclosing,
                     &descriptor,
                     self.classes.compiler_level >= 24,
+                    order,
                 )
             }
         };
@@ -3276,6 +3298,7 @@ impl<'a> Context<'a, '_> {
             key,
             signature,
             name,
+            order,
         }
     }
 
@@ -3286,13 +3309,14 @@ impl<'a> Context<'a, '_> {
         mut code: Code,
         lambda: Option<&Lambda>,
     ) -> Result<LambdaMember> {
-        let (key, signature, name) = match body {
+        let (key, signature, name, order) = match body {
             SyntheticBody::Existing(member) => return Ok(member),
             SyntheticBody::New {
                 key,
                 signature,
                 name,
-            } => (key, signature, name),
+                order,
+            } => (key, signature, name, order),
         };
         method.name = name;
         let can_share =
@@ -3321,7 +3345,7 @@ impl<'a> Context<'a, '_> {
         self.pool
             .remember_synthetic_body(key, signature, member.clone());
         if canonical.is_none() {
-            self.pool.add_lambda_method(method, code);
+            self.pool.add_lambda_method(method, code, order);
         }
         Ok(member)
     }
@@ -3474,7 +3498,14 @@ impl<'a> Context<'a, '_> {
             };
             inner.code.indexed(opcode, member, delta);
         }
+        let javac21_cast = self.classes.compiler_level < 24
+            && !constructor
+            && target.ret.reference()
+            && target.result.reference();
         if *result == Type::Void {
+            if javac21_cast {
+                inner.coerce(&target.ret.erased(), &target.result.erased())?;
+            }
             match target.result.width() {
                 1 => inner.code.op(0x57, -1),
                 2 => inner.code.op(0x58, -2),
@@ -3487,12 +3518,18 @@ impl<'a> Context<'a, '_> {
             let boxed = target.result.erased();
             inner.coerce(&target.ret.erased(), &boxed)?;
             inner.convert(&boxed, result)?;
+        } else if javac21_cast {
+            // javac 21 coerces the call to the erased instantiated return type first.
+            let instantiated = target.result.erased();
+            inner.coerce(&target.ret.erased(), &instantiated)?;
+            inner.coerce(&instantiated, result)?;
         } else {
             inner.coerce(&target.ret.erased(), result)?;
         }
         inner.emit_return()?;
         let code = inner.code;
-        let body = self.prepare_synthetic(LambdaOrigin::MethodReference, key, &adapter, serial);
+        let body =
+            self.prepare_synthetic(LambdaOrigin::MethodReference, key, offset, &adapter, serial);
         self.shared_synthetic(body, adapter, code, None)
     }
 
@@ -4192,14 +4229,13 @@ impl<'a> Context<'a, '_> {
         } else {
             (method.access_from.name != self.class.name).then(|| self.protected_call_index(&method))
         };
-        let unbox_erased = !result.reference()
-            && result != Type::Void
-            && method.ret.reference()
-            && method.ret.descriptor() != method.result.descriptor();
         let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &[]));
+        // javac's `interfaceParameterIsIntersectionOrUnionType` checks only the descriptor's
+        // parameters. A signature-polymorphic method keeps its own handle here.
+        let intersection_params = params.iter().any(|t| t.intersection_bounds().is_some());
         let implementation = if polymorphic {
             let member = LambdaMember::new(
                 &method.owner.name,
@@ -4249,12 +4285,19 @@ impl<'a> Context<'a, '_> {
                 } else {
                     Some(&result).filter(|r| r.erased() != Type::Object("java/lang/Object".into()))
                 };
-                if let Some(name) = cast.and_then(|t| t.erased().class_name().map(Cow::into_owned)) {
+                if let Some(name) = cast.and_then(|t| t.erased().class_name().map(Cow::into_owned))
+                {
                     code.indexed(0xc0, self.pool.class(&name), 0);
                 }
                 code.op(0xb0, -1);
             }
-            let body = self.prepare_synthetic(LambdaOrigin::MethodReference, key, &adapter, serial);
+            let body = self.prepare_synthetic(
+                LambdaOrigin::MethodReference,
+                key,
+                offset,
+                &adapter,
+                serial,
+            );
             (6, self.shared_synthetic(body, adapter, code, None)?)
         } else if expand
             || super_target.is_some()
@@ -4262,12 +4305,7 @@ impl<'a> Context<'a, '_> {
             || self.classes.target_level < 15
                 && method.flags & PRIVATE != 0
                 && self.class.name != method.owner.name
-            || unbox_erased
-            || captures
-                .iter()
-                .chain(&params)
-                .chain(std::iter::once(&result))
-                .any(|t| t.intersection_bounds().is_some())
+            || intersection_params
             || method.flags & PROTECTED != 0
                 && package(&method.owner.name) != package(&self.class.name)
             || !self.type_accessible(method.owner)?

@@ -48,6 +48,37 @@ pub(super) enum Bootstrap {
     },
 }
 
+impl Bootstrap {
+    /// The bootstrap with its lambda implementation method renamed per `renames`.
+    pub(super) fn renamed(self, renames: &HashMap<String, String>) -> Self {
+        match self {
+            Self::Lambda {
+                sam,
+                implementation: (kind, member),
+                instantiated,
+                alternate,
+            } => {
+                let member = match renames.get(&member.0.name) {
+                    Some(name) => LambdaMember::new(
+                        &member.0.owner,
+                        name,
+                        member.0.descriptor.clone(),
+                        member.0.interface,
+                    ),
+                    None => member,
+                };
+                Self::Lambda {
+                    sam,
+                    implementation: (kind, member),
+                    instantiated,
+                    alternate,
+                }
+            }
+            indexed => indexed,
+        }
+    }
+}
+
 impl From<(u16, Vec<u16>)> for Bootstrap {
     fn from((handle, arguments): (u16, Vec<u16>)) -> Self {
         Self::Indexed(handle, arguments)

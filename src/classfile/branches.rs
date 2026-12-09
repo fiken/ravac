@@ -783,7 +783,7 @@ impl Code {
     }
 }
 
-fn instruction_length(bytes: &[u8], pc: usize) -> usize {
+pub(super) fn instruction_length(bytes: &[u8], pc: usize) -> usize {
     match bytes[pc] {
         0xaa => {
             let base = pc + 1 + switch_padding(pc);

@@ -9361,11 +9361,10 @@ impl<'a> Parser<'a> {
                 {
                     *site = self.type_position(first, qualifier_end);
                 }
-                if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
+                if let Expr::ScopedName(_, Type::Object(name), _) | Expr::Name(name, _) = &expr {
+                    self.note_constructor(name);
+                } else if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
                     self.variable_use("this");
-                }
-                if let Expr::ScopedName(_, Type::Object(binary), _) = &expr {
-                    self.note_constructor(binary);
                 }
                 "<init>".into()
             } else {

@@ -326,7 +326,7 @@ impl Pool {
         let key = (method.flags, method.descriptor(), tree);
         let candidates = bodies.equivalent.entry(key).or_default();
         for &index in candidates.iter() {
-            let (prior, body) = &self.lambda_methods[index];
+            let (prior, body, _) = &self.lambda_methods[index];
             if let Some(body) = body
                 && body.bytes == code.bytes
                 && body.handlers == code.handlers
