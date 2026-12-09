@@ -9846,6 +9846,24 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.probing_types || switch.has_try() {
             return Ok(None);
         }
+        // TransPatterns and Lower's string switch wrap the switch in a LetExpr, which generates
+        // it for its own type.
+        let lowered = switch.groups.iter().flat_map(|g| &g.labels).any(|l| match l {
+            CaseLabel::Pattern(..) => true,
+            CaseLabel::Value { expr, .. } => matches!(expr, Expr::Null),
+            CaseLabel::Default(_) => false,
+        });
+        let selector = self.type_probe(&mut Pool::default()).expr(&switch.selector).ok();
+        let plain = selector.is_some_and(|ty| {
+            !ty.reference()
+                || conversions::wrapper_primitive(&ty).is_some()
+                || ty.class_name().is_some_and(|name| {
+                    self.classes.get(&name).is_ok_and(|class| class.flags & ENUM != 0)
+                })
+        });
+        if lowered || !plain {
+            return Ok(None);
+        }
         let own = self
             .type_probe(&mut Pool::default())
             .switch_value(switch, YieldContext::Standalone)
