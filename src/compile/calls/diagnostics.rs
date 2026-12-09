@@ -516,6 +516,30 @@ impl Context<'_, '_> {
         {
             return Ok(Some(mismatch));
         }
+        // ArgumentAttr's `SwitchExpressionType` checks each yielded value against the parameter.
+        if let Some(Expr::Switch(switch)) = arg.expr
+            && self.functional_signature(to).is_err()
+        {
+            let results = specificity::switch_results(switch);
+            if results.iter().all(|result| {
+                !matches!(
+                    result,
+                    Expr::Lambda(_)
+                        | Expr::MethodReference(..)
+                        | Expr::ArrayConstructor(..)
+                        | Expr::Conditional(..)
+                        | Expr::Switch(_)
+                )
+            }) {
+                for result in results {
+                    if let Some(ty) = self.probe_value_type(result)
+                        && let Some(reason) = self.conversion_reason(&ty, to)?
+                    {
+                        return Ok(Some((MismatchSite::Argument(index), reason)));
+                    }
+                }
+            }
+        }
         let mut site = match arg.expr {
             Some(Expr::Lambda(_)) => MismatchSite::Call,
             Some(expr @ Expr::Switch(_))
