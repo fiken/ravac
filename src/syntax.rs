@@ -3558,11 +3558,14 @@ impl<'a> Source<'a> {
         self.lexical_errors[..end].last()
     }
 
+    /// javac's lexer moves `errPos` to each lexical error it scans.
     fn lexer_suppresses(&self, offset: usize, lookahead: usize) -> bool {
-        self.lexical_error_before(lookahead)
-            .is_some_and(|(_, pos, error)| {
-                matches!(error, LexicalError::IllegalDot) && offset <= *pos
-            })
+        let end = self
+            .lexical_errors
+            .partition_point(|(token, _, _)| *token <= lookahead);
+        self.lexical_errors[..end]
+            .iter()
+            .any(|(_, pos, error)| !matches!(error, LexicalError::NonasciiDigit) && offset <= *pos)
     }
 
     fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {
@@ -3866,15 +3869,6 @@ impl<'a> Source<'a> {
         parser.locate_bounds = locate_bounds;
         parser.checks.coverage_sites = checks.coverage_sites.take();
         parser.checks.header_reads = checks.header_reads.take();
-        if self
-            .lexical_errors
-            .iter()
-            .any(|(_, _, e)| !matches!(e, LexicalError::NonasciiDigit | LexicalError::IllegalDot))
-        {
-            // javac's `errPos` starts at the lexical error. Its recovery token is absent here, so
-            // suppress subsequent parser syntax errors.
-            parser.syntax_error_end = Some(usize::MAX);
-        }
         parser.pending_docs = &self.doc_comments;
         parser.warnings = std::mem::take(warnings);
         let mut result = parser.compilation_unit(prelude);
@@ -5766,6 +5760,11 @@ impl<'a> Parser<'a> {
             let mut sealing = Sealing::Open;
             loop {
                 self.declaration_annotations(&mut annotations)?;
+                if self.peek() == ILLEGAL_TOKEN {
+                    // javac's `modifiersOpt` takes an error token and the token after it.
+                    self.pos = (self.pos + 2).min(self.words.len() - 1);
+                    continue;
+                }
                 if self.sealing_modifier(&mut sealing)? {
                     continue;
                 }
