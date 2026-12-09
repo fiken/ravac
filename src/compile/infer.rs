@@ -5671,7 +5671,16 @@ pub(super) fn captured_call_argument<'e>(
             {
                 values
             } else {
-                let formals = method.parameters_for(arity, expanded).ok()??;
+                // The declared formal: a binary generic method's candidate parameters are erased.
+                let mut formals = match method.declared_parameters(ctx.classes, receiver).ok()? {
+                    Some(declared) if declared.len() == method.params.len() => declared,
+                    _ => method.params.clone(),
+                };
+                if expanded {
+                    calls::expand_varargs(&mut formals, arity)?;
+                } else if formals.len() != arity {
+                    return None;
+                }
                 ctx.type_probe(&mut Pool::default())
                     .checked_expr(arg, formals.get(index)?)
                     .ok()?;

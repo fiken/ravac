@@ -2967,3 +2967,23 @@ abstract class BasePresenter<V extends View<? extends Presenter<V>>> implements 
         &[],
     );
 }
+
+#[test]
+fn captured_call_arguments_of_binary_generic_methods_keep_the_return_target() {
+    let output = compare_program(
+        "inference-binary-collect-to-map",
+        r#"package demo;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+class Main {
+    static Map<Object, List<String>> index(List<String> items) {
+        return items.stream().collect(Collectors.toMap(Function.identity(), t -> Arrays.asList(t)));
+    }
+    public static void main(String[] args) {
+        System.out.println(index(List.of("a")));
+    }
+}"#,
+    );
+    assert_eq!(output, b"{a=[a]}\n");
+}
