@@ -1200,6 +1200,9 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn lambda(&mut self, lambda: &Lambda, target: &Type, argument: bool) -> Result<()> {
         if self.report_functional_target(target, lambda.offset, None)? {
+            if !self.classes.erroneous_type(target)? {
+                self.recover_lambda_body(lambda, &[]);
+            }
             return Ok(());
         }
         let functional = self.functional_target(target, lambda.offset)?;
