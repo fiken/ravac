@@ -106,6 +106,8 @@ pub struct DeserializeCase {
     pub method_descriptor: String,
     pub captured: Vec<Type>,
     pub factory: u16,
+    /// Source offset of the lambda or method reference.
+    pub site: usize,
 }
 
 pub struct PoolCheckpoint {

@@ -1851,6 +1851,7 @@ impl<'a> Context<'a, '_> {
             (kind, member),
             &descriptor(&params, &result),
             false,
+            lambda.offset,
         )
     }
 
@@ -1864,6 +1865,7 @@ impl<'a> Context<'a, '_> {
         implementation: (u8, LambdaMember),
         instantiated: &str,
         object_method: bool,
+        site: usize,
     ) -> Result<()> {
         let index = self.pool.lambda_factory(
             &sam.name,
@@ -1881,6 +1883,7 @@ impl<'a> Context<'a, '_> {
                 captures,
                 index,
                 object_method,
+                site,
             )?;
         }
         self.code
@@ -3407,6 +3410,7 @@ impl<'a> Context<'a, '_> {
             (6, member),
             &descriptor(&params, &result),
             false,
+            offset,
         )
     }
     fn prepare_synthetic(
@@ -4613,6 +4617,7 @@ impl<'a> Context<'a, '_> {
             implementation,
             &descriptor(&params, &result),
             object_method,
+            offset,
         )
     }
 }

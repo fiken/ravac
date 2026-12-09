@@ -334,6 +334,7 @@ impl<'a> Context<'a, '_> {
         captured: &[Type],
         factory: u16,
         object_method: bool,
+        site: usize,
     ) -> Result<()> {
         let (class, name, descriptor) = implementation.1.parts();
         let implementation = if object_method {
@@ -348,7 +349,9 @@ impl<'a> Context<'a, '_> {
             method_descriptor: sam.descriptor(),
             captured: captured.iter().map(Type::erased).collect(),
             factory,
+            site,
         };
+        // Code compiled more than once, such as `finally` blocks, has a case once per expression.
         if !self.pool.deserialize_cases.contains(&case) {
             self.pool.deserialize_cases.push(case);
         }
