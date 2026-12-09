@@ -1029,7 +1029,10 @@ pub fn compile_shared<'a>(
             local_header = true;
             // javac drops a class from the interfaces; ravac stops at the reported header.
             for name in &class.interfaces {
-                if classes.find(name)?.is_some_and(|c| c.flags & INTERFACE == 0) {
+                if classes
+                    .find(name)?
+                    .is_some_and(|c| c.flags & INTERFACE == 0)
+                {
                     return Ok(None);
                 }
             }
@@ -1071,7 +1074,9 @@ pub fn compile_shared<'a>(
             // javac's header reports a class after `extends` first, at the same position.
             if matches!(error, DeclarationError::AnnotationExtends)
                 && let Some(name) = &definition.extended
-                && classes.find(name)?.is_some_and(|c| c.flags & INTERFACE == 0)
+                && classes
+                    .find(name)?
+                    .is_some_and(|c| c.flags & INTERFACE == 0)
             {
                 let kind = crate::diagnostics::bounds::SupertypeKind::Interface;
                 let Some(errors) = diagnostics.as_deref_mut() else {
@@ -2501,6 +2506,19 @@ impl<'a, 'p> Context<'a, 'p> {
                                 _ => Type::Object(outer.to_owned()),
                             };
                         let qualify = |this: &mut Self| -> Result<()> {
+                            // javac attributes the qualifier against the enclosing type.
+                            if this.diagnostics.is_some()
+                                && let Some(at) = erasure::read_site(base)
+                            {
+                                let actual =
+                                    this.deferring_read(base, |s| s.target_expr(base, &required))?;
+                                this.coerce_erased_read(base, &required)?;
+                                let actual =
+                                    generics::capture_conversion(this.classes, actual, base);
+                                this.convert_assignment_at(&actual, &required, base, Some(at))?;
+                                this.check_not_null(None);
+                                return Ok(());
+                            }
                             let context = CallContext::standalone(base);
                             let actual = this.invocation_expr(base, context)?;
                             if actual.class_name().is_none() {
