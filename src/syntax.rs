@@ -3503,6 +3503,15 @@ impl<'a> Source<'a> {
     ) -> Result<Self> {
         let mut source = Self::untokenized(translated, release, compiler_release);
         source.tokenize(names, doc_comments)?;
+        if !translated.broken_escapes.is_empty() {
+            source.lexical_errors.extend(
+                translated
+                    .broken_escapes
+                    .iter()
+                    .map(|&at| (at, at, LexicalError::IllegalUnicodeEscape)),
+            );
+            source.lexical_errors.sort_by_key(|e| e.0);
+        }
         Ok(source)
     }
 
@@ -3568,7 +3577,10 @@ impl<'a> Source<'a> {
             .partition_point(|(token, _, _)| *token <= lookahead);
         self.lexical_errors[..end]
             .iter()
-            .any(|(_, pos, error)| !matches!(error, LexicalError::NonasciiDigit) && offset <= *pos)
+            .any(|(_, pos, error)| {
+                !matches!(error, LexicalError::NonasciiDigit | LexicalError::IllegalUnicodeEscape)
+                    && offset <= *pos
+            })
     }
 
     fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {

@@ -87,6 +87,7 @@ pub enum LexicalError {
     UnclosedString,
     TextBlockOpen,
     UnclosedTextBlock,
+    IllegalUnicodeEscape,
 }
 
 impl LexicalError {
@@ -114,6 +115,7 @@ impl LexicalError {
                 "illegal text block open delimiter sequence, missing line terminator",
             ),
             Self::UnclosedTextBlock => ("unclosed.text.block", "unclosed text block"),
+            Self::IllegalUnicodeEscape => ("illegal.unicode.esc", "illegal unicode escape"),
         };
         if raw {
             format!("compiler.err.{key}")

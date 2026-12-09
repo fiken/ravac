@@ -3,6 +3,9 @@ use super::Result;
 pub(crate) struct Translated {
     pub text: String,
     pub surrogates: std::collections::BTreeMap<usize, u16>,
+    /// Byte offsets of the first invalid digit of each broken Unicode escape, which javac's
+    /// `UnicodeReader` reports and skips.
+    pub broken_escapes: Vec<usize>,
     original: Option<(String, Vec<(usize, usize)>)>,
 }
 
@@ -249,6 +252,7 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
             text: source,
             original: None,
             surrogates: Default::default(),
+            broken_escapes: Vec::new(),
         });
     }
     let mut result = Vec::with_capacity(source.len());
@@ -256,22 +260,38 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
     let mut slashes = 0;
     let mut escaped = false;
     let mut escapes = Vec::new();
+    let mut broken = Vec::new();
     let mut extra = 0;
     while let Some(ch) = input.next() {
         if ch == '\\' && (escaped || slashes % 2 == 0) && input.peek() == Some(&'u') {
-            extra += 4;
+            let mut skipped = 1;
             while input.peek() == Some(&'u') {
-                extra += 1;
+                skipped += 1;
                 input.next();
             }
-            let mut unit = 0u16;
+            let mut unit = Some(0u16);
             for _ in 0..4 {
-                let digit = input
-                    .next()
-                    .and_then(|c| c.to_digit(16))
-                    .ok_or("invalid Unicode escape")?;
-                unit = unit * 16 + digit as u16;
+                match input.peek().and_then(|c| c.to_digit(16)) {
+                    Some(digit) => {
+                        input.next();
+                        skipped += 1;
+                        unit = unit.map(|u| u * 16 + digit as u16);
+                    }
+                    None => {
+                        unit = None;
+                        break;
+                    }
+                }
             }
+            let Some(unit) = unit else {
+                extra += skipped;
+                escapes.push((result.len(), extra));
+                broken.push(result.len());
+                escaped = false;
+                slashes = 0;
+                continue;
+            };
+            extra += skipped - 1;
             result.push(unit);
             escapes.push((result.len(), extra));
             escaped = true;
@@ -284,7 +304,14 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
     }
     let mut text = String::with_capacity(result.len());
     let mut surrogates = std::collections::BTreeMap::new();
+    let mut broken_escapes = Vec::with_capacity(broken.len());
+    let mut broken = broken.into_iter().peekable();
+    let mut units = 0;
     for scalar in char::decode_utf16(result) {
+        while broken.next_if(|&at| at <= units).is_some() {
+            broken_escapes.push(text.len());
+        }
+        units += scalar.as_ref().map_or(1, |ch| ch.len_utf16());
         match scalar {
             Ok(ch) => text.push(ch),
             Err(err) => {
@@ -293,9 +320,11 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
             }
         }
     }
+    broken_escapes.extend(broken.map(|_| text.len()));
     Ok(Translated {
         text,
         surrogates,
+        broken_escapes,
         original: Some((source, escapes)),
     })
 }
