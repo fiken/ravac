@@ -158,7 +158,7 @@ pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result
             }
         }
         if let Problem::ClassClash { class, .. } = &issue.problem
-            && !classes.has_package(class, true)?
+            && !classes.has_source_package(class)
         {
             continue;
         }

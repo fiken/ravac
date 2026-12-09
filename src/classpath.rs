@@ -1918,6 +1918,13 @@ impl<'a> Classes<'a> {
             .is_some_and(|tail| tail.starts_with('/'))
     }
 
+    /// Whether a source class is in the package or a subpackage. javac marks these packages as
+    /// existing in Enter; others exist only once completed.
+    pub fn has_source_package(&self, package: &str) -> bool {
+        let prefix = format!("{package}/");
+        self.headers.keys().any(|name| name.starts_with(&prefix))
+    }
+
     pub fn has_package(&self, package: &str, include_subpackages: bool) -> Result<bool> {
         let prefix = format!("{package}/");
         if self.headers.keys().any(|name| {
