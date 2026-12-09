@@ -2008,7 +2008,8 @@ impl Switch {
     pub fn has_try(&self) -> bool {
         fn any(body: &[Statement]) -> bool {
             body.iter().any(|statement| match &statement.kind {
-                Stmt::Resource(..) => true,
+                // Lower drops the `try` of a resource without a body, keeping only the close.
+                Stmt::Resource(_, _, body, _) => !body.is_empty(),
                 Stmt::Try(body, _) => !body.is_empty(),
                 Stmt::Finally(body, cleanup, _) => match body.as_slice() {
                     _ if cleanup.is_empty() => any(body),

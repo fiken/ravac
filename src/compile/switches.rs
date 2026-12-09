@@ -1277,16 +1277,17 @@ impl Context<'_, '_> {
         );
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
+            // Like javac's `visitYield`, the value jumps when false and the true path comes first.
             let branch = self.condition_jumps_at(
                 expr,
-                when_true,
+                false,
                 value.offset.map(|p| (p, "switch.expression")),
             )?;
             if crossing {
                 // Each branch runs cleanup separately. Mark the taken branch with 1.
                 let index = self.yields.len() - 1;
                 let entry = self.yields.last_mut().unwrap();
-                entry.crossing.push((Type::Boolean, Some(0)));
+                entry.crossing.push((Type::Boolean, Some(i32::from(when_true))));
                 let value = entry.crossing.len() - 1;
                 self.branch_to(BranchTarget::Yield(index, value), self.finals.clone())?;
                 if branch.jumps.is_empty() {
@@ -1295,7 +1296,7 @@ impl Context<'_, '_> {
                 self.land_all(branch.jumps)?;
                 self.finals = branch.taken;
                 let entry = self.yields.last_mut().unwrap();
-                entry.crossing.push((Type::Boolean, Some(1)));
+                entry.crossing.push((Type::Boolean, Some(i32::from(!when_true))));
                 let value = entry.crossing.len() - 1;
                 return self.branch_to(BranchTarget::Yield(index, value), self.finals.clone());
             }
@@ -1303,15 +1304,20 @@ impl Context<'_, '_> {
             let jump = self.code.jump(0xa7, 0);
             self.end_gaps(depth);
             let entry = self.yields.last_mut().unwrap();
-            entry.exits.push(YieldExit {
+            let (exits, taken, exit_state, taken_state) = if when_true {
+                (branch.jumps, vec![jump], &branch.taken, &self.finals)
+            } else {
+                (vec![jump], branch.jumps, &self.finals, &branch.taken)
+            };
+            entry.exits.extend(exits.into_iter().map(|jump| YieldExit {
                 jump,
                 ty: Type::Boolean,
                 int_constant: None,
                 stacked: false,
-            });
-            merge_state(&mut entry.state, &self.finals);
-            entry.taken.extend(branch.jumps);
-            merge_state(&mut entry.taken_state, &branch.taken);
+            }));
+            merge_state(&mut entry.state, exit_state);
+            entry.taken.extend(taken);
+            merge_state(&mut entry.taken_state, taken_state);
             return Ok(());
         }
         let standalone = !matches!(
@@ -2236,6 +2242,11 @@ impl Context<'_, '_> {
         if !defaults.is_empty() {
             self.code.land_switch(&defaults, locals);
         }
+        if let Some((scope, ty)) = self.string_switch_result.take() {
+            let stash = self.stash_operands()?;
+            let slot = self.declare_switch_result(scope, &ty, true)?;
+            self.string_switch_declared = Some((stash, slot));
+        }
         self.code.load(index, &Type::Int)?;
         Ok(labels
             .into_iter()
@@ -2317,7 +2328,27 @@ impl Context<'_, '_> {
         // Like javac, a switch with `try` stashes the operand stack and declares its result before
         // the selector. TransPatterns' temporaries come first.
         let mut stash = vec![];
+        // javac's `switchResult` for a condition with `try` takes a slot but holds nothing.
+        let condition_try = matches!(context, Some(YieldContext::Condition(_)))
+            && !self.probing_types
+            && !patterns
+            && switch.has_try()
+            && self.code.empty_stack()
+            && self.code.held_items().is_empty();
+        if condition_try {
+            self.declare_switch_result(scope, &Type::Boolean, true)?;
+        }
+        // Lower evaluates a string selector and its temporaries before the switch on them.
+        let string_selector = result.is_some()
+            && !patterns
+            && self.type_probe(&mut Pool::default()).expr(&switch.selector).ok()
+                == Some(Type::Object("java/lang/String".into()));
+        let mut deferred = None;
         let mut result = match result {
+            Some(ty) if string_selector => {
+                deferred = Some((scope, ty.clone()));
+                Some((usize::MAX, ty))
+            }
             Some(ty) if !patterns => {
                 stash = self.stash_operands()?;
                 Some((self.declare_switch_result(scope, &ty, true)?, ty))
@@ -2342,6 +2373,8 @@ impl Context<'_, '_> {
         };
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
+        let outer_string_result = std::mem::replace(&mut self.string_switch_result, deferred);
+        let outer_string_declared = self.string_switch_declared.take();
         let erroneous = ty == Type::Null && self.failed_value_site != failed;
         // The unresolved selector type was already reported. Like javac's error type, the switch
         // covers everything.
@@ -2383,7 +2416,7 @@ impl Context<'_, '_> {
         }
         // Without a result slot, a `yield` across cleanup stores into the selector's slot.
         let handler = switch.has_try();
-        let stack = expression && (result.is_some() || !handler);
+        let stack = expression && (result.is_some() || condition_try || !handler);
         let direct = if map_on_stack {
             Some(DirectSwitch::EnumMap)
         } else if !erroneous
@@ -2510,6 +2543,17 @@ impl Context<'_, '_> {
             self.hoist_disabled = hoisting;
             dispatch?
         };
+        self.string_switch_result = outer_string_result;
+        if let Some((stashed, slot)) =
+            std::mem::replace(&mut self.string_switch_declared, outer_string_declared)
+            && let Some((result_slot, _)) = &mut result
+        {
+            stash = stashed;
+            *result_slot = slot;
+        } else if string_selector && let Some((result_slot, ty)) = &mut result {
+            stash = self.stash_operands()?;
+            *result_slot = self.declare_switch_result(scope, ty, true)?;
+        }
         let cases = self.locals.len();
         let mut restarted = false;
         if !expression {

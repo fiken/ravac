@@ -1636,6 +1636,10 @@ struct Context<'a, 'p> {
     erased_read: Option<Box<erasure::ErasedRead>>,
     /// The variable type of a compound concatenation, javac's indy result type.
     concat_result: Option<Type>,
+    /// A string switch's result, declared after Lower's selector temporaries, and then its stash
+    /// and slot.
+    string_switch_result: Option<(usize, Type)>,
+    string_switch_declared: Option<(Vec<(usize, Type)>, usize)>,
     type_test_read: Option<usize>,
     /// The type test operand's read skipped a cast to its generic type.
     type_test_erased: bool,
@@ -1776,6 +1780,8 @@ impl<'a, 'p> Context<'a, 'p> {
             captured_calls: vec![],
             erased_read: None,
             concat_result: None,
+            string_switch_result: None,
+            string_switch_declared: None,
             type_test_read: None,
             type_test_erased: false,
             erased_test: None,
