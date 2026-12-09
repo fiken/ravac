@@ -2878,6 +2878,20 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
+    /// javac's `visitNewArray` without an array target: nested initializers have no type.
+    fn illegal_initializer(&mut self, ty: Option<&Type>, values: &[Expr], offset: usize) {
+        self.attribution_error(offset, BodyError::IllegalInitializer(ty.cloned()));
+        let mut elements = vec![];
+        for value in values {
+            if let Expr::ArrayInit(_, nested, _, offset, _) = value {
+                self.illegal_initializer(None, nested, *offset);
+            } else {
+                elements.push(value.clone());
+            }
+        }
+        self.diagnose_argument_expressions(&elements, false);
+    }
+
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         self.field_assignment_value(value, ty, ty)
     }
@@ -6862,6 +6876,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.classes,
                 )?;
                 check_type(ty, self.classes)?;
+                if !matches!(ty, Type::Array(_)) {
+                    self.illegal_initializer(Some(ty), values, *offset);
+                    self.failed_value_site = Some(*offset);
+                    self.code.default_value(ty);
+                    return Ok(ty.clone());
+                }
                 self.array_initializer(ty, values, Some(*offset))?;
                 Ok(ty.clone())
             }

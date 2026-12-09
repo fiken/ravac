@@ -1127,6 +1127,8 @@ pub enum BodyError {
     UnexpectedFunctional(&'static str),
     ExactTypeRequired(Type),
     ForeachNotApplicable(Type),
+    /// `None` for javac's `Type.noType` inside an erroneous initializer.
+    IllegalInitializer(Option<Type>),
     EnumSuperCall(String),
     TypeTestOperand(Type),
     PrimitivePatternTarget(Type),
@@ -1330,6 +1332,12 @@ impl BodyError {
                 "for-each not applicable to expression type\n  required: array or java.lang.Iterable\n  found:    {}",
                 TypePrinter::new(classes).print(ty)
             ),
+            Self::IllegalInitializer(ty) => format!(
+                "illegal initializer for {}",
+                ty.as_ref().map_or("<none>".into(), |ty| TypePrinter::new(classes)
+                    .qualified(false)
+                    .print(ty))
+            ),
             Self::EnumSuperCall(_) => "call to super not allowed in enum constructor".into(),
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
@@ -1504,6 +1512,15 @@ impl BodyError {
                 return format!(
                     "compiler.err.foreach.not.applicable.to.type: {}, (compiler.misc.type.req.array.or.iterable)",
                     TypePrinter::new(classes).print(ty)
+                );
+            }
+            Self::IllegalInitializer(ty) => {
+                return format!(
+                    "compiler.err.illegal.initializer.for.type: {}",
+                    ty.as_ref().map_or("compiler.misc.type.none".into(), |ty| TypePrinter::new(
+                        classes
+                    )
+                    .print(ty))
                 );
             }
             Self::EnumSuperCall(name) => {

@@ -8139,15 +8139,17 @@ impl<'a> Parser<'a> {
         offset: usize,
         explicit: bool,
     ) -> Result<Expr> {
-        let Type::Array(element) = &ty else {
-            return Err("expected an array type".into());
+        // javac reports a non-array type during attribution.
+        let element = match &ty {
+            Type::Array(element) => (**element).clone(),
+            other => other.clone(),
         };
         self.need("{")?;
         self.skip_empty_list_comma(&["}"]);
         let mut values = vec![];
         while !self.take("}") {
             let value = if self.peek() == "{" {
-                self.array_initializer((**element).clone(), vec![], self.words[self.pos].0, false)?
+                self.array_initializer(element.clone(), vec![], self.words[self.pos].0, false)?
             } else {
                 self.expr(0)?
             };
@@ -8160,7 +8162,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if !ty.reifiable() {
+        if matches!(ty, Type::Array(_)) && !ty.reifiable() {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
         Ok(Expr::ArrayInit(ty, values, annotations, offset, explicit))

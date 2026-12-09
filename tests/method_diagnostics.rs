@@ -888,6 +888,28 @@ class M2<TT> extends C2<Integer> { public <ZZ> void id(Integer i) {} }"#,
 }
 
 #[test]
+fn initializers_for_non_array_types_are_reported_during_attribution() {
+    compare_diagnostics(
+        "illegal-array-initializer",
+        &[(
+            "X.java",
+            r#"import java.util.List;
+public class X {
+	int i = {};
+	List<String> l = { "a" };
+	int[] a = { 1, { 2 } };
+	void foo() {
+		X x = { 10, zork() };
+		String s = { { 1, { zork2() } }, bar() };
+	}
+	enum E { A; E() { super(); } }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn enum_constructors_cannot_call_super() {
     compare_diagnostics(
         "enum-constructor-super",
