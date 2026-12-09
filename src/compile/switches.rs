@@ -3055,6 +3055,10 @@ impl Context<'_, '_> {
             let continues = joined.is_some();
             self.finals = joined.unwrap_or(initial);
             let falls = self.finish_break_target(continues)?;
+            if indy && falls {
+                // javac's `endScopes` for TransPatterns' selector and index reads the position.
+                self.code.resolve_pending();
+            }
             if !dispatch.unmatched_switch.is_empty() {
                 let locals = self.frame_locals();
                 self.code.land_switch(&dispatch.unmatched_switch, locals);

@@ -351,10 +351,7 @@ impl<'a> Context<'a, '_> {
         scope: usize,
         falls: bool,
     ) -> Result<()> {
-        let continuation = falls.then(|| {
-            self.code.resolve_pending();
-            self.code.jump(0xa7, 0)
-        });
+        let continuation = falls.then(|| self.code.jump(0xa7, 0));
         let throwable = "java/lang/Throwable";
         self.code.handlers(
             ranges
