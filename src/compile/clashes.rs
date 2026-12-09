@@ -613,11 +613,15 @@ pub(crate) fn check_duplicate_methods(
         };
         // javac's `checkUnique` accepts a member with an erroneous type.
         if !shared(&method.name)
-            || classes.recover_missing
-                && method
-                    .params
-                    .iter()
-                    .any(|(_, t)| classes.erroneous_type(t).unwrap_or(false))
+            || method
+                .params
+                .iter()
+                .map(|(_, t)| t)
+                .chain([&method.ret])
+                .any(|t| {
+                    t.erroneous(&|name| Ok(classes.find(name)?.is_none()))
+                        .unwrap_or(false)
+                })
         {
             continue;
         }
@@ -1180,6 +1184,12 @@ pub(super) fn check(
             Some(message) if !supertypes_checked => issue.message = message,
             _ => inherited_problem = None,
         }
+    } else if let Some(issue) = &inherited_problem
+        && issue.message.starts_with("compiler.err.types.incompatible")
+        && issue.message.contains("(compiler.misc.incompatible.diff.ret:")
+        && !unimplemented::supertype_return_conflict(classes, class, &receiver)
+    {
+        inherited_problem = None;
     }
     if let Some(issue) = inherited_problem {
         let site = class.hierarchy_sites.as_ref().unwrap().declaration;

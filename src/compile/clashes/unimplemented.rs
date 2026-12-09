@@ -130,12 +130,43 @@ pub(super) fn supertype_clash(
     receiver: &Type,
     raw: bool,
 ) -> Option<String> {
+    match first_supertype_incompatibility(classes, origin, receiver)? {
+        Incompatibility::Clash(s1, s2) => Some(clash(
+            classes,
+            receiver,
+            &Member::new(s1.0, s1.1),
+            &Member::new(s2.0, s2.1),
+            None,
+            raw,
+        )),
+        Incompatibility::Return => None,
+    }
+}
+
+/// Whether javac's `checkCompatibleSupertypes` finds incompatible return types first.
+pub(super) fn supertype_return_conflict(
+    classes: &Classes<'_>,
+    origin: &Class,
+    receiver: &Type,
+) -> bool {
+    matches!(
+        first_supertype_incompatibility(classes, origin, receiver),
+        Some(Incompatibility::Return)
+    )
+}
+
+fn first_supertype_incompatibility<'a>(
+    classes: &'a Classes<'_>,
+    origin: &'a Class,
+    receiver: &Type,
+) -> Option<Incompatibility<'a>> {
     let finder = Finder {
         classes,
         origin,
         site: receiver.clone(),
     };
-    let mut supertypes: Vec<&Class> = origin.interfaces.iter().filter_map(|i| finder.find(i)).collect();
+    let mut supertypes: Vec<&Class> =
+        origin.interfaces.iter().filter_map(|i| finder.find(i)).collect();
     if let Some(parent) = origin.parent.as_deref().and_then(|p| finder.find(p))
         && parent.flags & ABSTRACT != 0
     {
@@ -148,19 +179,8 @@ pub(super) fn supertype_clash(
             .into_iter()
             .chain(supertypes[..i].iter().map(|&m| (l, m)));
         for (t1, t2) in pairs {
-            match finder.first_incompatibility(t1, t2) {
-                Some(Incompatibility::Clash(s1, s2)) => {
-                    return Some(clash(
-                        classes,
-                        receiver,
-                        &Member::new(s1.0, s1.1),
-                        &Member::new(s2.0, s2.1),
-                        None,
-                        raw,
-                    ));
-                }
-                Some(Incompatibility::Return) => return None,
-                None => {}
+            if let Some(found) = finder.first_incompatibility(t1, t2) {
+                return Some(found);
             }
         }
     }

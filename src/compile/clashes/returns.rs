@@ -338,8 +338,14 @@ impl Inheritance<'_> {
                     let problem = override_problem(classes, receiver, m, p, &mut warnings);
                     let class_receiver = self.class.is_some_and(|c| c.flags & INTERFACE == 0);
                     let inherited_warning = class_receiver && problem.is_none();
+                    // javac's checkImplementations checks every inherited implementation.
+                    let implementation = problem.is_some()
+                        && self.class.is_some_and(|c| {
+                            (c.flags ^ m.owner.flags) & INTERFACE == 0
+                        });
                     if (problem.is_some() || !warnings.is_empty())
                         && (inherited_warning
+                            || implementation
                             || !self.shares_branch(m.owner, p.owner)
                             || class_receiver && m.owner.name == "java/lang/Object")
                         && !self.shadowed(m, group, false)
