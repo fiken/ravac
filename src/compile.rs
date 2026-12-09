@@ -10271,7 +10271,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.finals.merge(before);
             }
             Stmt::Resource(local, init, body, offset) => {
-                return self.resource(local.as_deref(), init, body, *offset);
+                let falls = self.resource(local.as_deref(), init, body, *offset)?;
+                self.unchecked_try_escape(&[])?;
+                return Ok(falls);
             }
             Stmt::Switch(s) => return self.switch_statement(s),
             Stmt::Yield {
@@ -10307,14 +10309,26 @@ impl<'a, 'p> Context<'a, 'p> {
                         ..
                     }] if !inner.is_empty()) =>
             {
-                return self.block(body);
+                let falls = self.block(body)?;
+                self.unchecked_try_escape(&[])?;
+                return Ok(falls);
             }
             Stmt::Finally(body, cleanup, end) if body.is_empty() => {
                 return self.finally_block(cleanup, *end);
             }
             Stmt::Finally(body, cleanup, end) => {
                 self.source_line(body.first().and_then(|stmt| stmt.offset));
-                return self.try_finally(body, cleanup, *end);
+                let falls = self.try_finally(body, cleanup, *end)?;
+                let caught: Vec<_> = match body.as_slice() {
+                    [Statement { kind: Stmt::Try(_, catches), .. }] => catches
+                        .iter()
+                        .flat_map(|c| &c.alternatives)
+                        .map(|a| a.name.as_str())
+                        .collect(),
+                    _ => vec![],
+                };
+                self.unchecked_try_escape(&caught)?;
+                return Ok(falls);
             }
             Stmt::Synchronized(monitor, body) => {
                 return self.synchronized_block(monitor, body, stmt.offset);

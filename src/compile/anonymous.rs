@@ -30,8 +30,12 @@ impl Anonymous {
             .get()
             .into_iter()
             .flat_map(|s| &s.thrown);
-        let initializers = initializers.iter().map(|event| &event.ty);
-        let mut exceptions = Vec::new();
+        let initializers = initializers.iter().map(|event| (&event.ty, event.unchecked_try));
+        let supers = supers.map(|ty| (ty, false));
+        // Flow mostly adds a try's RuntimeException and Error before checked exceptions reach the
+        // front of the list.
+        let mut exceptions: Vec<_> = initializers.clone().filter(|(_, u)| *u).collect();
+        let initializers = initializers.filter(|(_, u)| !*u);
         if classes.compiler_level >= 24 {
             exceptions.extend(supers);
             exceptions.extend(initializers);
@@ -39,13 +43,14 @@ impl Anonymous {
             exceptions.extend(initializers);
             exceptions.extend(supers);
         }
-        for ty in exceptions {
+        for (ty, unchecked_try) in exceptions {
             let name = ty.class_name().ok_or("invalid exception type")?;
             if classes.recover_missing && classes.find(&name)?.is_none() {
                 continue;
             }
-            if classes.is_subtype(&name, "java/lang/RuntimeException")?
-                || classes.is_subtype(&name, "java/lang/Error")?
+            if !unchecked_try
+                && (classes.is_subtype(&name, "java/lang/RuntimeException")?
+                    || classes.is_subtype(&name, "java/lang/Error")?)
             {
                 continue;
             }
@@ -741,7 +746,7 @@ impl<'a> Context<'a, '_> {
             .super_constructor
             .get()
             .map(|s| s.exceptions.as_slice());
-        'thrown: for event in thrown.iter() {
+        'thrown: for event in thrown.iter().filter(|event| !event.unchecked_try) {
             for super_thrown in declared.unwrap_or_default() {
                 if assignable(self.classes, &event.ty, super_thrown)? {
                     continue 'thrown;

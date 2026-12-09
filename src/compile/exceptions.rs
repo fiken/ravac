@@ -5,6 +5,8 @@ pub(crate) struct Thrown {
     pub(super) ty: Type,
     offset: Option<usize>,
     resource: Option<String>,
+    /// Flow's `thrownInTry` also holds RuntimeException and Error.
+    pub(super) unchecked_try: bool,
 }
 
 impl Thrown {
@@ -13,6 +15,7 @@ impl Thrown {
             ty,
             offset,
             resource: None,
+            unchecked_try: false,
         }
     }
     pub(super) fn at_close(mut self, name: Option<&str>, offset: usize) -> Self {
@@ -158,7 +161,41 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
-        Ok(self.try_catch_exits(body, catches, None)?.0)
+        let falls = self.try_catch_exits(body, catches, None)?.0;
+        let caught: Vec<_> =
+            catches.iter().flat_map(|c| &c.alternatives).map(|a| a.name.as_str()).collect();
+        self.unchecked_try_escape(&caught)?;
+        Ok(falls)
+    }
+
+    /// Flow adds RuntimeException and Error to what a `try` throws, so they reach an anonymous
+    /// class constructor's `throws` unless a catch takes them.
+    pub(super) fn unchecked_try_escape(&mut self, caught: &[&str]) -> Result<()> {
+        if self.method.name != "<init>" || self.probing_types {
+            return Ok(());
+        }
+        let Some(anon) = &self.class.anonymous else {
+            return Ok(());
+        };
+        if anon.enclosing_handlers.get().is_none() {
+            return Ok(());
+        }
+        for name in ["java/lang/Error", "java/lang/RuntimeException"] {
+            let mut handled = false;
+            for catch in caught.iter().copied().chain(self.catches.iter().map(String::as_str)) {
+                handled |= self.classes.is_subtype(name, catch)?;
+            }
+            if handled {
+                continue;
+            }
+            let mut event = Thrown::new(Type::Object(name.into()), None);
+            event.unchecked_try = true;
+            let mut thrown = anon.initializer_thrown.borrow_mut();
+            if !thrown.contains(&event) {
+                thrown.push(event);
+            }
+        }
+        Ok(())
     }
 
     /// Compiles a `try` with catches, copying the finalizer of cleanup entry `finally` where the
