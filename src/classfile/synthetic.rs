@@ -189,12 +189,12 @@ impl Helper {
                     .and_then(|(offset, _, _)| host.source.as_ref()?.line(offset.start)),
             );
         }
+        // Lower prepends each map's field and initializer, so the initializers run from the last
+        // map, while the fields keep the order javac entered them.
+        let mut fields = vec![];
         for &(_, owner, mapped) in &active {
             let field = &mapped.field;
-            u2(&mut body, STATIC | FINAL | SYNTHETIC);
-            u2(&mut body, pool.utf(field));
-            u2(&mut body, pool.utf("[I"));
-            u2(&mut body, 0);
+            fields.push((pool.utf(field), pool.utf("[I")));
             let array = pool.field(&self.name, field, "[I");
             code.indexed(
                 0xb8,
@@ -222,6 +222,12 @@ impl Helper {
                 )?;
                 code.land(next, vec![])?;
             }
+        }
+        for (name, descriptor) in fields.into_iter().rev() {
+            u2(&mut body, STATIC | FINAL | SYNTHETIC);
+            u2(&mut body, name);
+            u2(&mut body, descriptor);
+            u2(&mut body, 0);
         }
         u2(&mut body, u16::from(!active.is_empty()));
         if !active.is_empty() {
