@@ -48,6 +48,7 @@ pub(crate) fn check_inheritance(
     raw: bool,
     incomplete: bool,
     missing_supers: &mut Vec<(usize, usize, BodyError)>,
+    recovered: &mut Vec<(usize, usize, String)>,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
     let mut roots: Vec<_> = units
@@ -93,7 +94,19 @@ pub(crate) fn check_inheritance(
             cyclic.insert(root.name.as_str());
             continue;
         }
-        if !incomplete {
+        if incomplete {
+            // With missing types, javac still reports a final superclass and attributes the class.
+            if root.local.is_none()
+                && root.anonymous.is_none()
+                && let Some((name, site)) = root.parent.as_ref().zip(sites.parent.as_ref())
+                && let Some(base) = classes.find(name)?
+                && let Some(
+                    error @ crate::diagnostics::bounds::SupertypeKind::Final(_),
+                ) = crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, false)
+            {
+                recovered.push((file, site.offset, error.message(classes, raw)));
+            }
+        } else {
             check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                 report(file, offset, msg)
             })?;

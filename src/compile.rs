@@ -976,7 +976,23 @@ pub fn compile_shared<'a>(
     if let Some(parent) = supers.first()
         && parent.flags & (FINAL | 0x0200) != 0
     {
-        return Err(format!("invalid superclass {}", parent.name));
+        // With missing types, javac reports a final superclass and attributes the class; a local
+        // or anonymous class completes during Attr.
+        let Some(errors) = diagnostics
+            .as_deref_mut()
+            .filter(|_| classes.recover_missing && parent.flags & 0x0200 == 0)
+        else {
+            return Err(format!("invalid superclass {}", parent.name));
+        };
+        if (class.local.is_some() || class.anonymous.is_some())
+            && let Some(site) = class.hierarchy_sites.as_ref().and_then(|s| s.parent.as_ref())
+        {
+            let error = crate::diagnostics::bounds::SupertypeKind::Final(parent.name.clone());
+            errors.push(BodyDiagnostic {
+                offset: site.offset,
+                kind: BodyError::MethodDeclaration(error.message(classes, true)),
+            });
+        }
     }
     let interfaces = hierarchy::interfaces(class, &supers, classes)?;
     let mut inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();

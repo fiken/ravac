@@ -2554,6 +2554,7 @@ fn compile_sources(
         }
     };
     let mut missing_supers = vec![];
+    let mut final_supers = vec![];
     compile::check_inheritance(
         &units,
         &origins,
@@ -2561,9 +2562,18 @@ fn compile_sources(
         draw_diagnostics,
         missing_types,
         &mut missing_supers,
+        &mut final_supers,
         &mut report,
     )?;
     recoverable &= !invalid_header && errors.is_empty();
+    if !final_supers.is_empty() && diagnostics.is_empty() && errors.is_empty() {
+        recoverable = true;
+    }
+    for (file, offset, msg) in final_supers {
+        if !reported_positions.contains(&(file, offset)) {
+            diagnostics.push(located(file, offset, msg));
+        }
+    }
     if !missing_supers.is_empty() {
         recoverable |= diagnostics.is_empty() && errors.is_empty();
         for (file, offset, kind) in missing_supers {
