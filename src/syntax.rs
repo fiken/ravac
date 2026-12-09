@@ -7660,6 +7660,21 @@ impl<'a> Parser<'a> {
         loop {
             let mut site = SupertypeSite::default();
             let start = self.pos;
+            // javac's `term3` takes `void` as a type without dimensions; attribution rejects it.
+            if self.take_void_parameter(self.words[start].0) {
+                single = None;
+                alternatives.push(CatchType {
+                    name: "java/lang/Throwable".into(),
+                    erroneous: true,
+                    annotations: std::mem::take(&mut annotations),
+                    offset: self.words[start].0,
+                });
+                if !self.take("|") {
+                    break;
+                }
+                annotations = self.type_annotations(TypeTarget::Declared)?;
+                continue;
+            }
             let mut ty = match self.declared_prefix_at(&mut annotations, Some(&mut site), true) {
                 Ok(ty) => ty,
                 // javac's `parseType` leaves an illegal alternative to the parameter name.
@@ -7757,7 +7772,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
-        if name.starts_with("<unnamed:") && self.peek() == "[" {
+        if (name.starts_with("<unnamed:") || name.starts_with("<error:")) && self.peek() == "[" {
             self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
         }
         if !self.take(")") {
@@ -8650,9 +8665,16 @@ impl<'a> Parser<'a> {
                 return Ok(Stmt::Locals(locals));
             }
             self.copy_type_arguments(base.name_offset, self.words[self.pos].0);
+            let name_offset = self.words[self.pos].0;
+            let name = match self.binding_name() {
+                Ok(name) => name,
+                // javac's `ident()` reports the name and the declarator goes on.
+                Err(_) if self.recover_syntax_error() => format!("<error:{}>", self.pos),
+                Err(error) => return Err(error),
+            };
             local = LocalDecl {
-                name_offset: self.words[self.pos].0,
-                name: self.binding_name()?,
+                name_offset,
+                name,
                 ..base.clone()
             };
         }
@@ -9693,6 +9715,16 @@ impl<'a> Parser<'a> {
         } else if self.take("this") {
             self.variable_use("this");
             Expr::This(self.words[self.pos - 1].0)
+        } else if matches!(self.peek(), "0x." | "0X.") {
+            // javac's lexer makes a hexadecimal fraction without digits an error token, which
+            // `term3` rejects without taking it.
+            self.declaration_errors
+                .push((start, DeclarationError::Number(crate::diagnostics::NumberError::InvalidHex)));
+            if self.syntax_error_end.is_none_or(|end| end < start) {
+                self.syntax_error_end = Some(start);
+            }
+            illegal = true;
+            Expr::erroneous(start)
         } else if numbers::is_literal(self.peek()) {
             self.number(false)
         } else if !identifier(self.peek()) {
