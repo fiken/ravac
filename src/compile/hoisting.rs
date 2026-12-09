@@ -634,6 +634,24 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    /// A switch expression in a binary or conditional expression: javac's `LetExpr` declares
+    /// the case bindings before the switch's own temporaries.
+    pub(super) fn reserve_switch_root(&mut self, switch: &Switch) {
+        if self.hoist_disabled {
+            return;
+        }
+        let mut scan = self.scan();
+        scan.switch(switch);
+        let key = scan
+            .decls
+            .iter()
+            .map(|d| d.key)
+            .find(|&key| self.hoist_roots.contains_key(&self.hoist_key(key)));
+        if let Some(key) = key {
+            self.hoisted_slot(key);
+        }
+    }
+
     /// javac's binding context of a merged `case`: each case's labels, guard and statements in
     /// order, without the bindings `processCases` replaces.
     pub(super) fn hoist_merged(

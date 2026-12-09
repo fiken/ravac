@@ -1653,6 +1653,7 @@ impl Context<'_, '_> {
         }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
+        self.reserve_switch_root(switch);
         match self.switch_body(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),
             _ => unreachable!(),
@@ -1663,6 +1664,7 @@ impl Context<'_, '_> {
         switch: &Switch,
         when_true: bool,
     ) -> Result<ConditionBranch> {
+        self.reserve_switch_root(switch);
         match self.switch_body(switch, Some(YieldContext::Condition(when_true)))? {
             SwitchOutcome::Condition(branch) => Ok(branch),
             SwitchOutcome::Value(_) => Ok(ConditionBranch {
@@ -2094,6 +2096,14 @@ impl Context<'_, '_> {
                     self.checkcast(&ty)?;
                 }
             }
+            // An enclosing binary or conditional expression declares the binding.
+            let key = group.labels.iter().find_map(|label| match label {
+                CaseLabel::Pattern(Pattern::Bind(local, _), _) if local.name == name => {
+                    Some(local.name_offset)
+                }
+                _ => None,
+            });
+            self.pending_alias = key.and_then(|key| self.hoisted_slot(key));
             let binding = self.push_local(&name, &ty);
             self.code.store(binding, &ty)?;
             if erroneous {
