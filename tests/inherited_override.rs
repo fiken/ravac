@@ -894,3 +894,23 @@ class Y<T> {}
     let diagnostics = compare_diagnostics("static-hide-clash", &[("A.java", source)], &[]);
     assert_eq!(diagnostics.matches("name.clash.same.erasure.no.hide").count(), 2);
 }
+
+#[test]
+fn members_come_from_the_first_supertype_in_declaration_order() {
+    let diagnostics = compare_diagnostics(
+        "raw-interface-first",
+        &[(
+            "X.java",
+            r#"import java.util.*;
+            public abstract class X<T0> implements Collection, I<T0> {
+                void foo() { this.add(new Object()); String s = iterator().next(); }
+            }
+            interface I<T1> extends Collection<String> {}
+            abstract class Y implements I<String>, Collection {
+                void foo() { this.add(new Object()); String s = iterator().next(); }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert_eq!(diagnostics.matches("compiler.err").count(), 4);
+}

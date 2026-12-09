@@ -723,7 +723,7 @@ fn as_super_uncached(
                     (&local.declaration, &t),
                     (Type::Parameterized(..), Type::Object(_))
                 );
-            for parent in &local.types {
+            for parent in local.types.iter().rev() {
                 if raw {
                     pending.push((parent.erased(), true));
                     continue;
@@ -753,9 +753,11 @@ fn as_super_uncached(
         {
             return Ok(Some(Type::Object(target.into())));
         }
+        // javac's asSuper searches the superclass, then the interfaces in order, depth first.
         pending.extend(
             instantiated_parents(classes, class, &t)?
                 .into_iter()
+                .rev()
                 .map(|p| (p, false)),
         );
     }
