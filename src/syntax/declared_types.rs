@@ -284,10 +284,13 @@ impl Parser<'_> {
                         None
                     }
                 };
+                // javac's checkIntersection keeps just a leading type variable.
+                if !matches!(bounds[0], Type::Variable(..)) {
+                    bounds.push(next);
+                }
                 if let Some(problem) = problem {
                     problems.push((usize::from(index), offset, problem));
                 }
-                bounds.push(next);
                 annotations.append(&mut bound_annotations);
             }
             if let Some(ParameterBound::Partial(ty)) = error_bound {
@@ -387,7 +390,10 @@ impl Parser<'_> {
                 &mut self.header_errors
             },
         );
-        let invalid = !cyclic.is_empty() || !problems.is_empty();
+        let invalid = !cyclic.is_empty()
+            || problems
+                .iter()
+                .any(|(_, _, p)| !matches!(p, DeclarationError::BoundAfterVariable));
         for (index, offset, problem) in problems {
             if !cyclic.contains(&index) {
                 self.checks
