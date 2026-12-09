@@ -315,7 +315,13 @@ fn check_uses(
             && let Some(placement) = placement
             && let Some(error) = placement.check(def, &site.name, false, raw, classes)
         {
-            validation.push((validated, validated.0, site.offset, error));
+            // javac validates type annotations in bodies after attributing their class.
+            let anchored = site.validated.filter(|_| site.depth > 0);
+            if let Some(at) = anchored {
+                anchor(site.offset, at);
+            }
+            let stop = validated.0 && anchored.is_none();
+            validation.push((validated, stop, site.offset, error));
         }
         // Like javac's `validateAnnotation`, checks interfaces after the class body.
         if &*site.name == "java/lang/FunctionalInterface"
