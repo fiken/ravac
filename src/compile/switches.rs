@@ -1043,6 +1043,23 @@ impl Context<'_, '_> {
                 else {
                     unreachable!()
                 };
+                // javac resolves a parenthesized enum label as an ordinary expression.
+                if enum_selector.is_some()
+                    && let Expr::Name(_, Some(name_offset)) = expr
+                    && *name_offset != *start
+                {
+                    let actual = self.expr(expr)?;
+                    if !self.discard_failed_value(expr, &actual) {
+                        self.discard(&actual);
+                    }
+                    self.case_error(
+                        *start,
+                        BodyError::MethodDeclaration(
+                            "compiler.err.enum.label.must.be.enum.constant".into(),
+                        ),
+                    )?;
+                    continue;
+                }
                 let mut known = None;
                 // Like javac's `enumConstant`, look for enum labels among constants first.
                 if let Expr::Name(name, _) = expr

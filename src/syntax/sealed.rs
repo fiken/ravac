@@ -106,7 +106,11 @@ impl Parser<'_> {
             };
             loop {
                 let start = self.pos;
-                let name = self.type_name()?;
+                // Like supertypes, permitted subclasses resolve outside the class's members.
+                let owner = self.imports.lexical_owners.pop();
+                let name = self.type_name();
+                self.imports.lexical_owners.extend(owner);
+                let name = name?;
                 if let Some(sites) = &mut class.hierarchy_sites {
                     sites
                         .permits
