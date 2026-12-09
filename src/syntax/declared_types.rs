@@ -454,6 +454,15 @@ impl Parser<'_> {
     }
 
     /// Checks the receiver parameter like javac's `MemberEnter.checkReceiver`.
+    /// The `this` of a receiver name `this` or `A.B.this` starting at `at`.
+    pub(super) fn receiver_this(&self, at: usize) -> Option<usize> {
+        let mut i = at;
+        while identifier(self.words.get(i)?.1) && self.words.get(i + 1)?.1 == "." {
+            i += 2;
+        }
+        (self.words.get(i)?.1 == "this").then_some(i)
+    }
+
     pub(super) fn check_receiver(
         &mut self,
         class: &Class,
@@ -468,14 +477,18 @@ impl Parser<'_> {
         let current = self.generic_owners.len() - 1;
         let name_start = self.words[self.pos].0;
         let (named, name_site) = if qualified {
-            let outer = self.qualified(self.peek())?;
+            let this_at = self.receiver_this(self.pos).ok_or("expected receiver")?;
+            let mut outer = self.qualified(self.peek())?;
+            for segment in (self.pos + 2..this_at).step_by(2) {
+                outer = format!("{outer}${}", self.words[segment].1);
+            }
             let index = self
                 .generic_owners
                 .iter()
                 .rposition(|t| t.class_name().as_deref() == Some(outer.as_str()))
                 .ok_or("receiver qualifier is not an enclosing class")?;
-            let site = self.words[self.pos + 1].0;
-            self.pos += 2;
+            let site = self.words[this_at - 1].0;
+            self.pos = this_at;
             (index, site)
         } else {
             (current, name_start)
@@ -504,6 +517,10 @@ impl Parser<'_> {
                 expected: expected_type.clone(),
                 found: ty.clone(),
             };
+            // javac reports this before attribution's malformed-type check at the same position.
+            self.declaration_errors.retain(|(offset, error)| {
+                *offset != type_site || !matches!(error, DeclarationError::RawEnclosingType)
+            });
             self.receiver_issue(type_site, issue);
         }
         if !static_outer && named != expected {

@@ -6519,8 +6519,8 @@ impl<'a> Parser<'a> {
                     if class.definition.is_some() && params.is_empty() {
                         annotation_param_site = Some(param_site);
                     }
-                    let qualified = matches!(self.words.get(self.pos..self.pos+3),
-                        Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
+                    let this_at = self.receiver_this(self.pos);
+                    let qualified = this_at.is_some_and(|at| at > self.pos);
                     if (qualified || self.peek() == "this")
                         && (!params.is_empty() || receiver_annotations.is_some())
                     {
@@ -6529,7 +6529,7 @@ impl<'a> Parser<'a> {
                         }
                         // javac accepts a receiver only as the first parameter. Elsewhere it treats
                         // `this` as a name.
-                        self.pos += if qualified { 2 } else { 0 };
+                        self.pos = this_at.unwrap_or(self.pos);
                         self.declaration_errors
                             .push((self.words[self.pos].0, DeclarationError::ThisAsIdentifier));
                         self.pos += 1;
