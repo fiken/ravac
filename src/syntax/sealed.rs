@@ -18,12 +18,10 @@ impl Parser<'_> {
         {
             return Ok(false);
         }
-        let modifier = if self.take("sealed") {
+        let modifier = if self.peek() == "sealed" && self.allowed_after_sealing(start + 1, false) {
+            self.pos += 1;
             Sealing::Sealed(vec![])
-        } else if matches!(
-            self.words.get(self.pos..self.pos + 3),
-            Some([(i, "non"), (j, "-"), (k, "sealed")]) if *j == i + 3 && *k == j + 1
-        ) {
+        } else if self.non_sealed_at(start) && self.allowed_after_sealing(start + 3, true) {
             self.pos += 3;
             Sealing::NonSealed
         } else {
@@ -41,6 +39,24 @@ impl Parser<'_> {
             }
         }
         Ok(true)
+    }
+
+    fn non_sealed_at(&self, at: usize) -> bool {
+        matches!(
+            self.words.get(at..at + 3),
+            Some([(i, "non"), (j, "-"), (k, "sealed")]) if *j == i + 3 && *k == j + 1
+        )
+    }
+
+    /// javac's `allowedAfterSealedOrNonSealed` for a member or top-level declaration.
+    fn allowed_after_sealing(&self, next: usize, non_sealed: bool) -> bool {
+        match self.words.get(next).map_or("", |w| w.1) {
+            "@" => non_sealed || self.words.get(self.pos + 2).is_none_or(|w| w.1 != "interface"),
+            "public" | "protected" | "private" | "abstract" | "static" | "final" | "strictfp"
+            | "class" | "interface" | "enum" => true,
+            "sealed" => true,
+            _ => self.non_sealed_at(next),
+        }
     }
 
     pub(super) fn permits_clause(&mut self, class: &mut Class, mut sealing: Sealing) -> Result<()> {

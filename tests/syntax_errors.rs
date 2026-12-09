@@ -473,3 +473,20 @@ class X {
 "#;
     compare("restricted_names", "X.java", source, &[]);
 }
+
+#[test]
+fn sealed_is_a_modifier_only_before_a_declaration() {
+    compare(
+        "sealed_method",
+        "X.java",
+        "class X {\n  sealed foo() { return null; }\n  private final sealed p;\n}\n",
+        &[],
+    );
+    compare(
+        "sealed_static_method",
+        "Y.java",
+        "public sealed class Y {\n  public static sealed void main(String[] args) {}\n}\n",
+        &[],
+    );
+    compare("sealed_annotation", "Z.java", "public sealed @interface Z {}\n", &[]);
+}
