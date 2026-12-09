@@ -2331,8 +2331,7 @@ impl<'a> Classes<'a> {
     }
 
     /// Looks up a statically imported field. javac searches single imports in declaration order and
-    /// wildcard imports in reverse. Returns the type from the last declared import that finds the
-    /// field.
+    /// wildcard imports in reverse. Returns the type from the first import that finds the field.
     pub fn search_imported_field<'b>(
         &'b self,
         caller: &Class,
@@ -2352,9 +2351,9 @@ impl<'a> Classes<'a> {
     ) -> Result<(FieldSearch<'b>, Option<&'b Class>)> {
         let package = caller.name.rsplit_once('/').map_or("", |p| p.0);
         let [single, wildcards] = caller.imports.static_sources(name);
-        for (owners, latest_wins) in [
-            (single.iter().collect::<Vec<_>>(), true),
-            (wildcards.iter().rev().collect(), false),
+        for owners in [
+            single.iter().collect::<Vec<_>>(),
+            wildcards.iter().rev().collect(),
         ] {
             let mut best: Option<(&Class, &Class, &Field)> = None;
             for owner in owners {
@@ -2370,7 +2369,7 @@ impl<'a> Classes<'a> {
                             None,
                         ));
                     }
-                    if latest_wins || best.is_none() {
+                    if best.is_none() {
                         best = Some((import, declaring, field));
                     }
                 }
