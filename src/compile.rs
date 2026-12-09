@@ -6901,7 +6901,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     if actual.numeric() && ty.numeric() {
                         self.convert_numeric(&actual, ty);
                         self.narrow_integer(ty);
-                    } else if actual == *ty || conversions::unboxed(&actual).is_some() {
+                    } else if actual == *ty
+                        || conversions::unboxed(&actual)
+                            .is_some_and(|p| assignable(self.classes, &p, ty).unwrap_or(false))
+                    {
                         self.convert(&actual, ty)?;
                     } else {
                         let (name, _) = conversions::wrapper(ty).unwrap();

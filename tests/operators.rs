@@ -402,3 +402,28 @@ fn invalid_writes_attribute_the_target_and_rhs() {
         &[],
     );
 }
+
+#[test]
+fn casts_to_primitives_unbox_then_widen() {
+    compare_diagnostics(
+        "primitive-cast-unboxing",
+        &[(
+            "X.java",
+            r#"import java.io.Serializable;
+public class X implements Serializable {
+  static <S extends Boolean & Serializable> int test(S b) { return (int) b; }
+  static <T extends Integer> long ok(T t) { return (long) t; }
+  void m(Float f, Number n, Object o, Integer i, Character c) {
+    int a = (int) f;
+    int b = (int) n;
+    int d = (int) o;
+    long e = (long) i;
+    int g = (int) c;
+    byte h = (byte) i;
+    double k = (double) c;
+  }
+}"#,
+        )],
+        &[],
+    );
+}
