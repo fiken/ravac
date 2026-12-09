@@ -1613,7 +1613,21 @@ impl<'a> Context<'a, '_> {
                             }
                         }
                     } else {
-                        match inner.invocation_expr(expr, CallContext::Discard)?.width() {
+                        // LambdaToMethod makes a void lambda's expression an expression statement.
+                        let ty = match expr {
+                            Expr::Assign(lhs, rhs, _) => {
+                                inner.assignment(lhs, rhs, None)?;
+                                Type::Void
+                            }
+                            Expr::Increment(place, up, prefix, operator) => {
+                                inner.increment(place, *up, *prefix, *operator, true)?
+                            }
+                            Expr::Compound(place, op, rhs, offset) => {
+                                inner.compound(place, *op, rhs, *offset, true)?
+                            }
+                            _ => inner.invocation_expr(expr, CallContext::Discard)?,
+                        };
+                        match ty.width() {
                             1 => inner.code.op(0x57, -1),
                             2 => inner.code.op(0x58, -2),
                             _ => {}
