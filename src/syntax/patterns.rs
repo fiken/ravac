@@ -357,10 +357,11 @@ impl Parser<'_> {
         loop {
             let modifiers = self.pattern_modifiers()?;
             result.push(self.pattern_after_modifiers(modifiers, true)?);
-            if self.take(")") {
+            if !self.take(",") {
+                // javac's `accept(RPAREN)` after the last component.
+                self.accept(")");
                 return Ok(result);
             }
-            self.need(",")?;
         }
     }
 }
