@@ -493,6 +493,18 @@ impl Context<'_, '_> {
                 }
                 _ => match self.constant(first)? {
                     Some(Constant::Text(text)) => Some(text),
+                    // javac's `IndyConstants` puts any constant operand of a concatenation in
+                    // the recipe.
+                    Some(value)
+                        if self.classes.concat_mode == ConcatMode::IndyWithConstants
+                            && terms.peek().is_some_and(|(next, _)| {
+                                matches!(next, Expr::String(_))
+                                    || self.type_probe(&mut Pool::default()).expr(next).ok()
+                                        == Some(Type::Object(STRING.into()))
+                            }) =>
+                    {
+                        value.java_text()
+                    }
                     _ => None,
                 },
             }
