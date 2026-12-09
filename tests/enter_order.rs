@@ -486,3 +486,57 @@ record R(int a) { static long x; static Object x; }
         &[],
     );
 }
+
+#[test]
+fn imports_are_checked_after_the_first_class() {
+    compare_diagnostics(
+        "enter-order-import-check",
+        &[(
+            "B.java",
+            r#"import missing.pkg.*;
+            class A { Q1 a; }
+            public class B extends Q2 { Q3 b; class J extends Q4 {} }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn local_static_types_report_flow_errors_with_their_top_level_class() {
+    compare_diagnostics(
+        "enter-order-local-static-flow",
+        &[(
+            "W.java",
+            r#"public class W {
+                static Object f() throws Exception { return null; }
+                class In { void g() { int x; x++; } }
+                void m() {
+                    interface R { static void g() { f(); } }
+                    record S(int a) { static Object o = f(); }
+                    enum E { A; E() throws Exception {} }
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn static_field_annotations_reject_forward_references() {
+    compare_diagnostics(
+        "enter-order-annotation-forward-ref",
+        &[(
+            "X.java",
+            r#"@interface Annot { int foo(); }
+            public class X {
+                @Annot(foo = www) static final int zzz = 0;
+                static final int www = 0;
+                @Annot(foo = vvv) final int uuu = 0;
+                final int vvv = 0;
+                @Annot(foo = sss) void m() {}
+                static final int sss = 1;
+            }"#,
+        )],
+        &[],
+    );
+}

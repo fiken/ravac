@@ -3083,6 +3083,7 @@ fn compile_sources(
     };
     console::phase("checks");
     let sequence = hosts_first(&units, order.unwrap_or_else(|| (0..units.len()).collect()));
+    let group_ends = group_ends(&units, &sequence, &classes);
     let jobs = parallel::jobs(files);
     // Build before fork so children share the tables.
     let mut prepared = (parallel && jobs > 1)
@@ -3568,7 +3569,8 @@ fn compile_sources(
         flush(&mut diagnostics, &mut reported_positions, i, usize::MAX);
         nested_class_errors |= class.enclosing.is_some() && diagnostics.len() > before_class;
         settle!(file, before);
-        if class.enclosing.is_none() {
+        if let Some(top) = group_ends[position] {
+            let class = &units[top];
             if let Some(mut entries) = member_errors.remove(&class.name) {
                 diagnostics.append(&mut entries);
                 sort_class_diagnostics = true;
@@ -4510,6 +4512,43 @@ impl<'u> WriteOrder<'u> {
 /// Compile classes nested inside anonymous or local classes immediately after the class whose
 /// method contains them. Only then is it known whether their enclosing classes have an enclosing
 /// instance.
+/// For each position in `sequence`, the top-level class whose attribution ends there. Local
+/// static classes compile after their host but belong to its top-level class.
+fn group_ends(units: &[Class], sequence: &[usize], classes: &classpath::Classes) -> Vec<Option<usize>> {
+    let index: crate::hash::HashMap<_, _> = units
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name.as_str(), i))
+        .collect();
+    let outermost = |mut i: usize| {
+        while let Some(&j) = units[i].enclosing.as_deref().and_then(|e| index.get(e)) {
+            i = j;
+        }
+        i
+    };
+    let standalone = |i: usize| {
+        units[i].anonymous.is_none() && !classes.local_hosts.contains_key(units[i].name.as_str())
+    };
+    let mut ends = vec![None; sequence.len()];
+    for (p, &i) in sequence.iter().enumerate() {
+        if units[i].enclosing.is_some() {
+            continue;
+        }
+        let mut end = p;
+        for (q, &j) in sequence.iter().enumerate().skip(p + 1) {
+            if !standalone(j) {
+                continue;
+            }
+            if units[j].local.is_none() || outermost(j) != i {
+                break;
+            }
+            end = q;
+        }
+        ends[end] = Some(i);
+    }
+    ends
+}
+
 fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
     let index: crate::hash::HashMap<_, _> = units
         .iter()
