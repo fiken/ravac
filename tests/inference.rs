@@ -3009,3 +3009,31 @@ class Main {
     );
     assert_eq!(output, b"-1 x! y?\n");
 }
+
+#[test]
+fn super_method_references_are_exact() {
+    compare_diagnostics(
+        "inference-exact-super-reference",
+        &[(
+            "X.java",
+            r#"interface I { void foo(); }
+interface J { void foo(); }
+abstract class Y {
+    abstract void foo();
+    void m(String s) throws Exception {}
+}
+public class X extends Y {
+    interface TC<T> { void accept(T t) throws Exception; }
+    static <T> TC<T> wrap(TC<T> c) { return c; }
+    void f(I i) {}
+    void f(J j) {}
+    void foo() {}
+    void run() {
+        wrap(super::m).hashCode();
+        f(super::foo);
+    }
+}"#,
+        )],
+        &[],
+    );
+}

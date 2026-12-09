@@ -2089,7 +2089,9 @@ impl<'a> Context<'a, '_> {
                     method.result = owner_type.runtime_class_type();
                     method.fixed_parameters = true;
                 }
+                // javac's checkNonAbstract is no applicability check.
                 if let Some(target) = super_target
+                    && !(self.probing_types && method.flags & ABSTRACT != 0)
                     && let Some(message) = self.check_super_method(target, &method, params.len())?
                 {
                     return Err(ReferenceError::Diagnostic(message));
@@ -3360,7 +3362,7 @@ impl<'a> Context<'a, '_> {
     /// Whether `base::name` is an exact method reference (JLS 15.13.1): its type
     /// has exactly one such member, neither variable arity nor generic.
     pub(super) fn exact_reference(&self, base: &Expr, name: &str) -> bool {
-        let Ok((ty, qualified, None)) = self
+        let Ok((ty, qualified, super_target)) = self
             .type_probe(&mut Pool::default())
             .reference_receiver(base, name)
         else {
@@ -3375,7 +3377,13 @@ impl<'a> Context<'a, '_> {
         if self.raw_reference_qualifier(base, &ty, qualified) {
             return false;
         }
-        match self.lookup_candidates(owner, Some(&ty), name, None) {
+        let methods = match super_target {
+            Some(target) => {
+                self.lookup_class_methods_from(Some(target.host), owner, Some(&ty), name, None)
+            }
+            None => self.lookup_candidates(owner, Some(&ty), name, None),
+        };
+        match methods {
             Ok(methods) => match methods.as_slice() {
                 [only] => only.flags & VARARGS == 0 && !only.generic(),
                 _ => false,
