@@ -1386,6 +1386,13 @@ impl Context<'_, '_> {
                 | YieldContext::Applicability(_)
                 | YieldContext::Coerce(..)
         );
+        let declared = match &entry.context {
+            YieldContext::Assignment(t) | YieldContext::Argument(t) => Some(t.clone()),
+            YieldContext::Standalone | YieldContext::AnonymousQualifier => {
+                entry.result.clone().or_else(|| entry.expected.clone())
+            }
+            _ => None,
+        };
         let ty = match entry.context.clone() {
             YieldContext::BranchScopes(scopes) => {
                 self.conditional_arm(expr, ConditionalContext::BranchScopes(&scopes))?
@@ -1418,6 +1425,14 @@ impl Context<'_, '_> {
             YieldContext::Coerce(pt, own) => self.coerced_value(expr, &pt, &own)?,
             YieldContext::Condition(_) => unreachable!(),
         };
+        // TransTypes retypes the erased value to the switch's type, a cast unless assignable.
+        if let Some(declared) = &declared
+            && type_variable_element(declared)
+            && !matches!(expr, Expr::Null)
+            && self.pool.emitting
+        {
+            self.checkcast(&declared.erased())?;
+        }
         if ty == Type::Void {
             let entry = self.yields.last_mut().unwrap();
             let offset = if matches!(entry.context, YieldContext::PendingArgument) {
@@ -3366,4 +3381,13 @@ fn immediate(value: &Constant, pt: &Type) -> Option<Literal> {
         Type::Double => Literal::Double(double.to_bits()),
         _ => return None,
     })
+}
+
+/// A type variable or an array of them, to which no erased type is assignable.
+fn type_variable_element(ty: &Type) -> bool {
+    match ty {
+        Type::Variable(..) => true,
+        Type::Array(inner) => type_variable_element(inner),
+        _ => false,
+    }
 }
