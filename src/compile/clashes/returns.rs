@@ -56,6 +56,8 @@ pub(super) struct InheritedProblem {
     pub(super) order: Option<MemberOrder>,
     pub(super) message: String,
     pub(super) recoverable: bool,
+    /// The interface method and its index, for a problem javac's checkImplementations finds.
+    pub(super) implemented: Option<(String, usize)>,
 }
 
 impl From<String> for InheritedProblem {
@@ -64,6 +66,7 @@ impl From<String> for InheritedProblem {
             order: None,
             message,
             recoverable: true,
+            implemented: None,
         }
     }
 }
@@ -364,7 +367,17 @@ impl Inheritance<'_> {
                                 missing_method(classes, class, p.owner, p.method, self.raw).into(),
                             );
                         }
-                        return Some(problem.message(classes, receiver, m, p, self.raw).into());
+                        let mut issue: InheritedProblem =
+                            problem.message(classes, receiver, m, p, self.raw).into();
+                        if implementation && p.owner.flags & INTERFACE != 0 {
+                            issue.implemented = p
+                                .owner
+                                .methods
+                                .iter()
+                                .position(|method| std::ptr::eq(method, p.method))
+                                .map(|index| (p.owner.name.clone(), index));
+                        }
+                        return Some(issue);
                     }
                 }
                 if (first.method.flags | second.method.flags) & STATIC != 0 {
@@ -449,6 +462,7 @@ impl Inheritance<'_> {
                     order: Some(order),
                     message,
                     recoverable: true,
+                    implemented: None,
                 });
             }
         }

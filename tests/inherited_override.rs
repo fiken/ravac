@@ -929,3 +929,18 @@ fn record_components_cannot_be_named_like_object_methods() {
         3
     );
 }
+
+#[test]
+fn inherited_implementation_problems_follow_javac_member_order() {
+    let diagnostics = compare_diagnostics(
+        "implementation-member-order",
+        &[(
+            "A.java",
+            "interface I { int finalize(); float hashCode(); }\n\
+             interface J extends I {}\n\
+             abstract class A implements J {}\n",
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert!(diagnostics.contains("compiler.misc.cant.implement: hashCode()"));
+}

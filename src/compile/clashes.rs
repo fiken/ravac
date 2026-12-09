@@ -1173,7 +1173,14 @@ pub(super) fn check(
                     issue.retain(&mut inherited_problem);
                 } else {
                     recoverable_errors += usize::from(issue.recoverable);
-                    errors.push((sites.declaration, issue.message));
+                    match issue.implemented {
+                        Some((owner, index)) => implementations.push((
+                            classes.get(&owner)?,
+                            std::cmp::Reverse(index),
+                            (sites.declaration, issue.message),
+                        )),
+                        None => errors.push((sites.declaration, issue.message)),
+                    }
                 }
             } else if let Some(message) = inheritance.defaults(group) {
                 errors.push((sites.declaration, message));
