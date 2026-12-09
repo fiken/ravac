@@ -3474,6 +3474,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // JLS 15.25: a numeric or boolean conditional is standalone; its arms ignore the target.
         let argument = matches!(context, ConditionalContext::Argument(_));
+        // A reference conditional with a reference target is a poly expression.
+        let targeted = match context {
+            ConditionalContext::Assignment(target)
+            | ConditionalContext::Argument(target)
+            | ConditionalContext::Applicability(target) => target.reference(),
+            ConditionalContext::PendingArgument => true,
+            _ => false,
+        };
         let mut pt = None;
         let context = match context {
             ConditionalContext::Assignment(target) | ConditionalContext::Argument(target)
@@ -3612,6 +3620,18 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(result);
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
+        // Lower replaces a conditional on a constant by the arm it takes, cast to the type of a
+        // standalone conditional.
+        if ty.reference()
+            && !targeted
+            && let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)?
+        {
+            let (code, arm) = if value { (&mut left_code, &left) } else { (&mut right_code, &right) };
+            if *arm == Type::Null && ty.erased().class_name().is_some() {
+                let erased = ty.erased();
+                self.within_code(code, |s| s.checkcast(&erased))?;
+            }
+        }
         // javac's Gen generates each arm for the consumer's type, which may widen the conditional's.
         if let Some(pt) = pt.filter(|pt| !self.probing_types && *pt != &ty && widens(&ty, pt)) {
             self.within_code(&mut right_code, |s| {
