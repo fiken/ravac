@@ -2431,10 +2431,23 @@ impl<'a> Classes<'a> {
         if let Some(name) = class.outer_this.name.get() {
             return Ok(name.clone());
         }
+        // javac counts the outer class's enclosing types. A class created before its enclosing
+        // instance's constructor call has no outer instance but keeps its lexical enclosing type.
+        fn enclosing_type(c: &Class) -> Option<&str> {
+            if c.outer_this.early_enclosing.get().is_some()
+                || c.anonymous
+                    .as_ref()
+                    .is_some_and(|a| a.created_before_super.get())
+            {
+                c.enclosing.as_deref()
+            } else {
+                c.outer_instance()
+            }
+        }
         let mut level = 0;
         let mut outer = class.outer_instance();
         while let Some(name) = outer {
-            outer = self.get(name)?.outer_instance();
+            outer = enclosing_type(self.get(name)?);
             if outer.is_some() {
                 level += 1;
             }
