@@ -1248,6 +1248,25 @@ pub(super) fn check(
             .as_ref()
             .is_some_and(|s| *site <= s.declaration)
     });
+    // javac's `Check.checkClassBounds` comes before `checkImplementations`.
+    let mut class_end = class_end;
+    if let Some(sites) = &class.hierarchy_sites
+        && (!class.interfaces.is_empty()
+            || class.parent.as_deref().is_some_and(|p| p != "java/lang/Object"))
+    {
+        let mut parents = generics::direct_parents(classes, class, &receiver)?;
+        if class.parent.is_some() {
+            parents.rotate_left(1);
+        }
+        let mut bounds = vec![];
+        super::hierarchy::check_interface_bounds(classes, &parents, raw, |msg| {
+            bounds.push((sites.declaration, msg));
+        })?;
+        recoverable_errors += bounds.len();
+        let count = bounds.len();
+        errors.splice(class_end..class_end, bounds);
+        class_end += count;
+    }
     let class_issue_count = class_end + implementations.len();
     errors.splice(
         class_end..class_end,
