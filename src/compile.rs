@@ -7813,6 +7813,18 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn array_index(&mut self, base: &Expr, index: &Expr, site: usize) -> Result<Option<Type>> {
+        self.array_address(base, index, site, None)
+    }
+    /// With `parts`, a boxed element's array and index become `LvalPart`s like javac's
+    /// `Lower.abstractLval`.
+    fn array_address(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        site: usize,
+        parts: Option<&mut Vec<updates::LvalPart>>,
+    ) -> Result<Option<Type>> {
+        let start = self.code.position();
         let array = self.expr(base)?;
         let element = match &array {
             Type::Array(element) => element.as_ref(),
@@ -7829,6 +7841,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(None);
             }
         };
+        if let Some(parts) = parts
+            && conversions::unboxed(element).is_some()
+            && let Some(array_part) = self.abstract_rval(base, start, &array)?
+        {
+            let start = self.code.position();
+            self.checked_expr(index, &Type::Int)?;
+            if let Some(index_part) = self.abstract_rval(index, start, &Type::Int)? {
+                array_part.load(self)?;
+                index_part.load(self)?;
+                parts.extend([array_part, index_part]);
+                return Ok(Some(element.clone()));
+            }
+            return Err("index expression left no value".into());
+        }
         if index.branches_on_stack() {
             self.code.hold_below(vec![Held::Value(array.clone())])?;
             let value = self.checked_expr(index, &Type::Int);
@@ -9754,6 +9780,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.code.default_value(ty);
                         } else if reserved.is_none()
                             && (expr.expr.branches()
+                                || expr.expr.has_update_temporaries()
                                 || self.classes.compiler_level >= 24
                                     && matches!(expr.expr, Expr::MethodReference(..)))
                         {

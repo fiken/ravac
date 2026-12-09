@@ -1269,6 +1269,40 @@ impl Code {
         &self.held
     }
 
+    /// Removes the value pushed since `start` if it only loads constants, locals and fields, for
+    /// javac's `Lower.abstractRval`, which evaluates literals, `this` and final locals again
+    /// instead of storing them.
+    pub fn cut_pure(&mut self, start: usize) -> Option<Vec<u8>> {
+        let mut pc = start;
+        while pc < self.bytes.len() {
+            pc += match self.bytes[pc] {
+                0x01..=0x08 | 0x0b..=0x0d | 0x1a..=0x1d | 0x22..=0x25 | 0x2a..=0x2d => 1,
+                0x10 | 0x12 | 0x15 | 0x17 | 0x19 => 2,
+                0x11 | 0x13 | 0xb4 => 3,
+                _ => return None,
+            };
+        }
+        if start == self.bytes.len()
+            || self.depth < 1
+            || self.frames.range(start + 1..).next().is_some()
+            || self.helper_uses.iter().any(|(at, _)| *at >= start)
+            || self.debug.has_line_after(start)
+        {
+            return None;
+        }
+        self.depth -= 1;
+        self.constant_push = None;
+        self.last_op = self.last_op.filter(|&at| at < start);
+        Some(self.bytes.split_off(start))
+    }
+
+    pub fn emit_pure(&mut self, bytes: &[u8]) {
+        self.unreachable |= self.dead;
+        self.bytes.extend_from_slice(bytes);
+        self.depth += 1;
+        self.max_stack = self.max_stack.max(self.depth + self.held_width);
+    }
+
     pub fn move_receiver_below(&mut self, value: &Type) {
         if value.width() == 2 {
             self.op(0x5b, 1);

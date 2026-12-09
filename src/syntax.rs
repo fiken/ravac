@@ -2718,6 +2718,70 @@ impl Expr {
         self.branches()
     }
 
+    /// Contains an update that javac's `Lower` gives temporaries: a postfix update, or an update
+    /// of a field or array element, if boxed.
+    pub fn has_update_temporaries(&self) -> bool {
+        self.any_operand(&|e| match e {
+            Self::Increment(_, _, false, _) => true,
+            Self::Increment(place, ..) | Self::Compound(place, ..) => {
+                matches!(**place, Self::Field(..) | Self::Index(..))
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether `f` holds for this expression or an operand, outside lambda and class bodies.
+    pub fn any_operand(&self, f: &dyn Fn(&Self) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        let any = |values: &mut dyn Iterator<Item = &Self>| {
+            for value in values {
+                if value.any_operand(f) {
+                    return true;
+                }
+            }
+            false
+        };
+        match self {
+            Self::Switch(switch) => switch.selector.any_operand(f),
+            Self::Conditional(c, y, n, _) => any(&mut [c, y, n].into_iter().map(|e| &**e)),
+            Self::Call(receiver, _, args, ..) => {
+                any(&mut receiver.as_deref().into_iter().chain(args.iter()))
+            }
+            Self::MemberNew(base, new) => {
+                base.any_operand(f) || any(&mut new.args.values.iter())
+            }
+            Self::New(_, args, _, _)
+            | Self::Anonymous(_, args)
+            | Self::EnumNew(args)
+            | Self::ConstructorInvocation(_, args) => any(&mut args.values.iter()),
+            Self::ArrayInit(_, args, ..) => any(&mut args.iter()),
+            Self::TemplateLiteral(_, args) => any(&mut args.iter()),
+            Self::Erroneous(_, args) => any(&mut args.iter()),
+            Self::TemplateProcessor { receiver, .. } => receiver.any_operand(f),
+            Self::ReferenceCast(_, value, ..)
+            | Self::Field(value, _, _)
+            | Self::Unary(_, value, _)
+            | Self::Increment(value, ..)
+            | Self::MethodReference(value, ..)
+            | Self::InstanceOf(value, ..)
+            | Self::Matches(value, ..) => value.any_operand(f),
+            Self::NewArray(_, lengths, _) => any(&mut lengths.iter().map(|n| &n.expr)),
+            Self::InvalidWrite(lhs, rhs, _) => {
+                lhs.any_operand(f) || rhs.as_ref().is_some_and(|r| r.any_operand(f))
+            }
+            Self::Assign(lhs, rhs, _) => lhs.any_operand(f) || rhs.expr.any_operand(f),
+            Self::Binary(lhs, _, rhs, ..)
+            | Self::Compound(lhs, _, rhs, _)
+            | Self::Index(lhs, rhs, _)
+            | Self::And(lhs, rhs, _)
+            | Self::Or(lhs, rhs, _)
+            | Self::Compare(lhs, _, rhs, _) => lhs.any_operand(f) || rhs.any_operand(f),
+            _ => false,
+        }
+    }
+
     /// Contains a switch expression with `try`, which stashes the operand stack below it.
     pub fn contains_switch(&self) -> bool {
         match self {

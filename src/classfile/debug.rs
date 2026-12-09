@@ -189,6 +189,10 @@ impl Code {
 }
 
 impl DebugTables {
+    pub(super) fn has_line_after(&self, pc: usize) -> bool {
+        self.lines.iter().any(|&(at, _)| at > pc)
+    }
+
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
     pub(super) fn retract(&mut self, start: usize, end: usize) {
         self.lines.retain(|(pc, _)| *pc <= start);

@@ -1,6 +1,23 @@
 use super::*;
 use crate::constant::Constant;
 
+/// A part of an address that javac's `Lower.abstractLval` evaluates once: kept as code to
+/// evaluate again, or stored in a temporary.
+pub(super) enum LvalPart {
+    Pure(Vec<u8>),
+    Temp(usize, Type),
+}
+
+impl LvalPart {
+    pub(super) fn load(&self, ctx: &mut Context<'_, '_>) -> Result<()> {
+        match self {
+            Self::Pure(bytes) => ctx.code.emit_pure(bytes),
+            Self::Temp(slot, ty) => ctx.code.load(*slot, ty)?,
+        }
+        Ok(())
+    }
+}
+
 enum UpdateTarget<'a> {
     ClassLiteral,
     Local(usize),
@@ -8,15 +25,30 @@ enum UpdateTarget<'a> {
         index: FieldRef<'a>,
         owner: Option<Type>,
         field: &'a Field,
+        parts: Option<Vec<LvalPart>>,
     },
-    Array,
+    Array(Option<Vec<LvalPart>>),
 }
 
 impl UpdateTarget<'_> {
+    fn parts(&self) -> Option<&[LvalPart]> {
+        match self {
+            Self::Field { parts, .. } | Self::Array(parts) => parts.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether javac's `Lower` wraps the update in a `LetExpr`, whose value Gen loads even when
+    /// discarded.
+    fn let_expr(&self) -> bool {
+        self.parts()
+            .is_some_and(|parts| parts.iter().any(|p| matches!(p, LvalPart::Temp(..))))
+    }
+
     fn address_width(&self) -> u8 {
         match self {
             Self::Field { owner: Some(_), .. } => 1,
-            Self::Array => 2,
+            Self::Array(_) => 2,
             _ => 0,
         }
     }
@@ -33,9 +65,14 @@ impl UpdateTarget<'_> {
         cast: bool,
     ) -> Result<()> {
         if keep_address {
-            match self.address_width() {
-                1 => ctx.code.op(0x59, 1),
-                2 => ctx.code.op(0x5c, 2),
+            match (self.parts(), self.address_width()) {
+                (Some(parts), _) => {
+                    for part in parts {
+                        part.load(ctx)?;
+                    }
+                }
+                (_, 1) => ctx.code.op(0x59, 1),
+                (_, 2) => ctx.code.op(0x5c, 2),
                 _ => {}
             }
         }
@@ -49,7 +86,7 @@ impl UpdateTarget<'_> {
                     ctx.checkcast(&read)?;
                 }
             }
-            Self::Array => ctx.code.array_load(ty),
+            Self::Array(_) => ctx.code.array_load(ty),
         }
         Ok(())
     }
@@ -69,7 +106,7 @@ impl UpdateTarget<'_> {
                     ctx.discard(&field.ty);
                 }
             }
-            Self::Array => ctx.code.array_store(ty),
+            Self::Array(_) => ctx.code.array_store(ty),
         }
         Ok(())
     }
@@ -79,7 +116,7 @@ impl UpdateTarget<'_> {
             Self::Field {
                 owner: Some(owner), ..
             } => vec![owner.clone()],
-            Self::Array => vec![ty.clone().array_of(1), Type::Int],
+            Self::Array(_) => vec![ty.clone().array_of(1), Type::Int],
             _ => vec![],
         }
     }
@@ -104,7 +141,14 @@ impl UpdateTarget<'_> {
 }
 
 impl<'a> Context<'a, '_> {
-    fn update_target(&mut self, place: &Expr) -> Result<Option<(UpdateTarget<'a>, Type)>> {
+    /// With `abstract_boxed`, a boxed field or array element gets its address as `LvalPart`s,
+    /// like javac's `Lower.abstractLval` for boxed updates.
+    fn update_target(
+        &mut self,
+        place: &Expr,
+        abstract_boxed: bool,
+    ) -> Result<Option<(UpdateTarget<'a>, Type)>> {
+        let start = self.code.position();
         let (receiver, name) = match place {
             Expr::Erroneous(..) => return Ok(None),
             Expr::ClassLiteral(_, Some(offset)) => {
@@ -134,9 +178,9 @@ impl<'a> Context<'a, '_> {
             }
             Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
             Expr::Index(base, index, site) => {
-                return Ok(self
-                    .array_index(base, index, *site)?
-                    .map(|ty| (UpdateTarget::Array, ty)));
+                let mut parts = abstract_boxed.then(Vec::new);
+                let ty = self.array_address(base, index, *site, parts.as_mut())?;
+                return Ok(ty.map(|ty| (UpdateTarget::Array(parts.filter(|p| !p.is_empty())), ty)));
             }
             _ => return Err("expected a variable to update".into()),
         };
@@ -179,14 +223,71 @@ impl<'a> Context<'a, '_> {
                 self.assignment_error(kind, name, offset)?;
             }
         }
+        let owner = (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone()));
+        let parts = match &owner {
+            Some(owner) if abstract_boxed && conversions::unboxed(&ty).is_some() => {
+                let part = match receiver {
+                    None => self.code.cut_pure(start).map(LvalPart::Pure),
+                    Some(receiver) => self.abstract_rval(receiver, start, owner)?,
+                };
+                match part {
+                    Some(part) => {
+                        part.load(self)?;
+                        Some(vec![part])
+                    }
+                    None => None,
+                }
+            }
+            _ => None,
+        };
         Ok(Some((
             UpdateTarget::Field {
                 index,
-                owner: (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone())),
+                owner,
                 field,
+                parts,
             },
             ty,
         )))
+    }
+
+    /// javac's `Lower.abstractRval` for the value pushed since `start`: evaluates a literal,
+    /// `this` or a final local again, and stores anything else in a temporary.
+    pub(super) fn abstract_rval(
+        &mut self,
+        expr: &Expr,
+        start: usize,
+        ty: &Type,
+    ) -> Result<Option<LvalPart>> {
+        let keep = match expr {
+            Expr::Int(_)
+            | Expr::Long(_)
+            | Expr::Float(_)
+            | Expr::Double(_)
+            | Expr::Char(_)
+            | Expr::Boolean(_)
+            | Expr::String(_)
+            | Expr::Null
+            | Expr::This(..)
+            | Expr::EnclosingThis(..)
+            | Expr::Super(..) => true,
+            Expr::Unary(UnaryOp::Neg, value, _) => matches!(**value, Expr::Int(_) | Expr::Long(_)),
+            Expr::Name(name, _) => {
+                self.slot(name).is_some()
+                    && (self.final_locals.contains_key(name)
+                        || self.method.final_params.contains(name))
+            }
+            _ => false,
+        };
+        if keep && let Some(bytes) = self.code.cut_pure(start) {
+            return Ok(Some(LvalPart::Pure(bytes)));
+        }
+        if self.code.empty_stack() {
+            return Ok(None);
+        }
+        let slot = self.declare(&format!("<let:{}>", self.locals.len()), ty)?;
+        self.code.store(slot, ty)?;
+        Ok(Some(LvalPart::Temp(slot, ty.clone())))
     }
 
     /// javac's `LocalItem.incr` uses `iinc` for constant updates to an `int` local when the value
@@ -284,7 +385,21 @@ impl<'a> Context<'a, '_> {
         site: OperatorSite,
         discard: bool,
     ) -> Result<Type> {
-        let Some((target, ty)) = self.update_target(place)? else {
+        let scope = self.locals.len();
+        let result = self.compound_target(place, op, rhs, site, discard);
+        self.truncate_locals(scope);
+        result
+    }
+
+    fn compound_target(
+        &mut self,
+        place: &Expr,
+        op: BinaryOp,
+        rhs: &Expr,
+        site: OperatorSite,
+        discard: bool,
+    ) -> Result<Type> {
+        let Some((target, ty)) = self.update_target(place, true)? else {
             let result = self.expr(rhs)?;
             if discard {
                 self.discard(&result);
@@ -328,12 +443,16 @@ impl<'a> Context<'a, '_> {
             self.code.load(result_slot, &ty)?;
             self.truncate_locals(scope);
         }
-        if discard {
+        if discard && !target.let_expr() {
             target.store(self, &ty)?;
             return Ok(Type::Void);
         }
         target.copy_result(self, &ty);
         target.store(self, &ty)?;
+        if discard {
+            self.discard(&ty);
+            return Ok(Type::Void);
+        }
         Ok(ty.read_type())
     }
 
@@ -369,6 +488,37 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    /// javac's `Lower.lowerBoxedPostop`: `tmp1 = lval(e); tmp2 = tmp1; tmp1 op= 1; tmp2`. The
+    /// address is on the stack, and `tmp2` is left there.
+    fn boxed_postfix(
+        &mut self,
+        target: &UpdateTarget<'_>,
+        (ty, number): (&Type, &Type),
+        up: bool,
+    ) -> Result<()> {
+        target.read(self, ty, false)?;
+        let old = ty.erased();
+        let value = self.declare(&format!("<let:{}>", self.locals.len()), &old)?;
+        self.code.store(value, &old)?;
+        for part in target.parts().unwrap_or_default() {
+            part.load(self)?;
+        }
+        target.read(self, ty, true)?;
+        self.convert(ty, number)?;
+        match number {
+            Type::Long => self.code.long(1, self.pool),
+            Type::Float => self.code.float(1., self.pool),
+            Type::Double => self.code.double(1., self.pool),
+            _ => self.code.integer(1, self.pool),
+        }
+        self.arithmetic(number, number, if up { 0x60 } else { 0x64 })?;
+        self.narrow_integer(number);
+        self.convert(number, &old)?;
+        target.store(self, ty)?;
+        self.code.load(value, &old)?;
+        Ok(())
+    }
+
     pub(super) fn narrow_integer(&mut self, ty: &Type) {
         match ty {
             Type::Byte => self.code.op(0x91, 0),
@@ -386,7 +536,21 @@ impl<'a> Context<'a, '_> {
         operator: usize,
         discard: bool,
     ) -> Result<Type> {
-        let Some((target, ty)) = self.update_target(place)? else {
+        let scope = self.locals.len();
+        let result = self.increment_target(place, up, prefix, operator, discard);
+        self.truncate_locals(scope);
+        result
+    }
+
+    fn increment_target(
+        &mut self,
+        place: &Expr,
+        up: bool,
+        prefix: bool,
+        operator: usize,
+        discard: bool,
+    ) -> Result<Type> {
+        let Some((target, ty)) = self.update_target(place, true)? else {
             if discard {
                 return Ok(Type::Void);
             }
@@ -394,6 +558,18 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         };
+        if !prefix
+            && let Some(number) = conversions::unboxed(&ty)
+            && number.numeric()
+            && (target.address_width() == 0 || target.parts().is_some())
+        {
+            self.boxed_postfix(&target, (&ty, &number), up)?;
+            if discard {
+                self.code.op(0x57, -1);
+                return Ok(Type::Void);
+            }
+            return Ok(ty);
+        }
         let number = conversions::unboxed(&ty).unwrap_or_else(|| ty.clone());
         if !number.numeric() {
             let op = if up { "++" } else { "--" };
@@ -428,10 +604,14 @@ impl<'a> Context<'a, '_> {
         self.arithmetic(&number, &number, if up { 0x60 } else { 0x64 })?;
         self.narrow_integer(&number);
         self.convert(&number, &ty.erased())?;
-        if prefix && !discard {
+        let let_expr = target.let_expr();
+        if prefix && (!discard || let_expr) {
             target.copy_result(self, &ty);
         }
         target.store(self, &ty)?;
+        if discard && let_expr {
+            self.discard(&ty);
+        }
         Ok(if discard { Type::Void } else { ty })
     }
 }
