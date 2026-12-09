@@ -109,22 +109,6 @@ pub(crate) fn check_inheritance(
             check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                 report(file, offset, msg)
             })?;
-            if root.interfaces.len() > 1
-                || (!root.interfaces.is_empty()
-                    && root
-                        .parent
-                        .as_deref()
-                        .is_some_and(|p| p != "java/lang/Object"))
-            {
-                let actual = generics::instance_type(classes, root)?;
-                let mut parents = generics::direct_parents(classes, root, &actual)?;
-                if root.parent.is_some() {
-                    parents.rotate_left(1);
-                }
-                check_interface_bounds(classes, &parents, raw, |msg| {
-                    report(file, sites.declaration, msg)
-                })?;
-            }
         }
         let mut cycles = Vec::new();
         pending.push((root, false, root));
@@ -205,6 +189,22 @@ pub(crate) fn check_inheritance(
     Ok(())
 }
 
+/// javac's `checkClassBounds`: one parameterized interface inherited with two argument lists.
+pub(super) fn class_bound_conflict(
+    classes: &Classes<'_>,
+    class: &Class,
+    raw: bool,
+) -> Result<Option<String>> {
+    let actual = generics::instance_type(classes, class)?;
+    let mut parents = generics::direct_parents(classes, class, &actual)?;
+    if class.parent.is_some() {
+        parents.rotate_left(1);
+    }
+    let mut conflict = None;
+    check_interface_bounds(classes, &parents, raw, |msg| conflict = Some(msg))?;
+    Ok(conflict)
+}
+
 pub(crate) fn check_interface_bounds(
     classes: &Classes<'_>,
     bounds: &[Type],
@@ -236,6 +236,8 @@ pub(crate) fn check_interface_bounds(
                 } else {
                     format!("cannot inherit {name} with both <{left}> and <{right}>")
                 });
+                // javac's log keeps only the first error at a position.
+                return Ok(());
             }
             continue;
         }

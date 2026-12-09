@@ -689,3 +689,19 @@ class C<T extends Source> {
         1
     );
 }
+
+#[test]
+fn inherited_interface_conflicts_are_checked_for_every_class_in_attribution_order() {
+    let source = r#"public class X extends SX<String> implements IX<Object> {}
+class SX<T> extends TX<Thread> implements IX<T> {}
+class TX<U> implements IX<U> {}
+interface IX<V> {}
+class Child extends Parent<Object> {}
+abstract class Parent<T> extends Grandparent<T> implements IParent {}
+interface IParent<T> extends IGrandparent<T> {}
+abstract class Grandparent<T> implements IGrandparent<T> {}
+interface IGrandparent<T> {}
+"#;
+    let diagnostics = compare_diagnostics("class-bound-conflicts", &[("X.java", source)], &[]);
+    assert_eq!(diagnostics.matches("cant.inherit.diff.arg").count(), 4);
+}

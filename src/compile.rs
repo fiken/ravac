@@ -1045,6 +1045,20 @@ pub fn compile_shared<'a>(
             issues.insert(index, (site, message));
         }
     }
+    // javac's `checkClassBounds` follows `checkAllDefined` at the class position while attributing.
+    if let Some(sites) = &class.hierarchy_sites
+        && !issues.iter().any(|(pos, _)| *pos == sites.declaration)
+        && let Some(message) = hierarchy::class_bound_conflict(classes, class, raw)?
+        && (class.flags & (ABSTRACT | INTERFACE) != 0
+            || clashes::first_unimplemented_abstract(classes, class, raw).is_none())
+    {
+        let site = sites.declaration;
+        let index = issues
+            .iter()
+            .position(|(pos, _)| *pos > site)
+            .unwrap_or(issues.len());
+        issues.insert(index, (site, message));
+    }
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()
         && let Some(sites) = &class.hierarchy_sites
