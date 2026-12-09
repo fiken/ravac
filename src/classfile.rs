@@ -1990,6 +1990,11 @@ pub fn encode(
                 ..
             }]
         );
+        let compact = canonical
+            && method
+                .source_span
+                .as_deref()
+                .is_some_and(|s| s.compact_constructor);
         let names = canonical
             || classes.emit_parameters
                 && (method.flags & 0x1000 == 0 || bridge)
@@ -2021,7 +2026,7 @@ pub fn encode(
                     "<name>" => (name_index(pool, "$enum$name"), 0x1000),
                     "<ordinal>" => (name_index(pool, "$enum$ordinal"), 0x1000),
                     n if n.starts_with('<') => (0, 0x1000),
-                    n if value_of => (name_index(pool, n), 0x8000),
+                    n if value_of || compact => (name_index(pool, n), 0x8000),
                     n => (
                         name_index(pool, n),
                         if method.final_params.contains(n) {

@@ -6456,7 +6456,7 @@ impl<'a> Parser<'a> {
             });
         }
         if class.components.is_some() {
-            records::lower(&mut class)?;
+            records::lower(&mut class, &mut static_init)?;
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.insert(
                 0,

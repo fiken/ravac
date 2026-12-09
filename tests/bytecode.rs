@@ -1,7 +1,7 @@
 //! Bytecode shape should match javac method by method.
 mod common;
 
-use common::{Workspace, execute, jdk, ravac, success};
+use common::{Workspace, compare_program, execute, jdk, ravac, success};
 use std::{fs, path::Path};
 
 /// Per-method `javap -c -p` output without constant pool indices.
@@ -563,3 +563,57 @@ public class Main {
     );
 }
 
+#[test]
+fn compact_canonical_constructor_parameters_are_mandated() {
+    compare_program(
+        "compact-constructor-parameters",
+        r#"package demo;
+public class Main {
+    record Compact(int a) { Compact { } }
+    record Explicit(int a) { Explicit(int a) { this.a = a; } }
+    record Implicit(int a) {}
+    public static void main(String[] args) throws Exception {
+        for (Class<?> c : new Class<?>[] {Compact.class, Explicit.class, Implicit.class}) {
+            var p = c.getDeclaredConstructor(int.class).getParameters()[0];
+            System.out.println(p.getName() + " " + p.isImplicit());
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn record_members_follow_javacs_order() {
+    let workspace = Workspace::new("record-member-order");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+public class Main {
+    record R(int a, int b) { static int s; void m() {} R { } int n() { return 1; } public int b() { return b; } }
+    record P(int a) { public String toString() { return ""; } void m() {} }
+    record O(int a) { O(int a, int b) { this(a); } public boolean equals(Object o) { return false; } }
+    public static void main(String[] args) { System.out.println(new R(1, 2).n() + new P(3).toString() + new O(4, 5).equals(null)); }
+}
+"#,
+    )
+    .unwrap();
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&reference)
+            .arg(&file),
+    );
+    success(ravac().arg("-d").arg(&ours).arg(&file));
+    for class in ["demo.Main$R", "demo.Main$P", "demo.Main$O"] {
+        let members = |classes: &Path| {
+            String::from_utf8(
+                success(jdk("javap").args(["-p", "-cp"]).arg(classes).arg(class)).stdout,
+            )
+            .unwrap()
+        };
+        assert_eq!(members(&ours), members(&reference), "{class}");
+    }
+}

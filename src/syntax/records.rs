@@ -136,7 +136,10 @@ fn add_method<'a>(
     }
 }
 
-pub(super) fn lower(class: &mut Class) -> Result<()> {
+/// Adds a record's implicit members in javac's member order: component fields and explicit
+/// constructors first, then the remaining declarations, `toString`, `hashCode`, `equals` and the
+/// accessors (`TypeEnter`'s `RecordPhase` and `MembersPhase`).
+pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<()> {
     let components = class.components.as_ref().unwrap();
     if class
         .fields
@@ -145,37 +148,33 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     {
         return Err("record fields must be static and distinct from components".into());
     }
+    let mut fields = Vec::with_capacity(components.len());
     for RecordComponent {
-        name,
-        ty,
-        annotations,
-        ..
+        name, annotations, ty, ..
     } in components
     {
-        let deprecated = annotations.iter().any(Annotation::is_deprecated);
-        class.fields.push(Field {
+        fields.push(Field {
             offset: None,
             binary_signature: None,
             initializer: None,
             annotations: annotations.clone().into(),
-            deprecated,
+            deprecated: annotations.iter().any(Annotation::is_deprecated),
             constant: Default::default(),
             name: name.clone(),
             ty: ty.clone(),
             flags: PRIVATE | FINAL,
         });
-        if let Some(accessor) = add_method(
-            &mut class.methods,
-            name,
-            PUBLIC,
-            vec![],
-            ty.clone(),
-            RecordMember::Accessor(name.clone()),
-        ) {
-            accessor.deprecated = deprecated;
-            accessor.annotations = annotations.clone().into();
+    }
+    for block in &mut class.initializer_blocks {
+        block.before_field += fields.len();
+    }
+    for statement in static_init.iter_mut() {
+        if let Stmt::InitStatic(index, _) = &mut statement.kind {
+            *index += fields.len();
         }
     }
+    fields.append(&mut class.fields);
+    class.fields = fields;
     let params = parameters(components);
     let varargs = components.last().is_some_and(|c| c.varargs);
     if class.methods.iter().any(|m| {
@@ -199,14 +198,19 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
     ) {
         constructor.parameter_annotations = parameter_annotations(components).into();
     }
+    let (mut methods, others): (Vec<_>, Vec<_>) = std::mem::take(&mut class.methods)
+        .into_iter()
+        .partition(|m| m.name == "<init>");
+    methods.extend(others);
+    class.methods = methods;
     for (name, params, ret) in [
+        ("toString", vec![], Type::Object("java/lang/String".into())),
+        ("hashCode", vec![], Type::Int),
         (
             "equals",
-            vec![("other".into(), Type::Object("java/lang/Object".into()))],
+            vec![("o".into(), Type::Object("java/lang/Object".into()))],
             Type::Boolean,
         ),
-        ("hashCode", vec![], Type::Int),
-        ("toString", vec![], Type::Object("java/lang/String".into())),
     ] {
         add_method(
             &mut class.methods,
@@ -216,6 +220,22 @@ pub(super) fn lower(class: &mut Class) -> Result<()> {
             ret,
             RecordMember::ObjectMethod,
         );
+    }
+    for RecordComponent {
+        name, annotations, ty, ..
+    } in components
+    {
+        if let Some(accessor) = add_method(
+            &mut class.methods,
+            name,
+            PUBLIC,
+            vec![],
+            ty.clone(),
+            RecordMember::Accessor(name.clone()),
+        ) {
+            accessor.deprecated = annotations.iter().any(Annotation::is_deprecated);
+            accessor.annotations = annotations.clone().into();
+        }
     }
     Ok(())
 }
