@@ -316,6 +316,18 @@ impl EnterIssue {
         self.offset == offset && self.recover_missing_type()
     }
 
+    /// A missing member type of a resolved class: its simple name and the class.
+    pub(super) fn missing_member(&self) -> Option<(&str, &str)> {
+        match &self.problem {
+            Problem::Missing {
+                name,
+                location: Location::Class(owner),
+                ..
+            } => Some((name, owner)),
+            _ => None,
+        }
+    }
+
     pub(super) fn arity_at(&self, offset: usize) -> bool {
         self.offset == offset && matches!(self.problem, Problem::TypeArity(_))
     }

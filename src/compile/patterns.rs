@@ -476,6 +476,13 @@ impl<'a> Context<'a, '_> {
                     && let Some(name) = ty.class_name()
                 {
                     let Some(class) = self.classes.find(&name)? else {
+                        // A simple name's error falls at the cant.resolve position, where Log
+                        // drops it.
+                        if name.contains(['/', '$']) {
+                            let printed = crate::diagnostics::TypePrinter::new(self.classes)
+                                .print(&ty.erased());
+                            self.record_type_error(Some(printed), offset, open)?;
+                        }
                         return Ok(None);
                     };
                     if class.components.is_some() {
@@ -491,6 +498,16 @@ impl<'a> Context<'a, '_> {
             }
             RecordPatternType::Var => None,
         };
+        self.record_type_error(invalid, offset, open)?;
+        Ok(None)
+    }
+
+    fn record_type_error(
+        &mut self,
+        invalid: Option<String>,
+        offset: usize,
+        open: usize,
+    ) -> Result<()> {
         if !self.probing_types {
             let raw = || match &invalid {
                 Some(name) => format!("compiler.err.deconstruction.pattern.only.records: {name}"),
@@ -511,7 +528,7 @@ impl<'a> Context<'a, '_> {
                 );
             }
         }
-        Ok(None)
+        Ok(())
     }
 
     /// Bindings in an erroneous record pattern. javac gives `var` bindings type none and reports

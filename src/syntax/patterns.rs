@@ -341,7 +341,23 @@ impl Parser<'_> {
                 self.declaration_errors
                     .push((offset, DeclarationError::RecordPatternAnnotation));
             }
-            let ty = match ty {
+            let qualified = match &ty {
+                // javac names the erroneous type after the resolved owner.
+                Some(Type::Object(name)) => self.checks.enter_issues[first_issue..]
+                    .iter()
+                    .filter_map(|issue| issue.missing_member())
+                    .find_map(|(simple, owner)| {
+                        let at = format!("/{simple}");
+                        let index = name.match_indices(&at).map(|(i, _)| i).find(|&i| {
+                            matches!(name[i + at.len()..].chars().next(), None | Some('/'))
+                        })?;
+                        Some(Type::Object(
+                            format!("{}{}", owner.replace('$', "/"), &name[index..]).into(),
+                        ))
+                    }),
+                _ => None,
+            };
+            let ty = match qualified.or(ty) {
                 Some(_) if wrong_arity => RecordPatternType::Erroneous("<any>"),
                 Some(ty) => RecordPatternType::Named(ty),
                 None if missing_type => RecordPatternType::Erroneous("<any>"),
