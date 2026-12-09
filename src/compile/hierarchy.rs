@@ -1153,6 +1153,54 @@ pub(super) fn overrides<'a>(
     Ok(found)
 }
 
+/// Supertypes in the order javac's `TransTypes.addBridges` visits them: each superclass followed by
+/// its interfaces, depth first, then the class's own interfaces.
+pub(super) fn bridge_search_order<'a>(class: &Class, classes: &'a Classes<'_>) -> Vec<&'a Class> {
+    fn visit<'a>(class: &'a Class, classes: &'a Classes<'_>, out: &mut Vec<&'a Class>) {
+        if out.iter().any(|c| c.name == class.name) {
+            return;
+        }
+        out.push(class);
+        for name in &class.interfaces {
+            if let Ok(Some(interface)) = classes.find(name) {
+                visit(interface, classes, out);
+            }
+        }
+    }
+    let mut out = vec![];
+    let mut parent = class.parent.as_deref();
+    while let Some(name) = parent
+        && let Ok(Some(superclass)) = classes.find(name)
+    {
+        visit(superclass, classes, &mut out);
+        parent = superclass.parent.as_deref();
+    }
+    for name in &class.interfaces {
+        if let Ok(Some(interface)) = classes.find(name) {
+            visit(interface, classes, &mut out);
+        }
+    }
+    out
+}
+
+/// Where javac first meets the method a bridge implements: the supertype's position in
+/// `bridge_search_order`, then the member's, latest declared first as javac's scopes list them.
+pub(super) fn bridge_rank(owners: &[&Class], bridge: &Method) -> (usize, usize) {
+    let descriptor = bridge.descriptor();
+    owners
+        .iter()
+        .enumerate()
+        .find_map(|(i, owner)| {
+            let position = owner.methods.iter().rposition(|m| {
+                m.name == bridge.name
+                    && m.flags & (PRIVATE | STATIC | 0x1000) == 0
+                    && m.descriptor() == descriptor
+            })?;
+            Some((i, owner.methods.len() - position))
+        })
+        .unwrap_or((usize::MAX, 0))
+}
+
 fn bridge(
     class: &Class,
     declaring: &Class,

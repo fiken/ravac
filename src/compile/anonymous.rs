@@ -435,6 +435,16 @@ impl<'a> Context<'a, '_> {
             }
             if !self.probing_types {
                 let bridge = protected::constructor_bridge(class, parent, method, self.classes)?;
+                let params: Vec<Type> = if qualifier.is_some() {
+                    method.params.iter().map(Type::erased).collect()
+                } else {
+                    // javac's `memberType` of the superclass constructor in the anonymous class's
+                    // supertype, erased.
+                    match method.declared_parameters(self.classes, receiver)? {
+                        Some(params) => params.iter().map(Type::erased).collect(),
+                        None => method.declared_params(),
+                    }
+                };
                 let super_init = anon.super_constructor.get_or_init(|| SuperConstructor {
                     qualifier: qualifier.map(|q| q.receiver.clone()),
                     bridge,
@@ -442,11 +452,7 @@ impl<'a> Context<'a, '_> {
                     params: (**method)
                         .params
                         .iter()
-                        .zip(if qualifier.is_some() {
-                            method.params.iter().map(Type::erased).collect()
-                        } else {
-                            method.declared_params()
-                        })
+                        .zip(params)
                         .enumerate()
                         .map(|(i, ((name, _), ty))| {
                             let name = if name.is_empty() {

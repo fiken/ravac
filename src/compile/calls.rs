@@ -632,7 +632,7 @@ pub(super) fn expand_varargs(params: &mut Vec<Type>, arity: usize) -> Option<()>
 }
 
 impl<'a> Candidate<'a> {
-    fn declared_parameters(
+    pub(super) fn declared_parameters(
         &self,
         classes: &Classes<'_>,
         receiver: Option<&Type>,
@@ -1413,7 +1413,11 @@ impl<'a> Context<'a, '_> {
                                     || prior_method.params.iter().map(|(_, t)| t.clone()).collect(),
                                     |(params, _)| params,
                                 );
-                                priors.push((prior_owner, prior_method, std::borrow::Cow::Owned(prior_params)));
+                                priors.push((
+                                    prior_owner,
+                                    prior_method,
+                                    std::borrow::Cow::Owned(prior_params),
+                                ));
                             }
                         }
                     }
@@ -1581,7 +1585,11 @@ impl<'a> Context<'a, '_> {
     fn generic_member_class(&self, class: &Class) -> bool {
         let mut current = class;
         loop {
-            if current.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
+            if current
+                .signature
+                .as_ref()
+                .is_some_and(|s| s.starts_with('<'))
+            {
                 return true;
             }
             match current

@@ -1289,6 +1289,8 @@ pub fn compile_shared<'a>(
     {
         return Ok(None);
     }
+    let owners = hierarchy::bridge_search_order(class, classes);
+    pool.sort_bridges(|bridge| hierarchy::bridge_rank(&owners, bridge));
     let deserialize = serialization::deserialize_method(&mut pool)?;
     pool.finish_lambda_methods(deserialize);
     let mut oversized = false;
@@ -8521,10 +8523,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
         let slot = self.declare(&format!("<iterator:{scope}>"), &iterator)?;
-        let iter =
-            self.pool
-                .interface_method("java/lang/Iterable", "iterator", "()Ljava/util/Iterator;");
-        self.code.invoke_interface(iter, 0, 0)?;
+        self.iterator_call(collection, erroneous)?;
         self.code.store(slot, &iterator)?;
         let head = self.loop_head();
         self.code.load(slot, &iterator)?;
@@ -8541,7 +8540,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if ty.reference() {
             if !assignable(self.classes, &element, ty)? {
                 self.convert_at(&element, ty, site, None)?;
-            } else if ty != &Type::Object("java/lang/Object".into()) {
+            } else if ty.erased() != Type::Object("java/lang/Object".into()) {
                 self.checkcast(ty)?;
             }
         } else if !self.convertible(&element, ty, true)? {
@@ -8568,6 +8567,33 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finals = initial;
         self.finish_break_target(true)?;
         Ok(())
+    }
+    /// Like javac's Lower, call `iterator()` as resolved in the erased collection type, which is
+    /// also the call's binary qualifier.
+    fn iterator_call(&mut self, collection: &Type, erroneous: bool) -> Result<()> {
+        const ITERABLE: &str = "java/lang/Iterable";
+        let mut site = match collection.erased() {
+            Type::Object(name) if !erroneous => name,
+            _ => ITERABLE.into(),
+        };
+        if !self.classes.is_subtype(&site, ITERABLE)? {
+            self.checkcast(&Type::Object(ITERABLE.into()))?;
+            site = ITERABLE.into();
+        }
+        let class = self.classes.get(&site)?;
+        let candidates = self.lookup_candidates(class, Some(collection), "iterator", Some(0))?;
+        let descriptor = candidates
+            .iter()
+            .find(|c| c.flags & STATIC == 0)
+            .map_or_else(|| "()Ljava/util/Iterator;".into(), |c| c.descriptor());
+        if class.flags & INTERFACE != 0 {
+            let index = self.pool.interface_method(&site, "iterator", &descriptor);
+            self.code.invoke_interface(index, 0, 0)
+        } else {
+            let index = self.pool.method(&site, "iterator", &descriptor);
+            self.code.indexed(0xb6, index, 0);
+            Ok(())
+        }
     }
     fn check_declared_type(&mut self, ty: &Type, site: Option<TypeUseSite>) -> Result<()> {
         check_declared_type(

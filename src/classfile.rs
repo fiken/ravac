@@ -271,6 +271,11 @@ impl Pool {
     pub fn add_synthetic(&mut self, method: crate::syntax::Method, code: Code) {
         self.synthetic_methods.push((method, Some(code)));
     }
+    /// Reorders the bridges, the only methods added so far, by `key`.
+    pub fn sort_bridges<K: Ord>(&mut self, mut key: impl FnMut(&crate::syntax::Method) -> K) {
+        self.synthetic_methods
+            .sort_by_cached_key(|(method, _)| key(method));
+    }
     /// javac's `Lower` creates access methods after the lambdas.
     pub fn add_access_method(&mut self, method: crate::syntax::Method, code: Code) {
         self.access_methods.push((method, Some(code)));
@@ -2135,12 +2140,17 @@ pub fn encode(
             classes,
         )?;
         let n = n + deprecated_attribute(&mut data, pool, field.deprecated)?;
-        let n = n + signature(
-            &mut data,
-            pool,
-            field.ty.signature(),
-            &field.ty.descriptor(),
-        )?;
+        // javac writes no Signature for synthetic members, such as captured `val$` fields.
+        let n = n + if field.flags & 0x1000 == 0 {
+            signature(
+                &mut data,
+                pool,
+                field.ty.signature(),
+                &field.ty.descriptor(),
+            )?
+        } else {
+            0
+        };
         if let Some(value) = field.constant.get() {
             let index = match value {
                 Literal::Float(bits) => pool.add(Constant::Float(*bits)),
