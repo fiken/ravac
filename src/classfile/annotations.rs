@@ -444,6 +444,12 @@ impl super::Code {
         self.type_annotations.each_ref().map(Vec::len)
     }
 
+    pub fn truncate_annotations(&mut self, counts: [usize; 2]) {
+        for (annotations, count) in self.type_annotations.iter_mut().zip(counts) {
+            annotations.truncate(count);
+        }
+    }
+
     pub fn move_initializer_annotations_last(&mut self, start: [usize; 2], end: [usize; 2]) {
         for ((annotations, from), to) in self.type_annotations.iter_mut().zip(start).zip(end) {
             annotations[from..].rotate_left(to - from);

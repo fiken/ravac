@@ -1705,6 +1705,10 @@ struct Context<'a, 'p> {
     conditional: bool,
     /// Whether the current statement is unreachable.
     dead_code: bool,
+    /// The next condition is an `if` condition that javac's `Lower` drops.
+    lower_condition: bool,
+    /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
+    lower_conditional: bool,
     discarded_catch: bool,
     /// Number of locals preceding the current `when` guard.
     guard_locals: Option<usize>,
@@ -1803,6 +1807,8 @@ impl<'a, 'p> Context<'a, 'p> {
             erroneous_locals: HashSet::default(),
             clashed_bindings: HashSet::default(),
             dead_code: false,
+            lower_condition: false,
+            lower_conditional: false,
             discarded_catch: false,
             guard_locals: None,
             conditional: false,
@@ -3190,6 +3196,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let reverse = condition.any_binding(false, &|_| true);
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
         self.source_line(offsets.map(|o| o.start));
+        self.lower_conditional = true;
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
         // The arms go to buffers until the conditional's type places the conversion of each.
@@ -7305,6 +7312,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
                 Ok(Type::Boolean)
             }
+            // javac's Lower keeps only the right operand after a constant that does not decide.
+            Expr::And(a, b, _) | Expr::Or(a, b, _)
+                if self.lowered_condition(a)? == Some(matches!(expr, Expr::And(..)))
+                    && self
+                        .probe_value_type(b)
+                        .is_some_and(|t| operators::boolean(&t)) =>
+            {
+                let ty = self.target_expr(b, &Type::Boolean)?;
+                self.convert(&ty, &Type::Boolean)?;
+                Ok(Type::Boolean)
+            }
             Expr::Compare(..) | Expr::And(..) | Expr::Or(..) | Expr::Matches(..) => {
                 self.boolean_value(expr)
             }
@@ -8082,7 +8100,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(())
             };
             let skipped = !falls_through && matches!(statement.kind, Stmt::Empty);
-            falls_through = self.statement(statement)? && !skipped;
+            // javac's genStat skips statements that start in dead code.
+            let dead = !self.code.alive();
+            self.code.skipped += u32::from(dead);
+            let result = self.statement(statement);
+            self.code.skipped -= u32::from(dead);
+            falls_through = result? && !skipped;
             reachability?;
         }
         self.dead_code = dead_code;
@@ -8171,6 +8194,23 @@ impl<'a, 'p> Context<'a, 'p> {
             self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
         )
     }
+    /// javac's `Code.entryPoint` reads the position at the loop start.
+    fn loop_head(&mut self) -> usize {
+        self.code.resolve_pending();
+        self.code.enter();
+        self.code
+            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect())
+    }
+    /// javac resolves the back edge to the loop start, which fixes the position after it.
+    fn back_edge(&mut self, head: usize) -> Result<()> {
+        let alive = self.code.alive();
+        let back = self.code.jump(0xa7, 0);
+        self.code.patch_jump(back, head)?;
+        if alive {
+            self.code.fix_position();
+        }
+        Ok(())
+    }
     fn jump_target(&self) -> JumpTarget {
         JumpTarget {
             exits: vec![],
@@ -8258,9 +8298,7 @@ impl<'a, 'p> Context<'a, 'p> {
         updates: &[Statement],
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let head = self
-            .code
-            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        let head = self.loop_head();
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
         let enter = self.condition_jumps(test, true)?;
@@ -8272,8 +8310,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let before = std::mem::replace(&mut self.conditional, true);
         if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
             self.check_loop_backedge(&writes_before, &writes)?;
-            let back = self.code.jump(0xa7, 0);
-            self.code.patch_jump(back, head)?;
+            self.back_edge(head)?;
         }
         self.conditional = before;
         self.truncate_locals(scope);
@@ -8431,9 +8468,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let index_slot = self.declare(&format!("<index:{scope}>"), &Type::Int)?;
         self.code.integer(0, self.pool);
         self.code.local(0x36, index_slot, -1)?;
-        let head = self
-            .code
-            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        let head = self.loop_head();
         self.code.local(0x15, index_slot, 1)?;
         self.code.local(0x15, length_slot, 1)?;
         let end = self.code.jump(0xa2, -2);
@@ -8447,12 +8482,13 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.loop_body_in(body, true)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
             self.code.iinc(index_slot, 1)?;
-            let back = self.code.jump(0xa7, 0);
-            self.code.patch_jump(back, head)?;
+            self.back_edge(head)?;
         }
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
+        // javac's `endScopes` for the loop's synthetic locals reads the position.
+        self.code.resolve_pending();
         self.finals = initial;
         self.finish_break_target(true)?;
         Ok(())
@@ -8490,9 +8526,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .interface_method("java/lang/Iterable", "iterator", "()Ljava/util/Iterator;");
         self.code.invoke_interface(iter, 0, 0)?;
         self.code.store(slot, &iterator)?;
-        let head = self
-            .code
-            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        let head = self.loop_head();
         self.code.load(slot, &iterator)?;
         let has_next = self
             .pool
@@ -8524,12 +8558,13 @@ impl<'a, 'p> Context<'a, 'p> {
         let writes = self.begin_loop_writes();
         if self.loop_body_in(body, true)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
-            let back = self.code.jump(0xa7, 0);
-            self.code.patch_jump(back, head)?;
+            self.back_edge(head)?;
         }
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
+        // javac's `endScopes` for the loop's synthetic locals reads the position.
+        self.code.resolve_pending();
         self.finals = initial;
         self.finish_break_target(true)?;
         Ok(())
@@ -8746,6 +8781,51 @@ impl<'a, 'p> Context<'a, 'p> {
         )?;
         Ok(Type::Boolean)
     }
+    /// javac's `Lower.isTrue`/`isFalse`, which also folds `==` and `!=` of `null` and a literal.
+    fn lowered_condition(&mut self, condition: &Expr) -> Result<Option<bool>> {
+        if let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)? {
+            return Ok(Some(value));
+        }
+        if let Expr::And(a, b, _) | Expr::Or(a, b, _) = condition {
+            let and = matches!(condition, Expr::And(..));
+            return Ok(match self.lowered_condition(a)? {
+                Some(value) if value == and => self.lowered_condition(b)?,
+                decided => decided,
+            });
+        }
+        let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b, _) = condition else {
+            return Ok(None);
+        };
+        let eq = matches!(op, Compare::Eq);
+        Ok(match (&**a, &**b) {
+            (Expr::Null, Expr::Null) => Some(eq),
+            (Expr::Null, Expr::String(_)) | (Expr::String(_), Expr::Null) => Some(!eq),
+            _ => None,
+        })
+    }
+    /// Compiles a branch that javac's Lower drops when `pruned`, then removes its code.
+    fn pruned_branch(
+        &mut self,
+        pruned: bool,
+        f: impl FnOnce(&mut Self) -> Result<bool>,
+    ) -> Result<bool> {
+        if !pruned {
+            return f(self);
+        }
+        let alive = self.code.alive();
+        let start = self.code.position();
+        let (max_stack, max_locals) = (self.code.max_stack, self.code.max_locals);
+        self.code.set_alive(false);
+        self.code.skipped += 1;
+        let result = f(self);
+        self.code.skipped -= 1;
+        if self.code.position() > start {
+            self.code.discard_empty_try(start);
+        }
+        self.code.set_alive(alive);
+        (self.code.max_stack, self.code.max_locals) = (max_stack, max_locals);
+        result
+    }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
         self.condition_jumps_at(expr, when_true, None)
     }
@@ -8755,8 +8835,35 @@ impl<'a, 'p> Context<'a, 'p> {
         when_true: bool,
         arm: Option<(usize, &'static str)>,
     ) -> Result<ConditionBranch> {
+        let statement = std::mem::take(&mut self.lower_condition);
+        if (statement || std::mem::take(&mut self.lower_conditional))
+            && let Some(value) = self.lowered_condition(expr)?
+        {
+            // javac's Lower drops the condition. In an `if`, it also drops the untaken branch.
+            let start = self.code.position();
+            let (alive, max_stack) = (self.code.alive(), self.code.max_stack);
+            let mut branch = self.condition_jumps_lowered(expr, when_true, arm)?;
+            if self.code.discard_since(start) {
+                self.code.set_alive(alive);
+                self.code.max_stack = max_stack;
+                branch.jumps.clear();
+                if !statement && value == when_true {
+                    branch.jumps.push(self.code.jump(0xa7, 0));
+                }
+            }
+            return Ok(branch);
+        }
+        self.condition_jumps_lowered(expr, when_true, arm)
+    }
+    fn condition_jumps_lowered(
+        &mut self,
+        expr: &Expr,
+        when_true: bool,
+        arm: Option<(usize, &'static str)>,
+    ) -> Result<ConditionBranch> {
         let start = self.code.position();
-        let (jumps, primitive_boolean) = match expr {
+        let mut value_jump = false;
+        let (mut jumps, primitive_boolean) = match expr {
             Expr::Matches(value, Pattern::Record(record), site) => (
                 self.record_jumps(value, record, site.value, when_true)?,
                 true,
@@ -8847,6 +8954,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let reverse = condition.any_binding(false, &|_| true);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
                 self.source_line(Some(offsets.start));
+                self.lower_conditional = true;
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 self.source_line(Some(offsets.arms[usize::from(reverse)].start));
                 let yes_branch = self.scoped(scope, |s| {
@@ -8936,6 +9044,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.convert(&ty, &Type::Boolean)?;
                 }
+                value_jump = true;
                 (
                     vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
                     ty == Type::Boolean,
@@ -8950,23 +9059,24 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.pool.emitting
             && let [jump] = jumps.as_slice()
         {
+            let jump = *jump;
             let mut known = constant;
+            let mut from = start;
+            // javac evaluates a qualifier of a constant field, then branches on the constant.
             if known.is_none()
-                && let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b, _) = expr
+                && value_jump
+                && let Some((at, value)) = self.code.constant_before(jump)
+                && at > start
             {
-                let other = match (&**a, &**b) {
-                    (Expr::Null, x) | (x, Expr::Null) => Some(x),
-                    _ => None,
-                };
-                if let Some(x) = other {
-                    let null = matches!(x, Expr::Null);
-                    if null || matches!(self.constant(x)?, Some(Constant::Text(_))) {
-                        known = Some(null == matches!(op, Compare::Eq));
-                    }
-                }
+                known = value.as_int().map(|v| v != 0);
+                from = at;
             }
             if let Some(value) = known {
-                self.code.fold_condition(start, *jump, value == when_true);
+                let taken = value == when_true;
+                match self.code.drop_condition(from, taken) {
+                    Some(rest) => jumps = rest,
+                    None => self.code.fold_condition(from, jump, taken),
+                }
             }
         }
         Ok(ConditionBranch {
@@ -9806,9 +9916,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::StaticBlock(offset, _, body) => return self.initializer(body, *offset),
             Stmt::DoWhile(body, condition) => {
                 let scope = self.locals.len();
-                let head = self
-                    .code
-                    .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+                let head = self.loop_head();
                 let before = std::mem::replace(&mut self.conditional, true);
                 let writes = self.begin_loop_writes();
                 let writes_before = self.finals.local_writes.clone();
@@ -9825,16 +9933,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     match constant {
                         Some(crate::constant::Constant::Bool(true)) => {
                             self.check_loop_backedge(&writes_before, &writes)?;
-                            let edge = self.code.jump(0xa7, 0);
-                            self.code.patch_jump(edge, head)?;
+                            self.back_edge(head)?;
                             falls = false;
                         }
                         Some(crate::constant::Constant::Bool(false)) => {}
                         _ => {
+                            let alive = self.code.alive();
                             let edges = self.condition_jumps(condition, true)?;
                             let exit = std::mem::replace(&mut self.finals, edges.taken);
                             self.check_loop_backedge(&writes_before, &writes)?;
                             self.finals = exit;
+                            if alive && !edges.jumps.is_empty() {
+                                self.code.fix_position();
+                            }
                             for edge in edges.jumps {
                                 self.code.patch_jump(edge, head)?;
                             }
@@ -9871,9 +9982,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Loop(condition, body, updates, body_offset) => {
                 let scope = self.locals.len();
-                let head = self
-                    .code
-                    .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+                let head = self.loop_head();
                 let writes = self.begin_loop_writes();
                 let writes_before = self.finals.local_writes.clone();
                 let end = if let Some(test) = condition {
@@ -9892,8 +10001,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let before = std::mem::replace(&mut self.conditional, true);
                 if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
                     self.check_loop_backedge(&writes_before, &writes)?;
-                    let back = self.code.jump(0xa7, 0);
-                    self.code.patch_jump(back, head)?;
+                    self.back_edge(head)?;
                 }
                 self.conditional = before;
                 self.truncate_locals(scope);
@@ -9910,15 +10018,30 @@ impl<'a, 'p> Context<'a, 'p> {
                 let scope = self.locals.len();
                 let reverse = condition.any_binding(false, &|_| true);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                // javac's Lower keeps only the branch a constant condition takes, unless the other
+                // declares a class.
+                let lowered = if reverse {
+                    None
+                } else {
+                    self.lowered_condition(condition)?
+                }
+                .filter(|&value| analyzers::declares_no_class(if value { no } else { yes }));
+                let start = self.code.position();
+                self.lower_condition = lowered.is_some();
                 let otherwise = self.condition_jumps(condition, reverse)?;
+                let lowered = lowered.filter(|_| self.code.position() == start);
                 let before = otherwise.taken;
-                let yes_continues = self.scoped(scope, |s| s.block(yes))?;
+                let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
+                    s.scoped(scope, |s| s.block(yes))
+                })?;
                 self.code.close_locals(scope);
                 let bindings = self.hide_bindings(scope);
                 let mut yes_finals = std::mem::replace(&mut self.finals, before);
-                let end = (yes_continues && !no.is_empty()).then(|| self.code.jump(0xa7, 0));
+                let end = (yes_continues && !no.is_empty() && lowered.is_none())
+                    .then(|| self.code.jump(0xa7, 0));
                 self.land_all(otherwise.jumps)?;
-                let no_continues = self.scoped(scope, |s| s.block(no))?;
+                let no_continues = self
+                    .pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.block(no)))?;
                 if yes_continues && !no_continues {
                     self.restore_bindings(scope, bindings);
                 }

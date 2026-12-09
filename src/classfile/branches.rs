@@ -307,7 +307,66 @@ impl Code {
         self.blanks.stores.push((self.position(), slot));
     }
 
+    /// Replaces a constant condition's code from `start` with javac's: a `goto` if `taken`, else
+    /// nothing. Returns the remaining jumps, or `None` if metadata points into the code.
+    pub fn drop_condition(&mut self, start: usize, taken: bool) -> Option<Vec<usize>> {
+        if !self.discard_since(start) {
+            return None;
+        }
+        Some(if taken {
+            vec![self.jump(0xa7, 0)]
+        } else {
+            vec![]
+        })
+    }
+
+    /// Removes self-contained code from `start`, such as a condition javac does not compile.
+    pub fn discard_since(&mut self, start: usize) -> bool {
+        let end = self.bytes.len();
+        if self
+            .distant_jumps
+            .iter()
+            .any(|&(from, to)| from >= start || to > start)
+            || self.helper_uses.iter().any(|(pc, _)| *pc >= start)
+            || self
+                .handlers
+                .iter()
+                .any(|h| h.end > start || h.entry > start)
+            || self.blanks.reaches(start)
+            || self.type_annotations.iter().any(|batch| !batch.is_empty())
+            || self.outer_this_store.is_some_and(|store| store.end > start)
+        {
+            return false;
+        }
+        self.bytes.truncate(start);
+        self.debug.retract(start, end);
+        self.frames.split_off(&(start + 1));
+        self.folded.retain(|&(at, ..)| at < start);
+        self.fixed.retain(|&pc| pc <= start);
+        self.resolved.retain(|&pc| pc < start);
+        self.dead_jumps.retain(|&pc| pc < start);
+        for landing in [&mut self.landing, &mut self.previous_landing] {
+            if landing.0 > start {
+                *landing = (start, vec![]);
+            }
+            landing.1.retain(|&pc| pc < start);
+        }
+        if self
+            .constant_push
+            .as_ref()
+            .is_some_and(|(at, _)| *at >= start)
+        {
+            self.constant_push = None;
+        }
+        true
+    }
+
     pub fn fold_condition(&mut self, start: usize, jump: usize, taken: bool) {
+        if taken {
+            self.dead = true;
+        } else {
+            self.dead_jumps.push(jump);
+        }
         self.folded.push((start, jump, taken));
     }
 
@@ -336,22 +395,32 @@ impl Code {
             // Folded branches can land on fallthrough instructions without a verifier frame.
             let mut threaded = false;
             for i in 0..ops.len() {
-                let Some(target) = ops[i].target.filter(|&target| target < len) else {
+                let Some(mut target) = ops[i].target.filter(|&target| target < len) else {
                     continue;
                 };
-                let next = ops[index[target]];
-                if next.op == 0xa7
-                    && let Some(to) = next.target
-                    && to != target
-                    && !self.resolved.contains(&ops[i].pc)
-                    && self.frames.contains_key(&to)
-                    && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
-                {
-                    ops[i].target = Some(to);
-                    threaded = true;
+                // A pending branch joins the chain of the goto at its target, which can join
+                // the next one.
+                let mut from = ops[i].pc;
+                for _ in 0..16 {
+                    let next = ops[index[target]];
+                    if next.op == 0xa7
+                        && let Some(to) = next.target.filter(|&to| to < len)
+                        && to != target
+                        && to != ops[i].pc
+                        && !self.resolved.contains(&from)
+                        && self.frames.contains_key(&to)
+                        && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
+                    {
+                        ops[i].target = Some(to);
+                        threaded = true;
+                        from = next.pc;
+                        target = to;
+                    } else {
+                        break;
+                    }
                 }
             }
-            if !threaded && self.folded.is_empty() && self.blanks.is_empty() {
+            if !threaded && !self.unreachable && self.folded.is_empty() && self.blanks.is_empty() {
                 return Ok(len <= MAX_CODE);
             }
         }
@@ -589,7 +658,10 @@ impl Code {
         (edges, defaults)
     }
 
+    /// Like javac's `Code.entryPoint`, resolves pending jumps here.
     pub(crate) fn land_switch(&mut self, edges: &[SwitchEdge], locals: Vec<super::Type>) {
+        self.resolve_pending();
+        self.dead = false;
         let target = self.mark(locals);
         self.patch_switch(edges, target);
     }
@@ -605,9 +677,15 @@ impl Code {
     /// after it.
     pub(crate) fn elide_goto(&mut self, jump: usize) -> bool {
         let end = self.bytes.len();
+        // Branches landed here since the goto are still pending in javac, which resolves the goto
+        // first and lands them where it was.
+        let pending = self.landing.0 == end
+            && !self.landing.1.is_empty()
+            && self.depth == 0
+            && self.frames.get(&end).is_some_and(|f| f.stack.is_none());
         if jump + 3 != end
             || self.bytes[jump] != 0xa7
-            || self.frames.contains_key(&end)
+            || self.frames.contains_key(&end) && !pending
             || self.fixed.last() == Some(&end)
             || self.distant_jumps.iter().any(|&(from, _)| from == jump)
             || self
@@ -624,11 +702,58 @@ impl Code {
             return false;
         }
         self.bytes.truncate(jump);
+        if let Some(i) = self.dead_jumps.iter().position(|&pc| pc == jump) {
+            self.dead_jumps.swap_remove(i);
+        } else {
+            self.dead = false;
+        }
         self.fixed.retain(|&pc| pc <= jump);
         self.resolved.retain(|&pc| pc < jump);
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
+        // Branches that landed before the goto are pending again. Others at the goto are unknown.
+        let known = !self.frames.contains_key(&jump) || self.previous_landing.0 == jump;
+        let mut landed = match std::mem::take(&mut self.previous_landing) {
+            (at, landed) if at == jump => landed,
+            _ => vec![],
+        };
+        let moved = self.frames.remove(&end).map(|frame| {
+            let locals = frame.locals.clone();
+            self.frames.entry(jump).or_insert(frame);
+            self.frame(locals);
+            let moved = std::mem::take(&mut self.landing.1);
+            for &branch in &moved {
+                self.retarget(branch, jump);
+            }
+            moved
+        });
+        landed.extend(moved.iter().flatten());
+        self.landing = (jump, landed);
+        // javac adopts the branches without emitting a goto after dead code, so a goto before
+        // them is the last instruction when they resolve.
+        if known
+            && let Some(moved) = moved
+            && let Some(&before) = moved
+                .iter()
+                .find(|&&pc| pc + 3 == jump && self.bytes[pc] == 0xa7)
+        {
+            self.elide_goto(before);
+        }
         true
+    }
+
+    fn retarget(&mut self, branch: usize, target: usize) {
+        if let Some(distant) = self
+            .distant_jumps
+            .iter_mut()
+            .find(|(from, _)| *from == branch)
+        {
+            distant.1 = target;
+        } else if let Ok(offset) = i16::try_from(target as i64 - branch as i64) {
+            self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
+        } else {
+            self.distant_jumps.push((branch, target));
+        }
     }
 
     /// Lands `jumps` with a value of type `ty` on the stack, removing a final `goto` to here.

@@ -1817,6 +1817,7 @@ impl Context<'_, '_> {
             .filter(|guard| !matches!(self.constant(guard), Ok(Some(Constant::Bool(true)))));
         let scope = self.locals.len();
         let mut taken = None;
+        let guarded = guard.is_some();
         let body = if let Some(guard) = guard {
             self.land_all(std::mem::take(&mut tests))?;
             let outer = self.guard_locals.replace(scope);
@@ -1829,7 +1830,7 @@ impl Context<'_, '_> {
         } else {
             tests
         };
-        if body.is_empty() && misses.is_empty() {
+        if body.is_empty() && misses.is_empty() && !guarded {
             return Ok(false);
         }
         let hidden = self.hide_bindings(scope);

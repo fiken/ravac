@@ -568,3 +568,9 @@ impl<'a> Context<'a, '_> {
         ))
     }
 }
+
+/// javac's `Lower.noClassDefIn`: `statements` declare no local or anonymous class.
+pub(super) fn declares_no_class(statements: &[Statement]) -> bool {
+    let mut found = vec![];
+    nested_classes(statements, &mut found).is_some() && found.is_empty()
+}

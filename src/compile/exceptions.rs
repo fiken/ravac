@@ -255,11 +255,14 @@ impl Context<'_, '_> {
             common_types.push((common, diagnostics));
         }
         let initial = self.finals.clone();
+        // javac's genTry reads the position before and after the body.
+        self.code.resolve_pending();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
         let enclosing = self.thrown.replace(vec![]);
         self.push_catches();
         let normal = self.block(body);
+        self.code.resolve_pending();
         let gaps = self.pop_catches();
         let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
@@ -305,12 +308,17 @@ impl Context<'_, '_> {
                     .filter(|a| !rejected.contains(&a.offset))
             };
             let frame_type = common.unwrap_or("java/lang/Throwable");
+            let counts = self.code.annotation_counts();
             self.code.annotate_catch(
                 &catch.alternatives,
                 self.pool,
                 AnnotationScope::new(self.class, self.method.flags),
                 self.classes,
             )?;
+            if ranges.is_empty() {
+                // javac generates no handler, so the annotations have no target.
+                self.code.truncate_annotations(counts);
+            }
             self.code.handlers(
                 ranges.iter().flat_map(|&(start, end)| {
                     valid().map(move |alternative| (start, end, alternative.name.as_str()))
@@ -388,6 +396,8 @@ impl Context<'_, '_> {
             self.code.local(0x3a, slot, -1)?;
             let start = self.code.position();
             let falls = self.block(&catch.body)?;
+            // javac's endScopes for the parameter reads the position.
+            self.code.resolve_pending();
             if falls {
                 if let Some(state) = &mut joined {
                     state.merge(self.finals.clone());

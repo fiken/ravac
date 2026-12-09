@@ -846,8 +846,18 @@ pub struct Code {
     fixed: Vec<usize>,
     /// Branches landed at `landing.0` since the code last advanced.
     landing: (usize, Vec<usize>),
+    /// The landing before `landing`, which a removed `goto` exposes again.
+    previous_landing: (usize, Vec<usize>),
     /// Branches javac resolved before a later `goto` could adopt them.
     resolved: Vec<usize>,
+    /// javac's `!Code.alive`: no path reaches the position, counting folded conditions.
+    dead: bool,
+    /// Branches emitted in dead code or folded to never jump.
+    dead_jumps: Vec<usize>,
+    /// Whether code was emitted where `dead`, which compaction removes.
+    unreachable: bool,
+    /// Depth of statements javac skips because they start in dead code.
+    pub skipped: u32,
     /// Expected position of a nested buffer's start, for switch padding.
     origin: usize,
     switches: bool,
@@ -914,10 +924,17 @@ impl Code {
             self.frames.entry(base + pc).or_insert(frame);
         }
         self.labeled_goto |= expression.labeled_goto;
+        self.unreachable |= expression.unreachable;
         self.fixed
             .extend(expression.fixed.into_iter().map(|pc| base + pc));
         self.resolved
             .extend(expression.resolved.into_iter().map(|pc| base + pc));
+        self.dead_jumps
+            .extend(expression.dead_jumps.into_iter().map(|pc| base + pc));
+        if self.dead && !expression.bytes.is_empty() {
+            self.unreachable = true;
+        }
+        self.dead = expression.dead || self.dead && branch_free;
         self.landing.1.clear();
         for (attrs, batch) in self
             .type_annotations
@@ -971,6 +988,10 @@ impl Code {
         Ok(())
     }
     pub fn op(&mut self, opcode: u8, delta: i32) {
+        self.unreachable |= self.dead;
+        if matches!(opcode, 0xa7 | 0xa9..=0xb1 | 0xbf | 0xc8) {
+            self.dead = true;
+        }
         self.bytes.push(opcode);
         self.depth += delta;
         debug_assert!(self.depth >= 0);
@@ -999,12 +1020,17 @@ impl Code {
     }
     /// Removes dead code and shortens branches. Returns `false` if the code is still too large.
     fn compact(&mut self) -> Result<bool> {
-        if self.labeled_goto || !self.folded.is_empty() || !self.blanks.is_empty() {
+        if self.labeled_goto
+            || self.unreachable
+            || !self.folded.is_empty()
+            || !self.blanks.is_empty()
+        {
             if !self.compact_branches()? {
                 return Ok(false);
             }
             self.folded.clear();
             self.labeled_goto = false;
+            self.unreachable = false;
             self.blanks = Default::default();
         }
         Ok(self.bytes.len() <= MAX_CODE)
@@ -1067,6 +1093,8 @@ impl Code {
         Code {
             record_accessors: self.record_accessors.as_ref().map(|_| Vec::new()),
             origin: self.origin + self.position(),
+            dead: self.dead,
+            skipped: self.skipped,
             ..Code::default()
         }
     }
@@ -1301,6 +1329,32 @@ impl Code {
         }
         true
     }
+    /// The constant pushed right before `at` and its position, unless a branch lands after it.
+    pub fn constant_before(&self, at: usize) -> Option<(usize, crate::constant::Constant)> {
+        let (start, value) = self.constant_push.clone()?;
+        (self.constant_end(start, &value)? == at && self.frames.range(start + 1..).next().is_none())
+            .then_some((start, value))
+    }
+    fn constant_end(&self, start: usize, value: &crate::constant::Constant) -> Option<usize> {
+        Some(
+            start
+                + match value {
+                    crate::constant::Constant::Long(0 | 1) => 1,
+                    crate::constant::Constant::Long(_) | crate::constant::Constant::Double(_) => {
+                        if matches!(self.bytes.get(start), Some(0x0e | 0x0f)) {
+                            1
+                        } else {
+                            3
+                        }
+                    }
+                    _ => match self.bytes.get(start)? {
+                        0x02..=0x0d => 1,
+                        0x10 | 0x12 => 2,
+                        _ => 3,
+                    },
+                },
+        )
+    }
     /// Removes the constant the code ends with, unless a branch lands after its start.
     pub fn take_constant_push(&mut self) -> Option<crate::constant::Constant> {
         let (start, value) = self.constant_push.take()?;
@@ -1377,8 +1431,21 @@ impl Code {
         if opcode == 0xa7 && !self.labeled_goto {
             self.labeled_goto = self.frames.contains_key(&pos);
         }
+        if self.dead {
+            self.dead_jumps.push(pos);
+        }
         self.indexed(opcode, 0, delta);
         pos
+    }
+    pub fn alive(&self) -> bool {
+        !self.dead
+    }
+    pub fn set_alive(&mut self, alive: bool) {
+        self.dead = !alive;
+    }
+    /// Like javac's `Code.entryPoint`, makes the position reachable.
+    pub fn enter(&mut self) {
+        self.dead = false;
     }
     pub fn goto(&mut self, target: usize) -> Result<()> {
         let distance = target as i64 - self.position() as i64;
@@ -1400,8 +1467,11 @@ impl Code {
     }
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
         if target == self.position() {
+            if !self.dead_jumps.contains(&branch) {
+                self.dead = false;
+            }
             if self.landing.0 != target {
-                self.landing = (target, vec![]);
+                self.previous_landing = std::mem::replace(&mut self.landing, (target, vec![]));
             }
             self.landing.1.push(branch);
         }
@@ -1477,12 +1547,18 @@ impl Code {
     }
     /// javac's `Code.curCP`, which resolves pending jumps here.
     pub fn resolve_pending(&mut self) {
+        if self.skipped > 0 {
+            return;
+        }
         self.fix_position();
         if self.landing.0 == self.position() {
             self.resolved.append(&mut self.landing.1);
         }
     }
     pub fn fix_position(&mut self) {
+        if self.skipped > 0 {
+            return;
+        }
         let position = self.position();
         if self.fixed.last() != Some(&position) {
             self.fixed.push(position);
@@ -1518,6 +1594,7 @@ impl Code {
         locals: Vec<Type>,
     ) {
         debug_assert_eq!(self.depth, 0);
+        self.dead = false;
         let entry = self.position();
         let frame = self.frame(locals);
         frame.held.clear();

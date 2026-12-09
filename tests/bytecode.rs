@@ -1154,3 +1154,58 @@ public class T extends p1.X {
         assert_eq!(methods(&ours, class), methods(&reference, class), "{class}");
     }
 }
+
+#[test]
+fn constant_conditions_and_pending_jumps_match_javac() {
+    compare_methods(
+        "constant-conditions",
+        r#"package demo;
+public class Main {
+    static final boolean DEBUG = false, LOADER = false;
+    static int f;
+    static void p(Object o) { System.out.println(o); }
+    static boolean ok(Object x) { return x != null; }
+    static boolean both(Object x) { return true && ok(x); }
+    static Object nulls() { Object o = true ? null : null; return o; }
+    static Object boxed() { return "a" == null ? null : 2.0; }
+    static int guarded(int x) {
+        if (DEBUG && LOADER) p("debug");
+        try { x = x / f; } catch (ArithmeticException e) { x = -1; }
+        if (null == null) p("same");
+        return x;
+    }
+    static void nested(int[] a) {
+        int i = 0, e = 0;
+        while (i < a.length) {
+            if (i == 0) e = a[0];
+            if (e != 0) { while (true) { if (e >= 0 || i >= a.length) break; e = a[i++]; } }
+            i++;
+        }
+    }
+    static int labelled(int[] tab) {
+        int sum = 0, i = 0;
+        outer: while (true) {
+            i++;
+            inner: for (final int e : tab) {
+                sum += e;
+                if (i == 3) break outer; else if (e == 5) break inner; else continue;
+            }
+        }
+        return sum;
+    }
+    static String m(Object o) {
+        return switch (o) {
+            case Float g when g == null && false -> "never";
+            case Float g -> "float";
+            default -> "other";
+        };
+    }
+    public static void main(String[] args) {
+        p(both("x")); p(nulls()); p(boxed()); f = 2; p(guarded(4)); f = 0; p(guarded(4));
+        nested(new int[]{0, -1, 2}); p(labelled(new int[]{1, 2, 5, 7})); p(m(1.0f)); p(m("s"));
+    }
+}
+"#,
+        &["both", "nulls", "boxed", "guarded", "nested", "labelled", "m"],
+    );
+}
