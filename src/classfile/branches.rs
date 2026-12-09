@@ -437,6 +437,7 @@ impl Code {
                         && to != target
                         && to != ops[i].pc
                         && !self.resolved.contains(&from)
+                        && !self.blanks.jumps.contains(&ops[i].pc)
                         && self.frames.contains_key(&to)
                         && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
                     {

@@ -2215,19 +2215,29 @@ impl<'a, 'p> Context<'a, 'p> {
                                 Some(Type::Member(enclosing, _)) => *enclosing,
                                 _ => Type::Object(outer.to_owned()),
                             };
-                        let context = CallContext::standalone(base);
-                        let actual = self.invocation_expr(base, context)?;
-                        if actual.class_name().is_none() {
-                            return Err(
-                                "a superclass constructor qualifier requires an enclosing object"
-                                    .into(),
-                            );
+                        let qualify = |this: &mut Self| -> Result<()> {
+                            let context = CallContext::standalone(base);
+                            let actual = this.invocation_expr(base, context)?;
+                            if actual.class_name().is_none() {
+                                return Err("a superclass constructor qualifier requires an \
+                                            enclosing object"
+                                    .into());
+                            }
+                            this.convert(&actual, &required)?;
+                            this.check_not_null(None);
+                            Ok(())
+                        };
+                        // Lower passes the qualifier as the first argument, after `this`.
+                        if base.contains_switch() || args.iter().any(Expr::contains_switch) {
+                            qualify(&mut self)?;
+                            let slot = self.declare("<super qualifier>", &required)?;
+                            self.code.store(slot, &required)?;
+                            Some((Err(slot), required))
+                        } else {
+                            let (result, code) = self.nested_code_ahead(1, qualify);
+                            result?;
+                            Some((Ok(code), required))
                         }
-                        self.convert(&actual, &required)?;
-                        self.check_not_null(None);
-                        let slot = self.declare("<super qualifier>", &required)?;
-                        self.code.store(slot, &required)?;
-                        Some((slot, required))
                     } else {
                         None
                     };
@@ -2276,8 +2286,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     };
                     self.code.op(0x2a, 1);
                     let mut below = vec![Held::UninitializedThis];
-                    if let Some((slot, ty)) = qualified_outer {
-                        self.code.load(slot, &ty)?;
+                    if let Some((qualifier, ty)) = qualified_outer {
+                        match qualifier {
+                            Ok(code) => self.append_qualifier(code, &below)?,
+                            Err(slot) => self.code.load(slot, &ty)?,
+                        }
                         below.push(Held::Value(ty));
                     } else if let Some(scope) = implicit_outer {
                         self.load_lexical_this(scope)?;
@@ -7171,7 +7184,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     if actual.numeric() && ty.numeric() {
                         self.convert_numeric(&actual, ty);
-                        self.narrow_integer(ty);
+                        // Gen's `coerce` keeps a value of the same type code.
+                        if actual != *ty {
+                            self.narrow_integer(ty);
+                        }
                     } else if actual == *ty
                         || conversions::unboxed(&actual)
                             .is_some_and(|p| assignable(self.classes, &p, ty).unwrap_or(false))
@@ -9998,14 +10014,12 @@ impl<'a, 'p> Context<'a, 'p> {
                             let slot = self.push_declared_local(local, ty, true);
                             self.finals.unassigned.insert(local.name.clone());
                             self.finals.local_writes.insert(local.name.clone());
-                            // Gen gives the variable no value before its initializer.
-                            let at = self.code.position();
-                            self.code.default_value(ty);
-                            self.code.store(slot, ty)?;
+                            // Gen declares the variable before its initializer, like a blank one.
+                            self.store_declared_local(local, ty, false, slot, self.locals.len())?;
                             if erroneous {
                                 self.erroneous_locals.insert(self.locals.len() - 1);
                             }
-                            reserved = Some((slot, at..self.code.position()));
+                            reserved = Some(slot);
                         }
                         if erroneous {
                             self.check_erroneous_initializer(&expr.expr)?;
@@ -10103,16 +10117,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 if slotless {
                     self.push_virtual_local(local, &ty);
                 } else {
-                    let slot = if let Some((slot, _)) = &reserved {
+                    if let Some(slot) = reserved {
                         self.finals.unassigned.remove(&local.name);
-                        *slot
+                        self.code.blank_store(slot);
+                        self.code.store(slot, &ty)?;
                     } else {
-                        self.push_declared_local(local, &ty, init.is_some())
-                    };
-                    self.store_declared_local(local, &ty, init.is_some(), slot, self.locals.len())?;
-                    if let Some((_, default)) = reserved {
-                        let depth = self.frame_index(self.locals.len() - 1);
-                        self.code.blank_scope(default, slot, depth, false);
+                        let slot = self.push_declared_local(local, &ty, init.is_some());
+                        self.store_declared_local(
+                            local,
+                            &ty,
+                            init.is_some(),
+                            slot,
+                            self.locals.len(),
+                        )?;
                     }
                 }
                 if erroneous {

@@ -1826,7 +1826,19 @@ impl Context<'_, '_> {
     /// A pattern switch that javac's `TransPatterns` translates and ravac supports: type patterns
     /// and constants, at most one pattern per case and guards without bindings.
     fn indy_switch(&mut self, switch: &Switch, ty: &Type) -> Result<bool> {
-        if self.classes.source_level < 21 || !ty.reference() || *ty == Type::Null {
+        // Constants of these wrappers are primitive patterns, which ravac lowers itself.
+        let primitive_constants = conversions::wrapper_primitive(ty)
+            .is_some_and(|p| matches!(p, Type::Long | Type::Float | Type::Double | Type::Boolean))
+            && switch.groups.iter().any(|g| {
+                g.labels.iter().any(
+                    |l| matches!(l, CaseLabel::Value { expr, .. } if !matches!(expr, Expr::Null)),
+                )
+            });
+        if self.classes.source_level < 21
+            || !ty.reference()
+            || *ty == Type::Null
+            || primitive_constants
+        {
             return Ok(false);
         }
         let mut patterns = false;
