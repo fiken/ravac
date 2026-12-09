@@ -56,6 +56,8 @@ pub(super) struct Descriptor {
     pub requires: Vec<String>,
     transitive: Vec<String>,
     pub exports: HashSet<String>,
+    /// All `exports` directives' packages in declaration order.
+    export_order: Vec<String>,
     /// Packages exported to named modules only.
     qualified: Vec<(String, Vec<String>)>,
     pub packages: HashSet<String>,
@@ -73,9 +75,12 @@ impl Descriptor {
     }
 
     pub(super) fn automatic(name: String, packages: HashSet<String>) -> Self {
+        let mut export_order: Vec<_> = packages.iter().cloned().collect();
+        export_order.sort_unstable();
         Self {
             name,
             exports: packages.clone(),
+            export_order,
             packages,
             automatic: true,
             ..Self::default()
@@ -133,6 +138,7 @@ impl Descriptor {
                         let targets = (0..data.u2()?)
                             .map(|_| symbol(data.u2()?, true))
                             .collect::<Result<Vec<_>>>()?;
+                        desc.export_order.push(package.clone());
                         if targets.is_empty() {
                             desc.exports.insert(package.clone());
                         } else {
@@ -170,6 +176,20 @@ pub(crate) struct ModuleFacts {
     pub version: Option<String>,
     pub automatic: bool,
     requires: Vec<String>,
+    transitive: Vec<String>,
+    /// Packages exported to the sources' module.
+    exports: Vec<String>,
+}
+
+/// What `import module` finds for a module name.
+pub enum ModuleImport {
+    NotFound,
+    Found {
+        packages: Vec<String>,
+        /// The sources' module does not read the imported one: its name, or `None` for the
+        /// unnamed module.
+        unread: Option<Option<String>>,
+    },
 }
 
 #[derive(Default)]
@@ -187,6 +207,8 @@ pub(crate) struct SystemModules {
     owners: HashMap<String, String>,
     /// The module exporting each package visible to the sources.
     exporters: HashMap<String, String>,
+    /// Modules read by the named module being compiled.
+    reads: Option<HashSet<String>>,
 }
 
 impl SystemModules {
@@ -392,16 +414,24 @@ impl SystemModules {
                 }
             }
             if desc.name == "java.base" {
-                let mut packages: Vec<_> = desc.exports.into_iter().collect();
+                let mut packages: Vec<_> = desc.exports.iter().cloned().collect();
                 packages.sort_unstable_by(|left, right| right.cmp(left));
                 base_exports = Some(packages.into());
             }
+            let exports: Vec<_> = desc
+                .export_order
+                .iter()
+                .filter(|p| desc.exports.contains(*p) || qualified.contains(p.as_str()))
+                .cloned()
+                .collect();
             observable.insert(
                 desc.name,
                 ModuleFacts {
                     version: desc.version,
                     automatic: desc.automatic,
                     requires: desc.requires,
+                    transitive: desc.transitive,
+                    exports,
                 },
             );
         }
@@ -418,6 +448,7 @@ impl SystemModules {
             owners,
             internal_annotation_readers,
             base_exports,
+            reads,
             exporters: visible
                 .into_iter()
                 .filter(|(_, module)| !patched.contains(module.as_str()))
@@ -470,6 +501,35 @@ impl SystemModules {
     pub fn package_in_other_module(&self, package: &str) -> Option<&str> {
         let owner = self.exporters.get(package)?;
         (Some(owner.as_str()) != self.reader.as_deref()).then_some(owner)
+    }
+
+    /// The packages `import module name` imports on demand in javac's order
+    /// (`TypeEnter.doModuleImport`).
+    pub fn module_import(&self, name: &str) -> ModuleImport {
+        if !self.observable.contains_key(name) {
+            return ModuleImport::NotFound;
+        }
+        let read = match &self.reads {
+            Some(reads) => reads.contains(name),
+            None => self.resolved.contains(name),
+        };
+        let mut packages = Vec::new();
+        let mut seen = HashSet::default();
+        let mut pending = vec![name];
+        while let Some(module) = pending.pop() {
+            if !seen.insert(module) {
+                continue;
+            }
+            let Some(facts) = self.observable.get(module) else {
+                continue;
+            };
+            packages.extend(facts.exports.iter().cloned());
+            pending.extend(facts.transitive.iter().map(String::as_str));
+        }
+        ModuleImport::Found {
+            packages,
+            unread: (!read).then(|| self.reader.clone()),
+        }
     }
 
     pub(super) fn resolved(&self, name: &str) -> bool {

@@ -54,6 +54,9 @@ pub enum Check {
         first: String,
         other: String,
     },
+    ModuleNotFound(String),
+    /// The module importing (`None` if unnamed) and the imported module.
+    ModuleNotRead(Option<String>, String),
 }
 
 pub(super) fn access_through_message(classes: &Classes, c: &str, owner: &str, raw: bool) -> String {
@@ -379,8 +382,37 @@ impl Parser<'_> {
             file.static_members
                 .insert("STR".into(), vec!["java/lang/StringTemplate".into()]);
         }
+        let mut module_packages = Vec::new();
         while self.import_after_semicolons() {
             let offset = self.words[self.pos - 1].0;
+            if self.source.module_imports_allowed()
+                && self.peek() == "module"
+                && identifier(self.words[self.pos + 1].1)
+            {
+                self.pos += 1;
+                let mut name = self.name_word()?.into_owned();
+                while self.take(".") {
+                    name.push('.');
+                    name.push_str(&self.name_word()?);
+                }
+                self.need(";")?;
+                match self.source.module_imports.get(&name) {
+                    Some(crate::classpath::ModuleImport::Found { packages, unread }) => {
+                        if let Some(reader) = unread {
+                            self.checks
+                                .imports
+                                .push((offset, Check::ModuleNotRead(reader.clone(), name)));
+                        }
+                        for package in packages {
+                            if !module_packages.contains(package) {
+                                module_packages.push(package.clone());
+                            }
+                        }
+                    }
+                    _ => self.checks.imports.push((offset, Check::ModuleNotFound(name))),
+                }
+                continue;
+            }
             let is_static = self.take("static");
             let start = self.pos;
             let mut name = self.name_word()?.into_owned();
@@ -572,6 +604,14 @@ impl Parser<'_> {
                 file.add_single(path.rsplit('/').next().unwrap(), [binary], offset, false);
             }
         }
+        if !module_packages.is_empty() {
+            // javac searches the most recently imported package first.
+            let base = file.base_imports.as_deref().unwrap_or_default();
+            module_packages.retain(|p| !base.contains(p));
+            module_packages.reverse();
+            module_packages.extend(base.iter().cloned());
+            file.base_imports = Some(module_packages.into());
+        }
         file.singles
             .sort_by(|a, b| (a.key, &a.name).cmp(&(b.key, &b.name)));
         file.singles = exact(&mut file.singles);
@@ -693,6 +733,27 @@ pub fn check(
                     first,
                     other,
                 } => ambiguous_type_message(classes, simple, first, other, raw)?,
+                Check::ModuleNotFound(name) => {
+                    if raw {
+                        format!("compiler.err.import.module.not.found: {name}")
+                    } else {
+                        format!("imported module not found: {name}")
+                    }
+                }
+                Check::ModuleNotRead(Some(reader), name) => {
+                    if raw {
+                        format!("compiler.err.import.module.does.not.read: {reader}, {name}")
+                    } else {
+                        format!("module {reader} does not read: {name}")
+                    }
+                }
+                Check::ModuleNotRead(None, name) => {
+                    if raw {
+                        format!("compiler.err.import.module.does.not.read.unnamed: {name}")
+                    } else {
+                        format!("unnamed module does not read: {name}")
+                    }
+                }
             };
             report(file, *offset, msg);
         }
@@ -732,6 +793,36 @@ fn has_static(classes: &Classes<'_>, owner: &Class, name: &str, package: &str) -
         class = parent;
     }
     Ok(false)
+}
+
+impl Source<'_> {
+    /// Module imports are standard from release 25 and a preview feature in 23 and 24.
+    pub(super) fn module_imports_allowed(&self) -> bool {
+        self.release >= 25 || self.release >= 23 && self.preview
+    }
+
+    /// Names of the modules in `import module` declarations.
+    pub fn module_import_names(&self) -> Vec<String> {
+        if !self.module_imports_allowed() {
+            return Vec::new();
+        }
+        let words: Vec<&str> = self.words.iter().map(|w| w.1).collect();
+        let mut names = Vec::new();
+        for (i, window) in words.windows(3).enumerate() {
+            if window[0] != "import" || window[1] != "module" || !identifier(window[2]) {
+                continue;
+            }
+            let mut name = String::new();
+            for word in &words[i + 2..] {
+                if *word == ";" || !(*word == "." || identifier(word)) {
+                    break;
+                }
+                name.push_str(word);
+            }
+            names.push(name);
+        }
+        names
+    }
 }
 
 impl Parser<'_> {

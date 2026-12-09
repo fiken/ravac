@@ -3453,6 +3453,8 @@ struct Parser<'a> {
 
 pub struct Source<'a> {
     pub base_imports: Option<std::sync::Arc<[String]>>,
+    /// What each `import module` declaration names, filled in by `module_import_names`' caller.
+    pub module_imports: HashMap<String, crate::classpath::ModuleImport>,
     pub implicit_str: bool,
     pub compiler_release: u8,
     pub preview: bool,
@@ -3503,6 +3505,7 @@ impl<'a> Source<'a> {
         Self {
             release,
             base_imports: None,
+            module_imports: HashMap::default(),
             implicit_str: false,
             compiler_release,
             preview: false,

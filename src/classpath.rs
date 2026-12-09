@@ -13,6 +13,7 @@ mod source_path;
 mod unknown_targets;
 use crate::hash::{HashMap, HashSet};
 use archive::Archive;
+pub use modules::ModuleImport;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
 pub(crate) use source_path::BadSource;

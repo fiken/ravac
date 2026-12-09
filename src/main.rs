@@ -1437,6 +1437,10 @@ fn compile_sources(
         if release >= 25 && !source.unnamed_sites.is_empty() {
             source.base_imports = binary.system_modules()?.base_exports.clone();
         }
+        for name in source.module_import_names() {
+            let found = binary.system_modules()?.module_import(&name);
+            source.module_imports.insert(name, found);
+        }
     }
     let layout = lint.layout.clone().filter(|_| !draw_diagnostics);
     let track_keys = lint.expected.active();
