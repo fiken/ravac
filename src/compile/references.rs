@@ -1165,6 +1165,12 @@ impl<'a> Context<'a, '_> {
                 if class.is_none_or(|c| c.outer_instance().is_some()) {
                     return Ok(true);
                 }
+                // javac's `visitNewClass` captures `this` for a local class created inside it.
+                if let Some(class) = class
+                    && self.captures_via_this(class)?
+                {
+                    return Ok(true);
+                }
                 continue;
             }
             if let Some(method) = name.strip_prefix("<call>") {
@@ -1183,6 +1189,20 @@ impl<'a> Context<'a, '_> {
             }
         }
         Ok(false)
+    }
+
+    /// javac's `currentlyInClass`: the lambda is inside `class`, whose captured variables Lower
+    /// then reads through `this`.
+    fn in_referenced_class(&self, class: &Class) -> bool {
+        self.class.name == class.name || self.class.lexically_within(class)
+    }
+
+    /// A local class created inside itself, whose captured variables a lambda reads through `this`
+    /// when LambdaToMethod runs before Lower (javac 22 and earlier).
+    fn captures_via_this(&self, class: &Class) -> Result<bool> {
+        Ok(self.classes.compiler_level < 24
+            && self.in_referenced_class(class)
+            && self.classes.is_lexically_local(class)?)
     }
 
     /// Whether an unqualified call can resolve to an instance method, requiring the lambda to
@@ -1386,7 +1406,9 @@ impl<'a> Context<'a, '_> {
         let mut used: Vec<&str> = vec![];
         for name in &lambda.names {
             if let Some(binary) = name.strip_prefix("<new>") {
-                if let Some(class) = self.classes.find(binary)? {
+                if let Some(class) = self.classes.find(binary)?
+                    && !self.captures_via_this(class)?
+                {
                     used.extend(class.local_captures().map(|capture| capture.local.as_str()));
                 }
             } else {
@@ -3489,6 +3511,7 @@ impl<'a> Context<'a, '_> {
         let constructor = target.name == "<init>";
         let instance = !constructor && target.flags & STATIC == 0;
         let outer = constructor && target.qualifier.outer_instance().is_some();
+        let via_this = constructor && from_this && self.captures_via_this(target.owner)?;
         let mut adapter = lambda_method("lambda$".into(), !from_this, result.clone(), sam);
         adapter.flags |= self.method.flags & STRICTFP;
         adapter.params = inputs
@@ -3506,7 +3529,7 @@ impl<'a> Context<'a, '_> {
         if constructor {
             inner.code.indexed(0xbb, inner.pool.class(owner), 1);
             inner.code.op(0x59, 1);
-            if from_this {
+            if from_this && outer {
                 inner.load_enclosing_instance(target.qualifier)?;
             } else if outer {
                 inner.code.load(0, &inputs[0])?;
@@ -3527,7 +3550,7 @@ impl<'a> Context<'a, '_> {
             inner.coerce(&inputs[0], &Type::Object(owner.clone()))?;
         }
         let start = usize::from((instance || outer) && !from_this);
-        let hidden = if constructor {
+        let hidden = if constructor && !via_this {
             target.owner.local_captures().count()
         } else {
             0
@@ -3575,6 +3598,11 @@ impl<'a> Context<'a, '_> {
         for ty in &inputs[start..start + hidden] {
             inner.code.load(capture_slot, ty)?;
             capture_slot += ty.width() as usize;
+        }
+        if via_this {
+            for c in target.owner.local_captures() {
+                inner.load_capture_argument(target.owner, c)?;
+            }
         }
         let constructor_call = constructor
             .then(|| inner.constructor_target(target.owner, target))
@@ -4327,7 +4355,7 @@ impl<'a> Context<'a, '_> {
         // Like javac's lambda for `Inner::new`, an instance method obtains its own enclosing
         // instance.
         let outer_from_this = name == "<init>"
-            && receiver.outer_instance().is_some()
+            && (receiver.outer_instance().is_some() || self.captures_via_this(receiver)?)
             && !self.before_super
             && self.method.flags & STATIC == 0;
         let from_this = outer_from_this || super_target.is_some() && !self.before_super;
@@ -4372,7 +4400,7 @@ impl<'a> Context<'a, '_> {
             self.load_enclosing_instance_at(receiver, Some(offset))?;
             captures.push(Type::Object(outer.into()));
         }
-        if name == "<init>" {
+        if name == "<init>" && !(outer_from_this && self.captures_via_this(receiver)?) {
             for c in receiver.local_captures() {
                 self.load_capture_argument(receiver, c)?;
                 captures.push(c.field.ty.clone());
