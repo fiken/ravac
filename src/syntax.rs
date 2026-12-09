@@ -9207,6 +9207,10 @@ impl<'a> Parser<'a> {
                 Expr::TypeQualifier(ty, start)
             } else {
                 let expr = self.expression(11, offset, mode)?;
+                if matches!(expr, Expr::MethodReference(..)) {
+                    // javac annotates the qualifier, such as `X.super`, and reports nothing here.
+                    return Ok(expr);
+                }
                 let site = if matches!(expr, Expr::Field(..)) {
                     self.words[self.pos].0
                 } else {
