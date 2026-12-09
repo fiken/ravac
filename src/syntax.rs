@@ -4723,10 +4723,9 @@ impl<'a> Parser<'a> {
                 "native" => NATIVE,
                 _ => break,
             };
-            if flags & flag != 0
-                || (flag & (ABSTRACT | FINAL) != 0 && flags & (ABSTRACT | FINAL) != 0)
-            {
-                return Err("conflicting class modifiers".into());
+            if flags & flag != 0 {
+                self.declaration_errors
+                    .push((self.words[self.pos].0, DeclarationError::RepeatedModifier));
             }
             self.pos += 1;
             flags |= flag;
@@ -4914,7 +4913,11 @@ impl<'a> Parser<'a> {
         if is_record {
             self.require_feature("records", self.pos - 1, 16);
             if flags & ABSTRACT != 0 {
-                return Err("record cannot be abstract".into());
+                self.declaration_errors.push((
+                    self.words[self.pos - 1].0,
+                    DeclarationError::IllegalModifier("abstract".into()),
+                ));
+                flags &= !ABSTRACT;
             }
             flags |= FINAL;
         } else if is_enum {
@@ -4937,11 +4940,21 @@ impl<'a> Parser<'a> {
             flags |= ENUM | FINAL;
         } else if is_interface {
             if flags & FINAL != 0 {
-                return Err("an interface cannot be final".into());
+                self.declaration_errors.push((
+                    self.words[self.pos - 1].0,
+                    DeclarationError::ConflictingModifiers("interface", "final"),
+                ));
+                flags &= !FINAL;
             }
             flags |= INTERFACE | ABSTRACT;
         } else {
             self.need("class")?;
+            if flags & (ABSTRACT | FINAL) == ABSTRACT | FINAL {
+                self.declaration_errors.push((
+                    self.words[self.pos - 1].0,
+                    DeclarationError::ConflictingModifiers("abstract", "final"),
+                ));
+            }
         }
         let simple = if owner.is_none()
             && self.source.compiler_release >= 25
@@ -5563,7 +5576,11 @@ impl<'a> Parser<'a> {
                     let end = self.words[self.pos - 1].0;
                     static_init.push(Stmt::StaticBlock(declaration_start, end, body).into());
                 } else if class.components.is_some() {
-                    return Err("record cannot declare an instance initializer".into());
+                    self.report_syntax_error(
+                        self.words[self.pos].0,
+                        DeclarationError::RecordInstanceInitializer,
+                    );
+                    self.initializer_block(false)?;
                 } else {
                     let body = self.initializer_block(false)?;
                     class.initializer_blocks.push(InitializerBlock {

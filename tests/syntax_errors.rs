@@ -513,3 +513,20 @@ class Z { public private Z() {} private public int f; }
     compare("member_modifiers", "X.java", source, &[]);
     compare("interface_field_initializer", "J.java", "interface J {\n  int[] tab;\n}\n", &[]);
 }
+
+#[test]
+fn class_modifiers_follow_javac() {
+    compare(
+        "class_modifier_syntax",
+        "A.java",
+        "public public record R(int x) {}\nrecord Q(int a) { { System.out.println(0); } }\n",
+        &[],
+    );
+    compare(
+        "class_modifier_checks",
+        "B.java",
+        "abstract final class B {}\nabstract record P(int x) {}\nfinal interface J {}\n",
+        &[],
+    );
+    compare("local_final_interface", "C.java", "class C { void f() { final interface I {} } }\n", &[]);
+}

@@ -180,6 +180,7 @@ pub enum DeclarationError {
     VarargsOldArray,
     RecordOldArray,
     RecordInstanceField,
+    RecordInstanceInitializer,
     NotStatement(usize),
     ParenthesizedQualifier,
     ConditionEnd,
@@ -309,6 +310,7 @@ impl DeclarationError {
                 | Self::ParameterDelimiter
                 | Self::MissingType
                 | Self::RecordInstanceField
+                | Self::RecordInstanceInitializer
                 | Self::NotStatement(_)
                 | Self::InvalidYield
                 | Self::RestrictedType(_, RestrictedUse::Here)
@@ -347,6 +349,7 @@ impl DeclarationError {
                 | Self::MissingAnnotationElementValue
                 | Self::MissingExpression
                 | Self::RecordInstanceField
+                | Self::RecordInstanceInitializer
                 | Self::ErroneousExpression
                 | Self::NotStatement(_)
                 | Self::RepeatedModifier
@@ -480,6 +483,8 @@ impl DeclarationError {
             (Self::VarargsNotLast, false) => "varargs parameter must be last".into(),
             (Self::VarargsOldArray, true) => "compiler.err.varargs.and.old.array.syntax".into(),
             (Self::VarargsOldArray, false) => "array brackets after varargs parameter".into(),
+            (Self::RecordInstanceInitializer, true) => "compiler.err.instance.initializer.not.allowed.in.records".into(),
+            (Self::RecordInstanceInitializer, false) => "instance initializers not allowed in records".into(),
             (Self::RecordInstanceField, true) => "compiler.err.record.cannot.declare.instance.fields".into(),
             (Self::RecordInstanceField, false) => "field declaration must be static\n  (consider replacing field with record component)".into(),
             (Self::RecordOldArray, true) => {
