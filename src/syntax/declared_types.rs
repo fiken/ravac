@@ -686,7 +686,12 @@ impl Parser<'_> {
                 .or_default()
                 .push((index, start..self.words[self.pos].0));
         }
-        let (ty, mut site) = result?;
+        let (ty, mut site) = match result {
+            Ok(result) => result,
+            // javac's `parseType` returns an erroneous tree and the class goes on.
+            Err(_) if self.recover_syntax_error() => return Ok(None),
+            Err(error) => return Err(error),
+        };
         if self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)?
             || self.checks.enter_issues[issues..]
                 .iter_mut()
