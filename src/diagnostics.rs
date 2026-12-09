@@ -1127,6 +1127,7 @@ pub enum BodyError {
     UnexpectedFunctional(&'static str),
     ExactTypeRequired(Type),
     ForeachNotApplicable(Type),
+    EnumSuperCall(String),
     TypeTestOperand(Type),
     PrimitivePatternTarget(Type),
     PrimitivePatternsDisabled,
@@ -1329,6 +1330,7 @@ impl BodyError {
                 "for-each not applicable to expression type\n  required: array or java.lang.Iterable\n  found:    {}",
                 TypePrinter::new(classes).print(ty)
             ),
+            Self::EnumSuperCall(_) => "call to super not allowed in enum constructor".into(),
             Self::ExactTypeRequired(ty) => format!(
                 "unexpected type\n  required: class or interface without bounds\n  found:    {}",
                 TypePrinter::new(classes).qualified(false).print(ty)
@@ -1502,6 +1504,12 @@ impl BodyError {
                 return format!(
                     "compiler.err.foreach.not.applicable.to.type: {}, (compiler.misc.type.req.array.or.iterable)",
                     TypePrinter::new(classes).print(ty)
+                );
+            }
+            Self::EnumSuperCall(name) => {
+                return format!(
+                    "compiler.err.call.to.super.not.allowed.in.enum.ctor: {}",
+                    TypePrinter::new(classes).class_name(name)
                 );
             }
             Self::ExactTypeRequired(ty) => {

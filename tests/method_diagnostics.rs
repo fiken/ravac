@@ -886,3 +886,22 @@ class M2<TT> extends C2<Integer> { public <ZZ> void id(Integer i) {} }"#,
         &[],
     );
 }
+
+#[test]
+fn enum_constructors_cannot_call_super() {
+    compare_diagnostics(
+        "enum-constructor-super",
+        &[(
+            "X.java",
+            r#"public enum X {
+	;
+	X() {
+		super();
+	}
+	X(int i) { this(); }
+	void f() { enum L { A; L() { super(); } } }
+}"#,
+        )],
+        &[],
+    );
+}

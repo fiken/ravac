@@ -1916,8 +1916,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     body = &body[1..];
                 }
             } else if self.class.is_enum_declaration() && !delegating {
-                if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..))) {
-                    return Err("explicit super(...) in an enum constructor".into());
+                if let Some(Statement {
+                    kind: Stmt::Super(..),
+                    offset,
+                }) = body.first()
+                {
+                    let offset = offset.ok_or("explicit super(...) in an enum constructor")?;
+                    self.attribution_error(offset, BodyError::EnumSuperCall(self.class.name.clone()));
+                    body = &body[1..];
+                    self.before_super = false;
                 }
                 self.load_this()?;
                 self.code.local(0x19, 1, 1)?;
