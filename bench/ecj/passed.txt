@@ -4558,6 +4558,7 @@ InstanceofPrimaryPatternTest.test577415_3
 InstanceofPrimaryPatternTest.test577415_4
 InstanceofPrimaryPatternTest.test577415_5
 InstanceofPrimaryPatternTest.test577415_6
+InstanceofPrimaryPatternTest.test577415_7
 InstanceofPrimaryPatternTest.test577415_8
 InstanceofPrimaryPatternTest.testGH1076
 InstanceofPrimaryPatternTest.testGH1621
@@ -9792,6 +9793,7 @@ RecordPatternTest.test22
 RecordPatternTest.test23
 RecordPatternTest.test24
 RecordPatternTest.test24a
+RecordPatternTest.test25
 RecordPatternTest.test26
 RecordPatternTest.test27
 RecordPatternTest.test28
@@ -11587,6 +11589,9 @@ SwitchExpressionsYieldTest.testBug566125_02
 SwitchExpressionsYieldTest.testBug566125_03
 SwitchExpressionsYieldTest.testBug566125_04
 SwitchExpressionsYieldTest.testBug566125_05
+SwitchExpressionsYieldTest.testBug566125_06
+SwitchExpressionsYieldTest.testBug566125_07
+SwitchExpressionsYieldTest.testBug566125_08
 SwitchExpressionsYieldTest.testBug567112_001
 SwitchExpressionsYieldTest.testBug571833_01
 SwitchExpressionsYieldTest.testBug571929_lambda
@@ -11705,6 +11710,7 @@ SwitchPatternTest.testBug573516_004
 SwitchPatternTest.testBug573516_005
 SwitchPatternTest.testBug573516_006
 SwitchPatternTest.testBug573516_007
+SwitchPatternTest.testBug573516_008
 SwitchPatternTest.testBug573516_009
 SwitchPatternTest.testBug573516_010
 SwitchPatternTest.testBug573516_011
@@ -11888,7 +11894,10 @@ SwitchPatternTest.testEnumLocalCase_3
 SwitchPatternTest.testExhaustiveNestedRecords_001
 SwitchPatternTest.testExhaustiveNestedRecords_002
 SwitchPatternTest.testExhaustiveNoMissing
+SwitchPatternTest.testGH1853
+SwitchPatternTest.testGH1955
 SwitchPatternTest.testGHI113
+SwitchPatternTest.testGHI1856
 SwitchPatternTest.testGHI1856_2
 SwitchPatternTest.testIssue1126a
 SwitchPatternTest.testIssue1126b
@@ -11961,6 +11970,7 @@ SwitchPatternTest.testIssue3169
 SwitchPatternTest.testIssue3334
 SwitchPatternTest.testIssue3335
 SwitchPatternTest.testIssue3339
+SwitchPatternTest.testIssue3344
 SwitchPatternTest.testIssue3395
 SwitchPatternTest.testIssue3447
 SwitchPatternTest.testIssue3465
@@ -12178,6 +12188,7 @@ SwitchTest.testCaseTypeMismatch
 SwitchTest.testCaseTypeMismatch2
 SwitchTest.testCaseTypeMismatch3
 SwitchTest.testDuplicateCase
+SwitchTest.testDuplicateCase2
 SwitchTest.testDuplicateCase3
 SwitchTest.testDuplicateCaseCharVsInt
 SwitchTest.testDuplicateCasePromotedConstant
