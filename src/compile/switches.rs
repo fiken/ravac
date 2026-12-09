@@ -1118,8 +1118,15 @@ impl Context<'_, '_> {
                     known = Some((Constant::from_field(value, &ty), name));
                 }
                 let uninitialized = known.as_ref().map(|(_, name)| *name);
+                // A switch expression label is a poly expression whose type is the selector's,
+                // including its constant value.
+                let poly_label = if known.is_none() && matches!(expr, Expr::Switch(_)) {
+                    self.constant(&switch.selector)?
+                } else {
+                    None
+                };
                 let Some((key, constant_type)) =
-                    self.case_key(ty, expr, known.map(|(c, _)| c), *offset)?
+                    self.case_key(ty, expr, known.map(|(c, _)| c).or(poly_label), *offset)?
                 else {
                     continue;
                 };
