@@ -129,7 +129,12 @@ impl Parser<'_> {
                 let owner = self.imports.lexical_owners.pop();
                 let name = self.type_name();
                 self.imports.lexical_owners.extend(owner);
-                let name = name?;
+                let name = match name {
+                    Ok(name) => name,
+                    // javac's `qualident` reports the name and the class goes on.
+                    Err(_) if self.recover_syntax_error() => break,
+                    Err(error) => return Err(error),
+                };
                 if let Some(sites) = &mut class.hierarchy_sites {
                     sites
                         .permits
