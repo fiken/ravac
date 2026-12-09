@@ -1,27 +1,27 @@
 {
-  "project": "jackson-databind",
-  "ref": "jackson-databind-3.3.0",
-  "modules": {
-    ".": {
-      "compare": {
-        "javac_classes": 893,
-        "identical": 0,
-        "different": 893,
-        "only_javac": [],
-        "only_ravac": []
-      },
-      "jvm_verify": {
-        "ok": true,
-        "output": "JVM verified 892 class files"
-      }
-    }
-  },
-  "tests": {
-    "build_ok": true,
-    "log": "work/libraries/jackson-databind/tests.log",
-    "run": 7805,
-    "failures": 0,
-    "errors": 0,
-    "skipped": 1
+ "project": "jackson-databind",
+ "ref": "jackson-databind-3.3.0",
+ "modules": {
+  ".": {
+   "compare": {
+    "javac_classes": 893,
+    "identical": 0,
+    "different": 893,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 892 class files"
+   }
   }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/jackson-databind/tests.log",
+  "run": 7805,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 1
+ }
 }

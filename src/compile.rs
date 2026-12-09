@@ -3115,7 +3115,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if !self.lambda_argument {
             return self.located_assignment(value, ty);
         }
-        let actual = self.conditional_arm(&value.expr, ConditionalContext::Argument(ty))?;
+        let actual = self.deferring_read(&value.expr, |s| {
+            s.conditional_arm(&value.expr, ConditionalContext::Argument(ty))
+        })?;
         self.coerce_erased_read(&value.expr, ty)?;
         let actual = generics::capture_conversion(self.classes, actual, &value.expr);
         self.record_unchecked(&actual, ty, value.offset, None, true)?;
