@@ -866,3 +866,43 @@ fn lambdas_bridge_default_methods_their_descriptor_overrides() {
     );
     assert_eq!(out, b"lambda s, default s\n");
 }
+
+#[test]
+fn parenthesized_erroneous_operands_skip_operator_errors() {
+    compare_diagnostics(
+        "parenthesized-erroneous-operands",
+        &[(
+            "X.java",
+            r#"interface I { void doit(); }
+class X {
+    Object zoo() { return 10 + (() -> {}); }
+    Object yoo() { return 10 * (() -> {}); }
+    Object woo() { return 10 + (X::zoo); }
+    Object hoo() { return 10 + (undefined()); }
+}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}
+
+#[test]
+fn nested_lambda_return_mismatches_wrap_per_lambda() {
+    compare_diagnostics(
+        "nested-lambda-returns",
+        &[(
+            "Y.java",
+            r#"interface I { J doit(int x); }
+interface J { K doit(); }
+interface K { I doit(); }
+interface V { void run(); }
+interface W { V get(); }
+class Y {
+    I foo() { return x -> { return () -> () -> "Hello"; }; }
+    I bar() { return x -> () -> () -> "Hello"; }
+    J qux() { return () -> () -> "Hello"; }
+    W vod() { return () -> () -> "Hello"; }
+}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}

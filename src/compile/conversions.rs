@@ -432,6 +432,28 @@ impl Context<'_, '_> {
                             clauses: String::new(),
                         };
                     }
+                    // A nested lambda's mismatch is wrapped once per enclosing lambda.
+                    BodyError::LambdaReturn(from, to, site)
+                        if matches!(expr, Expr::Lambda(_)) && *site != self.lambda_site =>
+                    {
+                        let (from, to) = (from.clone(), to.clone());
+                        let why = error.kind.mismatch_detail(self.classes, &from, &to);
+                        error.kind = BodyError::Inference(
+                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"),
+                            String::new(),
+                        );
+                    }
+                    BodyError::VoidTarget(why, site)
+                        if matches!(expr, Expr::Lambda(_))
+                            && site.is_some()
+                            && *site != self.lambda_site =>
+                    {
+                        let why = why.reason(true);
+                        error.kind = BodyError::Inference(
+                            format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"),
+                            String::new(),
+                        );
+                    }
                     BodyError::MissingLambdaReturn(result, _) => {
                         let why = crate::diagnostics::missing_lambda_return(self.classes, result);
                         error.kind = BodyError::Inference(
