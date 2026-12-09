@@ -2412,8 +2412,8 @@ pub fn encode(
                 .iter()
                 .all(|s| matches!(s.kind, crate::syntax::Stmt::InitStatic(..)))
     });
-    // javac emits source methods, bridges and lambdas, followed by methods from `Lower` (`$values`,
-    // access methods) and finally `<clinit>` from `Gen`.
+    // javac 21 emits source methods, bridges and lambdas, followed by methods from `Lower`
+    // (`$values`, access methods) and finally `<clinit>` from `Gen`.
     let late = |m: &crate::syntax::Method| {
         m.name == "<clinit>" || (m.flags & 0x1000 != 0 && m.name.starts_with("$values"))
     };
@@ -2434,9 +2434,21 @@ pub fn encode(
         .unzip();
     let (access, access_code): (Vec<_>, Vec<_>) =
         std::mem::take(&mut pool.access_methods).into_iter().unzip();
-    ordered.extend(synthetic.iter().zip(synthetic_code));
-    ordered.extend(lowered);
-    ordered.extend(access.iter().zip(access_code));
+    if classes.compiler_level >= 24 {
+        // javac 23+ runs LambdaToMethod after Lower, so lambdas follow Lower's methods.
+        let (bridges, lambdas): (Vec<_>, Vec<_>) = synthetic
+            .iter()
+            .zip(synthetic_code)
+            .partition(|(method, _)| method.flags & 0x0040 != 0);
+        ordered.extend(bridges);
+        ordered.extend(lowered);
+        ordered.extend(access.iter().zip(access_code));
+        ordered.extend(lambdas);
+    } else {
+        ordered.extend(synthetic.iter().zip(synthetic_code));
+        ordered.extend(lowered);
+        ordered.extend(access.iter().zip(access_code));
+    }
     ordered.extend(clinit);
     count(&mut body, ordered.len() - usize::from(elide_clinit))?;
     for (method, code) in ordered {
