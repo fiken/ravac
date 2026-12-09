@@ -1750,6 +1750,8 @@ struct Context<'a, 'p> {
     erased_read: Option<Box<erasure::ErasedRead>>,
     /// The variable type of a compound concatenation, javac's indy result type.
     concat_result: Option<Type>,
+    /// The own type of an argument conditional whose arms were coerced to the parameter type.
+    coerced_argument: Option<Type>,
     /// A string switch's result, declared after Lower's selector temporaries, and then its stash
     /// and slot.
     string_switch_result: Option<(usize, Type)>,
@@ -1902,6 +1904,7 @@ impl<'a, 'p> Context<'a, 'p> {
             captured_calls: vec![],
             erased_read: None,
             concat_result: None,
+            coerced_argument: None,
             string_switch_result: None,
             string_switch_declared: None,
             type_test_read: None,
@@ -3458,6 +3461,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("conditional expression requires an empty operand stack".into());
         }
         // JLS 15.25: a numeric or boolean conditional is standalone; its arms ignore the target.
+        let argument = matches!(context, ConditionalContext::Argument(_));
         let mut pt = None;
         let context = match context {
             ConditionalContext::Assignment(target) | ConditionalContext::Argument(target)
@@ -3593,7 +3597,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let ty = self.conditional_type(&left, yes, &right, no, context)?;
         // javac's Gen generates each arm for the consumer's type, which may widen the conditional's.
-        if let Some(pt) = pt.filter(|pt| *pt != &ty && widens(&ty, pt)) {
+        if let Some(pt) = pt.filter(|pt| !self.probing_types && *pt != &ty && widens(&ty, pt)) {
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;
                 s.coerce_arm(no, &right, pt)
@@ -3611,6 +3615,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_expression(right_code)?;
             self.code.land_value(end, pt, self.frame_locals())?;
             wrap_errors(self);
+            if argument {
+                self.coerced_argument = Some(ty);
+            }
             return Ok(pt.clone());
         }
         if matches!(context, ConditionalContext::Argument(_)) {
@@ -5000,10 +5007,14 @@ impl<'a, 'p> Context<'a, 'p> {
         let uncaptured = matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
             .then(|| infer::uncapture(ty, arg))
             .filter(|t| t != ty);
+        self.coerced_argument = None;
         let actual = self.conditional_arm(
             arg,
             ConditionalContext::Argument(uncaptured.as_ref().unwrap_or(ty)),
         )?;
+        if let Some(own) = self.coerced_argument.take() {
+            return Ok(own);
+        }
         if actual == Type::Void
             && let Some(pos) = offset
         {
