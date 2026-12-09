@@ -418,8 +418,7 @@ impl SelectedCall<'_, '_> {
         positions: &[usize],
     ) {
         let method = self.method;
-        if self.unchecked.is_some() && !(method.name == "<init>" && method.owner.flags & ENUM != 0)
-        {
+        if self.unchecked.is_some() {
             method.warn_unchecked_arguments(
                 classes,
                 self.recovered_actual.as_deref().unwrap_or(&self.actual),
@@ -707,16 +706,29 @@ impl<'a> Candidate<'a> {
     ) {
         use crate::lint::{Warning, WarningKind};
         let method = self;
+        // Without the name and ordinal of an enum constructor.
+        let hidden = generics::hidden_parameters(method.owner, method);
+        let hidden = if actual
+            .starts_with(&[Type::Object("java/lang/String".into()), Type::Int][..hidden])
+        {
+            hidden
+        } else {
+            0
+        };
+        let positions = if positions.len() == actual.len() {
+            &positions[hidden..]
+        } else {
+            positions
+        };
+        let actual = &actual[hidden..];
         let declared: Vec<Type> = method
             .binary_signature
             .as_deref()
             .and_then(crate::signature::warning_parameters)
             .map(|(_, params)| params)
-            .filter(|params| params.len() == method.method.params.len())
+            .filter(|params| params.len() + hidden == method.method.params.len())
             .unwrap_or_else(|| {
-                method
-                    .method
-                    .params
+                method.method.params[hidden..]
                     .iter()
                     .map(|(_, t)| t.clone())
                     .collect()
@@ -742,7 +754,7 @@ impl<'a> Candidate<'a> {
             },
         });
         for (i, (actual, &position)) in actual.iter().zip(positions).enumerate() {
-            let Some((param, vararg)) = parameter(i) else {
+            let Some((param, vararg)) = parameter(i + hidden) else {
                 break;
             };
             let formal = if vararg {

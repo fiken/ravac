@@ -2164,6 +2164,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     _ => None,
                 };
+                let call_end = match body.first().map(|s| &s.kind) {
+                    Some(Stmt::Super(_, args) | Stmt::This(args)) => Some(args.end),
+                    _ => None,
+                };
                 let (owner_name, qualifier, args, last_arg, positions) = match body {
                     [
                         Statement {
@@ -2404,6 +2408,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
                     call.warn_identity(&self, explicit, positions.unwrap_or_default());
                     call.warn_unsafe_varargs(&self, args, positions.unwrap_or_default());
+                    if self.pool.emitting
+                        && let (Some(at), Some(end), Some(positions)) =
+                            (access_site, call_end, positions)
+                        && (!call.errors.invalid_value() && !saved.errors.invalid_value()
+                            || call.recovered_names())
+                    {
+                        call.report_warnings(self.classes, at, end, positions);
+                    }
                     let offset = constructor_site
                         .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                     if self.pool.emitting {
@@ -6094,7 +6106,10 @@ impl<'a, 'p> Context<'a, 'p> {
             && !raw_outer
             && allocation_args.diamond.is_none()
             && (matches!(receiver, Some(Type::Parameterized(..) | Type::Member(..)))
-                || !owner.signature.as_deref().is_some_and(|s| s.starts_with('<')))
+                || !owner
+                    .signature
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with('<')))
             && !call.errors.invalid_value()
             && !saved.errors.invalid_value()
         {
