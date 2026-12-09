@@ -1116,7 +1116,10 @@ pub fn compile_shared<'a>(
                 .find(|c| method.params.is_empty() && c.name == method.name)
         });
         let accessor_error = component.and_then(|_| safe_varargs::check_accessor(classes, method));
-        for (offset, message) in record_member_errors(class, method).into_iter().chain(accessor_error) {
+        for (offset, message) in record_member_errors(class, method)
+            .into_iter()
+            .chain(accessor_error)
+        {
             let Some(errors) = diagnostics.as_deref_mut() else {
                 return Err(format!("invalid record member {}", method.name));
             };
@@ -1945,7 +1948,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 }) = body.first()
                 {
                     let offset = offset.ok_or("explicit super(...) in an enum constructor")?;
-                    self.attribution_error(offset, BodyError::EnumSuperCall(self.class.name.clone()));
+                    self.attribution_error(
+                        offset,
+                        BodyError::EnumSuperCall(self.class.name.clone()),
+                    );
                     body = &body[1..];
                     self.before_super = false;
                 }
@@ -3922,7 +3928,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             },
         };
-        if receiver.is_some() && !self.type_accessible(owner)? {
+        // A missing field of an inaccessible class is reported as missing.
+        if receiver.is_some()
+            && !self.type_accessible(owner)?
+            && (offset.is_none()
+                || matches!(
+                    self.classes.search_field(owner, name)?,
+                    FieldSearch::Found(..)
+                ))
+        {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
         let qualifier = owner;
@@ -6818,13 +6832,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 let array = Held::Value(ty.clone());
                 self.code
                     .hold_below(vec![array.clone(), array, Held::Value(Type::Int)])?;
-                let value = self.attribution_at(offset, |ctx| ctx.checked_assignment_at(v, element, positions.get(index).copied()));
+                let value = self.attribution_at(offset, |ctx| {
+                    ctx.checked_assignment_at(v, element, positions.get(index).copied())
+                });
                 self.code.release(3);
                 value?;
             } else if v.branches() {
                 let array = self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
                 self.code.store(array, ty)?;
-                self.attribution_at(offset, |ctx| ctx.checked_assignment_at(v, element, positions.get(index).copied()))?;
+                self.attribution_at(offset, |ctx| {
+                    ctx.checked_assignment_at(v, element, positions.get(index).copied())
+                })?;
                 let value = self.scratch_slot();
                 self.code.store(value, element)?;
                 self.code.load(array, ty)?;
@@ -6835,7 +6853,9 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 self.code.op(0x59, 1);
                 self.code.integer(index as i32, self.pool);
-                self.attribution_at(offset, |ctx| ctx.checked_assignment_at(v, element, positions.get(index).copied()))?;
+                self.attribution_at(offset, |ctx| {
+                    ctx.checked_assignment_at(v, element, positions.get(index).copied())
+                })?;
             }
             self.code.array_store(element);
         }
@@ -8034,6 +8054,18 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut unreachable = false;
         let dead_code = self.dead_code;
         for statement in statements {
+            // javac adds a compact constructor's field assignments after flow analysis.
+            if !falls_through
+                && statement.offset.is_none()
+                && matches!(statement.kind, Stmt::Assign(..))
+                && self
+                    .method
+                    .source_span
+                    .as_ref()
+                    .is_some_and(|s| s.compact_constructor)
+            {
+                break;
+            }
             let reachability = if !falls_through {
                 self.dead_code = true;
                 let first = match &statement.kind {
@@ -9434,10 +9466,17 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Throw(expr) => {
                 let ty = self.materialized_expr(expr)?;
-                if let Some(name) = ty.class_name() {
-                    if !self.classes.is_subtype(&name, "java/lang/Throwable")? {
-                        return Err(format!("cannot throw {name}"));
-                    }
+                let throwable = Type::Object("java/lang/Throwable".into());
+                if ty != Type::Null
+                    && !self.failed_value(expr)
+                    && !assignable(self.classes, &ty, &throwable)?
+                {
+                    let offset = stmt.offset.ok_or("throw requires a Throwable")?;
+                    self.case_error(offset, BodyError::TypeMismatch(ty.clone(), throwable))?;
+                    self.discard(&ty);
+                    return Ok(false);
+                }
+                if ty.class_name().is_some() {
                     if let Expr::Name(param, _) = expr
                         && let Some(alternatives) = self.rethrow_types.get(param).cloned()
                     {

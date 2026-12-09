@@ -999,7 +999,9 @@ impl<'a> Context<'a, '_> {
     fn load_lexical_this_at(&mut self, owner: &Class, site: Option<usize>) -> Result<()> {
         if self.try_load_lexical_this(owner, site)? {
             Ok(())
-        } else if self.method.flags & STATIC != 0 && site.is_some() {
+        } else if site.is_some()
+            && (self.method.flags & STATIC != 0 || self.lexically_encloses(&owner.name)?)
+        {
             self.non_static_variable("this", site)?;
             self.code.op(0x01, 1);
             Ok(())
@@ -1110,13 +1112,28 @@ impl<'a> Context<'a, '_> {
         class: &Class,
         site: Option<usize>,
     ) -> Result<()> {
-        let scope = self.enclosing_instance(class)?.ok_or_else(|| {
-            format!(
-                "{} needs an enclosing instance",
-                class.outer_instance().unwrap_or_default()
-            )
-        })?;
+        let Some(scope) = self.enclosing_instance(class)? else {
+            let outer = class.outer_instance().unwrap_or_default();
+            // The enclosing class is in scope only from a static context.
+            if site.is_some() && self.lexically_encloses(outer)? {
+                self.non_static_variable("this", site)?;
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
+            return Err(format!("{outer} needs an enclosing instance"));
+        };
         self.load_lexical_this_at(scope, site)
+    }
+
+    fn lexically_encloses(&self, name: &str) -> Result<bool> {
+        let mut scope = self.class;
+        while let Some(enclosing) = &scope.enclosing {
+            if enclosing == name {
+                return Ok(true);
+            }
+            scope = self.classes.get(enclosing)?;
+        }
+        Ok(false)
     }
 
     pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {

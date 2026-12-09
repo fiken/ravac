@@ -2389,7 +2389,14 @@ pub enum Expr {
     Lambda(Box<Lambda>),
     /// The last field is true for `new T[] {...}` and false for a plain `{...}` initializer.
     /// javac's preferred positions of the elements follow.
-    ArrayInit(Type, Box<[Expr]>, Box<[Annotation]>, usize, bool, Box<[usize]>),
+    ArrayInit(
+        Type,
+        Box<[Expr]>,
+        Box<[Annotation]>,
+        usize,
+        bool,
+        Box<[usize]>,
+    ),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, Box<InvocationArgs>),
     /// `C.this` with the dot position.
@@ -6110,8 +6117,12 @@ impl<'a> Parser<'a> {
                     }
                     let qualified = matches!(self.words.get(self.pos..self.pos+3),
                         Some([(_, n), (_, "."), (_, "this")]) if identifier(n));
-                    if (qualified || self.peek() == "this") && !params.is_empty() {
-                        receiver_range = Some(parameter_start..param_site);
+                    if (qualified || self.peek() == "this")
+                        && (!params.is_empty() || receiver_annotations.is_some())
+                    {
+                        if !params.is_empty() {
+                            receiver_range = Some(parameter_start..param_site);
+                        }
                         // javac accepts a receiver only as the first parameter. Elsewhere it treats
                         // `this` as a name.
                         self.pos += if qualified { 2 } else { 0 };
@@ -7266,7 +7277,10 @@ impl<'a> Parser<'a> {
                         .find(|&i| matches!(ty, Type::Array(_)) && self.words[i].1 == "[")
                         .unwrap_or(start);
                     let found = (self.lookup.print_type)(&ty);
-                    self.invalid_type_use(self.words[tree].0, DeclarationError::InvalidSupertype(found));
+                    self.invalid_type_use(
+                        self.words[tree].0,
+                        DeclarationError::InvalidSupertype(found),
+                    );
                     erroneous = true;
                     "java/lang/Throwable".into()
                 }
@@ -8257,6 +8271,12 @@ impl<'a> Parser<'a> {
         if !self.peek().eq("(") {
             return (self.peek() == "_" || identifier(self.peek()))
                 && tokens.get(1).is_some_and(|t| t.1 == "->");
+        }
+        // javac's analyzeParens reads `(name this` as a parenthesized expression.
+        if tokens.get(1).is_some_and(|t| identifier(t.1))
+            && tokens.get(2).is_some_and(|t| t.1 == "this")
+        {
+            return false;
         }
         let mut depth = 1;
         for (i, (_, token)) in tokens.iter().enumerate().skip(1) {

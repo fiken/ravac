@@ -67,6 +67,8 @@ pub(super) fn historical_api(
 #[derive(Clone, Default)]
 pub(crate) struct Diagnostics {
     pub warnings: Vec<String>,
+    /// Errors reported before `warnings`, from member declarations entered before the warnings.
+    pub leading_errors: usize,
     reported: BTreeSet<PathBuf>,
     deferred: BTreeSet<PathBuf>,
     verbose: bool,

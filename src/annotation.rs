@@ -528,8 +528,9 @@ impl Definition {
                     def.set_container(descriptor)?;
                 }
                 "java/lang/annotation/Retention" => {
+                    // Value attribution reports an invalid value.
                     let Value::Member(_, policy) = value else {
-                        return Err("invalid @Retention".into());
+                        continue;
                     };
                     def.retention = match policy.as_str() {
                         "RUNTIME" => Retention::Runtime,

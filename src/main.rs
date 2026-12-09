@@ -1129,17 +1129,22 @@ fn print_diagnostics(
     warnings: &[lint::Located],
     lint: &mut lint::Lint,
 ) -> ExitCode {
-    lint.preview.flush_warnings();
     for (_, _, msg) in diagnostics.iter().chain(warnings) {
         lint.expected.report(msg.key.as_deref());
     }
-    for message in diagnostics
+    let leading = lint.preview.leading_errors;
+    for (index, message) in diagnostics
         .iter()
         .map(|(_, _, msg)| &msg.text)
         .take(lint.error_limit.0)
+        .enumerate()
     {
+        if index == leading {
+            lint.preview.flush_warnings();
+        }
         diagnosticln!("{message}");
     }
+    lint.preview.flush_warnings();
     let shown = diagnostics.len().min(lint.error_limit.0);
     for message in errors.iter().take(lint.error_limit.0 - shown) {
         if console::raw() {
@@ -2600,6 +2605,9 @@ fn compile_sources(
             let before_declarations = diagnostics.len();
             phases(&mut diagnostics, Phase::Declaration)?;
             let declaration_errors = diagnostics.len() - before_declarations;
+            if missing_types {
+                lint.preview.leading_errors = diagnostics.len();
+            }
             // An incorrect receiver type allows attribution to continue, as with other semantic
             // errors.
             if !missing_types {
@@ -3894,12 +3902,11 @@ fn compile_sources(
         output::source::Output::new(options, inputs, texts, &printable, draw_diagnostics)
     });
     if let Some(mut schedule) = schedule {
+        let entered = before_attr.min(diagnostics.len());
+        let leading = lint.preview.leading_errors.min(entered);
+        schedule.entered(diagnostics.drain(..leading).collect());
         lint.preview.flush_warnings();
-        schedule.entered(
-            diagnostics
-                .drain(..before_attr.min(diagnostics.len()))
-                .collect(),
-        );
+        schedule.entered(diagnostics.drain(..entered - leading).collect());
         schedule.messages(
             erasure_errors.into_iter().map(|(_, error)| error).collect(),
             &warnings,
@@ -3980,19 +3987,23 @@ fn compile_sources(
         diagnostics[attr_start..]
             .sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
     }
-    lint.preview.flush_warnings();
     // javac checks the module declaration after class headers and before bodies.
     let module_position = entered_issues.min(diagnostics.len());
     if !resolution_notes.is_empty() {
         lint.expected.report(Some(compile::resolution::KEY));
     }
     compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
+    let leading = lint.preview.leading_errors.min(entered_issues);
     for (i, (_, _, message)) in diagnostics.iter().enumerate() {
+        if i == leading {
+            lint.preview.flush_warnings();
+        }
         if let Some(report) = module_report.filter(|_| i == module_position) {
             report.print(lint);
         }
         diagnosticln!("{message}");
     }
+    lint.preview.flush_warnings();
     if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
         report.print(lint);
     }

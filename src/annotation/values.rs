@@ -63,6 +63,8 @@ pub(crate) enum Problem {
     UnknownElement(String, String),
     InaccessibleField(String, String, u16),
     UnknownVariable(String, Option<(&'static str, String)>),
+    MissingPackage(String),
+    UnknownPackageClass(String, String),
 }
 
 impl Problem {
@@ -144,6 +146,16 @@ impl Problem {
             (Self::UnknownVariable(name, Some((kind, owner))), false) => {
                 format!("cannot find symbol: variable {name} in {kind} {owner}")
             }
+            (Self::MissingPackage(package), true) => {
+                format!("compiler.err.doesnt.exist: {package}")
+            }
+            (Self::MissingPackage(package), false) => format!("package {package} does not exist"),
+            (Self::UnknownPackageClass(name, package), true) => format!(
+                "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.package, {package}, null)"
+            ),
+            (Self::UnknownPackageClass(name, package), false) => {
+                format!("cannot find symbol: class {name} in package {package}")
+            }
         }
     }
 }
@@ -168,6 +180,8 @@ enum AttributedOperand {
     Known(Operand),
     Deferred,
     Invalid,
+    /// A member failed to resolve at the given position.
+    Failed(usize),
 }
 
 pub(crate) struct DeferredValue {
@@ -207,6 +221,14 @@ impl DeferredValue {
 
 impl Operand {
     fn check(mut self, classes: &Classes, expr: &Expr, expected: &Type) -> Result<Option<Problem>> {
+        // javac's error type for a value of a missing class fits any element.
+        if let Some(found) = &self.ty
+            && !matches!(found, Type::Array(_))
+            && let Some(name) = found.class_name()
+            && classes.find(&name)?.is_none()
+        {
+            return Ok(None);
+        }
         let erased = match expected {
             Type::Parameterized(name, _) => Some(name.as_str()),
             Type::Object(name) => Some(name.as_str()),
@@ -546,6 +568,18 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     self.report(offset, problem);
                 }
             }
+            // javac still checks an enum value whose qualifier failed to resolve.
+            (AttributedOperand::Failed(failure), Some(expected))
+                if failure != offset
+                    && matches!(**expr, Expr::Field(..))
+                    && let Some(name) = expected.class_name()
+                    && self
+                        .classes
+                        .find(&name)?
+                        .is_some_and(|class| class.flags & ENUM != 0) =>
+            {
+                self.report(offset, Problem::MustBeEnumConstant);
+            }
             (AttributedOperand::Deferred, Some(expected))
                 if let Some(declaration) = self.local_declaration
                     && let Some(source) = self.host.and_then(|c| c.source.as_deref()) =>
@@ -601,7 +635,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         });
         if let Some((offset, problem)) = failure {
             self.report(offset, problem);
-            return Ok(AttributedOperand::Invalid);
+            return Ok(AttributedOperand::Failed(offset));
         }
         if !complete {
             return Ok(AttributedOperand::Deferred);
@@ -682,6 +716,20 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     .resolve_class(&context.imports, package, &qualifier)
                     .ok()
                     .flatten();
+                if owner.is_none()
+                    && let Expr::Field(inner, class_name, inner_site) = base.as_ref()
+                    && let Some((package, _)) = qualifier.rsplit_once('/')
+                    && !self.qualifier_resolves(inner, package, context, scope)?
+                {
+                    let site = inner_site.map_or(0, |site| site.selector);
+                    let dotted = package.replace('/', ".");
+                    let problem = if self.classes.has_package(package, false)? {
+                        Problem::UnknownPackageClass(class_name.clone(), dotted)
+                    } else {
+                        Problem::MissingPackage(dotted)
+                    };
+                    return Ok(Member::Missing(site, problem));
+                }
                 let Some(owner) = owner else {
                     // An unknown package prefix is reported elsewhere.
                     return Ok(match self.member(base, scope.map(|c| c.name.as_str()))? {
@@ -707,9 +755,11 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                     FieldSearch::Found(owner, field)
                         if field.flags & crate::syntax::PRIVATE != 0
                             && (scope.is_none()
-                                || !self
-                                    .classes
-                                    .member_accessible(context, owner, field.flags)?) =>
+                                || !self.classes.member_accessible(
+                                    context,
+                                    owner,
+                                    field.flags,
+                                )?) =>
                     {
                         Some((owner, field))
                     }
@@ -741,6 +791,45 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             }
             _ => Ok(Member::Unknown),
         }
+    }
+
+    /// Whether `inner`, the qualifier of a qualifier, names a class or a value, so that javac
+    /// does not read it as a package.
+    fn qualifier_resolves(
+        &self,
+        inner: &Expr,
+        package: &str,
+        context: &'c Class,
+        scope: Option<&'c Class>,
+    ) -> Result<bool> {
+        let enclosing = context.name.rsplit_once('/').map_or("", |p| p.0);
+        let mut prefix = package;
+        loop {
+            if self
+                .classes
+                .resolve_class(&context.imports, enclosing, prefix)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return Ok(true);
+            }
+            match prefix.rsplit_once('/') {
+                Some((head, _)) => prefix = head,
+                None => break,
+            }
+        }
+        let mut first = inner;
+        while let Expr::Field(base, ..) = first {
+            first = base;
+        }
+        Ok(match first {
+            Expr::Name(..) => !matches!(
+                self.member(first, scope.map(|c| c.name.as_str()))?,
+                Member::Unbound(..) | Member::Missing(..)
+            ),
+            _ => true,
+        })
     }
 
     fn simple(

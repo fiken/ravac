@@ -2090,7 +2090,27 @@ impl Context<'_, '_> {
         {
             self.check_primitive_pattern_feature(switch.selector_offset, false);
         }
-        if ty == Type::Void
+        // javac attributes a void selector's labels against `void` and reports only them.
+        let void_selector = ty == Type::Void && self.diagnostics.is_some();
+        if void_selector {
+            self.code.op(0x01, 1);
+            // Without label errors, javac's Lower rejects the selector's null check.
+            if !switch.groups.is_empty()
+                && switch
+                    .groups
+                    .iter()
+                    .flat_map(|g| &g.labels)
+                    .all(|l| matches!(l, CaseLabel::Default(_)))
+            {
+                self.case_error(
+                    switch.selector_offset,
+                    BodyError::MethodDeclaration(
+                        "compiler.err.operator.cant.be.applied: <*nullchk*>, void".into(),
+                    ),
+                )?;
+            }
+        }
+        if ty == Type::Void && !void_selector
             || self.classes.source_level < 21
                 && !ty.reference()
                 && !matches!(ty, Type::Int | Type::Short | Type::Byte | Type::Char)
