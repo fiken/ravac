@@ -315,12 +315,7 @@ fn check_uses(
             && let Some(placement) = placement
             && let Some(error) = placement.check(def, &site.name, false, raw, classes)
         {
-            validation.push((
-                validated,
-                validated.0 || placement.class().is_none(),
-                site.offset,
-                error,
-            ));
+            validation.push((validated, validated.0, site.offset, error));
         }
         // Like javac's `validateAnnotation`, checks interfaces after the class body.
         if &*site.name == "java/lang/FunctionalInterface"

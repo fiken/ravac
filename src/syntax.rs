@@ -6033,9 +6033,6 @@ impl<'a> Parser<'a> {
                 .find(|a| a.name == "java/lang/Override")
                 .and_then(|a| a.offset)
                 .and_then(|offset| std::num::NonZeroU32::new((offset as u32).wrapping_add(1)));
-            if override_site.is_some() {
-                annotations.retain(|a| a.name != "java/lang/Override");
-            }
             if !formals.is_empty() {
                 if class.definition.is_some() {
                     self.declaration_errors.push((
@@ -6261,7 +6258,7 @@ impl<'a> Parser<'a> {
                     self.static_boundary = self.generic_owners.len();
                     self.parameterized_context = false;
                 }
-                if !formals.is_empty() || override_site.is_some() {
+                if !formals.is_empty() {
                     return Err("expected field with a value type".into());
                 }
                 let invalid_record_field = class.components.is_some() && flags & STATIC == 0;

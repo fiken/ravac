@@ -2750,6 +2750,7 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             annotation_errors += diagnostics.len() - before;
+            let before = diagnostics.len();
             annotation_validation = annotation::check(
                 &source_checks,
                 &units,
@@ -2759,8 +2760,9 @@ fn compile_sources(
                 &mut annotated,
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
+            annotation_errors += diagnostics.len() - before;
             annotations_checked = true;
-            // Like javac, annotation value errors leave attribution of the bodies to go on.
+            // Like javac, annotation errors leave attribution of the bodies to go on.
             classes.annotation_errors |= annotation_errors > 0;
             recoverable &= !annotation_validation.stops;
         }
@@ -2821,8 +2823,6 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
         }
-        let attributed = diagnostics.len() == before;
-        classes.annotation_errors |= !attributed;
         if !late_annotations {
             annotation_validation = annotation::check(
                 &source_checks,
@@ -2834,6 +2834,7 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
         }
+        classes.annotation_errors |= diagnostics.len() != before;
         // Signature validation errors (javac's `Check`) allow attribution to continue.
         if before == 0 && diagnostics.len() > before {
             recoverable = binary.stop.attributes_after_error();

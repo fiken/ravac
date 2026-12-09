@@ -1149,7 +1149,7 @@ pub fn compile_shared<'a>(
             &mut bridges,
             &invalid_overrides,
         )?;
-        let requires_override = method.override_site.is_some()
+        let requires_override = method.override_site.is_some() && method.name != "<init>"
             || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                 && method.flags & PRIVATE == 0
                 && !method.name.starts_with('<'));

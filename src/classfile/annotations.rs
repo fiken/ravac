@@ -258,6 +258,9 @@ fn collect(
             if !targets.map_or(parameter && classes.source_level >= 14, |set| {
                 set.contains("TYPE_USE") || (parameter && set.contains("TYPE_PARAMETER"))
             }) {
+                if classes.annotation_errors {
+                    continue;
+                }
                 return Err(format!("@{} does not apply at this type position", a.name));
             }
             if retention != Retention::Source {
@@ -277,6 +280,9 @@ fn collect(
                     groups[visibility].types.push(entry);
                 }
             } else if targets.is_some_and(|set| !set.contains("PARAMETER")) {
+                if classes.annotation_errors {
+                    continue;
+                }
                 return Err(format!(
                     "@{} does not apply to an exception parameter",
                     a.name
@@ -311,6 +317,9 @@ fn collect(
                     .iter()
                     .any(|k| set.contains(*k))
                 }) {
+                    if classes.annotation_errors {
+                        continue;
+                    }
                     return Err(format!("@{} does not apply to a record component", a.name));
                 }
                 ("RECORD_COMPONENT", t, vec![0x13])
@@ -389,6 +398,9 @@ fn collect(
                 group.declarations.push(bytes);
             }
         } else if !on_type && !a.from_component {
+            if classes.annotation_errors {
+                continue;
+            }
             return Err(format!("@{} does not apply to {declaration}", a.name));
         }
     }
