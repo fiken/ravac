@@ -1196,6 +1196,32 @@ fn generic_arguments_and_inexact_method_references_keep_their_own_types() {
 }
 
 #[test]
+fn long_chains_of_nested_generic_calls_propagate_minimal_contexts() {
+    // JDK-8046685: each nested call adds only the variables its result reaches.
+    let chain = "and(even, ".repeat(48) + "even" + &")".repeat(48);
+    let source = format!(
+        r#"package demo;
+public class Main {{
+    interface Predicate<T, U> {{
+        boolean apply(T t, U u);
+    }}
+    static <X1, X2> Predicate<X1, X2> and(Predicate<? super X1, ? super X2> first, Predicate<? super X1, ? super X2> second) {{
+        return (x, y) -> first.apply(x, y) && second.apply(x, y);
+    }}
+    public static void main(String[] args) {{
+        Predicate<Integer, Integer> even = (x, y) -> (x + y) % 2 == 0;
+        Predicate<Integer, Integer> all = {chain};
+        System.out.println(all.apply(1, 3) + " " + all.apply(1, 2));
+    }}
+}}"#
+    );
+    assert_eq!(
+        compare_program("inference-minimal-nested-contexts", &source),
+        b"true false\n"
+    );
+}
+
+#[test]
 fn deeply_nested_generic_calls_infer_from_the_innermost_argument() {
     let nested = |inner: &str| format!("{}{inner}{}", "compute(".repeat(17), ")".repeat(17));
     let source = format!(

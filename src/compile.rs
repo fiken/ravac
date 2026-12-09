@@ -2913,13 +2913,13 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.thrown.is_none()
             && self.observe.is_none()
             && !matches!(self.lambda_receivers, references::ReceiverUses::Observe(_))
-            && !self.own_result
             && matches!(expr, Expr::Call(..) | Expr::New(_, _, true, _))
         {
             let key = self.probe_key(std::ptr::from_ref(expr) as usize, ty);
             let probes = self.probes.get_or_init(Default::default).clone();
             let cached = probes.borrow().typed.get(&key).cloned();
             if let Some(cached) = cached {
+                self.own_result = false;
                 if let Ok(ty) = &cached
                     && *ty != Type::Void
                 {
@@ -2939,6 +2939,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut hasher = crate::hash::FxHasher::default();
         self.method.name.hash(&mut hasher);
         ty.hash(&mut hasher);
+        // A call typed for its own result keeps its inferred type and cast.
+        self.own_result.hash(&mut hasher);
         for (name, local) in self.locals.iter() {
             name.hash(&mut hasher);
             local.hash(&mut hasher);

@@ -4404,6 +4404,8 @@ impl<'e> Solver<'_, '_, 'e> {
         if !accepts(&result) {
             return None;
         }
+        let deferred = self.deferred.len();
+        let captured = self.captured_calls.as_ref().map_or(0, Vec::len);
         self.lift_method_arguments(
             ctx,
             args,
@@ -4415,7 +4417,93 @@ impl<'e> Solver<'_, '_, 'e> {
         if self.trace.is_some() {
             self.incorporate_declared(first..end)?;
         }
-        (result != Type::Void).then_some(result)
+        if result == Type::Void {
+            return None;
+        }
+        // An eagerly instantiated result (JLS 18.5.2.1) is resolved from all of its bounds.
+        if ivar(&result).is_none() {
+            let mut roots = vec![];
+            let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
+            root(&result);
+            for node in &self.deferred[deferred..] {
+                root(&node.formal);
+            }
+            for call in self.captured_calls.iter().flatten().skip(captured) {
+                root(&call.target);
+                root(&call.actual);
+            }
+            roots.extend((first..self.vars.len()).filter(|&i| self.vars[i].throws));
+            self.minimize(first, roots);
+        }
+        Some(result)
+    }
+
+    /// javac's `InferenceContext.min`: of the variables from `first` on, which a nested
+    /// invocation adds, the enclosing invocation sees only those its roots reach, and a
+    /// variable whose bounds equal another's but for each other stands for it. Bounds on
+    /// the others are dropped, so nested chains do not grow the enclosing bound set.
+    fn minimize(&mut self, first: usize, mut pending: Vec<usize>) {
+        let all = first..self.vars.len();
+        if all.len() < 2 || self.vars[all.clone()].iter().any(|v| v.capture.is_some()) {
+            return;
+        }
+        let me = |a: usize| Type::Variable(format!("{INFERENCE}{a}"), object().into());
+        let mut reached = vec![false; self.vars.len()];
+        while let Some(a) = pending.pop() {
+            if !all.contains(&a) || std::mem::replace(&mut reached[a], true) {
+                continue;
+            }
+            let var = &self.vars[a];
+            for kind in [Bound::Eq, Bound::Upper, Bound::Lower] {
+                for bound in var.bounds(kind) {
+                    match ivar(bound) {
+                        Some(b) if all.contains(&b) && self.equivalent(a, b, kind, &me) => {}
+                        _ => visit(bound, &mut |i| pending.push(i)),
+                    }
+                }
+            }
+        }
+        if all.clone().all(|a| reached[a]) {
+            return;
+        }
+        let redundant = |t: &Type| ivar(t).is_some_and(|b| all.contains(&b) && !reached[b]);
+        for a in all.clone().filter(|&a| reached[a]) {
+            let var = &mut self.vars[a];
+            var.eq.retain(|t| !redundant(t));
+            var.lower.retain(|t| !redundant(t));
+            let declared = var.upper[..var.declared_upper_count]
+                .iter()
+                .filter(|t| !redundant(t))
+                .count();
+            var.upper.retain(|t| !redundant(t));
+            var.declared_upper_count = declared;
+        }
+    }
+
+    /// javac `ReachabilityVisitor.isEquiv`: `b`, a `kind` bound of `a`, has the bounds of
+    /// `a` but for their bounds on each other.
+    fn equivalent(&self, a: usize, b: usize, kind: Bound, me: &impl Fn(usize) -> Type) -> bool {
+        let complement = match kind {
+            Bound::Eq => Bound::Eq,
+            Bound::Upper => Bound::Lower,
+            Bound::Lower => Bound::Upper,
+        };
+        let (a_type, b_type) = (me(a), me(b));
+        [Bound::Eq, Bound::Upper, Bound::Lower]
+            .into_iter()
+            .all(|k| {
+                let ours: Vec<_> = self.vars[a]
+                    .bounds(k)
+                    .iter()
+                    .filter(|t| k != kind || **t != b_type)
+                    .collect();
+                let theirs: Vec<_> = self.vars[b]
+                    .bounds(k)
+                    .iter()
+                    .filter(|t| k != complement || **t != a_type)
+                    .collect();
+                ours.iter().all(|t| theirs.contains(t)) && theirs.iter().all(|t| ours.contains(t))
+            })
     }
 
     /// JLS 15.12.2.2–.5 for a nested call, without its target: the candidates applicable
