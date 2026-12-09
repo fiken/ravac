@@ -392,7 +392,11 @@ impl Code {
         let mut size = 0;
         for op in ops.iter().rev() {
             if live[op.pc] {
-                if op.op == 0xa7 && op.target.is_some_and(|t| t > op.pc && offsets[t] == size) {
+                if op.op == 0xa7
+                    && op.target.is_some_and(|t| {
+                        t > op.pc && offsets[t] == size && !self.fixed.contains(&t)
+                    })
+                {
                     live[op.pc] = false;
                 } else {
                     size += if op.target.is_some() && op.op != 0xc8 {
@@ -616,7 +620,7 @@ impl Code {
         if jump + 3 != end
             || self.bytes[jump] != 0xa7
             || self.frames.contains_key(&end)
-            || self.fixed == Some(end)
+            || self.fixed.last() == Some(&end)
             || self.distant_jumps.iter().any(|&(from, _)| from == jump)
             || self
                 .folded
@@ -632,6 +636,7 @@ impl Code {
             return false;
         }
         self.bytes.truncate(jump);
+        self.fixed.retain(|&pc| pc <= jump);
         self.debug.retract(jump, end);
         true
     }

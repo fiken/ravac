@@ -154,8 +154,20 @@ struct CaseBinding {
     guard_reads: CaptureSites,
 }
 
+/// Labels of a pattern switch translated like javac's `TransPatterns`, with `typeSwitch` or
+/// `enumSwitch` returning the index of the matching label.
+#[derive(Default)]
+struct IndyDispatch {
+    labels: Vec<u16>,
+    keys: Vec<(i32, usize)>,
+    /// Each group's pattern label index, for restarting after a failed guard.
+    numbers: Vec<Option<i32>>,
+    default: Option<usize>,
+}
+
 struct Dispatch {
     groups: Vec<Arm>,
+    indy: Option<IndyDispatch>,
     unmatched: Option<usize>,
     /// Default edges of a direct switch without a default label.
     unmatched_switch: Vec<crate::classfile::SwitchEdge>,
@@ -527,7 +539,10 @@ impl Context<'_, '_> {
     fn enum_keys(&mut self, labels: &[(usize, String)], owner: &str) -> Result<Vec<(i32, usize)>> {
         let host = self.classes.nest_host(self.class)?;
         let class = self.classes.get(owner)?;
-        if self.classes.nest_host(class)?.name == host.name || !self.pool.emitting {
+        if self.classes.nest_host(class)?.name == host.name
+            || !self.pool.emitting
+            || labels.is_empty()
+        {
             let ordinals: HashMap<_, _> = class
                 .fields
                 .iter()
@@ -704,6 +719,7 @@ impl Context<'_, '_> {
             .any(|l| matches!(l, CaseLabel::Default(_)));
         Ok(Dispatch {
             groups,
+            indy: None,
             unmatched: (!default).then(|| self.code.jump(0xa7, 0)),
             unmatched_switch: vec![],
             direct_unmatched: false,
@@ -722,7 +738,10 @@ impl Context<'_, '_> {
         unresolved: bool,
         map_slot: Option<usize>,
         direct: Option<DirectSwitch>,
+        indy: bool,
     ) -> Result<Dispatch> {
+        let mut info = indy.then(IndyDispatch::default);
+        let mut total_group = None;
         let mut seen = HashSet::default();
         let mut enum_counts = HashMap::default();
         let mut default = None;
@@ -771,7 +790,7 @@ impl Context<'_, '_> {
         // Labels of a direct switch emit no code. Code for erroneous labels does not use the
         // selector on the stack.
         let selector_depth = direct.map(|_| self.code.set_depth(0));
-        if direct.is_some() {
+        if direct.is_some() || indy {
         } else if ty.reference() && handles_null {
             null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
         } else if ty.reference() && primitive.is_none() && (enum_selector.is_none() || enhanced) {
@@ -797,6 +816,9 @@ impl Context<'_, '_> {
         };
         for (index, group) in switch.groups.iter().enumerate() {
             groups.push(Arm::default());
+            if let Some(info) = &mut info {
+                info.numbers.push(None);
+            }
             let mut group_patterns = Vec::new();
             let mut previous_bindings: Option<Vec<&LocalDecl>> = None;
             let mut unconditional = true;
@@ -817,10 +839,29 @@ impl Context<'_, '_> {
                         self.case_error(*pos, BodyError::MethodDeclaration(key.into()))?;
                     }
                     default.get_or_insert(index);
+                    if let Some(info) = &mut info {
+                        info.default.get_or_insert(index);
+                    }
                     default_with_null |= group.labels.len() > 1;
                     continue;
                 }
                 if let CaseLabel::Pattern(pattern, pos) = label {
+                    if let Some(info) = &mut info
+                        && let Pattern::Bind(local, _) = pattern
+                        && let Some(target) = &local.ty
+                    {
+                        let erased = target.erased();
+                        let principal = if assignable(self.classes, &ty.erased(), &erased)? {
+                            ty.erased()
+                        } else {
+                            erased
+                        };
+                        let name = principal.class_name().ok_or("pattern requires a class")?;
+                        let number = info.labels.len() as i32;
+                        info.labels.push(self.pool.class(&name));
+                        info.keys.push((number, index));
+                        info.numbers[index] = Some(number);
+                    }
                     self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
                     let scope = self.locals.len();
                     let outer_scope = std::mem::replace(&mut self.binding_scope, scope);
@@ -898,7 +939,8 @@ impl Context<'_, '_> {
                     }
                     let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
-                        if label_index + 1 == group.labels.len() {
+                        // A pattern switch from `typeSwitch` evaluates the guard in the case.
+                        if label_index + 1 == group.labels.len() && !indy {
                             self.land_all(std::mem::take(&mut groups[index].jumps))?;
                             let outer = self.guard_locals.replace(self.locals.len());
                             misses.extend(self.condition_jumps(guard, false)?.jumps);
@@ -944,6 +986,9 @@ impl Context<'_, '_> {
                     } else {
                         None
                     };
+                    if total && !total_pattern {
+                        total_group = Some(index);
+                    }
                     total_pattern |= total;
                     if let Some(key) = conflict {
                         self.case_error(*pos, BodyError::MethodDeclaration(key.into()))?;
@@ -1048,7 +1093,24 @@ impl Context<'_, '_> {
                 if let Key::Enum(owner, _) = &key {
                     *enum_counts.entry(owner.clone()).or_insert(0usize) += 1;
                 }
-                if let Key::Enum(owner, name) = &key {
+                if let Some(info) = &mut info
+                    && key != Key::Null
+                {
+                    let number = info.labels.len() as i32;
+                    info.labels.push(match &key {
+                        Key::Enum(owner, name) => {
+                            self.pool.enum_label(owner, name, enum_selector.is_some())?
+                        }
+                        Key::Integer(n) => self.pool.int(*n),
+                        Key::Text(text) => self.pool.string(text),
+                        _ => return Err("unsupported constant in a pattern switch".into()),
+                    });
+                    info.keys.push((number, index));
+                } else if let Some(info) = &mut info {
+                    info.keys.push((-1, index));
+                }
+                if indy {
+                } else if let Key::Enum(owner, name) = &key {
                     if enhanced {
                         enum_cases.push((
                             index,
@@ -1152,7 +1214,18 @@ impl Context<'_, '_> {
             || both_booleans(&seen)
             || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
-        let unmatched = if direct.is_some() {
+        if let Some(info) = &mut info
+            && default.is_none()
+            && let Some(group) = total_group
+            && group + 1 == switch.groups.len()
+        {
+            // javac's `TransPatterns` turns the final unconditional pattern into the default.
+            if let Some(number) = info.numbers[group] {
+                info.keys.retain(|&(key, _)| key != number);
+            }
+            info.default = Some(group);
+        }
+        let unmatched = if direct.is_some() || indy {
             None
         } else if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
@@ -1162,6 +1235,7 @@ impl Context<'_, '_> {
         };
         Ok(Dispatch {
             groups,
+            indy: info,
             unmatched,
             unmatched_switch,
             direct_unmatched: direct.is_some() && default.is_none(),
@@ -1532,6 +1606,131 @@ impl Context<'_, '_> {
         Ok(())
     }
 
+    fn handles_null(switch: &Switch) -> bool {
+        switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
+            matches!(
+                l,
+                CaseLabel::Value {
+                    expr: Expr::Null,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// A pattern switch that javac's `TransPatterns` translates and ravac supports: type patterns
+    /// and constants, at most one pattern per case and guards without bindings.
+    fn indy_switch(&mut self, switch: &Switch, ty: &Type) -> Result<bool> {
+        if self.classes.source_level < 21
+            || !ty.reference()
+            || *ty == Type::Null
+            || conversions::wrapper_primitive(ty).is_some_and(|p| {
+                matches!(p, Type::Long | Type::Float | Type::Double | Type::Boolean)
+            })
+        {
+            return Ok(false);
+        }
+        let mut patterns = false;
+        for group in &switch.groups {
+            let mut count = 0;
+            for label in &group.labels {
+                match label {
+                    CaseLabel::Pattern(Pattern::Bind(local, _), _) => {
+                        count += 1;
+                        let Some(target) = &local.ty else {
+                            return Ok(false);
+                        };
+                        if !target.reference()
+                            || local.erroneous_type
+                            || !local.annotations.is_empty()
+                            || !self.classes.resolved_type(target)?
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    CaseLabel::Pattern(..) => return Ok(false),
+                    _ => {}
+                }
+            }
+            patterns |= count > 0;
+            if count > 0 && group.labels.len() > 1
+                || group
+                    .guard
+                    .as_ref()
+                    .is_some_and(|(guard, _)| guard.any_binding(true, &|_| true))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(patterns || !self.direct_selector(switch, ty)?)
+    }
+
+    /// Binds a pattern case's variables from the selector and tests its guard. A failed guard
+    /// restarts the switch after this label. Returns whether the case can restart.
+    fn indy_case(
+        &mut self,
+        group: &SwitchGroup,
+        base: usize,
+        bindings: Vec<CaseBinding>,
+        (slot, selector): (usize, &Type),
+        number: i32,
+        (index, restart): (usize, usize),
+    ) -> Result<bool> {
+        let shared = self.locals.len();
+        for CaseBinding {
+            erroneous,
+            name,
+            ty,
+            readonly,
+            guard_reads,
+        } in bindings
+        {
+            if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
+                return Err(format!("duplicate local '{name}'"));
+            }
+            self.code.load(slot, selector)?;
+            if !assignable(self.classes, &selector.erased(), &ty.erased())? {
+                self.checkcast(&ty)?;
+            }
+            let binding = self.push_local(&name, &ty);
+            self.code.store(binding, &ty)?;
+            if erroneous {
+                self.erroneous_locals.insert(self.locals.len() - 1);
+            }
+            self.match_bindings.insert(self.locals.len() - 1);
+            if !guard_reads.is_empty() {
+                self.capture_uses.insert(name.clone(), guard_reads);
+            }
+            if self.classes.debug.vars {
+                self.code
+                    .start_local(self.locals.len(), binding, &name, &ty);
+            }
+            if readonly {
+                self.final_locals.insert(
+                    name.clone(),
+                    (self.loops.len(), AssignmentError::FinalLocal),
+                );
+                self.finals.local_writes.insert(name);
+            }
+        }
+        let Some((guard, _)) = &group.guard else {
+            return Ok(false);
+        };
+        if matches!(self.constant(guard)?, Some(Constant::Bool(true))) {
+            return Ok(false);
+        }
+        let outer = self.guard_locals.replace(self.locals.len());
+        let branch = self.condition_jumps(guard, true);
+        self.guard_locals = outer;
+        let branch = branch?;
+        self.code.integer(number + 1, self.pool);
+        self.code.store(index, &Type::Int)?;
+        self.code.goto(restart)?;
+        self.land_all(branch.jumps)?;
+        self.finals = branch.taken;
+        Ok(true)
+    }
+
     /// javac's `Attr`: a switch over an int-convertible or enum selector without patterns or `case
     /// null` is not a pattern switch.
     fn direct_selector(&mut self, switch: &Switch, ty: &Type) -> Result<bool> {
@@ -1767,6 +1966,7 @@ impl Context<'_, '_> {
         } else if !erroneous
             && !unresolved
             && !patterns
+            && map_slot.is_none()
             && (stack || !expression)
             && self.direct_selector(switch, &ty)?
         {
@@ -1778,16 +1978,77 @@ impl Context<'_, '_> {
         {
             return Err("enum switch map without an enum selector".into());
         }
+        let indy = direct.is_none()
+            && !erroneous
+            && !unresolved
+            && (stack || !expression)
+            && self.indy_switch(switch, &ty)?;
         let selector_name = format!("<switch:{scope}>");
         let slot = if direct.is_some() {
             usize::MAX
         } else {
+            if indy && !Self::handles_null(switch) {
+                self.code.op(0x59, 1);
+                self.null_check();
+            }
             let slot = self.declare(&selector_name, &ty)?;
             self.code.store(slot, &ty)?;
             slot
         };
+        let restart = if indy {
+            let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
+            self.code.op(0x03, 1);
+            self.code.store(index, &Type::Int)?;
+            let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+            Some((index, self.code.mark(locals)))
+        } else {
+            None
+        };
         let mut dispatch = if (erroneous || unresolved) && !patterns {
             self.erroneous_dispatch(switch)?
+        } else if indy {
+            // Labels emit no code here. Patterns bind in their cases.
+            let outer = std::mem::take(&mut self.code);
+            let dispatch = self.switch_dispatch(
+                switch,
+                &Expr::Name(selector_name, None),
+                slot,
+                &ty,
+                unresolved,
+                map_slot,
+                direct,
+                true,
+            );
+            self.code = outer;
+            let mut dispatch = dispatch?;
+            let info = dispatch
+                .indy
+                .as_mut()
+                .ok_or("missing pattern switch labels")?;
+            let (index, _) = restart.unwrap();
+            for arm in &mut dispatch.groups {
+                arm.jumps.clear();
+                arm.switch_edges.clear();
+            }
+            let enum_selector = match &ty {
+                Type::Object(n) if self.classes.get(n)?.flags & ENUM != 0 => Some(n.as_str()),
+                _ => None,
+            };
+            let call = self
+                .pool
+                .enum_switch(enum_selector, std::mem::take(&mut info.labels))?;
+            self.code.load(slot, &ty)?;
+            self.code.load(index, &Type::Int)?;
+            self.code.invoke_dynamic(call, -1);
+            let (edges, defaults) = self.code.integer_switch(&mut info.keys);
+            for (group, edge) in edges {
+                dispatch.groups[group].switch_edges.push(edge);
+            }
+            match info.default {
+                Some(group) => dispatch.groups[group].switch_edges.extend(defaults),
+                None => dispatch.unmatched_switch = defaults,
+            }
+            dispatch
         } else {
             self.switch_dispatch(
                 switch,
@@ -1797,9 +2058,11 @@ impl Context<'_, '_> {
                 unresolved,
                 map_slot,
                 direct,
+                false,
             )?
         };
         let cases = self.locals.len();
+        let mut restarted = false;
         if !expression {
             self.breaks.push(JumpTarget {
                 switch: true,
@@ -1817,7 +2080,7 @@ impl Context<'_, '_> {
                 }),
             )?;
         }
-        if expression && !dispatch.unmatched_switch.is_empty() {
+        if (expression || indy) && !dispatch.unmatched_switch.is_empty() {
             // Like javac's `Lower.addDefaultIfNeeded`, the default comes first.
             let edges = std::mem::take(&mut dispatch.unmatched_switch);
             let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
@@ -1887,7 +2150,20 @@ impl Context<'_, '_> {
                 unnamed_source,
             ));
             let previous = self.locals.len();
+            let mut arm = arm;
+            let bindings = if indy {
+                std::mem::take(&mut arm.bindings)
+            } else {
+                vec![]
+            };
             self.enter_case(cases, arm, falls, group.body.is_empty())?;
+            let number = dispatch.indy.as_ref().and_then(|info| info.numbers[index]);
+            // Like TransPatterns, a case entered by fallthrough skips its pattern test.
+            if let (Some(number), Some(restart), false) = (number, restart, falls) {
+                restarted |=
+                    self.indy_case(group, cases, bindings, (slot, &ty), number, restart)?;
+            }
+            let bound = self.locals.len();
             if group.arrow {
                 let start = if group.block {
                     self.locals.len()
@@ -1895,10 +2171,21 @@ impl Context<'_, '_> {
                     previous
                 };
                 falls = self.scoped(start, |s| s.block(&group.body))?;
-                self.truncate_locals(previous);
+                if indy {
+                    // Like javac, bindings keep their slots until the switch ends.
+                    for (i, (name, _)) in self.locals[previous..bound].iter_mut().enumerate() {
+                        *name = format!("<case-slot:{}>", previous + i);
+                    }
+                    self.truncate_locals(bound);
+                } else {
+                    self.truncate_locals(previous);
+                }
             } else {
                 falls = self.scoped(previous, |s| s.statements(&group.body))?;
-                let mut keep = previous;
+                let mut keep = if indy { bound } else { previous };
+                for (i, (name, _)) in self.locals[previous..keep].iter_mut().enumerate() {
+                    *name = format!("<case-slot:{}>", previous + i);
+                }
                 for stmt in group.body.iter().flat_map(|stmt| match &stmt.kind {
                     Stmt::Locals(items) => items.as_slice(),
                     _ => std::slice::from_ref(stmt),
@@ -1936,6 +2223,10 @@ impl Context<'_, '_> {
                 exits.push(self.code.jump(0xa7, 0));
                 falls = false;
             }
+        }
+        if restarted {
+            // javac resolves the restart jumps after the cases, which keeps the final exit jump.
+            self.code.fix_position();
         }
         if falls {
             if expression {

@@ -829,8 +829,8 @@ pub struct Code {
     folded: Vec<(usize, usize, bool)>,
     helper_uses: Vec<(usize, synthetic::Use)>,
     labeled_goto: bool,
-    /// Position javac's `Code.curCP` was read at, which prevents removing a preceding `goto`.
-    fixed: Option<usize>,
+    /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
+    fixed: Vec<usize>,
     distant_jumps: Vec<(usize, usize)>,
     blanks: branches::BlankLocals,
     type_annotations: [Vec<Vec<u8>>; 2],
@@ -1429,7 +1429,10 @@ impl Code {
         self.depth == 0
     }
     pub fn fix_position(&mut self) {
-        self.fixed = Some(self.position());
+        let position = self.position();
+        if self.fixed.last() != Some(&position) {
+            self.fixed.push(position);
+        }
     }
     pub fn stack_depth(&self) -> i32 {
         self.depth

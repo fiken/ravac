@@ -64,6 +64,94 @@ fn compare_methods(name: &str, source: &str, names: &[&str]) {
 }
 
 #[test]
+fn pattern_switches_use_type_switch_like_javac() {
+    compare_methods(
+        "pattern-switches",
+        r#"package demo;
+public class Main {
+    sealed interface S permits A, B, C {}
+    record A(int x) implements S {}
+    record B(String s) implements S {}
+    enum C implements S { P, Q }
+    enum E { X, Y, Z }
+    static int count;
+    static void empty(Object o) { switch (o) { case Integer i: case String s: case Object obj: } count++; }
+    static String colons(Object o) {
+        switch (o) {
+            case null: return "null";
+            case String s when s.isEmpty(): return "empty";
+            case String s: return s;
+            case Integer i when i > 10 && i < 20: return "teen";
+            case Integer i: return "int" + i;
+            default: return "other";
+        }
+    }
+    static int sealed(S s) {
+        return switch (s) {
+            case A a when a.x() > 0 -> a.x();
+            case A a -> -a.x();
+            case B b -> b.s().length();
+            case C.P -> 100;
+            case C c -> 200;
+        };
+    }
+    static int enums(E e) { return switch (e) { case null -> -1; case X -> 1; case E x when x == E.Y -> 2; default -> 3; }; }
+    static String strings(String s) { return switch (s) { case "a" -> "A"; case "b" -> "B"; case null, default -> "nd"; }; }
+    static int boxed(Integer i) {
+        return switch (i) { case null -> 0; case 1 -> 10; case 2 -> 20; case Integer j when j > 100 -> 1000; case Integer j -> j; };
+    }
+    static void loop(Object o, StringBuilder out) {
+        for (int k = 0; k < 2; k++) {
+            switch (o) {
+                case String s -> { if (s.isEmpty()) continue; out.append(s); }
+                case Integer i -> { if (i == 0) break; out.append(i); }
+                default -> out.append('x');
+            }
+            out.append(k);
+        }
+    }
+    static <T extends CharSequence> int generic(T t) { return switch (t) { case String s -> 1; case StringBuilder sb -> 2; default -> 3; }; }
+    static void fallthrough(Object o) {
+        switch (o) {
+            case String s:
+                System.out.println(s);
+            default:
+                System.out.println("d");
+        }
+    }
+    static boolean condition(Object o) { return switch (o) { case String s when s.length() > 1 -> true; default -> false; }; }
+    public static void main(String[] args) {
+        for (Object o : new Object[] {null, "", "hi", 15, 3, 2.0}) System.out.println(colons(o));
+        for (S s : new S[] {new A(3), new A(-2), new B("abc"), C.P, C.Q}) System.out.println(sealed(s));
+        for (E e : new E[] {null, E.X, E.Y, E.Z}) System.out.println(enums(e));
+        for (String s : new String[] {null, "a", "b", "c"}) System.out.println(strings(s));
+        for (Integer i : new Integer[] {null, 1, 2, 500, 7}) System.out.println(boxed(i));
+        StringBuilder out = new StringBuilder();
+        loop("", out); loop("s", out); loop(0, out); loop(4, out); loop(1.0, out);
+        System.out.println(out);
+        System.out.println(generic("s") + generic(new StringBuilder()));
+        fallthrough("q"); fallthrough(1);
+        System.out.println(condition("ab") + " " + condition("a"));
+        try { sealed(null); } catch (NullPointerException e) { System.out.println("npe"); }
+    }
+}
+"#,
+        &[
+            "colons",
+            "sealed",
+            "enums",
+            "strings",
+            "boxed",
+            "loop",
+            "generic",
+            "fallthrough",
+            "empty",
+            "condition",
+        ],
+    );
+}
+
+#[test]
 fn branching_field_initializers_and_blank_locals_verify() {
     compare_methods(
         "field-receiver-blank-locals",
@@ -813,9 +901,26 @@ public class Main {
 }
 "#,
         &[
-            "boxed", "chars", "empty", "onlyDefault", "sparse", "loop", "arrows", "exhaustive",
-            "partial", "mapped", "mappedValue", "widened", "mixed", "narrowed", "flag", "noCases",
-            "stringDefault", "strings", "stringValue", "collisions",
+            "boxed",
+            "chars",
+            "empty",
+            "onlyDefault",
+            "sparse",
+            "loop",
+            "arrows",
+            "exhaustive",
+            "partial",
+            "mapped",
+            "mappedValue",
+            "widened",
+            "mixed",
+            "narrowed",
+            "flag",
+            "noCases",
+            "stringDefault",
+            "strings",
+            "stringValue",
+            "collisions",
         ],
     );
 }
