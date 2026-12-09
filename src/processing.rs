@@ -155,36 +155,8 @@ impl<'a> Processing<'a> {
             || PathBuf::from("java"),
             |home| PathBuf::from(home).join("bin/java"),
         );
-        let host = scratch.0.join("ProcessorHost.java");
-        fs::write(&host, include_str!("processing/ProcessorHost.java"))
-            .map_err(|e| e.to_string())?;
-        let platform = scratch.0.join("PlatformHost.java");
-        fs::write(&platform, include_str!("processing/PlatformHost.java"))
-            .map_err(|e| e.to_string())?;
-        let check = scratch.0.join("RoundCheck.java");
-        fs::write(&check, include_str!("processing/RoundCheck.java")).map_err(|e| e.to_string())?;
-        let listener = scratch.0.join("ListenerModel.java");
-        fs::write(&listener, include_str!("processing/ListenerModel.java"))
-            .map_err(|e| e.to_string())?;
-        let patch = format!("jdk.compiler={}", scratch.0.display());
-        let compiler = Command::new(&java)
-            .env_remove("JDK_JAVAC_OPTIONS")
-            .args(["-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none"])
-            .arg("--patch-module")
-            .arg(&patch)
-            .arg("-classpath")
-            .arg(&scratch.0)
-            .arg("-d")
-            .arg(&scratch.0)
-            .arg(host)
-            .arg(platform)
-            .arg(check)
-            .arg(listener)
-            .status()
-            .map_err(|e| format!("cannot compile compiler extension host: {e}"))?;
-        if !compiler.success() {
-            return Err("cannot compile compiler extension host".into());
-        }
+        let classes = host_classes(&java, scratch)?;
+        let patch = format!("jdk.compiler={}", classes.display());
         let mut command = Command::new(java);
         command
             .args(self.vm)
@@ -201,6 +173,104 @@ impl<'a> Processing<'a> {
             .args(&self.options);
         Ok(command)
     }
+}
+
+const HOST_SOURCES: [(&str, &str); 4] = [
+    (
+        "ProcessorHost.java",
+        include_str!("processing/ProcessorHost.java"),
+    ),
+    (
+        "PlatformHost.java",
+        include_str!("processing/PlatformHost.java"),
+    ),
+    (
+        "RoundCheck.java",
+        include_str!("processing/RoundCheck.java"),
+    ),
+    (
+        "ListenerModel.java",
+        include_str!("processing/ListenerModel.java"),
+    ),
+];
+
+/// The compiled extension host. Compiling it starts a JVM of its own, so its classes are
+/// cached per JDK and host source; without a known JDK it is compiled into `scratch`.
+fn host_classes(java: &Path, scratch: &Scratch) -> Result<PathBuf> {
+    let Some(cached) = host_cache(java) else {
+        compile_host(java, &scratch.0)?;
+        return Ok(scratch.0.clone());
+    };
+    if cached.join("complete").is_file() {
+        return Ok(cached);
+    }
+    let partial = cached.with_extension(format!("{}.partial", std::process::id()));
+    let _ = fs::remove_dir_all(&partial);
+    let built = fs::create_dir_all(&partial)
+        .map_err(|e| e.to_string())
+        .and_then(|()| compile_host(java, &partial))
+        .and_then(|()| fs::write(partial.join("complete"), "").map_err(|e| e.to_string()));
+    if built.is_err() {
+        let _ = fs::remove_dir_all(&partial);
+        compile_host(java, &scratch.0)?;
+        return Ok(scratch.0.clone());
+    }
+    // Another compiler may have installed the same classes first.
+    if fs::rename(&partial, &cached).is_err() {
+        let _ = fs::remove_dir_all(&partial);
+        if !cached.join("complete").is_file() {
+            compile_host(java, &scratch.0)?;
+            return Ok(scratch.0.clone());
+        }
+    }
+    Ok(cached)
+}
+
+fn host_cache(java: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let java = fs::canonicalize(java).ok()?;
+    let home = java.parent()?.parent()?;
+    let release = fs::read(home.join("release")).ok()?;
+    let modules = fs::metadata(home.join("lib/modules")).ok()?;
+    let mut hasher = crate::hash::FxHasher::default();
+    java.hash(&mut hasher);
+    release.hash(&mut hasher);
+    modules.len().hash(&mut hasher);
+    modules.modified().ok()?.hash(&mut hasher);
+    HOST_SOURCES.hash(&mut hasher);
+    let root = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    let dir = root.join("ravac/processor-host");
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{:016x}", hasher.finish())))
+}
+
+fn compile_host(java: &Path, dir: &Path) -> Result<()> {
+    let mut sources = vec![];
+    for (name, source) in HOST_SOURCES {
+        let path = dir.join(name);
+        fs::write(&path, source).map_err(|e| e.to_string())?;
+        sources.push(path);
+    }
+    let compiler = Command::new(java)
+        .env_remove("JDK_JAVAC_OPTIONS")
+        .env_remove("JDK_JAVA_OPTIONS")
+        .args(["-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none"])
+        .arg("--patch-module")
+        .arg(format!("jdk.compiler={}", dir.display()))
+        .arg("-classpath")
+        .arg(dir)
+        .arg("-d")
+        .arg(dir)
+        .args(&sources)
+        .status()
+        .map_err(|e| format!("cannot compile compiler extension host: {e}"))?;
+    if !compiler.success() {
+        return Err("cannot compile compiler extension host".into());
+    }
+    Ok(())
 }
 
 pub fn provider_path_available(vm: &[OsString]) -> bool {

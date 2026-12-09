@@ -70,6 +70,14 @@ Results include `report/html/report.html`, `report/text/summary.txt`, one `.jtr`
 
 By default the script memoizes test JVMs in `~/.cache/ravac/jtreg-memo`. The suite, the JDK and jtreg are fixed, so a `java` run's result depends only on what ravac wrote. A run whose arguments, environment, scratch directory and test classes match a stored run that passed is replayed. Its stdout, stderr, exit code and file changes are replayed too. Library class directories are shared by concurrent tests and fill up in varying order, so only files present in both runs must match. Runs that start ravac themselves are not stored. After a ravac change, only tests whose class files changed start a JVM. `summary.json` reports hits and misses under `memo`. Use `--no-memo` for result runs, or delete the directory to reset the memo.
 
+`calls.jsonl` records wall and CPU seconds per compiler call. To compare compile times with javac, run the suite a second time with a script that execs the JDK's `javac` as `--ravac` (and `--no-memo`), then list the `@compile` tests with the worst ratios:
+
+```sh
+python3 bench/jtreg_compile_times.py target/openjdk-21 RAVAC_RESULTS JAVAC_RESULTS --top 10
+```
+
+On JDK 21 (December 9, 2026, load 30–50), no `@compile` test compiled slower with ravac than with javac; the worst ratio was 1.0 (`VacuousEnum`, annotation processing). Over all 2,479 tests ravac took 122 s and javac 1,266 s. Before that, the ten worst were annotation processing and plugin calls (5–11×), because each call compiled the extension host in its own JVM. Its classes are now cached in `~/.cache/ravac/processor-host` per JDK and host source. `T8046685` (48 nested generic calls) took 6 s before nested calls propagated minimal inference contexts like javac.
+
 Three checks on JDK 21 confirmed the memo:
 - With a warm memo, 96% of JVM runs were replayed, with the same results.
 - An older binary that loses `TargetType02` lost the same test as its run without the memo.
