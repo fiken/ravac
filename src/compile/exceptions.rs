@@ -165,6 +165,11 @@ impl Context<'_, '_> {
             let mut common = None;
             for alternative in &catch.alternatives {
                 let exception = &alternative.name;
+                if alternative.erroneous {
+                    invalid = true;
+                    rejected.push(alternative.offset);
+                    continue;
+                }
                 let missing =
                     self.classes.recover_missing && self.classes.find(exception)?.is_none();
                 if missing || !self.classes.is_subtype(exception, "java/lang/Throwable")? {

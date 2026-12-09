@@ -158,3 +158,34 @@ fn anonymous_initializer_exceptions_are_checked_in_the_enclosing_context() {
         &[],
     );
 }
+
+#[test]
+fn catch_types_must_be_classes() {
+    compare_diagnostics(
+        "catch-types-must-be-classes",
+        &[(
+            "D.java",
+            r#"class D extends Exception {
+    void m() {
+        try { } catch (int e) { }
+        try { } catch (int[] e) { }
+        try { } catch (String[] e) { }
+        try { } catch (RuntimeException | int e) { }
+    }
+}"#,
+        )],
+        &[],
+    );
+    compare_diagnostics(
+        "catch-generic-throwable",
+        &[(
+            "X.java",
+            r#"public class X<T> extends RuntimeException {
+    void m() {
+        try { } catch (X<String> e) { } catch (X<X<String>> e) { }
+    }
+}"#,
+        )],
+        &[],
+    );
+}

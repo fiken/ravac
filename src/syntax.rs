@@ -1964,6 +1964,8 @@ pub struct ScopedTypeBound {
 pub struct CatchType {
     pub offset: usize,
     pub name: String,
+    /// Not a class type; javac's `checkClassType` already reported it.
+    pub erroneous: bool,
     pub annotations: Vec<Annotation>,
 }
 
@@ -7226,18 +7228,34 @@ impl<'a> Parser<'a> {
         loop {
             let mut site = SupertypeSite::default();
             let start = self.pos;
-            let ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+            let mut ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+            if self.peek() == "[" {
+                let (dimensions, _) = self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
+                ty = self.array_type(ty, dimensions, self.words[start].0);
+            }
             self.scoping_annotations(start, &ty, &annotations, true)?;
+            let mut erroneous = false;
             let name = match ty {
                 Type::Object(name) => name,
                 Type::Variable(variable, _) => {
                     self.invalid_type_use(site.offset, DeclarationError::ClassRequired(variable));
                     "java/lang/Throwable".into()
                 }
-                _ => return Err("expected exception class".into()),
+                Type::Parameterized(name, _) => name,
+                ty => {
+                    // javac's `checkClassType`, at `[` for an array type.
+                    let tree = (start..self.pos)
+                        .find(|&i| matches!(ty, Type::Array(_)) && self.words[i].1 == "[")
+                        .unwrap_or(start);
+                    let found = (self.lookup.print_type)(&ty);
+                    self.invalid_type_use(self.words[tree].0, DeclarationError::InvalidSupertype(found));
+                    erroneous = true;
+                    "java/lang/Throwable".into()
+                }
             };
             alternatives.push(CatchType {
                 name,
+                erroneous,
                 annotations,
                 offset: site.offset,
             });
