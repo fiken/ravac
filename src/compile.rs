@@ -10339,7 +10339,8 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code
                             .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
                     }
-                    return Ok(true);
+                    // Flow's `recordExit` still marks the code after it dead.
+                    return Ok(false);
                 }
                 self.emit_yield(expr, *parenthesized)?;
                 return Ok(false);
