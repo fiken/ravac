@@ -934,11 +934,12 @@ pub(super) fn check_implementations<'a>(
                 {
                     continue;
                 }
-                return Ok(Implementations::Missing(
-                    clashes::first_unimplemented_abstract(classes, class, raw).unwrap_or_else(
-                        || clashes::missing_method(classes, class, owner, required, raw),
-                    ),
-                ));
+                // javac's `firstUnimplementedAbstract` decides; an invalid override in this
+                // class can leave the requirement without a bridge.
+                match clashes::first_unimplemented_abstract(classes, class, raw) {
+                    Some(message) => return Ok(Implementations::Missing(message)),
+                    None => continue,
+                }
             }
         }
     }
@@ -1212,11 +1213,19 @@ pub(super) fn overrides<'a>(
             if method.descriptor() != descriptor
                 && bridges.generated.insert((prior.name.clone(), descriptor))
             {
-                if class
+                if let Some(clashing) = class
                     .methods
                     .iter()
-                    .any(|m| m.name == prior.name && m.descriptor() == prior.descriptor())
+                    .find(|m| m.name == prior.name && m.descriptor() == prior.descriptor())
                 {
+                    // The name clash is already reported.
+                    if clashing
+                        .source_span
+                        .as_deref()
+                        .is_some_and(|span| invalid_overrides.contains(&span.name))
+                    {
+                        continue;
+                    }
                     return Err(format!("bridge method clashes with {}", prior.name));
                 }
                 bridge(class, class, method, prior, classes, pool)?;

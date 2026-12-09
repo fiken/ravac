@@ -44,7 +44,12 @@ impl<'a> Finder<'a, '_> {
 
     fn first(&self, c: &'a Class, depth: usize) -> Option<Symbol<'a>> {
         if depth > 64
-            || !std::ptr::eq(c, self.origin) && c.flags & (ABSTRACT | INTERFACE) == 0
+            || !std::ptr::eq(c, self.origin)
+                && c.flags & (ABSTRACT | INTERFACE) == 0
+                && !c
+                    .hierarchy_sites
+                    .as_ref()
+                    .is_some_and(|s| s.implicit_enum_abstract.get())
         {
             return None;
         }

@@ -1046,6 +1046,9 @@ pub(super) fn check(
                     ));
                 }
                 errors.push((site, message));
+                // javac reports the clash while attributing the method and goes on.
+                recoverable_errors += 1;
+                invalid_overrides.push(site);
                 name_clash = true;
             } else if let Some((prior, problem)) =
                 declared_problem(classes, &receiver, m, &group[n..])

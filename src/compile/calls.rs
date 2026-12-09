@@ -1394,11 +1394,25 @@ impl<'a> Context<'a, '_> {
                 for (_, ty) in &method.params {
                     ty.push_descriptor(&mut signature);
                 }
-                let (first_owner, concrete) = seen.entry(signature).or_insert((declaring, false));
+                let (first_owner, first_method, concrete) =
+                    seen.entry(signature).or_insert((declaring, method, false));
+                let (first_owner, first_method) = (*first_owner, *first_method);
+                // A method with the same erasure that is no subsignature does not override.
+                let unrelated = !std::ptr::eq(first_owner, declaring)
+                    && (first_method.binary_signature.is_some()
+                        || method.binary_signature.is_some())
+                    && !clashes::declared_subsignature(
+                        self.classes,
+                        first_owner,
+                        first_method,
+                        declaring,
+                        method,
+                    );
                 // Binary methods in one class can have identical parameters and different return
                 // types.
-                let fresh = std::ptr::eq(*first_owner, declaring)
-                    || !*concrete && method.flags & ABSTRACT == 0;
+                let fresh = std::ptr::eq(first_owner, declaring)
+                    || !*concrete && method.flags & ABSTRACT == 0
+                    || unrelated;
                 *concrete |= method.flags & ABSTRACT == 0;
                 if fresh || method.flags & ABSTRACT != 0 || declaring.flags & INTERFACE != 0 {
                     let (params, result) =
@@ -1437,7 +1451,9 @@ impl<'a> Context<'a, '_> {
                         }
                     }
                     for (prior_owner, prior_method, prior_params) in priors {
-                        if prior_owner.name == declaring.name || prior_params.len() != params.len()
+                        if prior_owner.name == declaring.name
+                            || prior_params.len() != params.len()
+                            || unrelated && std::ptr::eq(prior_method, first_method)
                         {
                             continue;
                         }
@@ -3353,7 +3369,7 @@ impl<'a> Context<'a, '_> {
         let receiver_type = receiver.ty();
         if methods.len() > 1
             && infer::jls()
-            && let Some((index, applicable, ambiguous)) =
+            && let Some((mut index, applicable, ambiguous)) =
                 self.applicable_overload(receiver_type, methods, args)?
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
@@ -3362,6 +3378,12 @@ impl<'a> Context<'a, '_> {
             if let Some((previous, last)) = ambiguous
                 && !args.iter().any(|arg| self.erroneous_argument(arg))
             {
+                // javac goes on with the method its diagnostic names first.
+                if !methods[previous].imported
+                    && methods[previous].owner.name != methods[last].owner.name
+                {
+                    index = last;
+                }
                 if infer::debug() {
                     eprintln!(
                         "overload {}: ambiguous (probe {})",
