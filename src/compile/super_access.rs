@@ -120,9 +120,31 @@ impl<'a> Context<'a, '_> {
                 .get(host.parent.as_deref().ok_or("no superclass")?)?;
             return Ok(receiver(host, owner, SuperState::Unavailable));
         }
-        let owner = self
-            .classes
-            .get(host.parent.as_deref().ok_or("no superclass")?)?;
+        let parent = host.parent.as_deref().ok_or("no superclass")?;
+        // javac enters no `super` for an erroneous superclass.
+        if host
+            .hierarchy_sites
+            .as_ref()
+            .is_some_and(|s| s.invalid_parent)
+            || self.classes.recover_missing && self.classes.find(parent)?.is_none()
+        {
+            let owner = self.classes.get(parent)?;
+            let kind = if qualifier.is_some() {
+                BodyError::NotEnclosingClass(host.name.clone())
+            } else {
+                BodyError::Invocation(self.missing_variable("super", self.class, None, None, true))
+            };
+            if args.is_empty() || self.diagnostics.is_none() {
+                self.attribution_error(offset, kind);
+                if !args.is_empty() {
+                    self.diagnose_argument_expressions(args, false);
+                }
+            } else {
+                self.unresolved_call_receiver(BodyDiagnostic { offset, kind }, args)?;
+            }
+            return Ok(receiver(host, owner, SuperState::Unresolved));
+        }
+        let owner = self.classes.get(parent)?;
         if static_only {
             self.non_static_variable("super", Some(offset))?;
             return Ok(receiver(host, owner, SuperState::Unavailable));
@@ -162,6 +184,9 @@ impl<'a> Context<'a, '_> {
         offset: Option<usize>,
         usage: FieldUse,
     ) -> Result<Member<'a>> {
+        if target.state == SuperState::Unresolved {
+            return Ok(Member::Missing);
+        }
         if target.owner.flags & INTERFACE != 0 {
             if !target.unavailable() {
                 let site = target

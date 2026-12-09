@@ -1349,8 +1349,10 @@ impl<'a> Context<'a, '_> {
                 let mut owners = vec![owner];
                 let supers = self.classes.superclasses(&owner.name)?;
                 let mut interfaces = hierarchy::method_interfaces(owner, &supers, self.classes)?;
+                let erroneous = super::erroneous_superclass(owner, &supers);
                 owners.extend(supers);
                 if owner.name != "java/lang/Object"
+                    && !erroneous
                     && let Some(object) = self.classes.find("java/lang/Object")?
                 {
                     if owner.flags & INTERFACE == 0 {
