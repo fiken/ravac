@@ -105,11 +105,16 @@ pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
     }
 }
 
-pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
-    // javac's `visitIndexed` captures only array elements that are written.
+/// The type javac's `visitIndexed` gives a read array element: uncaptured. Method arguments
+/// are still captured by `MethodResultInfo.check`.
+pub(super) fn capture_value(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
     if matches!(expr, Expr::Index(..)) {
         return actual;
     }
+    capture_conversion(classes, actual, expr)
+}
+
+pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
     capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
 }
 

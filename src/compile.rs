@@ -3172,7 +3172,7 @@ impl<'a, 'p> Context<'a, 'p> {
             s.conditional_arm(&value.expr, ConditionalContext::Argument(ty))
         })?;
         self.coerce_erased_read(&value.expr, ty)?;
-        let actual = generics::capture_conversion(self.classes, actual, &value.expr);
+        let actual = generics::capture_value(self.classes, actual, &value.expr);
         self.record_unchecked(&actual, ty, value.offset, None, true)?;
         self.convert_assignment(&actual, ty, &value.expr)
     }
@@ -3316,7 +3316,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.assignment_value_site = saved;
         let actual = actual?;
         self.coerce_erased_read(&value.expr, erased_target)?;
-        let actual = generics::capture_conversion(self.classes, actual, &value.expr);
+        let actual = generics::capture_value(self.classes, actual, &value.expr);
         self.convert_assignment_at(&actual, ty, &value.expr, value.offset)
     }
 
@@ -7710,7 +7710,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 if !reference_cast(self.classes, &actual, ty)? {
                     let captured =
-                        generics::capture_conversion(self.classes, actual.clone(), value);
+                        generics::capture_value(self.classes, actual.clone(), value);
                     if self.report_mismatch(&captured, ty, Some(site.operand)) {
                         // javac's failed cast has an erroneous type.
                         self.failed_value_site = Some(site.cast);
@@ -7720,7 +7720,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
                 if self.pool.emitting && conversions::unchecked_cast(self, &actual, ty)? {
-                    let from = generics::capture_conversion(self.classes, actual.clone(), value);
+                    let from = generics::capture_value(self.classes, actual.clone(), value);
                     self.classes
                         .warnings
                         .borrow_mut()

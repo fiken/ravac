@@ -782,3 +782,19 @@ fn compound_concatenation_casts_to_type_variables() {
     let valid = source.replace(r#"void wrong(Integer i) { i += "x"; }"#, "");
     assert_eq!(compare_program("compound-concat-cast-run", &valid), b"ab\n");
 }
+
+#[test]
+fn wildcard_array_elements_are_captured_as_arguments() {
+    let output = compare_program(
+        "index-argument-capture",
+        r#"package demo;
+        public class Main {
+            static <T> Class<T> wrap(Class<T> type) { return type; }
+            public static void main(String[] args) {
+                Class<?>[] types = { String.class };
+                System.out.println(wrap(types[0]).getSimpleName());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"String\n");
+}
