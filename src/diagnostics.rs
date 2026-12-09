@@ -223,6 +223,7 @@ pub enum DeclarationError {
     SwitchCaseUnexpectedStatement,
     NativeBody,
     StaticReceiver,
+    StaticImportOwner,
     AnnotationMemberType,
     AnnotationParameters,
     AnnotationTypeParameters,
@@ -679,6 +680,12 @@ impl DeclarationError {
                 "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
             }
             (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
+            (Self::StaticImportOwner, true) => {
+                "compiler.err.static.imp.only.classes.and.interfaces".into()
+            }
+            (Self::StaticImportOwner, false) => {
+                "static import only from classes and interfaces".into()
+            }
             (Self::IllegalModifier(m) | Self::ModifierNotAllowed(m), true) => {
                 format!("compiler.err.mod.not.allowed.here: {m}")
             }

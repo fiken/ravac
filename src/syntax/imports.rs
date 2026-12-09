@@ -478,8 +478,9 @@ impl Parser<'_> {
                     }
                 } else {
                     self.missing_type(start, path, true, &[])?;
+                    // javac's import phase reports this right after the missing owner.
                     if member.is_some() {
-                        self.checks.imports.push((offset, Check::StaticOwner));
+                        self.invalid_type_use(offset, DeclarationError::StaticImportOwner);
                     }
                 }
                 continue;
