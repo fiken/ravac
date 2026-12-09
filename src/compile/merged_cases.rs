@@ -209,7 +209,7 @@ impl MergePlan {
 }
 
 /// Whether statements complete normally, where that is evident without flow analysis.
-fn completes_normally(statements: &[Statement]) -> Option<bool> {
+pub(super) fn completes_normally(statements: &[Statement]) -> Option<bool> {
     let Some(last) = statements.last() else {
         return Some(true);
     };

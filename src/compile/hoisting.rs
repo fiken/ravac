@@ -464,11 +464,22 @@ impl<'a, 'p> Context<'a, 'p> {
         if decls.is_empty() {
             return None;
         }
+        // javac's `tryPrepend` declares bindings that stay in scope after a nested statement
+        // in the enclosing block, before the statement's own.
+        let mut preserved = vec![];
+        preserved_bindings(statement, &mut preserved);
+        let kept = decls.iter().filter(|d| preserved.contains(&d.key)).count();
+        if kept > 0 && kept < decls.len() {
+            decls.sort_by_key(|d| !preserved.contains(&d.key));
+        } else {
+            preserved.clear();
+        }
         let start = self.locals.len();
         let first = decls[0].key;
+        let kept = if preserved.is_empty() { 0 } else { kept };
         self.register(decls);
         self.hoisted_slot(first);
-        Some(start)
+        Some(start + kept)
     }
 
     /// Registers the binary, conditional and `instanceof` contexts in a statement's own
@@ -685,5 +696,32 @@ impl<'a, 'p> Context<'a, 'p> {
         if !live && start <= self.locals.len() {
             self.truncate_locals(start);
         }
+    }
+}
+
+/// Name offsets of bindings that a statement, or one nested in it outside blocks, introduces
+/// after itself, where that is evident without flow analysis.
+fn preserved_bindings(statement: &Statement, out: &mut Vec<usize>) {
+    match &statement.kind {
+        Stmt::If(condition, yes, no, _) => {
+            let introduced = match (
+                merged_cases::completes_normally(yes),
+                merged_cases::completes_normally(no),
+            ) {
+                (Some(false), Some(true)) => condition.bindings(false),
+                (Some(true), Some(false)) if !no.is_empty() => condition.bindings(true),
+                _ => vec![],
+            };
+            out.extend(introduced.iter().map(|local| local.name_offset));
+            for nested in yes.iter().chain(no) {
+                preserved_bindings(nested, out);
+            }
+        }
+        Stmt::Labeled(_, _, body) => {
+            for nested in body {
+                preserved_bindings(nested, out);
+            }
+        }
+        _ => {}
     }
 }
