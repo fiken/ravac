@@ -90,3 +90,19 @@ python3 measure.py jackson-databind   # timings
 `measure.py` alternates three variants in fresh processes with an empty output directory: javac, ravac, and ravac with `RAVAC_JOBS=1`. It also times javac in one long-lived JVM after warmups (`WarmJavac.java`), which is how a Gradle daemon or `mvnd` runs it. Results, including all samples, CPU time and peak memory, go to `results/<library>.json`.
 
 `verify.py` compiles with both compilers and compares the class files, loads all of ravac's classes with `-Xverify:all`, and runs the library's own tests against ravac's production classes. Maven runs with `-Dmaven.main.skip=true`, and Gradle with `-x <module>:compileJava`. Tests are compiled by javac.
+
+## Eclipse compiler tests (ECJ)
+
+`bench/ecj/` compiles the source sets of Eclipse JDT's compiler regression tests (`org.eclipse.jdt.core.tests.compiler/.../regression/*Test.java`) with javac and ravac. Javac is the reference, not ECJ's expected output. Use Python 3.10+, JDK 21 GA and JDK 25 (paths in `ECJ_JDK21`/`ECJ_JDK25`).
+
+```sh
+cargo build --release
+python3 bench/ecj/ecj.py fetch                          # pinned ECJ revision → work/ecj-cases.jsonl
+python3 bench/ecj/ecj.py run --output work/ecj-results/rN
+python3 bench/ecj/groups.py work/ecj-results/rN         # failures grouped by cause
+python3 bench/ecj/ecj.py show --output work/ecj-results/rN 'GenericTypeTest.test0010'
+```
+
+`Extract.java` parses the test classes with javac's tree API and evaluates each `String[]` of file name/content pairs, whether passed to `runConformTest`/`runNegativeTest` or assigned to `Runner.testFiles`. Test classes with a minimal compliance up to 21 compile with JDK 21 and `--release 21`, newer ones with JDK 25 and `--release 25` (`--enable-preview` for preview tests). Cases with identical sources and flags run once. Javac runs in long-lived JVMs (`JavacServer.java`); its results are cached in `work/ecj-cache`.
+
+A case passes when javac and ravac agree on acceptance and print the same diagnostics (`-XDrawDiagnostics`; `--plain` compares the normal format). For accepted cases they must write the same class files, the program (main class from the first file) must print the same output, and `javap -c -p` without constant pool indices must match. Class files are not compared byte for byte, because the constant pool order differs. `ecj_agrees` records whether javac's verdict and output match ECJ's expectation. `run` fails if a case in `passed.txt` no longer passes.
