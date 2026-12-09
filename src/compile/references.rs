@@ -218,6 +218,73 @@ pub(super) fn joint_abstract_methods<'a>(
     Ok(AbstractMethods::Multiple)
 }
 
+/// javac's `findDescriptorInternal` over the notional interface's `membersClosure`, which
+/// visits each component's closure from the last component and repeats shared supertypes.
+/// `mergeAbstracts` then takes the first kept method whose return type suits all others. The
+/// lambda creates that descriptor symbol's owner.
+pub(super) fn descriptor_symbol<'a>(
+    classes: &'a Classes<'a>,
+    bounds: &[Type],
+    interfaces: &[&'a Class],
+    method: &Method,
+) -> Result<Option<(&'a Class, &'a Method)>> {
+    fn closure<'c>(class: &'c Class, classes: &'c Classes<'c>, out: &mut Vec<&'c Class>) {
+        out.push(class);
+        for name in class.interfaces.iter().rev() {
+            if let Ok(interface) = classes.get(name) {
+                closure(interface, classes, out);
+            }
+        }
+    }
+    let mut visited = vec![];
+    for interface in interfaces.iter().rev() {
+        closure(interface, classes, &mut visited);
+    }
+    let mut abstracts: Vec<(&'a Class, &'a Method, Type)> = vec![];
+    for class in visited {
+        let Some(found) = class.methods.iter().find(|m| {
+            m.flags & (ABSTRACT | STATIC | PRIVATE) == ABSTRACT
+                && m.name == method.name
+                && m.params.len() == method.params.len()
+        }) else {
+            continue;
+        };
+        let mut hidden = false;
+        for (prior, _, _) in &abstracts {
+            hidden |= classes.is_subtype(&prior.name, &class.name)?;
+        }
+        if hidden {
+            continue;
+        }
+        let mut receiver = None;
+        for bound in bounds {
+            receiver = generics::as_super(classes, bound, &class.name)?;
+            if receiver.is_some() {
+                break;
+            }
+        }
+        let ret = match &receiver {
+            Some(receiver) => {
+                generics::method_types(classes, class, Some(receiver), found)?.map(|(_, ret)| ret)
+            }
+            None => None,
+        }
+        .unwrap_or_else(|| found.ret.clone());
+        abstracts.push((class, found, ret));
+    }
+    for (owner, found, ret) in &abstracts {
+        let mut fits = true;
+        for (_, _, other) in &abstracts {
+            fits &= ret == other
+                || ret.reference() && other.reference() && super::assignable(classes, ret, other)?;
+        }
+        if fits {
+            return Ok(Some((owner, found)));
+        }
+    }
+    Ok(None)
+}
+
 fn functional_closure<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],

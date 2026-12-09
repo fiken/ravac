@@ -82,6 +82,8 @@ impl<'a> Context<'a, '_> {
         else {
             return Err("intersection type is not a functional interface".into());
         };
+        let (owner, method) = references::descriptor_symbol(self.classes, bounds, interfaces, method)?
+            .unwrap_or((owner, method));
         for bound in bounds.iter().rev() {
             if let Some(name) = bound.class_name()
                 && self.classes.is_subtype(&name, &owner.name)?
