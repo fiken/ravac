@@ -398,7 +398,15 @@ impl Context<'_, '_> {
         }
         let actual = match constant.as_ref() {
             Some(value) => Some(value.ty()),
-            None if self.class_qualifier(expr).ok().flatten().is_some() => None,
+            // Attr checks the type a type name denotes against the selector first.
+            None if let Some(class) = self.class_qualifier(expr).ok().flatten() => {
+                let ty = Type::Object(class.name.clone());
+                if !self.convertible(&ty, selector, true)? {
+                    self.case_error(offset, BodyError::TypeMismatch(ty, selector.clone()))?;
+                    return Ok(None);
+                }
+                None
+            }
             None => {
                 let reported = self.diagnostic_count();
                 let ty = self.expr(expr)?;
