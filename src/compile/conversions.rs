@@ -567,9 +567,24 @@ impl Context<'_, '_> {
                 primitive.width() - 1,
             );
             self.convert_numeric(&primitive, to);
+            self.byte_to_short(&primitive, to);
         } else {
             self.convert_numeric(from, to);
+            self.byte_to_short(from, to);
         }
         Ok(())
+    }
+
+    /// Gen's `coerce` truncates a `byte` widened to `short` unless it is a constant.
+    fn byte_to_short(&mut self, from: &Type, to: &Type) {
+        if *from != Type::Byte || *to != Type::Short {
+            return;
+        }
+        match self.code.take_constant_push() {
+            Some(value) => {
+                self.code.numeric_constant(value, to, self.pool);
+            }
+            None => self.code.op(0x93, 0),
+        }
     }
 }
