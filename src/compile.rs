@@ -9674,7 +9674,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.emit_yield(expr, *parenthesized)?;
                 return Ok(false);
             }
-            Stmt::Finally(body, cleanup, _) if cleanup.is_empty() => return self.block(body),
+            // `Lower.visitTry` drops an empty `finally` without catch clauses. With them, Gen
+            // still covers the statement with a catch-all handler.
+            Stmt::Finally(body, cleanup, _)
+                if cleanup.is_empty()
+                    && !matches!(body.as_slice(), [Statement {
+                        kind: Stmt::Try(inner, _),
+                        ..
+                    }] if !inner.is_empty()) =>
+            {
+                return self.block(body);
+            }
             Stmt::Finally(body, cleanup, end) if body.is_empty() => {
                 return self.finally_block(cleanup, *end);
             }
