@@ -6362,6 +6362,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if !invalid_arguments {
                 self.case_error(offset, BodyError::Invocation(message))?;
             }
+            self.failed_value_site = Some(*type_site);
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(Type::Null);
