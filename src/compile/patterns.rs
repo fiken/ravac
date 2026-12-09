@@ -72,6 +72,12 @@ struct RecordMatch {
     case_selector: Option<(usize, Type)>,
     /// The operand is a generic read whose cast javac's `TransTypes` leaves to the pattern.
     erased_operand: bool,
+    /// Component tests that enclosing merged switches already made, by path.
+    consumed: Vec<Vec<usize>>,
+    /// Path of the record being deconstructed.
+    path: Vec<usize>,
+    /// The next `record_input` finds its record already bound.
+    bound_input: bool,
 }
 
 #[derive(Default)]
@@ -298,11 +304,14 @@ impl<'a> Context<'a, '_> {
         self.hoisted_slot(hoisting::record_key(record))
             .ok_or("record case without a hoisted slot")?;
         let temp = self.local_slots();
+        let consumed = self.merged_prefix.take();
         let mut pattern = RecordMatch {
             operand_temp: temp,
             component_temp: temp,
             top: true,
-            case_selector: Some((slot, selector.clone())),
+            bound_input: consumed.is_some(),
+            case_selector: consumed.is_none().then(|| (slot, selector.clone())),
+            consumed: consumed.unwrap_or_default(),
             ..RecordMatch::default()
         };
         self.deconstruct(selector, record, record.span.start, &mut pattern)?;
@@ -310,7 +319,7 @@ impl<'a> Context<'a, '_> {
         Ok(pattern.misses)
     }
 
-    fn record_accessor_ranges(&mut self, accessors: Vec<(usize, usize)>, scope: usize) -> Result<()> {
+    pub(super) fn record_accessor_ranges(&mut self, accessors: Vec<(usize, usize)>, scope: usize) -> Result<()> {
         if accessors.is_empty() {
             return Ok(());
         }
@@ -540,6 +549,7 @@ impl<'a> Context<'a, '_> {
         pattern: &mut RecordMatch,
     ) -> Result<Option<RecordInput<'a>>> {
         let offset = record.span.start;
+        let bound = std::mem::take(&mut pattern.bound_input);
         let case_selector = pattern.case_selector.take();
         if let Some((slot, ty)) = &case_selector {
             self.code.load(*slot, ty)?;
@@ -590,17 +600,21 @@ impl<'a> Context<'a, '_> {
             }
             (None, None) => return Err("record pattern without a slot".into()),
         };
-        if mismatch.is_none() && case_selector.is_some() {
+        if bound {
+            // An enclosing merged switch bound the record.
+        } else if mismatch.is_none() && case_selector.is_some() {
             if !assignable(self.classes, &source.erased(), &target.erased())? {
                 self.checkcast(target)?;
             }
+            self.code.store(slot, target)?;
         } else if mismatch.is_none() {
             self.narrow_pattern(source, target, pattern, local, temp, false)?;
+            self.code.store(slot, target)?;
         } else {
             self.discard(source);
             self.code.op(0x01, 1);
+            self.code.store(slot, target)?;
         }
-        self.code.store(slot, target)?;
         Ok(Some(RecordInput {
             owner,
             ty: target.clone(),
@@ -635,20 +649,38 @@ impl<'a> Context<'a, '_> {
         }
         let mut nested = Vec::new();
         let mut children = Vec::with_capacity(patterns.len());
-        for ((component, descriptor, ty), child) in accessors.iter().zip(patterns) {
-            self.code.load(input.slot, target)?;
-            let start = self.code.position();
-            self.code.indexed(
-                0xb6,
-                self.pool.method(&owner.name, &component.name, descriptor),
-                ty.width() - 1,
-            );
-            pattern.accessors.push((start, self.code.position()));
-            if ty.descriptor() != component.ty.descriptor() {
-                self.checkcast(ty)?;
+        for (index, ((component, descriptor, ty), child)) in accessors.iter().zip(patterns).enumerate() {
+            pattern.path.push(index);
+            let consumed = pattern.consumed.contains(&pattern.path);
+            if !consumed {
+                self.code.load(input.slot, target)?;
+                let start = self.code.position();
+                self.code.indexed(
+                    0xb6,
+                    self.pool.method(&owner.name, &component.name, descriptor),
+                    ty.width() - 1,
+                );
+                pattern.accessors.push((start, self.code.position()));
+                if ty.descriptor() != component.ty.descriptor() {
+                    self.checkcast(ty)?;
+                }
             }
             let branch = match child {
+                Pattern::Bind(local, _) if consumed => {
+                    // The merged switch's label stored the binding.
+                    let binding = local.binding_type();
+                    let target = binding.as_deref().unwrap_or(ty).clone();
+                    if let Some(slot) = self.hoisted_slot(local.name_offset)
+                        && local.name != "_"
+                    {
+                        self.pending_alias = Some(slot);
+                        self.push_declared_local(local, &target, true);
+                        self.match_bindings.insert(self.locals.len() - 1);
+                    }
+                    TypedPattern::binding(&target)
+                }
                 Pattern::Record(record) => {
+                    pattern.bound_input = consumed;
                     self.scoped(self.locals.len(), |s| {
                         let Some(head) = s.record_input(ty, record, pattern)? else {
                             return Ok(TypedPattern::binding(&Type::Null));
@@ -741,6 +773,7 @@ impl<'a> Context<'a, '_> {
                 }
             };
             children.push((ty.clone(), branch));
+            pattern.path.pop();
         }
         for fragment in nested {
             fragment.append(&mut self.code, pattern)?;

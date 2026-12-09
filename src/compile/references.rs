@@ -1563,6 +1563,9 @@ impl<'a> Context<'a, '_> {
             .extend(self.forbidden_locals.iter().cloned());
         inner.source_line(Some(lambda.body_offset));
         let mut rejected_statement = false;
+        // javac's TransPatterns wraps a lambda body with record accessors in one handler.
+        let record_scope = inner.locals.len();
+        inner.code.record_accessors = Some(Vec::new());
         match &lambda.body {
             LambdaBody::Value(value) => {
                 let expr = &value.expr;
@@ -1627,6 +1630,7 @@ impl<'a> Context<'a, '_> {
                 inner.finish_scoped_locals(0)?;
             }
         }
+        inner.finish_record_region(record_scope, false)?;
         if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
             errors.append(uncaught);
         }

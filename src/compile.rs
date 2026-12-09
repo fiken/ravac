@@ -27,6 +27,7 @@ pub(crate) use hierarchy::{
 pub(crate) use inner_statics::check_inner_statics;
 mod operators;
 mod hoisting;
+mod merged_cases;
 mod patterns;
 mod primitive_tests;
 use patterns::PatternSite;
@@ -1722,6 +1723,10 @@ struct Context<'a, 'p> {
     hoist_roots: HashMap<usize, std::rc::Rc<[hoisting::HoistDecl]>>,
     /// The slot the next `push_local` aliases.
     pending_alias: Option<usize>,
+    /// Keys javac's `processCases` replaces with another case's binding.
+    hoist_aliases: HashMap<usize, usize>,
+    /// Component tests of a merged record case its nested switches made.
+    merged_prefix: Option<Vec<Vec<usize>>>,
     /// Ordinary switch dispatch places case bindings by position.
     hoist_disabled: bool,
     /// Start of javac's innermost scope in `locals` (block, binding environment, `for`, `case` or
@@ -1841,6 +1846,8 @@ impl<'a, 'p> Context<'a, 'p> {
             slot_aliases: HashMap::default(),
             hoist_roots: HashMap::default(),
             pending_alias: None,
+            hoist_aliases: HashMap::default(),
+            merged_prefix: None,
             hoist_disabled: false,
             binding_scope: 0,
             erroneous_locals: HashSet::default(),

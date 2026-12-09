@@ -1867,7 +1867,7 @@ impl Context<'_, '_> {
                 return Ok(false);
             }
         }
-        if self.merges_record_cases(switch)? {
+        if self.merge_plan(switch)?.is_none() {
             return Ok(false);
         }
         Ok(patterns || !self.direct_selector(switch, ty)?)
@@ -1902,64 +1902,6 @@ impl Context<'_, '_> {
             }
         }
         Ok(true)
-    }
-
-    /// Whether javac's `processCases` nests consecutive cases of the same record in a switch on
-    /// the first component.
-    fn merges_record_cases(&mut self, switch: &Switch) -> Result<bool> {
-        let mut previous: Option<(String, bool)> = None;
-        for group in &switch.groups {
-            let current = match group.labels.as_slice() {
-                [CaseLabel::Pattern(Pattern::Record(record), _)] => {
-                    self.record_case_head(record)?
-                }
-                _ => None,
-            };
-            if let (Some((class, nullable)), Some((next, _))) = (&previous, &current)
-                && class == next
-                && !nullable
-            {
-                return Ok(true);
-            }
-            previous = current;
-        }
-        Ok(false)
-    }
-
-    /// The record class of a case label whose unrolled guard starts with a binding test of the
-    /// first component, and whether that test accepts null.
-    fn record_case_head(&mut self, record: &RecordPattern) -> Result<Option<(String, bool)>> {
-        let Some(class) = record.ty.declared().and_then(|t| t.erased().class_name().map(|n| n.into_owned())) else {
-            return Ok(None);
-        };
-        let nullable = match record.components.first() {
-            None => return Ok(None),
-            Some(Pattern::Record(_)) => false,
-            Some(Pattern::Bind(local, _)) => {
-                if local.name == "_" && local.ty.is_none() && self.classes.compiler_level >= 22 {
-                    return Ok(None);
-                }
-                let component = self
-                    .object(Type::Object(class.clone()))?
-                    .components
-                    .as_ref()
-                    .and_then(|c| c.first())
-                    .map(|c| c.ty.erased());
-                match (local.binding_type(), component) {
-                    (None, _) => true,
-                    (Some(binding), Some(component)) => {
-                        let binding = binding.erased();
-                        let boxed = match conversions::wrapper(&binding) {
-                            Some((name, _)) => Type::Object(name.into()),
-                            None => binding,
-                        };
-                        assignable(self.classes, &component, &boxed)?
-                    }
-                    (Some(_), None) => false,
-                }
-            }
-        };
-        Ok(Some((class, nullable)))
     }
 
     /// Binds a pattern case's variables from the selector and tests its guard. A failed guard
@@ -2505,6 +2447,11 @@ impl Context<'_, '_> {
             && !unresolved
             && (stack || !expression)
             && self.indy_switch(switch, &ty)?;
+        let merge_plan = if indy {
+            self.merge_plan(switch)?.filter(|plan| plan.merges())
+        } else {
+            None
+        };
         let selector_name = format!("<switch:{scope}>");
         let slot = if direct.is_some() {
             usize::MAX
@@ -2561,6 +2508,29 @@ impl Context<'_, '_> {
                 .as_mut()
                 .ok_or("missing pattern switch labels")?;
             let (index, _) = restart.unwrap();
+            if let Some(plan) = &merge_plan {
+                // A merged case has one label, the first case's.
+                let mut removed: Vec<i32> = plan
+                    .continued()
+                    .into_iter()
+                    .filter_map(|g| info.numbers[g].take())
+                    .collect();
+                removed.sort_unstable_by(|a, b| b.cmp(a));
+                for n in removed {
+                    info.labels.remove(n as usize);
+                    info.keys.retain(|&(key, _)| key != n);
+                    for (key, _) in &mut info.keys {
+                        if *key > n {
+                            *key -= 1;
+                        }
+                    }
+                    for number in info.numbers.iter_mut().flatten() {
+                        if *number > n {
+                            *number -= 1;
+                        }
+                    }
+                }
+            }
             for arm in &mut dispatch.groups {
                 arm.jumps.clear();
                 arm.switch_edges.clear();
@@ -2677,6 +2647,12 @@ impl Context<'_, '_> {
         let mut previous_nonempty = false;
         let mut mixed = false;
         let mut structure = vec![];
+        let schedules = match &merge_plan {
+            Some(plan) => plan.schedules(switch.groups.len()),
+            None => vec![],
+        };
+        let mut merge = merged_cases::MergeState::default();
+        let mut merge_top = 0;
         for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
             if falls && previous_nonempty && self.pool.emitting {
                 self.classes
@@ -2710,17 +2686,54 @@ impl Context<'_, '_> {
                 falls,
                 unnamed_source,
             ));
-            let previous = self.locals.len();
+            let mut previous = self.locals.len();
             let mut arm = arm;
             let bindings = if indy {
                 std::mem::take(&mut arm.bindings)
             } else {
                 vec![]
             };
-            self.enter_case(cases, arm, falls, group.body.is_empty())?;
+            let schedule = schedules.get(index).filter(|s| s.depth > 0);
+            if !schedule.is_some_and(|s| s.continues) {
+                self.enter_case(cases, arm, falls, group.body.is_empty())?;
+            }
             let number = dispatch.indy.as_ref().and_then(|info| info.numbers[index]);
-            // Like TransPatterns, a case entered by fallthrough skips its pattern test.
-            if let (Some(number), Some(restart)) = (number, restart)
+            if let Some(schedule) = schedule {
+                let plan = merge_plan.as_ref().unwrap();
+                let record = match group.labels.as_slice() {
+                    [CaseLabel::Pattern(Pattern::Record(record), _)] => &**record,
+                    _ => return Err("merged case without a record label".into()),
+                };
+                if schedule.before.iter().any(|e| matches!(e, merged_cases::MergeEvent::Top)) {
+                    merge.previous = previous;
+                    merge_top = number.ok_or("merged case without a label")?;
+                    let run = plan.run_of(index).ok_or("merged case outside its run")?;
+                    let mut records = HashMap::default();
+                    let mut cases = vec![];
+                    for (g, other) in switch.groups.iter().enumerate() {
+                        if let [CaseLabel::Pattern(Pattern::Record(r), _)] = other.labels.as_slice() {
+                            records.insert(g, hoisting::record_key(r));
+                            if run.contains(&g) {
+                                cases.push((&**r, other.guard.as_ref().map(|(guard, _)| guard)));
+                            }
+                        }
+                    }
+                    self.hoist_merged(&cases, plan.unified(&records));
+                }
+                let checks = &plan.checks[&index];
+                self.merge_before(&schedule.before, checks, record, &mut merge, (slot, &ty))?;
+                previous = self.locals.len();
+                let (nested, current) =
+                    merge.innermost().ok_or("merged case outside a nested switch")?;
+                // The shared record is bound; the switch's selector only types its pattern.
+                self.merged_prefix = Some(Self::consumed_paths(checks, schedule.depth));
+                let restarts =
+                    self.indy_case(group, cases, bindings, (slot, &ty), current, nested);
+                self.merged_prefix = None;
+                if restarts? {
+                    merge.levels.last_mut().unwrap().restarted = true;
+                }
+            } else if let (Some(number), Some(restart)) = (number, restart)
                 && (!falls || group.guard.is_some())
             {
                 restarted |=
@@ -2833,7 +2846,18 @@ impl Context<'_, '_> {
                 exits.push(self.code.jump(0xa7, 0));
                 falls = false;
             }
+            if let Some(schedule) = schedules.get(index)
+                && !schedule.after.is_empty()
+            {
+                let top = (merge_top, restart.ok_or("merged case without a restart")?);
+                self.merge_after(&schedule.after, &mut merge, top)?;
+                if merge.levels.is_empty() {
+                    // The merged case's locals keep their slots until the switch ends.
+                    self.retire_case_locals(merge.previous);
+                }
+            }
         }
+        restarted |= merge.top_restarted;
         if indy && falls && !expression {
             // TransPatterns appends a `break` to a last case that completes normally.
             merge_state(&mut joined, &self.finals);

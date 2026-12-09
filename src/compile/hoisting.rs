@@ -394,7 +394,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    fn hoist_key(&self, key: usize) -> usize {
+        self.hoist_aliases.get(&key).copied().unwrap_or(key)
+    }
+
     fn placeholder(&self, key: usize) -> Option<usize> {
+        let key = self.hoist_key(key);
         let name = format!("{PLACEHOLDER}{key}>");
         self.locals.iter().rposition(|(n, _)| *n == name)
     }
@@ -404,6 +409,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.hoist_disabled {
             return None;
         }
+        let key = self.hoist_key(key);
         let decls = self.hoist_roots.get(&key)?.clone();
         if let Some(index) = self.placeholder(key) {
             return Some(self.slot_at(index));
@@ -583,7 +589,10 @@ impl<'a, 'p> Context<'a, 'p> {
             scan.expr(guard);
         }
         let mut decls = scan.decls;
-        if decls.iter().any(|d| self.hoist_roots.contains_key(&d.key)) {
+        if decls
+            .iter()
+            .any(|d| self.hoist_roots.contains_key(&self.hoist_key(d.key)))
+        {
             return;
         }
         if !self.unnamed_hoisted() {
@@ -595,10 +604,40 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    /// javac's binding context of a merged `case`: each case's labels and guard in order, without
+    /// the bindings `processCases` replaces.
+    pub(super) fn hoist_merged(
+        &mut self,
+        cases: &[(&RecordPattern, Option<&Expr>)],
+        unified: Vec<(usize, usize)>,
+    ) {
+        if self.hoist_disabled {
+            return;
+        }
+        let mut scan = self.scan();
+        for (record, guard) in cases {
+            scan.declare(record_key(record), Type::Object("java/lang/Object".into()));
+            scan.record_guard(record);
+            if let Some(guard) = guard {
+                scan.expr(guard);
+            }
+        }
+        let mut decls = scan.decls;
+        decls.retain(|d| !unified.iter().any(|&(from, _)| from == d.key));
+        if !self.unnamed_hoisted() {
+            decls.retain(|d| !d.unnamed);
+        }
+        self.hoist_aliases.extend(unified);
+        if let Some(first) = decls.first().map(|d| d.key) {
+            self.register(decls);
+            self.hoisted_slot(first);
+        }
+    }
+
     /// Registers a record pattern outside any registered context as its own: an `instanceof`
     /// declares in reverse order, a `case` label in declaration order.
     pub(super) fn hoist_record(&mut self, record: &RecordPattern, expression: bool) {
-        if self.hoist_disabled || self.hoist_roots.contains_key(&record_key(record)) {
+        if self.hoist_disabled || self.hoist_roots.contains_key(&self.hoist_key(record_key(record))) {
             return;
         }
         let mut scan = self.scan();
