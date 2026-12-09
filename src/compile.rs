@@ -3970,7 +3970,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
             Expr::Index(_, _, site) => Some(*site),
-            Expr::New(_, args, _, _) => Some(args.offset),
+            Expr::New(_, args, _, _) | Expr::Anonymous(_, args) => Some(args.offset),
             Expr::MemberNew(_, new) => Some(new.type_site),
             Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, ..) => {
                 Some(*offset)

@@ -10007,8 +10007,11 @@ impl<'a> Parser<'a> {
                         None => self.variable_use("this"),
                     }
                     let mut erroneous_type = false;
+                    let mut invalid_type = false;
                     for issue in &mut self.checks.enter_issues[constructor_issues..] {
-                        erroneous_type |= issue.recover_missing_type() || issue.erroneous_type();
+                        let missing = issue.recover_missing_type();
+                        invalid_type |= !missing && issue.erroneous_type();
+                        erroneous_type |= missing || issue.erroneous_type();
                     }
                     let class_issues = self.checks.enter_issues.len();
                     let (mut args, first_argument) = self.arguments_with_site(start)?;
@@ -10030,7 +10033,8 @@ impl<'a> Parser<'a> {
                             first_argument,
                             annotations,
                         )?;
-                        if erroneous_type {
+                        // javac attributes the body of an anonymous class of a missing type.
+                        if invalid_type {
                             Expr::Erroneous(start, args.values.into())
                         } else {
                             Expr::Anonymous(nested, args.into())

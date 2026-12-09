@@ -170,6 +170,25 @@ impl<'a> Context<'a, '_> {
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
         if self.classes.recover_missing && self.classes.find(class.anonymous_parent())?.is_none() {
+            self.diagnose_argument_expressions(&args.values, false);
+            // javac attributes the body of an anonymous class with an erroneous supertype.
+            if self.diagnostics.is_some()
+                && self.pool.emitting
+                && !self.probing_types
+                && anon.bindings.get().is_none()
+            {
+                self.classes
+                    .recover_supertype(class.anonymous_parent(), false);
+                let parent = self.classes.get(class.anonymous_parent())?;
+                let has_outer = self.local_class_has_outer(class);
+                super::local_classes::set_has_outer(&anon.has_outer, has_outer);
+                let bindings = self.anonymous_bindings(class, parent)?;
+                let _ = anon.bindings.set(bindings);
+                let throwable = Type::Object("java/lang/Throwable".into());
+                let _ = anon.enclosing_handlers.set(vec![throwable]);
+                let _ = compile(class, self.classes, self.diagnostics.as_deref_mut());
+            }
+            self.failed_value_site = Some(args.offset);
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }

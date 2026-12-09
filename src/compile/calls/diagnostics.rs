@@ -1347,7 +1347,7 @@ impl<'a> Context<'a, '_> {
                 Some(var),
             ),
             // An anonymous class has an empty name, which javac omits as a location.
-            _ if intersection || receiver.is_none() && owner.anonymous.is_some() => (None, None),
+            _ if intersection || owner.anonymous.is_some() => (None, None),
             _ => (Some(ty.member_lookup_bound()), None),
         };
         let explicit = types.map_or(&[][..], |t| &t.args);

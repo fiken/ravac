@@ -126,7 +126,9 @@ impl<'a> Context<'a, '_> {
             .hierarchy_sites
             .as_ref()
             .is_some_and(|s| s.invalid_parent)
-            || self.classes.recover_missing && self.classes.find(parent)?.is_none()
+            || host.anonymous.is_none()
+                && self.classes.recover_missing
+                && self.classes.find(parent)?.is_none()
         {
             let owner = self.classes.get(parent)?;
             let kind = if qualifier.is_some() {
