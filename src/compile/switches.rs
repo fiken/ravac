@@ -408,6 +408,16 @@ impl Context<'_, '_> {
                 self.discard(&ty);
                 // An erroneous label has javac's error type, which converts to the selector.
                 if self.diagnostic_count() > reported {
+                    // Resolve's `StaticError` still gives the field, with its constant value.
+                    if let Expr::Name(name, _) = expr
+                        && self.slot(name).is_none()
+                        && let Some(found) = self.lexical_field(name)?
+                        && found.field.flags & FINAL != 0
+                        && let Some(value) = found.field.constant.get()
+                    {
+                        let value = Constant::from_field(value, &found.field.ty);
+                        return self.case_key(selector, expr, Some(value), offset);
+                    }
                     return Ok(None);
                 }
                 Some(ty)
