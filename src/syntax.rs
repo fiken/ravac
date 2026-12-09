@@ -5661,6 +5661,9 @@ impl<'a> Parser<'a> {
             return Err(self.expected(&["{"]));
         }
         if single {
+        } else if is_enum {
+            // javac's `enumBody` goes on with the members after a missing `{`.
+            self.accept("{");
         } else if !self.accept("{")
             || self.error_end.is_some_and(|end| self.words[self.pos].0 <= end)
         {
@@ -6002,6 +6005,20 @@ impl<'a> Parser<'a> {
                         parsed => parsed?,
                     }
                 };
+                // javac takes the `.` of `T.class` into the type; `term3Rest` selects `class`
+                // from a primitive or array type with `ident(true)`.
+                if self.peek() == "." && self.words[self.pos + 1].1 == "class" {
+                    self.pos += 1;
+                    let here = self.words[self.pos].0;
+                    self.set_error_end(here);
+                    let error = DeclarationError::Expected(vec!["<identifier>".into()]);
+                    self.report_syntax_error_at(self.previous_end(), here, error);
+                    if self.words[self.pos - 2].1 == "]"
+                        || primitive_keyword(self.words[self.pos - 2].1)
+                    {
+                        self.pos += 1;
+                    }
+                }
                 if self.warnings.check_identity && crate::lint::identity::may_require_identity(&ty)
                 {
                     identity_site = Some(self.type_tree_position(return_start, self.pos, true));
