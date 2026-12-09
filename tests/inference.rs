@@ -2941,3 +2941,29 @@ fn fresh_variables_see_instantiated_variables_in_their_bounds() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn recursive_wildcard_bounds_capture_without_recursion() {
+    compare_diagnostics(
+        "capture-recursive-wildcard-bounds",
+        &[
+            ("C.java", r#"class C {
+	class A<T> {}
+	public class B<T extends B<? extends A<?>>> extends A<T> {
+		void foo() {
+			bar((T)this);
+		}
+	}
+	<T extends B<?>> void bar(T t) {}
+}"#),
+            ("PermissionDrivenPresenter.java", r#"abstract class PermissionDrivenPresenter<V extends BaseView<? extends Presenter<V>>> extends BasePresenter<V> {
+    public void updatePermissions() { getView().setReadOnly(true); }
+}
+interface View<P extends Presenter<? extends View<P>>> { }
+interface Presenter<V extends View<? extends Presenter<V>>> { }
+abstract class BaseView<P extends Presenter<? extends View<P>>> implements View<P> { void setReadOnly(boolean f) {} }
+abstract class BasePresenter<V extends View<? extends Presenter<V>>> implements Presenter<V> { public V getView() { return null; } }"#),
+        ],
+        &[],
+    );
+}

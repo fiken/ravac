@@ -227,9 +227,10 @@ fn capture_upper(
             .collect(),
     );
     if let Type::Extends(explicit) = wildcard {
-        if assignable(classes, explicit, &upper).unwrap_or(false) {
+        // javac's `glb` compares with `isSubtypeNoCapture`.
+        if cast_assignable(classes, explicit, &upper).unwrap_or(false) {
             upper = (**explicit).clone();
-        } else if !assignable(classes, &upper, explicit).unwrap_or(false) {
+        } else if !cast_assignable(classes, &upper, explicit).unwrap_or(false) {
             // javac's glb orders the bounds as its closures (classes before interfaces).
             let mut bounds = match upper {
                 Type::Intersection(bounds) => bounds,
