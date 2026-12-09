@@ -2591,9 +2591,13 @@ pub fn encode(
         }
         n += deprecated_attribute(&mut data, pool, method.deprecated)?;
         // javac's `ANONCONSTR` (a constructor derived from the superclass constructor) never gets a
-        // Signature attribute.
-        let derived_constructor =
-            method.name == "<init>" && class.anonymous.is_some() && class.interfaces.is_empty();
+        // Signature attribute. TypeEnter derives one for an interface only after diamond inference
+        // resolved its constructor.
+        let derived_constructor = method.name == "<init>"
+            && class
+                .anonymous
+                .as_ref()
+                .is_some_and(|a| class.interfaces.is_empty() || a.diamond);
         if method.flags & 0x1000 == 0 && !derived_constructor {
             let sig = method.binary_signature.clone().map_or_else(
                 || {
