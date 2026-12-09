@@ -207,7 +207,9 @@ fn collect(
         } else {
             item
         };
-        if classes.recover_missing && classes.find(&a.name)?.is_none() {
+        if (classes.recover_missing || classes.annotation_errors)
+            && classes.find(&a.name)?.is_none()
+        {
             continue;
         }
         let Some(def) = classes.get(&a.name)?.definition.as_ref() else {
