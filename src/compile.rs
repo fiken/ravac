@@ -8780,6 +8780,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         BodyError::ArmMismatch(kind, Type::Void, Type::Boolean),
                     )?;
                     self.code.default_value(&Type::Boolean);
+                } else if ty == Type::Void
+                    && let Expr::Call(.., Some(site)) = value
+                {
+                    if !self.report_mismatch(&Type::Void, &Type::Boolean, Some(site.arguments)) {
+                        return Err(BodyError::TypeMismatch(Type::Void, Type::Boolean)
+                            .plain_message(self.classes));
+                    }
+                    self.failed_value_site = Some(site.arguments);
                 } else {
                     self.convert(&ty, &Type::Boolean)?;
                 }
@@ -9182,9 +9190,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 let success = self.condition_jumps(condition, true)?;
                 self.truncate_locals(scope);
                 let arg = if let Some(detail) = detail {
-                    let ty = self.expr(detail)?;
+                    let mut ty = self.expr(detail)?;
                     if ty == Type::Void {
-                        return Err("assertion detail must produce a value".into());
+                        let Expr::Call(.., Some(site)) = detail else {
+                            return Err("assertion detail must produce a value".into());
+                        };
+                        let offset = site.arguments;
+                        self.case_error(offset, BodyError::VoidNotAllowed)?;
+                        self.code.op(0x01, 1);
+                        ty = Type::Null;
                     }
                     self.code.store(self.scratch_slot(), &ty)?;
                     Some(ty)

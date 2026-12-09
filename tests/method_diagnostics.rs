@@ -927,3 +927,26 @@ fn enum_constructors_cannot_call_super() {
         &[],
     );
 }
+
+#[test]
+fn void_conditions_and_assertion_details_are_reported() {
+    compare_diagnostics(
+        "void-conditions",
+        &[(
+            "Y.java",
+            r#"public class Y {
+	void v() {}
+	void m(boolean f) {
+		assert v();
+		assert f : v();
+		if (v()) {}
+		while (v()) {}
+		for (; v(); ) {}
+		boolean b = f && v();
+		int i = v() ? 1 : 2;
+	}
+}"#,
+        )],
+        &[],
+    );
+}
