@@ -100,9 +100,8 @@ pub(crate) fn check_inheritance(
                 && root.anonymous.is_none()
                 && let Some((name, site)) = root.parent.as_ref().zip(sites.parent.as_ref())
                 && let Some(base) = classes.find(name)?
-                && let Some(
-                    error @ crate::diagnostics::bounds::SupertypeKind::Final(_),
-                ) = crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, false)
+                && let Some(error @ crate::diagnostics::bounds::SupertypeKind::Final(_)) =
+                    crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, false)
             {
                 recovered.push((file, site.offset, error.message(classes, raw)));
             }
@@ -914,7 +913,13 @@ pub(super) fn check_implementations<'a>(
                         && m.params.len() == required.params.len()
                         && erroneous_signature(classes, m)?;
                 }
-                if erroneous {
+                // javac's `implementation` also takes a static or weaker member; the override
+                // checks report it.
+                if erroneous
+                    || declared.is_some_and(|(c, m)| {
+                        m.flags & ABSTRACT == 0 && (m.flags & PRIVATE == 0 || c.name == class.name)
+                    })
+                {
                     continue;
                 }
                 return Ok(Implementations::Invalid(clashes::missing_method(
