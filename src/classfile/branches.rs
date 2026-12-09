@@ -1013,3 +1013,166 @@ fn relocate_annotation(
         }
     }
 }
+
+impl BlankLocals {
+    fn shift(&mut self, map: &impl Fn(usize) -> usize) {
+        for range in &mut self.removed {
+            *range = map(range.start)..map(range.end);
+        }
+        for ((start, end, _), _) in &mut self.scopes {
+            *start = map(*start);
+            *end = map(*end);
+        }
+        for (pc, _) in &mut self.stores {
+            *pc = map(*pc);
+        }
+    }
+}
+
+impl Code {
+    /// Re-pads this buffer's switches for a start at `origin` instead of `self.origin`. Only the
+    /// first switch's padding changes; later code keeps its alignment. Returns `false` if the
+    /// bytes cannot be parsed.
+    pub(super) fn realign(&mut self, origin: usize) -> bool {
+        let padding = |pc: usize, origin: usize| switch_padding(origin + pc);
+        let length = |bytes: &[u8], pc: usize, origin: usize| match bytes[pc] {
+            0xaa | 0xab => {
+                let base = pc + 1 + padding(pc, origin);
+                if bytes[pc] == 0xaa {
+                    let (low, high) = (word(bytes, base + 4), word(bytes, base + 8));
+                    base - pc + 12 + 4 * (high - low + 1) as usize
+                } else {
+                    base - pc + 8 + 8 * word(bytes, base + 4) as usize
+                }
+            }
+            0xa8 | 0xa9 | 0xc9..=0xff => 0,
+            _ => instruction_length(bytes, pc),
+        };
+        let mut ops = vec![];
+        let mut pc = 0;
+        while pc < self.bytes.len() {
+            let len = length(&self.bytes, pc, self.origin);
+            if len == 0 {
+                return false;
+            }
+            ops.push(pc);
+            pc += len;
+        }
+        let Some(&first) = ops
+            .iter()
+            .find(|&&pc| matches!(self.bytes[pc], 0xaa | 0xab))
+        else {
+            self.origin = origin;
+            return true;
+        };
+        let (old, new) = (padding(first, self.origin), padding(first, origin));
+        let delta = new as isize - old as isize;
+        let map = |at: usize| {
+            if at > first {
+                at.wrapping_add_signed(delta)
+            } else {
+                at
+            }
+        };
+        let mut bytes = Vec::with_capacity(self.bytes.len() + 3);
+        for &pc in &ops {
+            let op = self.bytes[pc];
+            let at = bytes.len();
+            let end = pc + length(&self.bytes, pc, self.origin);
+            match op {
+                0x99..=0xa7 | 0xc6 | 0xc7 => {
+                    let target = destination(&self.bytes, pc);
+                    let Ok(offset) = i16::try_from(map(target) as isize - at as isize) else {
+                        return false;
+                    };
+                    bytes.push(op);
+                    bytes.extend(offset.to_be_bytes());
+                }
+                0xc8 => {
+                    let target = pc.wrapping_add_signed(word(&self.bytes, pc + 1) as isize);
+                    bytes.push(op);
+                    bytes.extend(((map(target) as isize - at as isize) as i32).to_be_bytes());
+                }
+                0xaa | 0xab => {
+                    let base = pc + 1 + padding(pc, self.origin);
+                    bytes.push(op);
+                    bytes.resize(bytes.len() + padding(at, origin), 0);
+                    let stride = if op == 0xaa { 4 } else { 8 };
+                    let mut start = base;
+                    for entry in std::iter::once(base).chain((base + 12..end).step_by(stride)) {
+                        bytes.extend_from_slice(&self.bytes[start..entry]);
+                        let target = pc.wrapping_add_signed(word(&self.bytes, entry) as isize);
+                        bytes.extend(((map(target) as isize - at as isize) as i32).to_be_bytes());
+                        start = entry + 4;
+                    }
+                    bytes.extend_from_slice(&self.bytes[start..end]);
+                }
+                _ => bytes.extend_from_slice(&self.bytes[pc..end]),
+            }
+        }
+        self.bytes = bytes;
+        self.origin = origin;
+        self.debug.shift(&map);
+        self.blanks.shift(&map);
+        for (start, jump, _) in &mut self.folded {
+            *start = map(*start);
+            *jump = map(*jump);
+        }
+        for (pc, _) in &mut self.helper_uses {
+            *pc = map(*pc);
+        }
+        for pc in self
+            .fixed
+            .iter_mut()
+            .chain(&mut self.resolved)
+            .chain(&mut self.dead_jumps)
+            .chain(&mut self.landing.1)
+            .chain(&mut self.previous_landing.1)
+        {
+            *pc = map(*pc);
+        }
+        self.landing.0 = map(self.landing.0);
+        self.previous_landing.0 = map(self.previous_landing.0);
+        for (from, to) in &mut self.distant_jumps {
+            *from = map(*from);
+            *to = map(*to);
+        }
+        for annotation in self.type_annotations.iter_mut().flatten() {
+            if let 0x43..=0x4b = annotation[0] {
+                let pc = u16::from_be_bytes([annotation[1], annotation[2]]);
+                let pc = map(usize::from(pc)) as u16;
+                annotation[1..3].copy_from_slice(&pc.to_be_bytes());
+            }
+        }
+        for handler in &mut self.handlers {
+            handler.start = map(handler.start);
+            handler.end = map(handler.end);
+            handler.entry = map(handler.entry);
+        }
+        self.frames = std::mem::take(&mut self.frames)
+            .into_iter()
+            .map(|(pc, mut frame)| {
+                frame.relocate(map);
+                (map(pc), frame)
+            })
+            .collect();
+        if let Some(ranges) = &mut self.record_accessors {
+            for (start, end) in ranges {
+                *start = map(*start);
+                *end = map(*end);
+            }
+        }
+        if let Some(store) = &mut self.outer_this_store {
+            store.start = map(store.start);
+            store.end = map(store.end);
+        }
+        if let Some((pc, _)) = &mut self.constant_push {
+            *pc = map(*pc);
+        }
+        if let Some(pc) = &mut self.last_op {
+            *pc = map(*pc);
+        }
+        self.initialized_this_at = map(self.initialized_this_at);
+        true
+    }
+}

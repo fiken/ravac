@@ -136,11 +136,14 @@ impl Context<'_, '_> {
         self.resources.pop().unwrap().gaps
     }
 
-    /// Whether leaving entries from `depth` runs code.
-    pub(super) fn crosses_cleanup(&self, depth: usize) -> bool {
-        self.resources[depth..]
-            .iter()
-            .any(|c| !matches!(c.finalizer, Finalizer::Catches))
+    /// Whether leaving entries from `depth` runs code. With `values`, only a `finally` or resource
+    /// close counts: a `monitorexit` keeps the operand stack.
+    pub(super) fn crosses_cleanup(&self, depth: usize, values: bool) -> bool {
+        self.resources[depth..].iter().any(|c| match c.finalizer {
+            Finalizer::Catches => false,
+            Finalizer::Monitor(_) => !values,
+            _ => true,
+        })
     }
 
     /// javac's `unwind`: runs the finalizers from the innermost entry down to `depth`. Returns
@@ -329,7 +332,7 @@ impl Context<'_, '_> {
     }
 
     /// Delivers an exit's state to its target after the `finally` blocks it crosses.
-    fn route(&mut self, destination: BranchTarget, edge: usize, state: FinalAssignments) {
+    pub(super) fn route(&mut self, destination: BranchTarget, edge: usize, state: FinalAssignments) {
         let depth = match destination {
             BranchTarget::Yield(i, _) => self.yields[i].resources,
             BranchTarget::Break(i) => self.breaks[i].resources,

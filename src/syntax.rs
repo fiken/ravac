@@ -2002,6 +2002,40 @@ pub struct Switch {
     pub groups: Vec<SwitchGroup>,
 }
 
+impl Switch {
+    /// javac's `Gen.hasTry`: a switch expression containing a `try` that `Lower.visitTry` keeps
+    /// stashes the operand stack.
+    pub fn has_try(&self) -> bool {
+        fn any(body: &[Statement]) -> bool {
+            body.iter().any(|statement| match &statement.kind {
+                Stmt::Resource(..) => true,
+                Stmt::Try(body, _) => !body.is_empty(),
+                Stmt::Finally(body, cleanup, _) => match body.as_slice() {
+                    _ if cleanup.is_empty() => any(body),
+                    [Statement {
+                        kind: Stmt::Try(inner, _),
+                        ..
+                    }] if inner.is_empty() => any(cleanup),
+                    [] => any(cleanup),
+                    _ => true,
+                },
+                Stmt::Block(body)
+                | Stmt::Locals(body)
+                | Stmt::For(body)
+                | Stmt::Labeled(_, _, body)
+                | Stmt::ForEach(_, _, body)
+                | Stmt::Synchronized(_, body)
+                | Stmt::DoWhile(body, _) => any(body),
+                Stmt::Loop(_, body, update, _) => any(body) || any(update),
+                Stmt::If(_, yes, no, _) => any(yes) || any(no),
+                Stmt::Switch(switch) => switch.groups.iter().any(|g| any(&g.body)),
+                _ => false,
+            })
+        }
+        self.groups.iter().any(|g| any(&g.body))
+    }
+}
+
 #[derive(Clone)]
 pub struct SwitchGroup {
     pub offset: usize,
@@ -2678,15 +2712,16 @@ impl Expr {
         }
     }
 
-    /// Branches that keep the operands below them on the stack, as javac's Gen does. Switch
-    /// expressions still need an empty stack here.
+    /// Branches that keep the operands below them on the stack, as javac's Gen does. A switch
+    /// expression with `try` stashes them itself.
     pub fn branches_on_stack(&self) -> bool {
-        self.branches() && !self.contains_switch()
+        self.branches()
     }
 
+    /// Contains a switch expression with `try`, which stashes the operand stack below it.
     pub fn contains_switch(&self) -> bool {
         match self {
-            Self::Switch(_) => true,
+            Self::Switch(switch) => switch.has_try(),
             Self::Conditional(c, y, n, _) => {
                 c.contains_switch() || y.contains_switch() || n.contains_switch()
             }

@@ -25,6 +25,9 @@ pub(super) struct YieldTarget {
     result: Option<Type>,
     /// Each `yield` loads the result slot again before jumping, like javac's `switchResult`.
     reload: bool,
+    /// javac's `stackBeforeSwitchExpression`: operands stored before the switch, bottom first,
+    /// which each `yield` loads again.
+    stash: Vec<(usize, Type)>,
     /// The switch's type, known in advance, for converting values left on the stack.
     expected: Option<Type>,
     /// Values yielded across cleanup, with stored type and optional int constant (1 for the taken
@@ -53,45 +56,9 @@ struct YieldExit {
     stacked: bool,
 }
 
-/// javac's `hasTry`. An exception handler sees the selector slot with its selector type, preventing
-/// a `yield` there from reusing it for the result.
-fn has_handler(body: &[Statement]) -> bool {
-    body.iter().any(|statement| match &statement.kind {
-        Stmt::Try(..) | Stmt::Finally(..) | Stmt::Resource(..) | Stmt::Synchronized(..) => true,
-        Stmt::Block(body)
-        | Stmt::Locals(body)
-        | Stmt::For(body)
-        | Stmt::Labeled(_, _, body)
-        | Stmt::ForEach(_, _, body)
-        | Stmt::DoWhile(body, _) => has_handler(body),
-        Stmt::Loop(_, body, update, _) => has_handler(body) || has_handler(update),
-        Stmt::If(_, yes, no, _) => has_handler(yes) || has_handler(no),
-        Stmt::Switch(switch) => switch.groups.iter().any(|g| has_handler(&g.body)),
-        _ => false,
-    })
-}
-
-/// Statements whose cleanup a `yield` crosses.
 fn declares_locals(body: &[Statement]) -> bool {
     body.iter()
         .any(|stmt| matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)))
-}
-
-fn has_cleanup(body: &[Statement]) -> bool {
-    body.iter().any(|statement| match &statement.kind {
-        Stmt::Finally(..) | Stmt::Resource(..) | Stmt::Synchronized(..) => true,
-        Stmt::Try(body, ..)
-        | Stmt::Block(body)
-        | Stmt::Locals(body)
-        | Stmt::For(body)
-        | Stmt::Labeled(_, _, body)
-        | Stmt::ForEach(_, _, body)
-        | Stmt::DoWhile(body, _) => has_cleanup(body),
-        Stmt::Loop(_, body, update, _) => has_cleanup(body) || has_cleanup(update),
-        Stmt::If(_, yes, no, _) => has_cleanup(yes) || has_cleanup(no),
-        Stmt::Switch(switch) => switch.groups.iter().any(|g| has_cleanup(&g.body)),
-        _ => false,
-    })
 }
 
 fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
@@ -222,7 +189,7 @@ impl YieldTarget {
             jump,
             ty,
             int_constant,
-            stacked: false,
+            stacked: self.reload,
         });
         merge_state(&mut self.state, state);
     }
@@ -1304,7 +1271,10 @@ impl Context<'_, '_> {
             .last()
             .ok_or("yield outside switch expression")?;
         let depth = entry.resources;
-        let crossing = self.crosses_cleanup(depth);
+        let crossing = self.crosses_cleanup(
+            depth,
+            !matches!(entry.context, YieldContext::Condition(_)),
+        );
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             let branch = self.condition_jumps_at(
@@ -1423,17 +1393,32 @@ impl Context<'_, '_> {
         if crossing && slot.is_none() {
             return Err("yield across cleanup without a result slot".into());
         }
+        // javac's `switchResult` is loaded again before the jump, above the stashed operands.
+        let reload = (entry.reload && ty != Type::Void).then(|| entry.stash.clone());
         if crossing {
-            entry.crossing.push((ty, int_constant));
+            entry.crossing.push((ty.clone(), int_constant));
             let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
-            return self.branch_to(target, self.finals.clone());
+            let Some(stash) = reload else {
+                return self.branch_to(target, self.finals.clone());
+            };
+            if self.unwind(depth)? {
+                self.reload_switch_result(&stash, slot, &ty)?;
+                let edge = self.code.jump(0xa7, 0);
+                self.end_gaps(depth);
+                self.route(target, edge, self.finals.clone());
+                self.code.set_depth(0);
+            } else {
+                self.end_gaps(depth);
+            }
+            return Ok(());
         }
-        // javac's `switchResult` is loaded again before the jump.
-        let reload = entry.reload && ty != Type::Void;
-        self.unwind(depth)?;
-        if reload && let Some(slot) = slot {
-            self.code.load(slot, &ty)?;
+        let alive = self.unwind(depth)?;
+        if let Some(stash) = &reload
+            && alive
+        {
+            self.reload_switch_result(stash, slot, &ty)?;
         }
+        let reload = reload.is_some();
         let jump = self.code.jump(0xa7, 0);
         self.end_gaps(depth);
         let entry = self.yields.last_mut().unwrap();
@@ -1447,6 +1432,52 @@ impl Context<'_, '_> {
         if slot.is_none() || reload {
             self.code.set_depth(0);
         }
+        Ok(())
+    }
+
+    fn reload_switch_result(
+        &mut self,
+        stash: &[(usize, Type)],
+        slot: Option<usize>,
+        ty: &Type,
+    ) -> Result<()> {
+        for (at, stashed) in stash {
+            self.code.load(*at, stashed)?;
+        }
+        self.code.load(slot.ok_or("reloaded switch result without a slot")?, ty)
+    }
+
+    /// javac's `doHandleSwitchExpression` for a switch containing `try`: stores the operand stack
+    /// to temporaries, top first, so that handlers start with an empty stack.
+    fn stash_operands(&mut self) -> Result<Vec<(usize, Type)>> {
+        if !self.code.empty_stack() {
+            return Err("untracked operand below a switch expression with try".into());
+        }
+        let mut stash = vec![];
+        while let Some(item) = self.code.held_items().last() {
+            let ty = match item {
+                Held::Value(ty) => ty.clone(),
+                Held::Class(_) => Type::Object(self.class.name.clone()),
+                _ => return Err("uninitialized operand below a switch expression with try".into()),
+            };
+            self.code.release(1);
+            let slot = self.declare(&format!("<stash:{}>", self.locals.len()), &ty)?;
+            self.code.store(slot, &ty)?;
+            stash.push((slot, ty));
+        }
+        stash.reverse();
+        Ok(stash)
+    }
+
+    /// Holds the stashed operands again below the switch's value, as `reload_switch_result`
+    /// leaves them at each exit.
+    fn restore_stash(&mut self, stash: &[(usize, Type)]) -> Result<()> {
+        let depth = self.code.stack_depth();
+        self.code
+            .set_depth(stash.iter().map(|(_, ty)| ty.width()).sum());
+        self.code
+            .hold_below(stash.iter().map(|(_, ty)| Held::value(ty)).collect())?;
+        self.code.set_depth(depth);
         Ok(())
     }
 
@@ -2265,7 +2296,7 @@ impl Context<'_, '_> {
                 | YieldContext::AnonymousQualifier
                 | YieldContext::Assignment(_)
                 | YieldContext::Argument(_)),
-            ) if !self.probing_types && switch.groups.iter().any(|g| has_handler(&g.body)) => {
+            ) if !self.probing_types && switch.has_try() => {
                 // If the probe fails, actual compilation reports the error.
                 let ty = match context {
                     YieldContext::Assignment(ty) | YieldContext::Argument(ty) => Some(ty.clone()),
@@ -2278,10 +2309,19 @@ impl Context<'_, '_> {
             }
             _ => None,
         };
-        // A `yield` across ravac's cleanup stores into a result slot declared first.
-        let cleanup = switch.groups.iter().any(|g| has_cleanup(&g.body));
+        let patterns = switch
+            .groups
+            .iter()
+            .flat_map(|g| &g.labels)
+            .any(|l| matches!(l, CaseLabel::Pattern(..)));
+        // Like javac, a switch with `try` stashes the operand stack and declares its result before
+        // the selector. TransPatterns' temporaries come first.
+        let mut stash = vec![];
         let mut result = match result {
-            Some(ty) if cleanup => Some((self.declare_switch_result(scope, &ty, false)?, ty)),
+            Some(ty) if !patterns => {
+                stash = self.stash_operands()?;
+                Some((self.declare_switch_result(scope, &ty, true)?, ty))
+            }
             Some(ty) => Some((usize::MAX, ty)),
             None => None,
         };
@@ -2341,13 +2381,8 @@ impl Context<'_, '_> {
         {
             return Err("invalid switch selector".into());
         }
-        let patterns = switch
-            .groups
-            .iter()
-            .flat_map(|g| &g.labels)
-            .any(|l| matches!(l, CaseLabel::Pattern(..)));
         // Without a result slot, a `yield` across cleanup stores into the selector's slot.
-        let handler = switch.groups.iter().any(|g| has_handler(&g.body));
+        let handler = switch.has_try();
         let stack = expression && (result.is_some() || !handler);
         let direct = if map_on_stack {
             Some(DirectSwitch::EnumMap)
@@ -2384,16 +2419,18 @@ impl Context<'_, '_> {
             slot
         };
         if !indy
-            && !cleanup
+            && patterns
             && let Some((slot, ty)) = &mut result
         {
+            stash = self.stash_operands()?;
             *slot = self.declare_switch_result(scope, ty, true)?;
         }
         let restart = if indy {
             let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
             self.code.op(0x03, 1);
             self.code.store(index, &Type::Int)?;
-            if !cleanup && let Some((slot, ty)) = &mut result {
+            if patterns && let Some((slot, ty)) = &mut result {
+                stash = self.stash_operands()?;
                 *slot = self.declare_switch_result(scope, ty, true)?;
             }
             let locals = self.frame_locals();
@@ -2507,7 +2544,8 @@ impl Context<'_, '_> {
                     .as_ref()
                     .map(|(slot, _)| *slot)
                     .or((!stack).then_some(slot)),
-                reload: result.is_some() && !cleanup,
+                reload: result.is_some(),
+                stash: std::mem::take(&mut stash),
                 result: result.map(|(_, ty)| ty),
                 expected,
                 crossing: vec![],
@@ -2736,6 +2774,7 @@ impl Context<'_, '_> {
             }
         }
         self.conditional = before;
+        self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
@@ -2753,6 +2792,7 @@ impl Context<'_, '_> {
                     YieldContext::Condition(_) => Type::Boolean,
                     _ => Type::Object("java/lang/Object".into()),
                 };
+                self.restore_stash(&target.stash)?;
                 self.code.default_value(&ty);
                 self.finals = initial;
                 return Ok(SwitchOutcome::Value(ty));
@@ -2786,6 +2826,7 @@ impl Context<'_, '_> {
                 } else {
                     Type::Null
                 };
+                self.restore_stash(&target.stash)?;
                 self.code.default_value(&result);
                 return Ok(SwitchOutcome::Value(result));
             }
@@ -2820,6 +2861,7 @@ impl Context<'_, '_> {
                     self.code.load(slot, &result)?;
                 }
                 let locals = self.frame_locals();
+                self.restore_stash(&target.stash)?;
                 self.code.land_values(
                     stacked.into_iter().map(|e| e.jump).collect(),
                     locals,

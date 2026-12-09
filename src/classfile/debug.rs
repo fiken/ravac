@@ -342,3 +342,19 @@ fn add_line(lines: &mut Vec<(usize, u16)>, pc: usize, line: u16) {
         lines.push((pc, line));
     }
 }
+
+impl DebugTables {
+    pub(super) fn shift(&mut self, map: &impl Fn(usize) -> usize) {
+        for (start, end, ..) in &mut self.coverage {
+            *start = map(*start);
+            *end = map(*end);
+        }
+        for (pc, _) in &mut self.lines {
+            *pc = map(*pc);
+        }
+        for var in self.locals.iter_mut().chain(self.open.iter_mut().map(|(_, v)| v)) {
+            var.start = map(var.start);
+            var.end = map(var.end);
+        }
+    }
+}

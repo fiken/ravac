@@ -1021,11 +1021,14 @@ impl Code {
             pool_start: pool.items.len(),
         });
     }
-    pub fn append_expression(&mut self, expression: Code) -> Result<()> {
+    pub fn append_expression(&mut self, mut expression: Code) -> Result<()> {
         if expression.switches {
-            // Switch padding assumed the buffer's origin; realign with `nop`s if it moved.
-            while (self.origin + self.position()) % 4 != expression.origin % 4 {
-                self.bytes.push(0x00);
+            // Switch padding assumed the buffer's origin; re-pad, or realign with `nop`s.
+            let origin = self.origin + self.position();
+            if origin % 4 != expression.origin % 4 && !expression.realign(origin) {
+                while (self.origin + self.position()) % 4 != expression.origin % 4 {
+                    self.bytes.push(0x00);
+                }
             }
             self.switches = true;
         }
@@ -1260,6 +1263,10 @@ impl Code {
 
     pub fn held_count(&self) -> usize {
         self.held.len()
+    }
+
+    pub fn held_items(&self) -> &[Held] {
+        &self.held
     }
 
     pub fn move_receiver_below(&mut self, value: &Type) {

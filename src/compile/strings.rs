@@ -628,10 +628,8 @@ impl Context<'_, '_> {
     ) -> Result<Type> {
         let string = Type::Object(STRING.into());
         for (expr, site) in terms {
-            let stacked = expr.branches_on_stack();
-            let branch = expr.branches() && !stacked;
-            if branch && call.slots != 0
-                || call.slots > MAX_CONCAT_SLOTS - 2
+            let stacked = expr.branches();
+            if call.slots > MAX_CONCAT_SLOTS - 2
                 || call.recipe.len() >= RECIPE_LIMIT
             {
                 std::mem::take(&mut call).emit(self)?;
@@ -662,10 +660,6 @@ impl Context<'_, '_> {
                 let ty = self.string_operand(expr, site.right, compound);
                 self.code.release(call.types.len());
                 ty?
-            } else if branch && call.slots != 0 {
-                self.with_saved_operand(&string, |ctx| {
-                    ctx.string_operand(expr, site.right, compound)
-                })?
             } else {
                 self.string_operand(expr, site.right, compound)?
             };
@@ -684,15 +678,11 @@ impl Context<'_, '_> {
         let builder = Type::Object(BUILDER.into());
         for (expr, site) in terms {
             operator = site.operator;
-            let ty = if expr.branches_on_stack() {
+            let ty = if expr.branches() {
                 self.code.hold_below(vec![Held::Value(builder.clone())])?;
                 let ty = self.string_operand(expr, site.right, compound);
                 self.code.release(1);
                 ty?
-            } else if expr.branches() {
-                self.with_saved_operand(&builder, |ctx| {
-                    ctx.string_operand(expr, site.right, compound)
-                })?
             } else {
                 self.string_operand(expr, site.right, compound)?
             };

@@ -2238,8 +2238,12 @@ impl<'a, 'p> Context<'a, 'p> {
                         else {
                             return Ok(None);
                         };
-                        let stacked = !args.iter().any(Expr::contains_switch);
-                        saved = self.save_call_arguments(args, &params, stacked)?;
+                        let storage = if args.iter().any(Expr::contains_switch) {
+                            ArgumentStorage::Locals
+                        } else {
+                            ArgumentStorage::Buffers
+                        };
+                        saved = self.save_call_arguments(args, &params, storage)?;
                         saved.names.as_slice()
                     } else {
                         args
@@ -4610,6 +4614,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 params: candidates[0].params.clone(),
                 captured: vec![],
                 selected: None,
+                expand: false,
             }));
         }
         let mut pool = Pool::default();
@@ -4672,6 +4677,7 @@ impl<'a, 'p> Context<'a, 'p> {
             params,
             captured: call.captured,
             selected,
+            expand: call.expand,
         }))
     }
 
@@ -4709,18 +4715,17 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
-    /// With `stacked`, compiles the arguments into buffers that `emit_arguments` places above the
-    /// receiver, as javac does. Otherwise stores them to locals.
+    /// Compiles the arguments into `storage`. Held arguments stay held.
     fn save_call_arguments(
         &mut self,
         args: &[Expr],
         parameters: &BranchParameters,
-        stacked: bool,
+        storage: ArgumentStorage,
     ) -> Result<SavedCallArguments> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
-        let result = self.spill_call_arguments(args, &parameters.params, stacked);
+        let result = self.spill_call_arguments(args, &parameters.params, storage);
         self.captured_calls.truncate(start);
         result
     }
@@ -4728,8 +4733,9 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         args: &[Expr],
         parameter_types: &[Type],
-        stacked: bool,
+        storage: ArgumentStorage,
     ) -> Result<SavedCallArguments> {
+        let stacked = storage == ArgumentStorage::Buffers;
         if parameter_types.len() < args.len() {
             return Err("inconsistent invocation arity".into());
         }
@@ -4759,6 +4765,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             if let Some(code) = code {
                 saved.code.push(code);
+            } else if storage == ArgumentStorage::Held {
+                self.code.hold_value(ty);
             } else {
                 let name = format!("<call-arg:{}>", self.locals.len());
                 let slot = self.declare(&name, ty)?;
@@ -4766,7 +4774,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 saved.names.push(Expr::Name(name, None));
             }
         }
-        if stacked {
+        if storage != ArgumentStorage::Locals {
             for ty in &parameter_types[..args.len()] {
                 let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
                 self.declare(&name, ty)?;
@@ -4975,17 +4983,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 let result = self.expr(arg);
                 self.code.release(1);
                 result?
-            } else if arg.branches() {
-                let slot = self.local_slots();
-                let stream = Type::Object("java/io/PrintStream".into());
-                self.code.store(slot, &stream)?;
-                self.locals
-                    .push(("<println receiver>".into(), stream.clone()));
-                let result = self.expr(arg)?;
-                self.code.load(slot, &stream)?;
-                self.code.move_receiver_below(&result);
-                self.locals.pop();
-                result
             } else {
                 self.expr(arg)?
             };
@@ -5277,6 +5274,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         let mut branch_selected = None;
         let mut stacked_receiver = None;
+        let mut preloaded_this = false;
         let input_args = args;
         let args = if !matches!(context, CallContext::Evidence) && args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
@@ -5299,24 +5297,51 @@ impl<'a, 'p> Context<'a, 'p> {
                     has_instance,
                 ));
             };
-            let stacked = !args.iter().any(Expr::contains_switch);
+            let storage = if !args.iter().any(Expr::contains_switch) {
+                ArgumentStorage::Buffers
+            } else if parameter_types.expand {
+                ArgumentStorage::Locals
+            } else {
+                ArgumentStorage::Held
+            };
+            let held = self.code.held_count();
             let receiver = if has_instance == Some(true) {
                 let ty = super_target
                     .map(|target| Type::Object(target.host.name.clone()))
                     .or_else(|| receiver_type.clone())
                     .unwrap_or_else(|| Type::Object(self.class.name.clone()));
-                if stacked {
-                    stacked_receiver = Some(ty);
-                    None
-                } else {
-                    let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
-                    self.code.store(slot, &ty)?;
-                    Some((slot, ty))
+                match storage {
+                    ArgumentStorage::Buffers => {
+                        stacked_receiver = Some(ty);
+                        None
+                    }
+                    ArgumentStorage::Held => {
+                        self.code.hold_value(&ty);
+                        None
+                    }
+                    ArgumentStorage::Locals => {
+                        let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
+                        self.code.store(slot, &ty)?;
+                        Some((slot, ty))
+                    }
                 }
             } else {
+                // javac loads the implicit receiver before the arguments.
+                let candidate = &candidates[parameter_types.selected.unwrap_or(0)];
+                if storage == ArgumentStorage::Held
+                    && has_instance.is_none()
+                    && candidate.flags & STATIC == 0
+                {
+                    let qualifier = candidate.qualifier;
+                    if self.try_load_lexical_this(qualifier, site.map(|s| s.selector))? {
+                        self.code.hold_value(&Type::Object(qualifier.name.clone()));
+                        preloaded_this = true;
+                    }
+                }
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types, stacked)?;
+            saved = self.save_call_arguments(args, &parameter_types, storage)?;
+            self.code.release(self.code.held_count() - held);
             branch_selected = parameter_types.selected.filter(|_| infer::jls());
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
@@ -5474,8 +5499,9 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         match (has_instance, is_static) {
             (Some(false) | None, false) => {
-                if has_instance == Some(false)
-                    || !self.try_load_lexical_this(owner, site.map(|s| s.selector))?
+                if !preloaded_this
+                    && (has_instance == Some(false)
+                        || !self.try_load_lexical_this(owner, site.map(|s| s.selector))?)
                 {
                     if has_instance.is_some() || !argument_errors.erroneous {
                         let early = has_instance.is_none() && self.uninitialized_receiver(owner)?;
@@ -5757,12 +5783,12 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             let stacked = !args.iter().any(Expr::contains_switch);
             if stacked {
-                saved = self.save_call_arguments(args, &params, true)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Buffers)?;
             } else {
                 let ty = Type::Object(binary.into());
                 let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
                 self.code.store(slot, &ty)?;
-                saved = self.save_call_arguments(args, &params, false)?;
+                saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
                 self.code.load(slot, &ty)?;
                 self.code
                     .mark_uninitialized_local(self.frame_index(scope), allocation);
@@ -6876,19 +6902,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
                 self.code.release(3);
                 value?;
-            } else if v.branches() {
-                let array = self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
-                self.code.store(array, ty)?;
-                self.attribution_at(offset, |ctx| {
-                    ctx.checked_assignment_at(v, element, positions.get(index).copied())
-                })?;
-                let value = self.scratch_slot();
-                self.code.store(value, element)?;
-                self.code.load(array, ty)?;
-                self.code.op(0x59, 1);
-                self.code.integer(index as i32, self.pool);
-                self.code.load(value, element)?;
-                self.locals.pop();
             } else {
                 self.code.op(0x59, 1);
                 self.code.integer(index as i32, self.pool);
@@ -7821,13 +7834,6 @@ impl<'a, 'p> Context<'a, 'p> {
             let value = self.checked_expr(index, &Type::Int);
             self.code.release(1);
             value?;
-        } else if index.branches() {
-            let slot = self.declare(&format!("<array:{}>", self.locals.len()), &array)?;
-            self.code.store(slot, &array)?;
-            self.checked_expr(index, &Type::Int)?;
-            self.code.load(slot, &array)?;
-            self.code.op(0x5f, 0);
-            self.locals.pop();
         } else {
             self.checked_expr(index, &Type::Int)?;
         }
@@ -7896,20 +7902,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 let value = self.located_assignment(rhs, &element);
                 self.code.release(2);
                 value?;
-            } else if rhs.expr.branches() {
-                let scope = self.locals.len();
-                let array = element.clone().array_of(1);
-                let pos = self.declare(&format!("<array-index:{scope}>"), &Type::Int)?;
-                self.code.store(pos, &Type::Int)?;
-                let receiver = self.declare(&format!("<array-target:{scope}>"), &array)?;
-                self.code.store(receiver, &array)?;
-                self.located_assignment(rhs, &element)?;
-                let value = self.scratch_slot();
-                self.code.store(value, &element)?;
-                self.code.load(receiver, &array)?;
-                self.code.load(pos, &Type::Int)?;
-                self.code.load(value, &element)?;
-                self.truncate_locals(scope);
             } else {
                 self.located_assignment(rhs, &element)?;
             }
@@ -8032,14 +8024,6 @@ impl<'a, 'p> Context<'a, 'p> {
             let value = self.field_assignment_value(rhs, &value_type, &field.ty);
             self.code.release(1);
             value?;
-        } else if field.flags & STATIC == 0 && rhs.expr.branches() {
-            let ty = Type::Object(owner.name.clone());
-            let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
-            self.code.store(slot, &ty)?;
-            self.field_assignment_value(rhs, &value_type, &field.ty)?;
-            self.code.load(slot, &ty)?;
-            self.code.move_receiver_below(&field.ty);
-            self.locals.pop();
         } else {
             self.field_assignment_value(rhs, &value_type, &field.ty)?;
         }
@@ -9255,7 +9239,7 @@ impl<'a, 'p> Context<'a, 'p> {
         rhs: &Expr,
         prepare_left: impl FnOnce(&mut Self, &Type, &Type) -> Result<Type>,
     ) -> Result<(Type, Type)> {
-        if !rhs.branches() || rhs.branches_on_stack() {
+        if !rhs.contains_switch() {
             let outer = std::mem::take(&mut self.code);
             let right = self.expr(rhs);
             let code = std::mem::replace(&mut self.code, outer);
@@ -9276,22 +9260,16 @@ impl<'a, 'p> Context<'a, 'p> {
         let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
         Ok((left, right))
     }
+    /// Like javac, keeps `left` on the stack below `evaluate`, which may stash it.
     fn with_saved_operand(
         &mut self,
         left: &Type,
         evaluate: impl FnOnce(&mut Self) -> Result<Type>,
     ) -> Result<Type> {
-        let slot = self.local_slots();
-        self.code.store(slot, left)?;
-        self.locals
-            .push((format!("<operand:{slot}>"), left.clone()));
-        let right = evaluate(self)?;
-        let scratch = self.scratch_slot();
-        self.code.store(scratch, &right)?;
-        self.code.load(slot, left)?;
-        self.code.load(scratch, &right)?;
-        self.locals.pop();
-        Ok(right)
+        self.code.hold_value(left);
+        let right = evaluate(self);
+        self.code.release(1);
+        right
     }
 
     fn unbox_operand(&mut self, operand: &Type) -> Result<Type> {
@@ -10259,6 +10237,19 @@ struct BranchParameters {
     params: Vec<Type>,
     captured: Vec<infer::CapturedCall>,
     selected: Option<usize>,
+    /// The selected method packs trailing arguments into a varargs array.
+    expand: bool,
+}
+
+/// Where `save_call_arguments` puts each argument.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgumentStorage {
+    /// Buffers that `emit_arguments` places above the receiver.
+    Buffers,
+    /// Held on the operand stack, as javac leaves them below a switch expression with `try`.
+    Held,
+    /// Locals.
+    Locals,
 }
 
 /// Names an argument already compiled into `SavedCallArguments::code`. Reading it emits nothing.
