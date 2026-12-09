@@ -2839,6 +2839,17 @@ fn restricted_type(word: &str, release: u8) -> Option<u8> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Default)]
+enum RestrictedNames {
+    /// At the type tree, `[` for an array type.
+    #[default]
+    Tree,
+    /// At the name, as javac's `variableDeclaratorRest` for a local.
+    Name,
+    /// Not checked (`new`, `throws`, class literals, method reference qualifiers).
+    Unchecked,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum LambdaParameterKind {
     Implicit,
@@ -3254,6 +3265,9 @@ struct Parser<'a> {
     /// javac accepts `var` in a nested record pattern during parsing and rejects it during
     /// attribution.
     allow_restricted_type: bool,
+    /// Where javac's `unannotatedType` check reports `record`, `sealed` and `permits` as the
+    /// next type's name.
+    restricted_names: RestrictedNames,
     allow_yield_statement: bool,
     type_applications: Option<Vec<TypeApplication>>,
     release: u8,
@@ -3580,6 +3594,7 @@ impl<'a> Source<'a> {
             locate_bounds: false,
             header_context: None,
             allow_restricted_type: false,
+            restricted_names: RestrictedNames::Tree,
             allow_yield_statement: self.release >= 14,
             type_applications: None,
             release: self.release,
@@ -4435,6 +4450,7 @@ impl<'a> Parser<'a> {
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
         if reference && (end != name_end || primitive) {
             self.allow_restricted_type = self.peek() == "yield";
+            self.restricted_names = RestrictedNames::Unchecked;
             let ty = self.positioned_type(
                 reference_annotations,
                 TypeTarget::Reference { constructor: false },
@@ -4456,7 +4472,10 @@ impl<'a> Parser<'a> {
             Type::Void
         } else {
             self.allow_restricted_type = self.peek() == "yield";
-            self.ty()?
+            self.restricted_names = RestrictedNames::Unchecked;
+            let ty = self.ty();
+            self.restricted_names = RestrictedNames::Tree;
+            ty?
         };
         let mut element = &ty;
         while let Type::Array(inner) = element {
@@ -6330,6 +6349,7 @@ impl<'a> Parser<'a> {
                         .map_err(|_| "too many declared exceptions")?;
                     let target = TypeTarget::Throws(index);
                     self.allow_restricted_type = self.peek() == "yield";
+                    self.restricted_names = RestrictedNames::Unchecked;
                     let exception = if index == 0 && class.definition.is_some() {
                         let (exception, site) = self.located_bound(&mut annotations, target)?;
                         self.declaration_errors
@@ -7788,13 +7808,16 @@ impl<'a> Parser<'a> {
             self.var_dimensions(var, &mut annotations)?;
             None
         } else if !annotations.is_empty() || readonly || self.local_declaration_start() {
-            Some(self.locate_type_arguments(None, |p| {
+            self.restricted_names = RestrictedNames::Name;
+            let ty = self.locate_type_arguments(None, |p| {
                 if annotations.is_empty() && !readonly {
                     p.declared_value_type(&mut annotations, true, None, DimensionMode::ExprOrType)
                 } else {
                     p.declared_type(&mut annotations, TypeTarget::Declared)
                 }
-            })?)
+            });
+            self.restricted_names = RestrictedNames::Tree;
+            Some(ty?)
         } else {
             return Ok(None);
         };
@@ -8737,6 +8760,7 @@ impl<'a> Parser<'a> {
             let mut annotated_names = vec![];
             // javac skips restricted type name checks in `new`.
             self.allow_restricted_type = true;
+            self.restricted_names = RestrictedNames::Unchecked;
             let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
             let base_issues = &self.checks.enter_issues[checks.enter..];
             let ambiguous = base_issues.iter().any(|issue| issue.ambiguous_type());

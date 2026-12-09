@@ -440,3 +440,36 @@ fn missing_type_names_are_reported_like_javac() {
     compare("class_assert", "assert.java", "public class assert {}\n", &[]);
     compare("type_parameter_gap", "B.java", "class B<T, , V> {}\n", &[]);
 }
+
+#[test]
+fn restricted_type_names_follow_javacs_unannotated_type() {
+    let source = r#"interface permits { static void foo() {} }
+class sealed {}
+class X {
+    permits f;
+    permits[][] g;
+    java.util.List<? extends permits> l;
+    permits m(permits[] a, permits... b) throws permits { return null; }
+    <T extends permits> void n() {
+        permits p = null;
+        permits[] q = null;
+        Object o = new permits[10];
+        o = new java.util.ArrayList<permits[]>();
+        o = (permits[]) null;
+        o = (Object & permits) null;
+        o = permits.class;
+        permits.foo();
+        java.util.function.Supplier<Object> s = permits::new;
+        boolean b = o instanceof permits;
+        switch (o) { case permits r -> {} default -> {} }
+        try {} catch (sealed e) {}
+        for (permits t : new java.util.ArrayList<permits>()) {}
+        java.util.function.Function<permits, permits> f = (permits u) -> u;
+        java.util.List<record> w;
+    }
+    class Q extends sealed implements permits {}
+    record R(permits p) {}
+}
+"#;
+    compare("restricted_names", "X.java", source, &[]);
+}

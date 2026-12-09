@@ -1364,6 +1364,23 @@ impl Parser<'_> {
         let start = self.pos;
         let end = self.end_of_name();
         let var_allowed = std::mem::take(&mut self.allow_restricted_type);
+        let restricted_names = std::mem::take(&mut self.restricted_names);
+        if end == start + 1
+            && self.words[end].1 != "<"
+            && restricted_names != RestrictedNames::Unchecked
+            && let name @ ("record" | "sealed" | "permits") = self.peek()
+            && restricted_type(name, self.release).is_some()
+        {
+            let tree = if self.words[end].1 == "[" && restricted_names == RestrictedNames::Tree {
+                end
+            } else {
+                start
+            };
+            self.declaration_errors.push((
+                self.words[tree].0,
+                DeclarationError::RestrictedType(name.into(), RestrictedUse::Here),
+            ));
+        }
         if self.words[end - 1].1 != "yield" {
             if self.words[end].1 != "<" {
                 self.restricted_type_warning(end - 1);
