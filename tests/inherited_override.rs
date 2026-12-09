@@ -914,3 +914,18 @@ fn members_come_from_the_first_supertype_in_declaration_order() {
     );
     assert_eq!(diagnostics.matches("compiler.err").count(), 4);
 }
+
+#[test]
+fn record_components_cannot_be_named_like_object_methods() {
+    let diagnostics = compare_diagnostics(
+        "record-object-method-components",
+        &[("X.java", "record X(int clone, int wait, int hashCode, String name) {}")],
+        &["-XDrawDiagnostics"],
+    );
+    assert_eq!(
+        diagnostics
+            .matches("compiler.err.illegal.record.component.name")
+            .count(),
+        3
+    );
+}

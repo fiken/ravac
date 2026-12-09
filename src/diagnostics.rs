@@ -246,6 +246,8 @@ pub enum DeclarationError {
     CyclicBound(String),
     /// `throws` after a compact constructor's name, rejected by javac's parser.
     CompactConstructorThrows(String),
+    /// A record component named like a no-argument method of `Object`.
+    IllegalRecordComponentName(String),
     /// `permits` on a class or interface that is not sealed, rejected by javac's parser.
     PermitsWithoutSealed(&'static str),
     RepeatedInterface,
@@ -738,6 +740,12 @@ impl DeclarationError {
             (Self::CyclicBound(name), true) => format!("compiler.err.cyclic.inheritance: {name}"),
             (Self::PermitsWithoutSealed(kind), true) => format!("compiler.err.invalid.permits.clause: (compiler.misc.class.is.not.sealed: {kind})"),
             (Self::PermitsWithoutSealed(kind), false) => format!("invalid permits clause\n  ({kind} must be sealed)"),
+            (Self::IllegalRecordComponentName(name), true) => {
+                format!("compiler.err.illegal.record.component.name: {name}")
+            }
+            (Self::IllegalRecordComponentName(name), false) => {
+                format!("illegal record component name {name}")
+            }
             (Self::CompactConstructorThrows(name), true) => format!("compiler.err.invalid.canonical.constructor.in.record: (compiler.misc.compact), {name}, (compiler.misc.throws.clause.not.allowed.for.canonical.constructor: (compiler.misc.compact))"),
             (Self::CompactConstructorThrows(name), false) => format!("invalid compact constructor in record {name}\n  (throws clause not allowed for compact constructor)"),
             (Self::CyclicBound(name), false) => {

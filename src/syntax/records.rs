@@ -88,6 +88,15 @@ impl Parser<'_> {
         self.record_identity_type(&leaf, start);
         let site = self.words[self.pos].0;
         let name = self.name()?;
+        // javac's Attr rejects components named like a no-argument method of Object.
+        if matches!(
+            name.as_str(),
+            "clone" | "finalize" | "getClass" | "hashCode" | "notify" | "notifyAll" | "toString"
+                | "wait"
+        ) {
+            self.declaration_errors
+                .push((site, DeclarationError::IllegalRecordComponentName(name.clone())));
+        }
         let after_name = self.parameter_dimensions(&mut positioned, varargs, true)?;
         let ty = leaf.with_dimensions(dims + after_name)?;
         annotations.extend(positioned);
