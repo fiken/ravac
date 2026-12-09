@@ -4557,6 +4557,10 @@ impl<'a> Parser<'a> {
             return Ok(Some(Expr::Super(Some(owner), dot)));
         }
         let (type_end, end) = self.type_expression_end(name_end);
+        if self.peek() == "void" && end != name_end {
+            // javac's `term3` takes only `void.class`.
+            return Ok(None);
+        }
         let reference = self.words.get(end).is_some_and(|t| t.1 == "::");
         if reference
             && end == name_end
@@ -4948,29 +4952,6 @@ impl<'a> Parser<'a> {
             self.class_members(member, "<unnamed>")?;
             return Ok(None);
         }
-        let illegal = flags & !(ABSTRACT | STRICTFP | PUBLIC | FINAL);
-        if illegal != 0 {
-            let names: Vec<_> = [
-                (PRIVATE, "private"),
-                (PROTECTED, "protected"),
-                (STATIC, "static"),
-                (SYNCHRONIZED, "synchronized"),
-                (VOLATILE, "volatile"),
-                (TRANSIENT, "transient"),
-                (NATIVE, "native"),
-            ]
-            .into_iter()
-            .filter(|(flag, _)| illegal & flag != 0)
-            .map(|(_, name)| name)
-            .collect();
-            // javac's class tree starts at `interface` in `@interface`.
-            let at = self.pos + usize::from(self.peek() == "@");
-            self.declaration_errors.push((
-                self.words[at].0,
-                DeclarationError::IllegalModifier(names.join(",")),
-            ));
-            flags &= !illegal;
-        }
         if !matches!(word, "class" | "interface" | "enum" | "@")
             && !(word == "record" && identifier_token(self.words[self.pos + 1].1))
         {
@@ -4984,6 +4965,37 @@ impl<'a> Parser<'a> {
             self.report_syntax_error(offset, self.unexpected_top_level());
             self.skip_top_level(false);
             return Ok(None);
+        }
+        // javac's `checkFlags` reports every modifier the declaration kind rejects at once.
+        let kind_flags = match word {
+            "enum" => ABSTRACT | FINAL,
+            "record" => ABSTRACT,
+            _ => 0,
+        };
+        let illegal = flags & (!(ABSTRACT | STRICTFP | PUBLIC | FINAL) | kind_flags);
+        if illegal != 0 {
+            let names: Vec<_> = [
+                (PRIVATE, "private"),
+                (PROTECTED, "protected"),
+                (STATIC, "static"),
+                (FINAL, "final"),
+                (SYNCHRONIZED, "synchronized"),
+                (VOLATILE, "volatile"),
+                (TRANSIENT, "transient"),
+                (NATIVE, "native"),
+                (ABSTRACT, "abstract"),
+            ]
+            .into_iter()
+            .filter(|(flag, _)| illegal & flag != 0)
+            .map(|(_, name)| name)
+            .collect();
+            // javac's class tree starts at `interface` in `@interface`.
+            let at = self.pos + usize::from(self.peek() == "@");
+            self.declaration_errors.push((
+                self.words[at].0,
+                DeclarationError::IllegalModifier(names.join(",")),
+            ));
+            flags &= !illegal;
         }
         self.type_declaration(start, None, flags, annotations, sealing)
             .map(Some)
@@ -6009,7 +6021,7 @@ impl<'a> Parser<'a> {
                 if self.skip_illegal_tokens() {
                     continue;
                 }
-                if self.peek() == ";" && ty != Type::Void {
+                if self.peek() == ";" && ty != Type::Void && formals.is_empty() {
                     self.expected_after_token(DeclarationError::MissingIdentifier);
                     self.pos += 1;
                     continue;
@@ -6018,13 +6030,8 @@ impl<'a> Parser<'a> {
                 let name = match self.name() {
                     Ok(name) => name,
                     Err(err) if !self.recover_syntax_error() => return Err(err),
-                    Err(_) if ty == Type::Void || matches!(self.peek(), "=" | "," | "[" | "(") => {
-                        format!("<error:{}>", self.pos)
-                    }
-                    Err(_) => {
-                        self.skip_to(RecoveryTarget::Member);
-                        continue;
-                    }
+                    // javac's `ident()` reports the name and continues.
+                    Err(_) => format!("<error:{}>", self.pos),
                 };
                 (ty, name, name_offset)
             };
@@ -6311,13 +6318,20 @@ impl<'a> Parser<'a> {
                 records::parameters(components)
             } else {
                 if self.peek() != "(" {
-                    // Without `(`, javac treats this as a field missing `;` unless the return type
-                    // or type parameters require a method.
-                    return Err(if ty == Type::Void || !formals.is_empty() {
-                        self.expected_here(&["("])
-                    } else {
-                        self.expected(&[";"])
-                    });
+                    // javac's `constructorOrMethodOrFieldDeclaration` expects `(` after a void or
+                    // generic member and skips ahead.
+                    if self.peek().is_empty() {
+                        return Err(self.expected_here(&["("]));
+                    }
+                    let here = self.words[self.pos].0;
+                    self.set_error_end(here);
+                    self.report_syntax_error_at(
+                        here,
+                        here,
+                        DeclarationError::Expected(vec!["(".into()]),
+                    );
+                    self.skip_to(RecoveryTarget::Member);
+                    continue;
                 }
                 self.pos += 1;
                 vec![]
@@ -6658,6 +6672,12 @@ impl<'a> Parser<'a> {
                     let index = u16::try_from(exceptions.len())
                         .map_err(|_| "too many declared exceptions")?;
                     let target = TypeTarget::Throws(index);
+                    let name_end = self.annotated_name_end(self.end_of_name());
+                    if identifier(self.peek()) && self.words[name_end].1 == "<" {
+                        // javac's `qualidentList` takes no type arguments.
+                        self.pos = name_end;
+                        break;
+                    }
                     self.allow_restricted_type = self.peek() == "yield";
                     self.restricted_names = RestrictedNames::Unchecked;
                     let exception = if index == 0 && class.definition.is_some() {
@@ -6751,6 +6771,24 @@ impl<'a> Parser<'a> {
             }
             let mut record_delegates = false;
             let mut deferred = false;
+            // javac's `methodDeclaratorRest` without a body: `accept(SEMI)`, then a body after
+            // skipping ahead.
+            let mut missing_body = false;
+            if parameter_semicolon.is_none()
+                && flags & (NATIVE | ABSTRACT) == 0
+                && !matches!(self.peek(), "{" | ";" | "")
+                && !(compact && class.components.is_some())
+            {
+                let here = self.words[self.pos].0;
+                self.set_error_end(here);
+                self.report_syntax_error_at(
+                    self.previous_end(),
+                    here,
+                    DeclarationError::MissingSemicolon,
+                );
+                self.skip_to(RecoveryTarget::MethodBody);
+                missing_body = self.peek() != "{";
+            }
             let mut body = if parameter_semicolon.is_some() {
                 vec![]
             } else if flags & NATIVE != 0 {
@@ -6769,7 +6807,7 @@ impl<'a> Parser<'a> {
                     self.need(";")?;
                 }
                 vec![]
-            } else if self.take(";") {
+            } else if missing_body || self.take(";") {
                 vec![]
             } else {
                 let descriptor = format!(
@@ -7419,7 +7457,10 @@ impl<'a> Parser<'a> {
                 .local_after_modifiers(annotations.parsed, flags == FINAL, false)?
                 .ok_or("expected local variable")?;
             let kind = self.local_declarations(local, false, offset)?;
-            self.need(";")?;
+            if self.peek().is_empty() {
+                return Err(self.expected(&[";"]));
+            }
+            self.end_statement();
             self.cover_statement(offset, &kind, 1);
             statements.push(kind.at(offset));
         } else {
@@ -8055,7 +8096,10 @@ impl<'a> Parser<'a> {
         let stmt = match self.local_declaration(false) {
             Ok(Some(local)) => self.local_declarations(local, false, self.words[start].0)?,
             Ok(None) => self.parse_statement_expression()?,
-            Err(_) if self.recover_primitive_type_statement(start) => {
+            Err(_)
+                if self.recover_primitive_type_statement(start)
+                    || self.recover_reference_type_statement(start) =>
+            {
                 return Ok(Stmt::Eval(Expr::erroneous(self.words[start].0)));
             }
             Err(err) => return Err(err),
@@ -8098,6 +8142,37 @@ impl<'a> Parser<'a> {
         } else {
             self.end_statement();
         }
+        true
+    }
+    /// javac's `blockStatement` takes a type without a declarator name after it as an
+    /// expression statement, which is not a statement. javac's log drops that error at the
+    /// position of an earlier one inside the type.
+    fn recover_reference_type_statement(&mut self, start: usize) -> bool {
+        let here = self.words[self.pos].0;
+        if !identifier(self.words[start].1)
+            || self.peek().is_empty()
+            || !matches!(&self.syntax_error, Some((_, lookahead, DeclarationError::Expected(tokens)))
+                if tokens == &["<identifier>"] && *lookahead == here)
+        {
+            return false;
+        }
+        self.syntax_error = None;
+        let start_offset = self.words[start].0;
+        if self.error_end.is_none_or(|end| end < start_offset) {
+            // An annotated array type starts at its first annotation.
+            let annotated = (start..self.pos).find(|&i| {
+                self.words[i].1 == "@" && self.words[self.after_annotations(i)].1 == "["
+            });
+            let tree = match annotated {
+                Some(i) if self.type_tree_position(start, self.pos, true) > self.words[i].0 => {
+                    self.words[i].0
+                }
+                _ => self.type_tree_position(start, self.pos, true),
+            };
+            self.declaration_errors
+                .push((tree, DeclarationError::NotStatement(here)));
+        }
+        self.end_statement();
         true
     }
     fn starts_yield_statement(&self) -> bool {
@@ -8297,7 +8372,23 @@ impl<'a> Parser<'a> {
             self.expected_after_token(DeclarationError::MissingIdentifier);
             return Ok(None);
         }
-        let name = self.binding_name()?;
+        let modified = !resource && (readonly || !annotations.is_empty());
+        if modified
+            && ty.is_some()
+            && self.peek() == "."
+            && !identifier(self.words[self.pos + 1].1)
+        {
+            // javac's `term3` in type mode takes the `.` before looking for the name.
+            self.pos += 1;
+        }
+        let name = match self.binding_name() {
+            Ok(name) => name,
+            // With modifiers javac declares a variable and continues after `ident()`.
+            Err(_) if modified && !self.peek().is_empty() && self.recover_syntax_error() => {
+                format!("<error:{}>", self.pos)
+            }
+            Err(err) => return Err(err),
+        };
         let name_offset = self.words[self.pos - 1].0;
         if let Some(first) = annotations.iter().filter_map(|a| a.offset).min()
             && first < type_start

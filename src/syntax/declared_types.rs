@@ -139,6 +139,7 @@ impl Parser<'_> {
         let mut declarations = Vec::new();
         let mut variable_bounds = Vec::new();
         let mut problems = Vec::new();
+        let mut any_missing = false;
         loop {
             let index = u8::try_from(declarations.len()).map_err(|_| "too many type parameters")?;
             let missing_start = self.checks.enter_issues.len();
@@ -149,8 +150,17 @@ impl Parser<'_> {
                 }
             }
             let offset = self.words[self.pos].0;
-            let name = self.declared_type_name()?;
-            let duplicate = match names.entry(name.clone()) {
+            let (name, missing) = match self.declared_type_name() {
+                Ok(name) => (name, false),
+                // javac's `ident()` reports the name and continues.
+                Err(_) if !identifier(self.peek()) && self.recover_syntax_error() => {
+                    (format!("<error:{}>", self.pos), true)
+                }
+                Err(err) => return Err(err),
+            };
+            any_missing |= missing;
+            let duplicate = missing
+                || match names.entry(name.clone()) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(declarations.len());
                     false
@@ -352,6 +362,10 @@ impl Parser<'_> {
                 self.report_syntax_error_at(self.previous_end(), here, error);
             }
             break;
+        }
+        if any_missing {
+            // After a syntax error the declaration is never compiled.
+            return Ok(String::new());
         }
         let cyclic = check_bound_cycles(
             &declarations,
@@ -1710,6 +1724,12 @@ impl Parser<'_> {
                 } else {
                     Type::Wildcard
                 }
+            } else if self.peek() == "void" {
+                // javac's parser takes `void` as a type here without dimensions; attribution
+                // rejects it.
+                self.invalid_type_use(offset, DeclarationError::IllegalStartOfType);
+                self.pos += 1;
+                Type::Object("java/lang/Object".into())
             } else {
                 self.declared_value_type(
                     &mut annotations,
