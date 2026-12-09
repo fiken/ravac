@@ -1717,6 +1717,8 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// Type and slot of each pattern variable by name offset.
+    declared_bindings: HashMap<usize, (Type, usize)>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
     /// Binding contexts by binding key, as `hoisting` registered them.
@@ -1843,6 +1845,7 @@ impl<'a, 'p> Context<'a, 'p> {
             reassigned: HashSet::default(),
             forbidden_locals: HashSet::default(),
             match_bindings: HashSet::default(),
+            declared_bindings: HashMap::default(),
             slot_aliases: HashMap::default(),
             hoist_roots: HashMap::default(),
             pending_alias: None,
@@ -3283,8 +3286,8 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
-        let reverse = condition.any_binding(false, &|_| true);
-        let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+        let reverse = false;
+        let false_bindings = condition.recovered_bindings(false);
         self.source_line(offsets.map(|o| o.start));
         self.lower_conditional = true;
         let otherwise = self.condition_jumps(condition, reverse)?;
@@ -3303,7 +3306,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let ahead = left_code.position() + 3;
         let (right, mut right_code) = self.nested_code_ahead(ahead, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
-            s.scoped(scope, |s| s.conditional_arm(no, context))
+            s.push_outcome_bindings(&false_bindings, true);
+            let right = s.scoped(scope, |s| s.conditional_arm(no, context));
+            s.truncate_locals(scope);
+            right
         });
         let right = right?;
         let context = match context {
@@ -3341,7 +3347,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_expression(left_code)?;
             self.discard(&left);
             let end = self.code.jump(0xa7, 0);
-            self.land_all(otherwise.jumps)?;
+            self.land_with_bindings(otherwise.jumps, &false_bindings)?;
             self.code.append_expression(right_code)?;
             self.discard(&right);
             self.land(end)?;
@@ -3439,7 +3445,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.append_expression(left_code)?;
         let end = self.code.jump(0xa7, -ty.width());
-        self.land_all(otherwise.jumps)?;
+        self.land_with_bindings(otherwise.jumps, &false_bindings)?;
         self.code.append_expression(right_code)?;
         self.code.land_value(
             end,
@@ -7670,6 +7676,8 @@ impl<'a, 'p> Context<'a, 'p> {
     fn store_binding(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
         self.pending_alias = self.hoisted_slot(local.name_offset);
         let slot = self.push_declared_local(local, ty, true);
+        self.declared_bindings
+            .insert(local.name_offset, (ty.clone(), slot));
         self.match_bindings.insert(self.locals.len() - 1);
         self.store_declared_local(local, ty, true, slot, self.locals.len())
     }
@@ -8489,6 +8497,37 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     /// Removes condition bindings from scope while compiling branches where they are invisible.
+    /// Declares pattern variables again where the condition introduces them, on javac's hoisted slots.
+    fn push_outcome_bindings(&mut self, bindings: &[&LocalDecl], matched: bool) {
+        for local in bindings {
+            let Some((ty, slot)) = self.declared_bindings.get(&local.name_offset).cloned() else {
+                continue;
+            };
+            self.pending_alias = (slot != self.local_slots()).then_some(slot);
+            let slot = self.push_declared_local(local, &ty, true);
+            if matched {
+                self.match_bindings.insert(self.locals.len() - 1);
+            }
+            if self.classes.debug.vars {
+                self.code
+                    .start_local(self.locals.len(), slot, &local.name, &ty);
+            }
+        }
+    }
+    /// Lands `jumps` with the frame of the arm where the condition's `bindings` hold.
+    fn land_with_bindings(&mut self, jumps: Vec<usize>, bindings: &[&LocalDecl]) -> Result<()> {
+        let scope = self.locals.len();
+        for local in bindings {
+            if let Some((ty, slot)) = self.declared_bindings.get(&local.name_offset).cloned() {
+                self.pending_alias = (slot != self.local_slots()).then_some(slot);
+                self.push_local(&local.name, &ty);
+            }
+        }
+        self.land_all(jumps)?;
+        self.locals.truncate(scope);
+        self.forget_aliases_from(scope);
+        Ok(())
+    }
     fn hide_bindings(&mut self, scope: usize) -> Vec<HiddenBinding> {
         self.match_bindings.retain(|&i| i < scope);
         let aliases: Vec<_> = (scope..self.locals.len())
@@ -9082,6 +9121,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.pattern_jump(value, local, PatternSite::Instanceof(*site))?,
                 true,
             ),
+            Expr::Matches(value, Pattern::Bind(local, _), site) if local.name != "_" => {
+                // javac jumps on a match past the store, which binds the variable only there.
+                let scope = self.locals.len();
+                let misses = self.pattern_jump(value, local, PatternSite::Instanceof(*site))?;
+                let hit = self.code.jump(0xa7, 0);
+                self.code.close_locals(scope);
+                self.hide_bindings(scope);
+                self.land_all(misses)?;
+                (vec![hit], true)
+            }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
             Expr::Unary(UnaryOp::Not, value, site)
                 if !self
@@ -9161,8 +9210,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 if !matches!(**yes, Expr::Null) && !matches!(**no, Expr::Null) =>
             {
                 let scope = self.locals.len();
-                let reverse = condition.any_binding(false, &|_| true);
-                let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                let reverse = false;
+                let false_bindings = condition.recovered_bindings(false);
                 self.source_line(Some(offsets.start));
                 self.lower_conditional = true;
                 let otherwise = self.condition_jumps(condition, reverse)?;
@@ -9177,6 +9226,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.truncate_locals(scope);
                 let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
                 let end = self.code.jump(0xa7, 0);
+                self.push_outcome_bindings(&false_bindings, true);
                 self.land_all(otherwise.jumps)?;
                 self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
                 let mut result = self.scoped(scope, |s| {
@@ -10277,8 +10327,8 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::If(condition, yes, no, _) => {
                 let scope = self.locals.len();
-                let reverse = condition.any_binding(false, &|_| true);
-                let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                let reverse = false;
+                let false_bindings = condition.recovered_bindings(false);
                 // javac's Lower keeps only the branch a constant condition takes, unless the other
                 // declares a class.
                 let lowered = if reverse {
@@ -10300,11 +10350,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 let mut yes_finals = std::mem::replace(&mut self.finals, before);
                 let end = (yes_continues && !no.is_empty() && lowered.is_none())
                     .then(|| self.code.jump(0xa7, 0));
+                self.push_outcome_bindings(&false_bindings, true);
                 self.land_all(otherwise.jumps)?;
                 let no_continues = self
                     .pruned_branch(lowered == Some(true), |s| s.scoped(scope, |s| s.block(no)))?;
+                self.code.close_locals(scope);
+                self.hide_bindings(scope);
                 if yes_continues && !no_continues {
                     self.restore_bindings(scope, bindings);
+                } else if !yes_continues && no_continues {
+                    self.push_outcome_bindings(&false_bindings, false);
                 }
                 // An abrupt exit from a lambda only marks its own locals dead.
                 if self.lambda_site.is_some()
@@ -10328,6 +10383,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 if let Some(end) = end {
                     self.land(end)?;
+                }
+                // TransPatterns declares the bindings in a block around the `if`. Its `endScopes`
+                // reads the position while the last branch emitted still has them defined.
+                if !condition.bindings(no.is_empty()).is_empty() {
+                    self.code.resolve_pending();
                 }
                 return Ok(yes_continues || no_continues);
             }

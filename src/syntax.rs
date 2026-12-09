@@ -2628,6 +2628,13 @@ impl Expr {
         bindings
     }
 
+    /// `bindings` with those javac leaves in scope after a `match.binding.exists` error.
+    pub fn recovered_bindings(&self, outcome: bool) -> Vec<&LocalDecl> {
+        let mut bindings = vec![];
+        self.collect_bindings(outcome, true, &mut bindings);
+        bindings
+    }
+
     /// With `recovery`, include bindings javac leaves in scope after a `match.binding.exists` error
     /// to suppress cascading errors.
     pub fn collect_bindings<'a>(

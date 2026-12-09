@@ -18,7 +18,7 @@ impl BlankLocals {
         self.removed.is_empty() && self.scopes.is_empty()
     }
 
-    fn reaches(&self, pc: usize) -> bool {
+    pub(crate) fn reaches(&self, pc: usize) -> bool {
         self.removed.iter().any(|r| r.end > pc)
             || self.scopes.iter().any(|((_, end, _), _)| *end > pc)
             || self.stores.iter().any(|(at, _)| *at > pc)

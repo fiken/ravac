@@ -1718,6 +1718,17 @@ impl Code {
         if self.skipped > 0 {
             return;
         }
+        // javac's `resolvePending` first drops a pending `goto` to here.
+        let end = self.position();
+        if self.landing.0 == end
+            && self.fixed.last() != Some(&end)
+            && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == end)
+            && !self.elide_goto(jump)
+            && self.blanks.reaches(jump)
+        {
+            // Only blank code separates the goto from here, so it goes in the final pass.
+            self.blank_jump(jump);
+        }
         self.fix_position();
         if self.landing.0 == self.position() {
             self.resolved.append(&mut self.landing.1);
