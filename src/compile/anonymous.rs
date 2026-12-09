@@ -108,7 +108,7 @@ impl Anonymous {
 
 #[derive(Clone, Copy)]
 pub(super) struct Qualifier<'q> {
-    pub slot: usize,
+    pub code: &'q std::cell::Cell<Option<Code>>,
     pub receiver: &'q Type,
     pub site: usize,
     pub invalid_enclosing: Option<&'q Type>,
@@ -367,7 +367,7 @@ impl<'a> Context<'a, '_> {
             let outer = AllocationOuter::Anonymous {
                 body_end: class.hierarchy_sites.as_ref().map_or(args.end, |s| s.end),
                 enclosing: class.outer_instance().is_some(),
-                qualifier: qualifier.map(|q| q.slot),
+                qualifier: qualifier.and_then(|q| Some((q.code.take()?, q.receiver.clone()))),
             };
             let trace_candidates = (self.classes.resolution_notes.is_some()
                 && !self.probing_types

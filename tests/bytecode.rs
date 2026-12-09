@@ -952,3 +952,40 @@ public class Main {
         ],
     );
 }
+
+#[test]
+fn qualified_allocations_evaluate_the_qualifier_after_new_like_javac() {
+    compare_methods(
+        "qualified-allocations",
+        r#"package demo;
+public class Main {
+    class I {
+        final String s;
+        I(int a) { s = "i" + a; }
+        I(Object o, int a) { s = o + ":" + a; }
+    }
+    static Main make() { return new Main(); }
+    void qualified(Main o, boolean b) {
+        System.out.println(new Main().new I(1).s);
+        System.out.println((new Main()).new I(2).s);
+        System.out.println(o.new I(3).s);
+        System.out.println(this.new I(4).s);
+        System.out.println(Main.this.new I(5).s);
+        System.out.println(make().new I(b ? 6 : 7).s);
+        System.out.println((b ? o : this).new I((Object) null, 8).s);
+    }
+    void anonymous(Main o, boolean b) {
+        System.out.println(new Main().new I(9) {}.s);
+        System.out.println(o.new I(b ? "x" : "y", 10) {}.s);
+        System.out.println((b ? o : this).new I(11) {}.s);
+    }
+    public static void main(String[] args) {
+        Main m = new Main();
+        m.qualified(m, true);
+        m.anonymous(m, false);
+    }
+}
+"#,
+        &["qualified", "anonymous"],
+    );
+}

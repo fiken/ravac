@@ -2358,6 +2358,8 @@ pub struct QualifiedNew {
     pub anonymous: Option<String>,
     /// javac's position for the qualifier before `.new`.
     pub base_site: usize,
+    /// The qualifier is parenthesized.
+    pub grouped: bool,
     pub member: String,
     pub name_site: usize,
     pub type_site: usize,
@@ -9006,11 +9008,8 @@ impl<'a> Parser<'a> {
             if !self.take(".") {
                 break;
             }
-            let base_site = if self.last_group == Some((start, self.pos - 1)) {
-                start
-            } else {
-                *offset
-            };
+            let grouped = self.last_group == Some((start, self.pos - 1));
+            let base_site = if grouped { start } else { *offset };
             *offset = self.words[self.pos - 1].0;
             if matches!(self.release, 21 | 22) && self.peek().starts_with('"') {
                 let site = self.words[self.pos].0;
@@ -9107,6 +9106,7 @@ impl<'a> Parser<'a> {
                     Box::new(QualifiedNew {
                         anonymous,
                         base_site,
+                        grouped,
                         member,
                         name_site,
                         type_site: if types.is_some() { angle } else { type_start },

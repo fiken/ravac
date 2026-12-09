@@ -5517,9 +5517,10 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Like javac, skip checkcast when the static type is already a subtype.
     fn needless_checkcast(&self, from: &Type, to: &Type) -> Result<bool> {
         let (from, to) = (from.erased(), to.erased());
+        // javac's `Types.asSuper` answers any type for Object.
         Ok(from == to
             || match (&from, &to) {
-                (Type::Array(_), Type::Object(to)) => to == "java/lang/Object",
+                (_, Type::Object(to)) if to == "java/lang/Object" => true,
                 (Type::Object(from), Type::Object(to)) => self.classes.is_subtype(from, to)?,
                 _ => false,
             })
@@ -5605,8 +5606,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 return Ok(None);
             };
-            let stacked = matches!(outer, AllocationOuter::Enclosing)
-                && !args.iter().any(Expr::contains_switch);
+            let stacked = !args.iter().any(Expr::contains_switch);
             if stacked {
                 saved = self.save_call_arguments(args, &params, true)?;
             } else {
@@ -5622,9 +5622,11 @@ impl<'a, 'p> Context<'a, 'p> {
             args
         };
         self.code.op(0x59, 1);
+        let mut below = vec![Held::Uninitialized(allocation); 2];
         let pushed_outer = match outer {
-            AllocationOuter::Slot(slot) => {
-                self.code.local(0x19, slot, 1)?;
+            AllocationOuter::Qualified(code, ty) => {
+                self.append_qualifier(code, &below)?;
+                below.push(Held::value(&ty));
                 1
             }
             AllocationOuter::Anonymous {
@@ -5632,27 +5634,31 @@ impl<'a, 'p> Context<'a, 'p> {
                 qualifier,
                 ..
             } => {
+                let anonymous = self.classes.get(binary)?;
                 if enclosing {
-                    self.load_anonymous_outer(self.classes.get(binary)?, allocation_args.offset)?;
+                    self.load_anonymous_outer(anonymous, allocation_args.offset)?;
+                    let scope = self
+                        .enclosing_instance(anonymous)?
+                        .ok_or("missing enclosing instance")?;
+                    below.push(Held::Value(Type::Object(scope.name.clone())));
                 }
-                if let Some(slot) = qualifier {
-                    self.code.local(0x19, slot, 1)?;
+                let qualified = qualifier.is_some();
+                if let Some((code, ty)) = qualifier {
+                    self.append_qualifier(code, &below)?;
+                    below.push(Held::value(&ty));
                 }
-                u8::from(enclosing) + u8::from(qualifier.is_some())
+                u8::from(enclosing) + u8::from(qualified)
             }
             AllocationOuter::Enclosing if owner.outer_instance().is_some() => {
                 self.load_enclosing_instance_at(owner, Some(allocation_args.offset))?;
+                let scope = self
+                    .enclosing_instance(owner)?
+                    .ok_or("missing enclosing instance")?;
+                below.push(Held::Value(Type::Object(scope.name.clone())));
                 1
             }
             AllocationOuter::Enclosing => 0,
         };
-        let mut below = vec![Held::Uninitialized(allocation); 2];
-        if pushed_outer != 0 && !saved.code.is_empty() {
-            let scope = self
-                .enclosing_instance(owner)?
-                .ok_or("missing enclosing instance")?;
-            below.push(Held::Value(Type::Object(scope.name.clone())));
-        }
         let Some(mut call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
             ctx.select(
                 owner,
@@ -5737,6 +5743,26 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Some((method, actual)))
     }
 
+    /// Appends a qualifier compiled in advance above `below`.
+    fn append_qualifier(&mut self, code: Code, below: &[Held]) -> Result<()> {
+        if !code.has_frames() {
+            return self.code.append_expression(code);
+        }
+        let held = self.code.held_count();
+        self.code.hold_below(below.to_vec())?;
+        self.code.append_expression(code)?;
+        self.code.release(self.code.held_count() - held);
+        Ok(())
+    }
+
+    /// Emits a qualifier still waiting in `code`, for paths that evaluate it in place.
+    fn flush_qualifier(&mut self, code: &mut Option<Code>) -> Result<()> {
+        match code.take() {
+            Some(code) => self.code.append_expression(code),
+            None => Ok(()),
+        }
+    }
+
     /// Like javac's `genNullCheck`, `offset` gives the call's line.
     fn check_not_null(&mut self, offset: Option<usize>) {
         self.code.op(0x59, 1);
@@ -5799,6 +5825,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let QualifiedNew {
             anonymous,
             base_site,
+            grouped,
             member,
             name_site,
             type_site,
@@ -5807,11 +5834,19 @@ impl<'a, 'p> Context<'a, 'p> {
             annotations,
         } = new;
         let (name_site, types) = (*name_site, types.as_deref());
-        let receiver = if anonymous.is_some() {
-            self.anonymous_qualifier(base)?
-        } else {
-            self.expr(base)?
-        };
+        // javac evaluates the qualifier after `new` and `dup`, as the first constructor argument.
+        let (receiver, base_code) = self.nested_code(|s| {
+            if anonymous.is_some() {
+                s.anonymous_qualifier(base)
+            } else {
+                s.expr(base)
+            }
+        });
+        let receiver = receiver?;
+        let mut base_code = Some(base_code);
+        if base.contains_switch() || self.failed_value(base) {
+            self.flush_qualifier(&mut base_code)?;
+        }
         if self.discard_failed_value(base, &receiver) {
             self.diagnose_argument_expressions(&args.values, false);
             self.failed_value_site = Some(*type_site);
@@ -5866,6 +5901,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         let Some(binary) = found else {
+            self.flush_qualifier(&mut base_code)?;
             let (offset, message) = error.ok_or("unresolved qualified new")?;
             if !invalid_arguments {
                 self.case_error(offset, BodyError::Invocation(message))?;
@@ -5875,7 +5911,11 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Type::Null);
         };
         let inner = self.classes.get(&binary)?;
+        if inner.outer_instance().is_none() {
+            self.flush_qualifier(&mut base_code)?;
+        }
         if !self.type_accessible(inner)? {
+            self.flush_qualifier(&mut base_code)?;
             let msg = crate::syntax::imports::access_message(
                 self.classes,
                 &binary,
@@ -5890,6 +5930,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(error) =
                 crate::diagnostics::bounds::TypeArity::check(&binary, inner.arity(), types.len())
         {
+            self.flush_qualifier(&mut base_code)?;
             self.recover_access_error(args.offset, BodyError::TypeArity(error))?;
             self.diagnose_argument_expressions(&args.values, false);
             self.code.op(0x57, -1);
@@ -5907,11 +5948,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     .transpose()?,
             )?
         {
+            self.flush_qualifier(&mut base_code)?;
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
         if self.reject_explicit_diamond(inner, args)? {
+            self.flush_qualifier(&mut base_code)?;
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(target
@@ -5965,10 +6008,31 @@ impl<'a, 'p> Context<'a, 'p> {
             let target = args.diamond.and(target.or(Some(&Type::Wildcard)));
             return self.new_object(&parent, args, target, annotations);
         }
-        self.check_not_null(None);
         let scope = self.locals.len();
-        let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
-        self.code.store(slot, &receiver)?;
+        let mut base_code = match base_code {
+            Some(code) => code,
+            None => {
+                // A switch qualifier runs first, like other operands that need an empty stack.
+                self.check_not_null(None);
+                let slot = self.declare(&format!("<qualifier:{scope}>"), &receiver)?;
+                self.code.store(slot, &receiver)?;
+                let (loaded, code) = self.nested_code(|s| s.code.load(slot, &receiver));
+                loaded?;
+                code
+            }
+        };
+        let known_instance = base.contains_switch()
+            || !grouped
+                && match base {
+                    Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..) | Expr::This(_) => {
+                        true
+                    }
+                    Expr::EnclosingThis(name, _) => anonymous.is_some() || *name == self.class.name,
+                    _ => false,
+                };
+        if !known_instance {
+            self.within_code(&mut base_code, |s| s.check_not_null(None));
+        }
         let parent = generics::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?;
         let leaf = match types {
             Some(args) if !args.is_empty() => Type::Parameterized(binary.clone(), args.to_vec()),
@@ -6124,12 +6188,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.truncate_locals(scope);
                 return Ok(qualified);
             }
+            let base_code = std::cell::Cell::new(Some(base_code));
             self.new_anonymous(
                 name,
                 args,
                 target,
                 Some(anonymous::Qualifier {
-                    slot,
+                    code: &base_code,
                     receiver: &receiver,
                     parent: &qualified,
                     constructor: constructor.as_ref(),
@@ -6138,7 +6203,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }),
             )?
         } else {
-            self.construct(&binary, args, false, expected, Some(slot), constructor)?
+            let qualifier = Some((base_code, receiver.clone()));
+            self.construct(&binary, args, false, expected, qualifier, constructor)?
         };
         self.truncate_locals(scope);
         Ok(result)
@@ -6474,7 +6540,7 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &InvocationArgs,
         enum_constant: bool,
         target: Option<&Type>,
-        outer_slot: Option<usize>,
+        qualifier: Option<(Code, Type)>,
         constructor: Option<infer::DiamondConstructor>,
     ) -> Result<Type> {
         let owner = self.named_class(name)?;
@@ -6511,7 +6577,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // javac's `resolveImplicitThis` when the enclosing instance is the object still under
         // construction.
-        if outer_slot.is_none() && self.uninitialized_enclosing_instance(owner)? {
+        if qualifier.is_none() && self.uninitialized_enclosing_instance(owner)? {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
             self.code.op(0x01, 1);
             return Ok(Type::Object(owner.name.clone()));
@@ -6547,7 +6613,10 @@ impl<'a, 'p> Context<'a, 'p> {
             receiver,
             &mut candidates,
             args,
-            outer_slot.map_or(AllocationOuter::Enclosing, AllocationOuter::Slot),
+            match qualifier {
+                Some((code, ty)) => AllocationOuter::Qualified(code, ty),
+                None => AllocationOuter::Enclosing,
+            },
         )?
         else {
             return Ok(inferred.unwrap_or_else(|| Type::Object(name.into())));
@@ -9712,14 +9781,14 @@ struct SavedCallArguments {
 }
 
 /// Enclosing instance passed to a constructor at `new`.
-#[derive(Clone, Copy)]
 pub(crate) enum AllocationOuter {
     /// Enclosing instance required by the class, if any.
     Enclosing,
-    Slot(usize),
+    /// The compiled qualifier of `e.new C()` and its type.
+    Qualified(Code, Type),
     Anonymous {
         body_end: usize,
         enclosing: bool,
-        qualifier: Option<usize>,
+        qualifier: Option<(Code, Type)>,
     },
 }

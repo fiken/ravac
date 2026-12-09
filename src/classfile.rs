@@ -785,6 +785,9 @@ pub enum Held {
 }
 
 impl Held {
+    pub fn value(ty: &Type) -> Self {
+        Self::Value(frame_type(ty))
+    }
     fn width(&self) -> i32 {
         match self {
             Self::Value(ty) => ty.width(),
