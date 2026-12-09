@@ -1339,6 +1339,25 @@ impl Imports {
         self.local_types.iter().any(|local| local.binary == binary)
     }
 
+    /// Classes whose members the file imports statically, in a stable order.
+    pub fn static_owners(&self) -> Vec<&str> {
+        let mut members: Vec<_> = self
+            .file
+            .static_members
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        members.sort_unstable();
+        let mut owners: Vec<_> = self.file.static_wildcards.iter().map(String::as_str).collect();
+        for member in members {
+            if !owners.contains(&member) {
+                owners.push(member);
+            }
+        }
+        owners
+    }
+
     pub fn static_sources(&self, name: &str) -> [&[String]; 2] {
         [
             self.file

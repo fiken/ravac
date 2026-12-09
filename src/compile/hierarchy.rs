@@ -57,7 +57,35 @@ pub(crate) fn check_inheritance(
         .zip(origins)
         .filter_map(|(c, file)| Some((c, *file, c.hierarchy_sites.as_ref()?)))
         .collect();
-    roots.sort_by_key(|(_, file, sites)| (*file, sites.declaration));
+    // javac's TypeEnter completes a statically imported class, with its member classes, before
+    // the headers of the importing file.
+    let mut file_order = HashMap::default();
+    fn visit(
+        file: usize,
+        units: &[Class],
+        origins: &[usize],
+        order: &mut HashMap<usize, usize>,
+        seen: &mut HashSet<usize>,
+    ) {
+        if !seen.insert(file) {
+            return;
+        }
+        if let Some(i) = origins.iter().position(|&f| f == file) {
+            for owner in units[i].imports.static_owners() {
+                let top = owner.split('$').next().unwrap_or(owner);
+                if let Some(j) = units.iter().position(|u| u.name == top || u.name == owner) {
+                    visit(origins[j], units, origins, order, seen);
+                }
+            }
+        }
+        let rank = order.len();
+        order.insert(file, rank);
+    }
+    let mut seen = HashSet::default();
+    for &file in origins {
+        visit(file, units, origins, &mut file_order, &mut seen);
+    }
+    roots.sort_by_key(|(_, file, sites)| (file_order.get(file).copied(), sites.declaration));
     let locations: HashMap<_, _> = roots
         .iter()
         .map(|(c, file, sites)| (c.name.as_str(), (*file, sites.declaration)))
