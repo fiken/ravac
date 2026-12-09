@@ -406,6 +406,8 @@ fn subtype_check(
                 }
                 true
             }
+            // javac compares the enclosing types separately; a raw one holds any outer type.
+            Some(Type::Member(_, member)) => subtype(&member, wanted)?,
             Some(Type::Object(_)) => allow_raw && args.iter().all(|t| *t == Type::Wildcard),
             _ => false,
         }),
@@ -3639,10 +3641,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !self.convertible(ty, target, true)?
                         && !(ty == &Type::Int && self.int_constant_fits(expr, target)?)
                     {
-                        self.report_body_error(
-                            pos,
-                            BodyError::TypeMismatch(ty.clone(), target.clone()),
-                        )?;
+                        let found = generics::capture_conversion(self.classes, ty.clone(), expr);
+                        self.report_body_error(pos, BodyError::TypeMismatch(found, target.clone()))?;
                     }
                 } else if *ty == Type::Void {
                     self.report_body_error(pos, BodyError::VoidNotAllowed)?;
@@ -3723,6 +3723,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.within_code(&mut right_code, |s| {
             s.coerce_erased_read(no, &ty)?;
+            let right = generics::capture_conversion(s.classes, right.clone(), no);
             s.convert_assignment_at(&right, &ty, no, arm_site(!reverse))
         })?;
         self.finals.merge(yes_state);
@@ -3736,6 +3737,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if let Some(read) = left_erased {
                     s.coerce_read(&read, &ty)?;
                 }
+                let left = generics::capture_conversion(s.classes, left.clone(), yes);
                 s.convert_assignment_at(&left, &ty, yes, arm_site(reverse))
             })?;
         }
@@ -9891,6 +9893,8 @@ impl<'a, 'p> Context<'a, 'p> {
                             .plain_message(self.classes));
                     }
                     self.failed_value_site = Some(site.arguments);
+                } else if let Expr::Assign(_, _, offset) = value {
+                    self.convert_at(&ty, &Type::Boolean, Some(*offset), None)?;
                 } else {
                     let site = erasure::read_site(value).or(match value {
                         Expr::Binary(_, _, _, site) | Expr::Unary(_, _, site) => {

@@ -758,3 +758,27 @@ public class App {
         &[],
     );
 }
+
+#[test]
+fn compound_concatenation_casts_to_type_variables() {
+    let source = r#"package demo;
+        public class Main<T> {
+            T t;
+            void append() { t += "!"; }
+            void wrong(Integer i) { i += "x"; }
+            public static void main(String[] args) {
+                Main<String> m = new Main<>();
+                m.t = "a";
+                m.t += "b";
+                System.out.println(m.t);
+            }
+        }"#;
+    let diagnostics = compare_diagnostics(
+        "compound-concat-cast",
+        &[("Main.java", source)],
+        &["-Xlint:unchecked"],
+    );
+    assert!(diagnostics.contains("compiler.misc.unchecked.cast.to.type"));
+    let valid = source.replace(r#"void wrong(Integer i) { i += "x"; }"#, "");
+    assert_eq!(compare_program("compound-concat-cast-run", &valid), b"ab\n");
+}

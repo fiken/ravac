@@ -106,6 +106,10 @@ pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
 }
 
 pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
+    // javac's `visitIndexed` captures only array elements that are written.
+    if matches!(expr, Expr::Index(..)) {
+        return actual;
+    }
     capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
 }
 
@@ -236,9 +240,27 @@ fn capture_upper(
                 Type::Intersection(bounds) => bounds,
                 other => vec![other],
             };
-            bounds.push((**explicit).clone());
-            order_intersection(classes, &mut bounds);
-            upper = Type::Intersection(bounds);
+            // javac's closure union keeps one parameterization per class, the explicit
+            // bound's first, and `closureMin` keeps the lowest classes.
+            let below = |a: &Type, b: &Type| {
+                let class = |t: &Type| matches!(t, Type::Object(_) | Type::Parameterized(..));
+                class(a)
+                    && class(b)
+                    && cast_assignable(classes, &a.erased(), &b.erased()).unwrap_or(false)
+            };
+            if !bounds
+                .iter()
+                .any(|b| below(b, explicit) && b.erased() != explicit.erased())
+            {
+                bounds.retain(|b| !below(explicit, b));
+                bounds.push((**explicit).clone());
+            }
+            upper = if bounds.len() == 1 {
+                bounds.pop().unwrap()
+            } else {
+                order_intersection(classes, &mut bounds);
+                Type::Intersection(bounds)
+            };
         }
     }
     upper

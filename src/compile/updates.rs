@@ -488,6 +488,24 @@ impl<'a> Context<'a, '_> {
             self.convert_numeric(&result, ty);
             self.narrow_integer(ty);
             Ok(())
+        } else if result.reference()
+            && ty.reference()
+            && !self.convertible(&result, ty, true)?
+            && reference_cast(self.classes, &result, ty)?
+        {
+            // javac's `visitAssignop` only requires the result to be castable to the variable.
+            if self.pool.emitting && conversions::unchecked_cast(self, &result, ty)? {
+                self.classes.warnings.borrow_mut().push(crate::lint::Warning {
+                    offset: site.right,
+                    kind: crate::lint::WarningKind::Cast(result.clone(), ty.clone(), site.right),
+                });
+            }
+            if !self.needless_checkcast(&result, ty)?
+                && let Some(name) = ty.erased().class_name()
+            {
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
+            }
+            Ok(())
         } else {
             self.convert_at(&result, ty, Some(site.right), None)
         }
