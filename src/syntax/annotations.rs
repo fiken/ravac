@@ -460,6 +460,7 @@ impl Parser<'_> {
         if self.peek() != "@" || self.annotation_declaration() {
             return Ok(());
         }
+        let start = self.pos;
         let decl = after_modifiers(self.words, self.pos);
         let generic = self.words[decl].1 == "<"
             || matches!(self.words[decl].1, "class" | "interface" | "record")
@@ -472,7 +473,15 @@ impl Parser<'_> {
                 self.pos = next;
             }
         }
-        self.extend_annotations(&mut annotations.parsed)
+        self.extend_annotations(&mut annotations.parsed)?;
+        // javac's `annotationFieldValue` selects expression mode without restoring it.
+        if self.words[start..self.pos]
+            .windows(2)
+            .any(|w| w[0].1 == "(" && !matches!(w[1].1, ")" | "@"))
+        {
+            self.expression_mode = true;
+        }
+        Ok(())
     }
 
     pub(super) fn resolve_modifier_annotations(

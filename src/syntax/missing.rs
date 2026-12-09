@@ -978,6 +978,17 @@ impl Parser<'_> {
         } else {
             vec![]
         };
+        // javac's `Resolve.checkRestrictedType` replaces a missing simple type `var` or `yield`.
+        if matches!(location, Location::Enclosing(_)) && super::restricted_reference(name, self.release) {
+            self.record_enter_issue(
+                offset,
+                Problem::RestrictedReference {
+                    name: name.into(),
+                    missing_type: true,
+                },
+            );
+            return Ok(());
+        }
         self.record_missing_type(offset, simple, location, context);
         Ok(())
     }

@@ -3414,6 +3414,9 @@ struct Parser<'a> {
     /// Token where an erroneous primary ends after javac's in-place recovery, like `?` in
     /// `m.<?>f()`. The expression continues there.
     resume_expression: Option<usize>,
+    /// javac's parser mode after modifier annotations with arguments, which leave it in
+    /// expression mode. `illegal()` outside expressions reports by this mode.
+    expression_mode: bool,
     /// Parse one member of a class without braces: a top-level method or field.
     single_member: bool,
     /// Whether a top-level method or field made javac 21 parse an unnamed class.
@@ -3751,6 +3754,7 @@ impl<'a> Source<'a> {
             syntax_error_end: None,
             error_end: None,
             resume_expression: None,
+            expression_mode: false,
             single_member: false,
             unnamed_member: false,
             generic_owners: vec![],
@@ -4605,6 +4609,23 @@ impl<'a> Parser<'a> {
                 start
             };
             return Ok(Some(Expr::TypeQualifier(ty, site)));
+        }
+        if type_end != name_end
+            && end == type_end
+            && matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")]))
+        {
+            // javac's `isUnboundMemberRef` takes `A<T>.` as a type, so `ident()` rejects `class`
+            // and `illegal()` follows at the same token.
+            self.pos = end + 1;
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error_at(
+                self.previous_end(),
+                here,
+                DeclarationError::Expected(vec!["<identifier>".into()]),
+            );
+            self.report_syntax_error(here, DeclarationError::MissingExpression);
+            return Ok(Some(Expr::erroneous(start)));
         }
         if type_end != name_end
             || !matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")]))
@@ -5941,6 +5962,10 @@ impl<'a> Parser<'a> {
                         DeclarationError::AnnotationTypeParameters,
                     ));
                 }
+            }
+            let annotated_after_formals = (!formals.is_empty() && self.peek() == "@")
+                .then(|| self.words[self.pos].0);
+            if annotated_after_formals.is_some() {
                 annotations.extend(self.annotations()?);
             }
             let compact = class.components.is_some()
@@ -5965,6 +5990,15 @@ impl<'a> Parser<'a> {
                             return_offset,
                             DeclarationError::MissingReturnType,
                         );
+                    } else if let Some(offset) = annotated_after_formals {
+                        // javac's `illegal(annosAfterParams.head.pos)`.
+                        self.set_error_end(offset);
+                        let error = if self.expression_mode {
+                            DeclarationError::MissingExpression
+                        } else {
+                            DeclarationError::IllegalStartOfType
+                        };
+                        self.report_syntax_error(offset, error);
                     }
                 }
                 self.pos += 1;
@@ -6389,10 +6423,29 @@ impl<'a> Parser<'a> {
                     let parameter = if void_parameter {
                         Type::Void
                     } else {
-                        self.locate_type_arguments(
+                        match self.locate_type_arguments(
                             Some(TypeUseSite::Parameter(name_offset, params.len())),
                             |p| p.declared_prefix(&mut positioned),
-                        )?
+                        ) {
+                            Ok(ty) => ty,
+                            // javac's `methodDeclaratorRest` skips to the body after an illegal
+                            // parameter type.
+                            Err(_)
+                                if self.pos == type_start
+                                    && matches!(
+                                        self.syntax_error,
+                                        Some((_, _, DeclarationError::IllegalStartOfType))
+                                    )
+                                    && self.recover_syntax_error() =>
+                            {
+                                self.skip_to(RecoveryTarget::MethodBody);
+                                if self.peek() != "{" {
+                                    continue 'members;
+                                }
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     };
                     self.scoping_annotations(type_start, &parameter, &modifiers, true)?;
                     self.annotate_raw_type(type_start, &parameter, &modifiers, true)?;
@@ -7964,13 +8017,25 @@ impl<'a> Parser<'a> {
                     } else {
                         let docs = if local.is_some() {
                             let docs = self.save_doc_comments(None, self.words[self.pos].0);
-                            self.need("=")?;
+                            if self.peek() != "=" && !self.peek().is_empty() {
+                                // javac's `variableDeclaratorRest` reports the missing
+                                // initializer at the token and leaves the resource without one.
+                                let here = self.words[self.pos].0;
+                                self.set_error_end(here);
+                                self.report_syntax_error(
+                                    here,
+                                    DeclarationError::Expected(vec!["=".into()]),
+                                );
+                            }
                             docs
                         } else {
                             None
                         };
                         let init_start = self.words[self.pos].0;
                         let (init, offset) = match &local {
+                            Some(_) if !self.take("=") && !self.peek().is_empty() => {
+                                (Expr::erroneous(init_start), init_start)
+                            }
                             Some(decl) if self.peek() == "{" => {
                                 let any = Type::Object("java/lang/Object".into()).array_of(1);
                                 let ty = decl.ty.clone().unwrap_or(any);
@@ -7999,7 +8064,10 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.need(")")?;
+                if self.peek().is_empty() {
+                    self.need(")")?;
+                }
+                self.accept(")");
             }
             let mut body = self.block()?;
             for (local, init, offset) in resources.into_iter().rev() {
@@ -8983,15 +9051,23 @@ impl<'a> Parser<'a> {
                     let mut kind = LambdaParameterKind::Implicit;
                     let mut varargs = false;
                     let mut missing_name = false;
+                    let mut var_array = false;
                     if explicit {
                         let (mut annotations, _) = self.optional_final()?;
                         if matches!(self.words[self.pos + 1].1, "," | ")") {
                         } else if self.release >= 10
                             && self.peek() == "var"
-                            && self.words[self.pos + 1].1 != "."
+                            && !matches!(self.words[self.pos + 1].1, "." | "<")
                         {
                             kind = LambdaParameterKind::Var;
                             self.pos += 1;
+                            // javac parses `var[] x` and `var... x` as an array of `var`.
+                            if matches!(self.peek(), "[" | "...") {
+                                var_array = true;
+                                varargs = self
+                                    .declared_dimensions(&mut vec![], DimensionMode::Varargs)?
+                                    .1;
+                            }
                         } else {
                             kind = LambdaParameterKind::Explicit;
                             let mut positioned = Vec::new();
@@ -9076,8 +9152,10 @@ impl<'a> Parser<'a> {
                         let ty = explicit_types.pop().unwrap();
                         explicit_types.push(self.array_type(ty, dims, self.words[name].0));
                     }
-                    if kind == LambdaParameterKind::Var && dimensions {
-                        self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
+                    if kind == LambdaParameterKind::Var && (dimensions || var_array) {
+                        if dimensions {
+                            self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
+                        }
                         if !kinds.mixed {
                             let usage = if self.release >= 11 {
                                 RestrictedUse::Array
@@ -9092,7 +9170,7 @@ impl<'a> Parser<'a> {
                             .push((self.words[name].0, DeclarationError::VarargsNotLast));
                     }
                     kinds.add(kind, name, self.release);
-                    if kind == LambdaParameterKind::Var && dimensions {
+                    if kind == LambdaParameterKind::Var && (dimensions || var_array) {
                         kinds.var_names.pop();
                     }
                     if self.take(")") {
@@ -9313,6 +9391,22 @@ impl<'a> Parser<'a> {
             )
         } else if self.take("-") {
             self.number(true)
+        } else if self.peek() == "("
+            && self.words[self.pos + 1].1 == "void"
+            && matches!(
+                self.words.get(self.pos + 2..self.pos + 5),
+                Some([(_, "["), (_, "]"), (_, ")" | "&")])
+            )
+        {
+            // javac's `analyzeParens` sees a cast, but its type is a bare `void`, so `[` is left
+            // for `accept(RPAREN)` and the operand.
+            self.pos += 2;
+            self.accept(")");
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error(here, DeclarationError::MissingExpression);
+            illegal = true;
+            Expr::erroneous(start)
         } else if self.take("(") {
             let end = self.end_of_name();
             let tail = self.words.get(end..).unwrap_or_default();
@@ -9497,6 +9591,25 @@ impl<'a> Parser<'a> {
                     );
                     self.report_syntax_error(
                         self.words[self.pos].0,
+                        DeclarationError::Expected(vec!["(".into(), "[".into()]),
+                    );
+                    return Ok(Expr::erroneous(start));
+                }
+                if (self.peek() == "void"
+                    || !identifier(self.peek()) && !primitive_keyword(self.peek()))
+                    && !matches!(self.peek(), "(" | "[" | "<" | "@" | "")
+                {
+                    // javac's `qualident` in `creator` fails without taking the token, and the
+                    // creator ends without `(` or `[`.
+                    let here = self.words[self.pos].0;
+                    self.set_error_end(here);
+                    self.report_syntax_error_at(
+                        self.previous_end(),
+                        here,
+                        DeclarationError::Expected(vec!["<identifier>".into()]),
+                    );
+                    self.report_syntax_error(
+                        here,
                         DeclarationError::Expected(vec!["(".into(), "[".into()]),
                     );
                     return Ok(Expr::erroneous(start));
