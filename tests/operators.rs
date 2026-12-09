@@ -404,6 +404,33 @@ fn invalid_writes_attribute_the_target_and_rhs() {
 }
 
 #[test]
+fn equality_operands_follow_javacs_comparison_kinds() {
+    compare_diagnostics(
+        "equality-comparison-kinds",
+        &[(
+            "X.java",
+            r#"public class X {
+  <T extends Integer> boolean t(T a, int b) { return a == b; }
+  boolean m(Boolean b, Object o, int i, Integer w, long l, boolean z, String s, Character c) {
+    boolean r = b == true;
+    r = o == true;
+    r = i != null;
+    r = w == l;
+    r = i == z;
+    r = o == i;
+    r = s == 1;
+    r = c == 'a'; r = w == z;
+    r = null == 3;
+    r = w == null;
+    return r;
+  }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn casts_to_primitives_unbox_then_widen() {
     compare_diagnostics(
         "primitive-cast-unboxing",

@@ -8956,7 +8956,25 @@ impl<'a, 'p> Context<'a, 'p> {
         if !equality || !left.reference() {
             right = self.unbox_operand(&right)?;
         }
-        if !equality && !operators::OperatorKind::Relational.accepts(&left, &right) {
+        let comparable = if equality {
+            operators::equality_comparable(&declared_left, &declared_right)
+        } else {
+            Some(true)
+        };
+        if comparable == Some(false) {
+            self.case_error(
+                offset,
+                BodyError::Incomparable(declared_left.clone(), declared_right.clone()),
+            )?;
+            self.failed_value_site = Some(offset);
+            self.discard(&right);
+            self.discard(&left);
+            self.code.integer(0, self.pool);
+            return Ok(self.code.jump(0x99, -1));
+        }
+        if !equality && !operators::OperatorKind::Relational.accepts(&left, &right)
+            || comparable.is_none()
+        {
             self.reject_binary(
                 written.symbol(),
                 offset,

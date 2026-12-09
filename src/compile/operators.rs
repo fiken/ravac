@@ -39,6 +39,22 @@ fn recovery_type(operand: Option<&Type>, natural: Type) -> Type {
     }
 }
 
+/// javac's `BinaryEqualityOperator.getKind`: `None` without an operator, else whether a
+/// numeric or boolean comparison has matching operands after unboxing.
+pub(super) fn equality_comparable(left: &Type, right: &Type) -> Option<bool> {
+    let primitive = |t: &Type| !t.reference() && *t != Type::Null;
+    let unary = |t: &Type| conversions::unboxed(t).unwrap_or_else(|| t.clone());
+    let (left, right) = match (primitive(left), primitive(right)) {
+        (false, false) => return Some(true),
+        (true, true) => (left.clone(), right.clone()),
+        _ => (unary(left), unary(right)),
+    };
+    if !primitive(&left) || !primitive(&right) {
+        return None;
+    }
+    Some(left.numeric() && right.numeric() || left == Type::Boolean && right == Type::Boolean)
+}
+
 /// Whether an operand of `!`, `&&` or `||` is boolean after unboxing.
 pub(super) fn boolean(ty: &Type) -> bool {
     conversions::unboxed(ty).as_ref().unwrap_or(ty) == &Type::Boolean
