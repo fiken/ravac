@@ -21,6 +21,12 @@ impl SuperReceiver<'_> {
     pub(super) fn unavailable(self) -> bool {
         matches!(self.state, SuperState::Unavailable | SuperState::Unresolved)
     }
+
+    /// Lower reaches a member through an accessor from another class, and through `C.super`
+    /// always, unless `C` is a direct superinterface.
+    pub(super) fn bridged(self, current: &Class) -> bool {
+        self.host.name != current.name || self.site.is_some() && self.owner.flags & INTERFACE == 0
+    }
 }
 
 impl<'a> Context<'a, '_> {
@@ -243,7 +249,7 @@ impl<'a> Context<'a, '_> {
         };
         let reference = if let Some(host) = private_host {
             FieldRef::Bridged(host, &owner.name, false)
-        } else if target.host.name == self.class.name {
+        } else if !target.bridged(self.class) {
             FieldRef::Direct(
                 self.pool
                     .field(&target.owner.name, name, &field.ty.descriptor()),

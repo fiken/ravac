@@ -2380,7 +2380,13 @@ impl<'a, 'p> Context<'a, 'p> {
                                     .into());
                             }
                             this.convert(&actual, &required)?;
-                            this.check_not_null(None);
+                            // Attr.makeNullCheck skips a `new` instance.
+                            if !matches!(
+                                base,
+                                Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+                            ) {
+                                this.check_not_null(None);
+                            }
                             Ok(())
                         };
                         // Lower passes the qualifier as the first argument, after `this`.
@@ -5940,7 +5946,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let binary_owner = method.binary_owner();
         let interface = binary_owner.flags & INTERFACE != 0;
         let bridge = if let Some(target) = super_target
-            && target.host.name != self.class.name
+            && target.bridged(self.class)
         {
             Some(self.super_call_index(target, method))
         } else {
