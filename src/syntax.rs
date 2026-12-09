@@ -8793,8 +8793,7 @@ impl<'a> Parser<'a> {
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
-        let erroneous_type =
-            !resource && self.peek() != ":" && self.recover_local_type(type_token, modifier_issues);
+        let erroneous_type = !resource && self.recover_local_type(type_token, modifier_issues);
         let identity_span = (self.warnings.check_identity
             && ty
                 .as_ref()
@@ -8887,8 +8886,19 @@ impl<'a> Parser<'a> {
             self.anchor_variable_groups(&local.annotations, local.name_offset);
             if for_loop && locals.is_empty() && self.take(":") {
                 self.attach_doc_comments(docs, local.name_offset);
+                let declared = self.checks.enter_issues.len();
                 let iterable = self.located_expr()?;
                 self.need(")")?;
+                // javac's `visitForeachLoop` attributes the expression before the variable.
+                let anchor = self.words[self.pos - 1].0;
+                for issue in &mut self.checks.enter_issues[..declared] {
+                    if issue.phase == missing::Phase::Body
+                        && issue.anchor.is_none()
+                        && (local.type_offset..local.name_offset).contains(&issue.offset)
+                    {
+                        issue.anchor = Some(anchor);
+                    }
+                }
                 return Ok(Stmt::ForEach(local.into(), iterable, self.flow_arm()?));
             }
             let begin = self.words[self.pos].0;
