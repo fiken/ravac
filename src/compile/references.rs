@@ -4313,7 +4313,9 @@ impl<'a> Context<'a, '_> {
         }
         let is_static = method.flags & STATIC != 0;
         let bridge = if let Some(target) = super_target {
-            (target.host.name != self.class.name).then(|| self.super_call_index(target, &method))
+            target
+                .bridged(self.class)
+                .then(|| self.super_call_index(target, &method))
         } else {
             (method.access_from.name != self.class.name).then(|| self.protected_call_index(&method))
         };
