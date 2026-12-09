@@ -878,3 +878,19 @@ fn generic_constructors_do_not_clash_with_superclass_constructors() {
     );
     assert_eq!(output, b"String\n");
 }
+
+#[test]
+fn static_methods_clash_with_instance_methods_of_the_same_erasure() {
+    let source = r#"class A {
+    void b(Y<Integer> y) {}
+    static void d(Y<Integer> y) {}
+}
+class B extends A {
+    static void b(Y<String> y) {}
+    static void d(Y<String> y) {}
+}
+class Y<T> {}
+"#;
+    let diagnostics = compare_diagnostics("static-hide-clash", &[("A.java", source)], &[]);
+    assert_eq!(diagnostics.matches("name.clash.same.erasure.no.hide").count(), 2);
+}

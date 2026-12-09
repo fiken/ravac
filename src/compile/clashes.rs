@@ -768,8 +768,12 @@ fn declared_clash(
             continue;
         }
         let conflict = ancestors.iter().find(|other| {
+            // javac's `checkHideClashes` compares a static method with every superclass member.
+            let hides = direct
+                && m.method.flags & STATIC != 0
+                && other.owner.flags & INTERFACE == 0;
             if std::ptr::eq(*other, overridden)
-                || (other.method.flags ^ m.method.flags) & STATIC != 0
+                || (other.method.flags ^ m.method.flags) & STATIC != 0 && !hides
                 || (m.method.binary_signature.is_none()
                     && overridden.method.binary_signature.is_none()
                     && other.method.binary_signature.is_none())
