@@ -555,3 +555,20 @@ fn supertypes_reject_wildcard_arguments() {
         &[],
     );
 }
+
+#[test]
+fn unknown_annotations_in_bodies_allow_attribution() {
+    compare_diagnostics(
+        "enter-order-body-annotations",
+        &[(
+            "Q.java",
+            r#"public class Q {
+                void m() {
+                    @Z String s = null;
+                    int x = "a";
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

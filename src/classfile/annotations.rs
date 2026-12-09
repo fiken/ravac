@@ -207,6 +207,9 @@ fn collect(
         } else {
             item
         };
+        if classes.recover_missing && classes.find(&a.name)?.is_none() {
+            continue;
+        }
         let def = classes
             .get(&a.name)?
             .definition

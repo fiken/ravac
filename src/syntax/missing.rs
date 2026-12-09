@@ -295,7 +295,8 @@ impl EnterIssue {
         matches!(self.problem, Problem::YieldWarning)
     }
     pub fn blocks_attribution(&self) -> bool {
-        self.unresolved() && !self.recoverable
+        // javac attributes annotations in bodies along with the code.
+        self.unresolved() && !self.recoverable && !(self.annotation && self.phase == Phase::Body)
     }
 
     pub(super) fn recover_missing_supertype(&mut self, offset: usize) -> bool {
