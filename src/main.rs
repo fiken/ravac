@@ -2710,7 +2710,7 @@ fn compile_sources(
             let mut annotation_errors = diagnostics.len() - before;
             let start = diagnostics.len();
             recoverable |= missing_types
-                && diagnostics.len() == declaration_errors + import_count
+                && diagnostics.len() == declaration_errors + import_count + annotation_errors
                 && errors.is_empty()
                 && !source_checks
                     .iter()
