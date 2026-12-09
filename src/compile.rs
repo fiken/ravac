@@ -1855,6 +1855,8 @@ struct Context<'a, 'p> {
     binding_scope: usize,
     /// Indices in `locals` of `var` locals with javac's error type.
     erroneous_locals: HashSet<usize>,
+    /// `var` bindings of an erroneous record pattern, which javac types as none.
+    none_locals: HashSet<usize>,
     /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
     clashed_bindings: HashSet<usize>,
     conditional: bool,
@@ -1979,6 +1981,7 @@ impl<'a, 'p> Context<'a, 'p> {
             hoist_disabled: false,
             binding_scope: 0,
             erroneous_locals: HashSet::default(),
+            none_locals: HashSet::default(),
             clashed_bindings: HashSet::default(),
             dead_code: false,
             lower_condition: false,
@@ -2923,6 +2926,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.match_bindings.remove(&self.locals.len());
         self.erroneous_locals.remove(&self.locals.len());
+        self.none_locals.remove(&self.locals.len());
         self.forget_aliases_from(self.locals.len());
         self.reassigned.remove(name);
         self.capture_uses.remove(name);
@@ -3528,8 +3532,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let (right, mut right_code) = self.nested_code_ahead(ahead, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
             s.push_outcome_bindings(&false_bindings, true);
-            let right =
-                s.scoped(scope, |s| s.deferring_read(no, |s| s.conditional_arm(no, context)));
+            let right = s.scoped(scope, |s| {
+                s.deferring_read(no, |s| s.conditional_arm(no, context))
+            });
             s.truncate_locals(scope);
             right
         });
@@ -3632,7 +3637,11 @@ impl<'a, 'p> Context<'a, 'p> {
             && !targeted
             && let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)?
         {
-            let (code, arm) = if value { (&mut left_code, &left) } else { (&mut right_code, &right) };
+            let (code, arm) = if value {
+                (&mut left_code, &left)
+            } else {
+                (&mut right_code, &right)
+            };
             if *arm == Type::Null && ty.erased().class_name().is_some() {
                 let erased = ty.erased();
                 self.within_code(code, |s| s.checkcast(&erased))?;
@@ -4144,6 +4153,14 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Whether `ty` names a class that javac recovered as missing; members on it are erroneous.
+    fn none_receiver(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Name(name, _) if self
+            .locals
+            .iter()
+            .rposition(|(n, _)| n == name)
+            .is_some_and(|index| self.none_locals.contains(&index)))
+    }
+
     fn discard_missing_receiver(&mut self, expr: &Expr, ty: &Type) -> Result<bool> {
         if self.discard_failed_value(expr, ty) {
             return Ok(true);
@@ -4289,6 +4306,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, true, false)
                 }
                 Qualifier::Value(ty) => {
+                    if let Some(offset) = offset
+                        && self.none_receiver(base)
+                    {
+                        self.case_error(offset, none_dereference())?;
+                        self.code.op(0x57, -1);
+                        return Ok(Member::Missing);
+                    }
                     if self.discard_missing_receiver(base, &ty)? {
                         return Ok(Member::Missing);
                     }
@@ -5429,6 +5453,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
                 Qualifier::Value(ty) => {
+                    if let Some(site) = site
+                        && self.none_receiver(expr)
+                    {
+                        self.unresolved_call_receiver(
+                            BodyDiagnostic {
+                                offset: site.selector,
+                                kind: none_dereference(),
+                            },
+                            args,
+                        )?;
+                        self.code.op(0x57, -1);
+                        return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
+                    }
                     if self.discard_missing_receiver(expr, &ty)? {
                         self.diagnose_argument_expressions(args, false);
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
@@ -5950,8 +5987,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                 }
                 // javac's Gen loads no `super` for a static method.
-                let unloaded = super_target.is_some_and(|t| t.site.is_none())
-                    && self.code.retract_push(0x2a);
+                let unloaded =
+                    super_target.is_some_and(|t| t.site.is_none()) && self.code.retract_push(0x2a);
                 if !unloaded {
                     self.code.op(0x57, -1);
                 }
@@ -6105,7 +6142,12 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Intersection cast as in javac's `TransTypes`. Cast to each component after the first that
     /// the consumer (`target`) does not expect as an inner cast, then to the first (the
     /// intersection's erasure).
-    fn intersection_casts(&mut self, from: &Type, bounds: &[Type], target: Option<&Type>) -> Result<()> {
+    fn intersection_casts(
+        &mut self,
+        from: &Type,
+        bounds: &[Type],
+        target: Option<&Type>,
+    ) -> Result<()> {
         let head = bounds[0].erased();
         let mut current = from.erased();
         for bound in bounds
@@ -7876,15 +7918,19 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.add_value(lhs, rhs, site, compound);
         }
         let promotes = !matches!(op, BinaryOp::Shift(_));
-        let (left, declared_right) =
-            self.binary_operands(lhs.clone(), rhs, promotes.then_some(site.right), |ctx, left, right| {
+        let (left, declared_right) = self.binary_operands(
+            lhs.clone(),
+            rhs,
+            promotes.then_some(site.right),
+            |ctx, left, right| {
                 let left = ctx.unbox_operand(left)?;
                 Ok(if promotes {
                     ctx.promote_left(&left, right)
                 } else {
                     left
                 })
-            })?;
+            },
+        )?;
         let right = self.unbox_operand(&declared_right)?;
         if !operators::OperatorKind::of(op).accepts(&left, &right) {
             let recovery = self.reject_binary(
@@ -8071,6 +8117,14 @@ impl<'a, 'p> Context<'a, 'p> {
         self.declared_bindings
             .insert(local.name_offset, (ty.clone(), slot));
         self.match_bindings.insert(self.locals.len() - 1);
+        // A `var` component of a type that doesn't resolve has javac's type none.
+        if local.ty.is_none()
+            && self.classes.recover_missing
+            && let Some(name) = ty.class_name()
+            && self.classes.find(&name)?.is_none()
+        {
+            self.none_locals.insert(self.locals.len() - 1);
+        }
         self.store_declared_local(local, ty, true, slot, self.locals.len())
     }
     fn warn_inferred_type(&self, ty: &Type, offset: usize) -> Result<()> {
@@ -9892,17 +9946,26 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // TransPatterns and Lower's string switch wrap the switch in a LetExpr, which generates
         // it for its own type.
-        let lowered = switch.groups.iter().flat_map(|g| &g.labels).any(|l| match l {
-            CaseLabel::Pattern(..) => true,
-            CaseLabel::Value { expr, .. } => matches!(expr, Expr::Null),
-            CaseLabel::Default(_) => false,
-        });
-        let selector = self.type_probe(&mut Pool::default()).expr(&switch.selector).ok();
+        let lowered = switch
+            .groups
+            .iter()
+            .flat_map(|g| &g.labels)
+            .any(|l| match l {
+                CaseLabel::Pattern(..) => true,
+                CaseLabel::Value { expr, .. } => matches!(expr, Expr::Null),
+                CaseLabel::Default(_) => false,
+            });
+        let selector = self
+            .type_probe(&mut Pool::default())
+            .expr(&switch.selector)
+            .ok();
         let plain = selector.is_some_and(|ty| {
             !ty.reference()
                 || conversions::wrapper_primitive(&ty).is_some()
                 || ty.class_name().is_some_and(|name| {
-                    self.classes.get(&name).is_ok_and(|class| class.flags & ENUM != 0)
+                    self.classes
+                        .get(&name)
+                        .is_ok_and(|class| class.flags & ENUM != 0)
                 })
         });
         if lowered || !plain {
@@ -10365,7 +10428,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.source_line(body.first().and_then(|stmt| stmt.offset));
                 let falls = self.try_finally(body, cleanup, *end)?;
                 let caught: Vec<_> = match body.as_slice() {
-                    [Statement { kind: Stmt::Try(_, catches), .. }] => catches
+                    [
+                        Statement {
+                            kind: Stmt::Try(_, catches),
+                            ..
+                        },
+                    ] => catches
                         .iter()
                         .flat_map(|c| &c.alternatives)
                         .map(|a| a.name.as_str())
@@ -11116,7 +11184,13 @@ fn widens(from: &Type, to: &Type) -> bool {
     match (from, to) {
         (Type::Byte, Type::Short) => true,
         (Type::Byte | Type::Short | Type::Char, Type::Byte | Type::Short | Type::Char) => false,
-        _ => from.numeric_kind() < to.numeric_kind()
-            || from.numeric_kind() == 0 && *to == Type::Int && *from != Type::Int,
+        _ => {
+            from.numeric_kind() < to.numeric_kind()
+                || from.numeric_kind() == 0 && *to == Type::Int && *from != Type::Int
+        }
     }
+}
+
+fn none_dereference() -> BodyError {
+    BodyError::MethodDeclaration("compiler.err.cant.deref: compiler.misc.type.none".into())
 }

@@ -513,7 +513,7 @@ impl<'a> Context<'a, '_> {
     }
 
     /// Bindings in an erroneous record pattern. javac gives `var` bindings type none and reports
-    /// `cant.deref` on use. Until that check is implemented, suppress cascading errors.
+    /// `cant.deref` on a member access.
     fn erroneous_bindings<'p>(
         &mut self,
         patterns: &'p [Pattern],
@@ -536,6 +536,7 @@ impl<'a> Context<'a, '_> {
                     self.store_binding(local, &ty)?;
                     if local.ty.is_none() {
                         self.erroneous_locals.insert(self.locals.len() - 1);
+                        self.none_locals.insert(self.locals.len() - 1);
                     }
                 }
                 Pattern::Bind(..) => {}

@@ -833,22 +833,23 @@ impl Context<'_, '_> {
             return self.concat_from_value(left, site.left, terms, &compound);
         }
         let mut concat = false;
-        let (lhs, rhs) = self.binary_operands(left.clone(), right, Some(site.right), |ctx, lhs, rhs| {
-            if *lhs == Type::Void || *rhs == Type::Void {
-                return Ok(lhs.clone());
-            }
-            if *lhs == string || *rhs == string {
-                concat = true;
-                if ctx.classes.concat_mode != ConcatMode::Inline {
-                    return Ok(ctx.concat_type(lhs));
+        let (lhs, rhs) =
+            self.binary_operands(left.clone(), right, Some(site.right), |ctx, lhs, rhs| {
+                if *lhs == Type::Void || *rhs == Type::Void {
+                    return Ok(lhs.clone());
                 }
-                ctx.start_string(lhs)?;
-                Ok(Type::Object(BUILDER.into()))
-            } else {
-                let lhs = ctx.unbox_operand(lhs)?;
-                Ok(ctx.promote_left(&lhs, rhs))
-            }
-        })?;
+                if *lhs == string || *rhs == string {
+                    concat = true;
+                    if ctx.classes.concat_mode != ConcatMode::Inline {
+                        return Ok(ctx.concat_type(lhs));
+                    }
+                    ctx.start_string(lhs)?;
+                    Ok(Type::Object(BUILDER.into()))
+                } else {
+                    let lhs = ctx.unbox_operand(lhs)?;
+                    Ok(ctx.promote_left(&lhs, rhs))
+                }
+            })?;
         if concat && self.classes.concat_mode != ConcatMode::Inline {
             let mut call = ConcatCall::default();
             call.argument(&lhs);

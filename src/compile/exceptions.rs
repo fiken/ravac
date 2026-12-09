@@ -162,8 +162,11 @@ impl Context<'_, '_> {
 
     pub(super) fn try_catch(&mut self, body: &[Statement], catches: &[Catch]) -> Result<bool> {
         let falls = self.try_catch_exits(body, catches, None)?.0;
-        let caught: Vec<_> =
-            catches.iter().flat_map(|c| &c.alternatives).map(|a| a.name.as_str()).collect();
+        let caught: Vec<_> = catches
+            .iter()
+            .flat_map(|c| &c.alternatives)
+            .map(|a| a.name.as_str())
+            .collect();
         self.unchecked_try_escape(&caught)?;
         Ok(falls)
     }
@@ -182,7 +185,11 @@ impl Context<'_, '_> {
         }
         for name in ["java/lang/Error", "java/lang/RuntimeException"] {
             let mut handled = false;
-            for catch in caught.iter().copied().chain(self.catches.iter().map(String::as_str)) {
+            for catch in caught
+                .iter()
+                .copied()
+                .chain(self.catches.iter().map(String::as_str))
+            {
                 handled |= self.classes.is_subtype(name, catch)?;
             }
             if handled {

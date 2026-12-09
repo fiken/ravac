@@ -30,7 +30,9 @@ impl Anonymous {
             .get()
             .into_iter()
             .flat_map(|s| &s.thrown);
-        let initializers = initializers.iter().map(|event| (&event.ty, event.unchecked_try));
+        let initializers = initializers
+            .iter()
+            .map(|event| (&event.ty, event.unchecked_try));
         let supers = supers.map(|ty| (ty, false));
         // Flow mostly adds a try's RuntimeException and Error before checked exceptions reach the
         // front of the list.

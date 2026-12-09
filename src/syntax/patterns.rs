@@ -288,6 +288,10 @@ impl Parser<'_> {
             if !missing_type {
                 self.require_feature("deconstruction.patterns", self.pos - 1, 21);
             }
+            // Attr attributes the rest of the body with an erroneous deconstructor type.
+            for issue in &mut self.checks.enter_issues[first_issue..] {
+                issue.recover_missing_type();
+            }
             let components = self.component_patterns();
             if let Some(offset) = annotations
                 .iter()
