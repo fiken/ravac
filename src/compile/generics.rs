@@ -2293,12 +2293,84 @@ fn projected_supertype_cast(classes: &Classes<'_>, source: &Type, target: &Type)
     Ok(true)
 }
 
+/// javac's `Types.asSub` for a type without wildcards: `class` instantiated so that its supertype is
+/// `ty`, with unconstrained parameters as `?`.
+fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<Option<Type>> {
+    fn unify(pattern: &Type, actual: &Type, vars: &mut Vec<Option<Type>>) -> bool {
+        match (pattern, actual) {
+            (Type::Variable(name, _), value) if name.starts_with("#sub.") => {
+                let index: usize = name["#sub.".len()..].parse().unwrap_or(usize::MAX);
+                match vars.get_mut(index) {
+                    Some(Some(prior)) => prior == value,
+                    Some(slot) => {
+                        *slot = Some(value.clone());
+                        true
+                    }
+                    None => false,
+                }
+            }
+            (Type::Parameterized(a, xs), Type::Parameterized(b, ys)) => {
+                a == b
+                    && xs.len() == ys.len()
+                    && xs.iter().zip(ys).all(|(x, y)| unify(x, y, vars))
+            }
+            (Type::Array(x), Type::Array(y)) => unify(x, y, vars),
+            (x, y) => x == y,
+        }
+    }
+    let (Type::Parameterized(name, args), Type::Parameterized(_, target_args)) =
+        (ty, instance_type(classes, class)?)
+    else {
+        return Ok(None);
+    };
+    if has_wildcard(args) {
+        return Ok(None);
+    }
+    let fresh: Vec<Type> = target_args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| match arg {
+            Type::Variable(_, bound) => Type::Variable(format!("#sub.{i}"), bound.clone()),
+            other => other.clone(),
+        })
+        .collect();
+    let declared = Type::Parameterized(class.name.clone(), fresh.clone());
+    let Some(base) = as_super(classes, &declared, name)? else {
+        return Ok(None);
+    };
+    let mut vars = vec![None; fresh.len()];
+    if !unify(&base, ty, &mut vars) {
+        return Ok(None);
+    }
+    Ok(Some(Type::Parameterized(
+        class.name.clone(),
+        vars.into_iter()
+            .map(|v| v.unwrap_or(Type::Wildcard))
+            .collect(),
+    )))
+}
+
 pub(super) fn compatible_cast_arguments(
     classes: &Classes<'_>,
     source: &Type,
     target: &Type,
     active: Option<&BoundCheck>,
 ) -> Result<bool> {
+    // javac's `isCastable` compares a downcast's arguments with the source projected onto the
+    // target class.
+    if let Type::Parameterized(target_name, target_args) = target
+        && let Some(source_name) = source.class_name()
+        && classes.is_subtype(target_name, &source_name)?
+        && let Some(Type::Parameterized(_, sub_args)) =
+            as_sub(classes, source, classes.get(target_name)?)?
+    {
+        for (a, b) in target_args.iter().zip(&sub_args) {
+            if !cast_arguments_overlap(classes, a, b, active)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
     let owner = classes.get(&source.class_name().ok_or("expected a class type")?)?;
     let supers = classes.superclasses(&owner.name)?;
     let interfaces = hierarchy::interfaces(owner, &supers, classes)?;
