@@ -15,13 +15,15 @@ struct Signature {
     throws: Vec<Type>,
     result: Type,
     params: Vec<Type>,
+    /// `params` with wildcards bounded by their formal's bound made unbounded.
+    keys: Vec<Type>,
     bounds: Vec<Vec<Type>>,
     names: Vec<String>,
 }
 
 impl Signature {
     fn same(&self, other: &Self) -> bool {
-        same_types(&self.params, &other.params) && self.same_bounds(other)
+        same_types(&self.keys, &other.keys) && self.same_bounds(other)
     }
     fn same_bounds(&self, other: &Self) -> bool {
         self.bounds.len() == other.bounds.len()
@@ -72,6 +74,52 @@ impl Signature {
             params.push_str("...");
         }
         format!("{prefix}{}({params})", member.name(classes))
+    }
+}
+
+/// javac's `containsTypeEquivalent`: `? extends B` and `?` are the same argument when the
+/// formal's bound is a subtype of B.
+fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
+    match t {
+        Type::Parameterized(name, args) => {
+            let formals = classes
+                .get(name)
+                .ok()
+                .and_then(|class| class.signature.as_deref())
+                .and_then(formals)
+                .map(|(parameters, _)| parameters)
+                .unwrap_or_default();
+            // The formals in a bound stand for any type, so a wildcard covers them.
+            let wildcards: crate::signature::Bindings<'_> =
+                formals.iter().map(|(name, _)| (*name, Type::Wildcard)).collect();
+            let args = args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| match arg {
+                    Type::Extends(bound)
+                        if formals.get(i).is_some_and(|(_, bounds)| {
+                            bounds.iter().any(|sig| {
+                                ty(&mut &**sig, &wildcards).is_some_and(|declared| {
+                                    cast_assignable(classes, &declared, bound).unwrap_or(false)
+                                })
+                            })
+                        }) =>
+                    {
+                        Type::Wildcard
+                    }
+                    other => unbounded_wildcards(classes, other),
+                })
+                .collect();
+            Type::Parameterized(name.clone(), args)
+        }
+        Type::Array(item) => Type::Array(unbounded_wildcards(classes, item).into()),
+        Type::Extends(bound) => Type::Extends(unbounded_wildcards(classes, bound).into()),
+        Type::Super(bound) => Type::Super(unbounded_wildcards(classes, bound).into()),
+        Type::Member(outer, inner) => Type::Member(
+            unbounded_wildcards(classes, outer).into(),
+            unbounded_wildcards(classes, inner).into(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -168,19 +216,23 @@ impl<'a> Member<'a> {
                 .map(Type::Object)
                 .collect()
         };
-        let plain = |erase: bool| Signature {
-            throws: exceptions(),
-            result: if erase {
-                self.method.ret.erased()
-            } else {
-                self.method.ret.clone()
-            },
-            params: declared_params
+        let plain = |erase: bool| {
+            let params: Vec<Type> = declared_params
                 .iter()
                 .map(|(_, t)| if erase { t.erased() } else { t.clone() })
-                .collect(),
-            bounds: vec![],
-            names: vec![],
+                .collect();
+            Signature {
+                throws: exceptions(),
+                result: if erase {
+                    self.method.ret.erased()
+                } else {
+                    self.method.ret.clone()
+                },
+                keys: params.clone(),
+                params,
+                bounds: vec![],
+                names: vec![],
+            }
         };
         let Some(sig) = self.method.binary_signature.as_deref() else {
             return Some(plain(false));
@@ -252,6 +304,7 @@ impl<'a> Member<'a> {
         Some(Signature {
             throws,
             result,
+            keys: params.iter().map(|t| unbounded_wildcards(classes, t)).collect(),
             params,
             bounds,
             names,

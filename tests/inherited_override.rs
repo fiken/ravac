@@ -827,3 +827,29 @@ fn sealed_hierarchies_are_checked_like_javacs_attr() {
         compare_diagnostics(&format!("sealed-attr-{i}"), sources, &[]);
     }
 }
+
+#[test]
+fn wildcards_bounded_by_the_formal_bound_override_unbounded_ones() {
+    compare_diagnostics(
+        "wildcard-formal-bound-override",
+        &[(
+            "Z.java",
+            r#"import java.util.List;
+interface I<R> {}
+class X2<T extends I> { void method(X2<?> that) {} void n(List<? extends X2<?>> l) {} }
+class Y2<T extends I> extends X2<T> {
+	@Override void method(X2<? extends I> that) {}
+	void n(List<? extends X2<? extends I>> l) {}
+}
+class P<T extends Number> { void m(P<?> p) {} void k(P<? extends Number> p) {} }
+class Q extends P<Integer> { void m(P<? extends Number> p) {} void k(P<?> p) {} }
+class R<T extends Comparable<T>> { void m(R<?> r) {} }
+class S2<T extends Comparable<T>> extends R<T> { void m(R<? extends Comparable<?>> r) {} }
+class U<T extends Comparable<T>> { void m(U<?> r) {} void n(U<? extends Comparable<String>> r) {} }
+class V<T extends Comparable<T>> extends U<T> { void n(U<?> r) {} }
+class W<T extends Number> { void m(W<? extends Integer> w) {} }
+class W2 extends W<Integer> { void m(W<?> w) {} }"#,
+        )],
+        &[],
+    );
+}
