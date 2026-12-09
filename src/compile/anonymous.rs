@@ -245,6 +245,25 @@ impl<'a> Context<'a, '_> {
                 self.attribution_error(types.sites[0], BodyError::AnonymousInterfaceTypeArgs);
             }
         }
+        // javac's Attr.visitNewClass checks for an outer instance of the superclass
+        // (Resolve.resolveImplicitThis).
+        if qualifier.is_none()
+            && parent.local.is_none()
+            && parent.flags & INTERFACE == 0
+            && let Some(outer) = parent.outer_instance()
+            && !self.probing_types
+            && let found = self.enclosing_instance(parent)?.is_some()
+            && (!found || self.method.flags & STATIC != 0)
+        {
+            if found || self.lexically_encloses(outer)? {
+                self.non_static_variable("this", Some(args.offset))?;
+            } else {
+                self.attribution_error(
+                    args.offset,
+                    BodyError::EnclosingInstanceRequired(parent.name.clone()),
+                );
+            }
+        }
         if anon.bindings.get().is_none() {
             super::local_classes::set_has_outer(&anon.has_outer, self.local_class_has_outer(class));
         }
@@ -1137,6 +1156,18 @@ impl<'a> Context<'a, '_> {
             // The enclosing class is in scope only from a static context.
             if site.is_some() && self.lexically_encloses(outer)? {
                 self.non_static_variable("this", site)?;
+                self.code.op(0x01, 1);
+                return Ok(());
+            }
+            // javac's Resolve.resolveSelfContaining.
+            if let Some(site) = site
+                && class.local.is_none()
+                && !self.probing_types
+            {
+                self.attribution_error(
+                    site,
+                    BodyError::EnclosingInstanceRequired(class.name.clone()),
+                );
                 self.code.op(0x01, 1);
                 return Ok(());
             }

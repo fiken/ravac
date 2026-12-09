@@ -3332,6 +3332,8 @@ fn decode(
                 let ty = value_type(&mut descriptor.as_ref()).ok_or("invalid record component")?;
                 components.push(crate::syntax::RecordComponent {
                     name,
+                    offset: None,
+                    type_offset: 0,
                     ty,
                     annotations: vec![],
                     varargs: false,

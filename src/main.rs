@@ -1001,9 +1001,11 @@ fn run() -> Result<ExitCode> {
     {
         graph.report_keys(&lint.expected);
         for message in &graph.warnings {
-            diagnosticln!("{message}");
+            if option_warnings < lint.warning_limit.0 {
+                diagnosticln!("{message}");
+            }
+            option_warnings += 1;
         }
-        option_warnings += graph.warnings.len();
     }
     let sources = if selection.is_some() {
         inputs

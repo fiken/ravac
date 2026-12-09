@@ -93,7 +93,7 @@ impl Parser<'_> {
     pub(super) fn permits_clause(&mut self, class: &mut Class, mut sealing: Sealing) -> Result<()> {
         let conflict = std::mem::take(&mut self.sealing_conflict);
         if !matches!(sealing, Sealing::Open) {
-            if class.flags & ANNOTATION != 0 {
+            if class.flags & ANNOTATION != 0 && matches!(sealing, Sealing::Sealed(_)) {
                 return Err("sealed modifier on annotation type".into());
             }
             let modifier = if matches!(sealing, Sealing::Sealed(_)) {

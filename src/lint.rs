@@ -238,7 +238,8 @@ pub(crate) enum WarningKind {
     Cast(Type, Type, usize),
     RedundantCast(Type, usize),
     Assignment(Type, Type, usize),
-    Varargs(Type),
+    /// Element type and the offset whose lint scope applies (javac checks the method's).
+    Varargs(Type, usize),
     Array(Type, usize),
     UnsafeVarargsUse(String),
     /// Static member selected through an expression, with its `kindname` and owner (`None` for an
@@ -1003,7 +1004,7 @@ impl WarningKind {
                     )
                 });
             }
-            Self::Varargs(ty) => {
+            Self::Varargs(ty, _) => {
                 let ty = printer.print(ty);
                 return Some(if raw {
                     format!("compiler.warn.unchecked.varargs.non.reifiable.type: {ty}")
@@ -1264,6 +1265,7 @@ impl Lint {
                     WarningKind::Serial(w) => w.member,
                     WarningKind::Override { scope, .. } => *scope,
                     WarningKind::UncheckedNote(scope) => *scope,
+                    WarningKind::Varargs(_, scope) => *scope,
                     _ => event.offset,
                 };
                 if category != Category::ThisEscape

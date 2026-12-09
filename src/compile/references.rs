@@ -2678,17 +2678,22 @@ impl<'a> Context<'a, '_> {
         let parents = self.classes.superclasses(&owner.name)?;
         let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
         let object = self.classes.find("java/lang/Object")?;
-        // Private supertype methods are never inherited.
+        // Private supertype methods are never inherited. Interfaces have only the public methods
+        // of Object (JLS 9.2).
+        let interface = owner.flags & INTERFACE != 0;
         Ok(owner.methods.iter().any(|m| m.name == name)
-            || parents
-                .into_iter()
-                .chain(interfaces)
-                .chain(object)
-                .any(|c| {
-                    c.methods
-                        .iter()
-                        .any(|m| m.name == name && m.flags & PRIVATE == 0)
-                }))
+            || parents.into_iter().chain(interfaces).any(|c| {
+                c.methods
+                    .iter()
+                    .any(|m| m.name == name && m.flags & PRIVATE == 0)
+            })
+            || object.is_some_and(|c| {
+                c.methods.iter().any(|m| {
+                    m.name == name
+                        && m.flags & PRIVATE == 0
+                        && (!interface || m.flags & PUBLIC != 0)
+                })
+            }))
     }
 
     pub(super) fn callback_checked_exceptions(
@@ -3635,6 +3640,17 @@ impl<'a> Context<'a, '_> {
             match self.qualifier(base, QualifierMode::Constructor)? {
                 Qualifier::Class(owner) => Qualifier::Class(owner),
                 Qualifier::Missing(offset, kind) => Qualifier::Missing(offset, kind),
+                // javac attributes the qualifier of `::new` as a type only.
+                Qualifier::Value(()) if let Expr::Name(name, Some(site)) = base => {
+                    Qualifier::Missing(
+                        *site,
+                        BodyError::Invocation(format!(
+                            "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.{}, {}, null)",
+                            self.class.location_kind(),
+                            super::location_name(self.classes, self.class, false)
+                        )),
+                    )
+                }
                 Qualifier::Value(()) => Qualifier::Value(self.materialized_expr(base)?),
             }
         } else {

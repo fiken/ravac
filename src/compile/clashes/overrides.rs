@@ -386,7 +386,9 @@ pub(super) fn declared_problem<'a>(
                 m,
                 p,
                 m.method.source_span.as_deref().unwrap().name,
-                if p.owner.flags & INTERFACE != 0 {
+                // javac's Check.checkImplementations checks abstract methods with the class's lint.
+                if p.owner.flags & INTERFACE != 0 || p.owner.flags & p.method.flags & ABSTRACT != 0
+                {
                     m.owner
                         .hierarchy_sites
                         .as_ref()

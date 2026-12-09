@@ -261,8 +261,15 @@ impl Parser<'_> {
                     Some(DeclarationError::VariableAsInterface(parent.clone()))
                 } else {
                     let raw = next.class_name().ok_or("expected an interface bound")?;
-                    let flags = (self.lookup.flags)(&raw)?
-                        .ok_or_else(|| format!("unknown interface bound {raw}"))?;
+                    let flags = match (self.lookup.flags)(&raw)? {
+                        Some(flags) => flags,
+                        None => self
+                            .generated
+                            .iter()
+                            .find(|c| c.name == raw)
+                            .map(|c| c.flags)
+                            .ok_or_else(|| format!("unknown interface bound {raw}"))?,
+                    };
                     if flags & INTERFACE == 0 {
                         Some(DeclarationError::InterfaceExpected)
                     } else if bounds

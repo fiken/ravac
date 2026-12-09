@@ -1078,6 +1078,23 @@ pub fn compile_shared<'a>(
             )?;
         }
     }
+    // javac's Attr.visitVarDef for the component fields.
+    for component in class.components.iter().flatten() {
+        if let Some(offset) = component.offset
+            && crate::syntax::records::object_method_name(&component.name)
+        {
+            let Some(errors) = diagnostics.as_deref_mut() else {
+                return Err(format!("illegal record component name {}", component.name));
+            };
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration(format!(
+                    "compiler.err.illegal.record.component.name: {}",
+                    component.name
+                )),
+            });
+        }
+    }
     let mut anonymous_init = None;
     let mut anonymous_method_uncaught = vec![];
     for method in &class.methods {
@@ -2029,7 +2046,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 if super_init.outer.is_some() && super_init.qualifier.is_none() {
                     let parent = self.classes.superclasses(&self.class.name)?[0];
                     let before_super = std::mem::replace(&mut self.before_super, true);
-                    self.load_enclosing_instance(parent)?;
+                    let site = self.class.hierarchy_sites.as_ref().map(|s| s.declaration);
+                    self.load_enclosing_instance_at(parent, site)?;
                     self.before_super = before_super;
                     width += 1;
                 }
@@ -4048,6 +4066,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             },
         };
+        // javac's findIdentInType reports an inaccessible member type qualifier.
+        if qualified
+            && let Some(site) = receiver.and_then(Expr::member_offset)
+            && owner.enclosing.is_some()
+            && offset.is_some()
+            && !self.type_accessible(owner)?
+        {
+            self.case_error(site, BodyError::inaccessible_type(self.classes, owner))?;
+            return Ok(Member::Missing);
+        }
         // A missing field of an inaccessible class is reported as missing.
         if receiver.is_some()
             && !self.type_accessible(owner)?
@@ -5920,10 +5948,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             AllocationOuter::Enclosing if owner.outer_instance().is_some() => {
                 self.load_enclosing_instance_at(owner, Some(allocation_args.offset))?;
-                let scope = self
-                    .enclosing_instance(owner)?
-                    .ok_or("missing enclosing instance")?;
-                below.push(Held::Value(Type::Object(scope.name.clone())));
+                let scope = match self.enclosing_instance(owner)? {
+                    Some(scope) => scope.name.clone(),
+                    None => owner.outer_instance().unwrap_or_default().to_owned(),
+                };
+                below.push(Held::Value(Type::Object(scope)));
                 1
             }
             AllocationOuter::Enclosing => 0,
@@ -6195,6 +6224,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
             return Ok(Type::Object(binary));
+        }
+        if self.pool.emitting && !self.probing_types {
+            crate::lint::api::qualifier(self.classes, self.class, inner, Some(name_site));
         }
         if let Some(types) = types.filter(|types| !types.is_empty())
             && let Some(error) =
@@ -9380,7 +9412,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     self.failed_value_site = Some(site.arguments);
                 } else {
-                    self.convert(&ty, &Type::Boolean)?;
+                    let site = erasure::read_site(value).or(match value {
+                        Expr::Binary(_, _, _, site) | Expr::Unary(_, _, site) => {
+                            Some(site.operator)
+                        }
+                        _ => None,
+                    });
+                    self.convert_at(&ty, &Type::Boolean, site, None)?;
                 }
                 value_jump = true;
                 (

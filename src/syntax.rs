@@ -11,7 +11,7 @@ mod modifiers;
 pub mod module;
 mod numbers;
 mod patterns;
-mod records;
+pub(crate) mod records;
 mod sealed;
 mod unnamed;
 mod words;
@@ -663,6 +663,9 @@ pub const ASSERTIONS_DISABLED: &str = "$assertionsDisabled";
 
 pub struct RecordComponent {
     pub name: String,
+    /// Name position in a source record.
+    pub offset: Option<usize>,
+    pub type_offset: usize,
     pub ty: Type,
     pub annotations: Vec<Annotation>,
     pub(crate) varargs: bool,
@@ -4652,7 +4655,7 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(Some(Expr::erroneous(start)));
             }
-            self.qualified_access(pos, &name, &[], None)?;
+            self.qualified_access(pos, &name, &[], None, false)?;
             self.pos = pos;
         }
         let primitive = self.peek() != "void" && primitive_keyword(self.peek());
@@ -6429,6 +6432,7 @@ impl<'a> Parser<'a> {
                 let components = class.components.as_ref().unwrap();
                 if components.last().is_some_and(|c| c.varargs) {
                     flags |= VARARGS;
+                    vararg_site = components.first().map(|c| c.type_offset);
                 }
                 records::parameters(components)
             } else {
@@ -7031,7 +7035,7 @@ impl<'a> Parser<'a> {
             {
                 self.warnings.events.push(crate::lint::Warning {
                     offset,
-                    kind: crate::lint::WarningKind::Varargs((**element).clone()),
+                    kind: crate::lint::WarningKind::Varargs((**element).clone(), name_offset),
                 });
             }
             params.shrink_to_fit();
@@ -7073,7 +7077,19 @@ impl<'a> Parser<'a> {
             });
         }
         if class.components.is_some() {
-            records::lower(&mut class, &mut static_init)?;
+            if records::lower(&mut class, &mut static_init)?
+                && let Some(component) = class.components.as_ref().unwrap().last()
+                && component.varargs
+                && let Type::Array(element) = &component.ty
+                && !element.reifiable()
+                && let Some(sites) = &class.hierarchy_sites
+            {
+                // javac's Check.checkVarargsMethodDecl for the implicit canonical constructor.
+                self.warnings.events.push(crate::lint::Warning {
+                    offset: sites.declaration,
+                    kind: crate::lint::WarningKind::Varargs((**element).clone(), sites.declaration),
+                });
+            }
         } else if !is_interface && !class.methods.iter().any(|m| m.name == "<init>") {
             class.methods.insert(
                 0,

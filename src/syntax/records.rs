@@ -88,6 +88,8 @@ impl Parser<'_> {
             site,
             RecordComponent {
                 name,
+                offset: Some(site),
+                type_offset: self.words[start].0,
                 ty,
                 annotations,
                 varargs,
@@ -160,7 +162,7 @@ fn add_method<'a>(
 /// Adds a record's implicit members in javac's member order: component fields and explicit
 /// constructors first, then the remaining declarations, `toString`, `hashCode`, `equals` and the
 /// accessors (`TypeEnter`'s `RecordPhase` and `MembersPhase`).
-pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<()> {
+pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<bool> {
     let components = class.components.as_ref().unwrap();
     if class
         .fields
@@ -202,6 +204,7 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
     let params = parameters(components);
     let varargs = components.last().is_some_and(|c| c.varargs);
     let body = RecordMember::Constructor(components.iter().map(|c| c.name.clone()).collect());
+    let mut implicit_constructor = false;
     if let Some(constructor) = add_method(
         &mut class.methods,
         "<init>",
@@ -211,6 +214,7 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
         body,
     ) {
         constructor.parameter_annotations = parameter_annotations(components).into();
+        implicit_constructor = true;
     }
     let (mut methods, others): (Vec<_>, Vec<_>) = std::mem::take(&mut class.methods)
         .into_iter()
@@ -242,8 +246,9 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
         ..
     } in components
     {
-        // A `void` component is an error with javac's erroneous type.
-        if *ty == Type::Void {
+        // A `void` component has javac's erroneous type; javac's TypeEnter adds no accessor
+        // named like a method of Object without parameters.
+        if *ty == Type::Void || object_method_name(name) {
             continue;
         }
         if let Some(accessor) = add_method(
@@ -258,5 +263,20 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
             accessor.annotations = annotations.clone().into();
         }
     }
-    Ok(())
+    Ok(implicit_constructor)
+}
+
+/// javac's `Attr.isNonArgsMethodInObject`.
+pub(crate) fn object_method_name(name: &str) -> bool {
+    matches!(
+        name,
+        "clone"
+            | "finalize"
+            | "getClass"
+            | "hashCode"
+            | "notify"
+            | "notifyAll"
+            | "toString"
+            | "wait"
+    )
 }

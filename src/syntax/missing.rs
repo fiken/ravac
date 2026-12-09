@@ -731,7 +731,7 @@ impl Parser<'_> {
                 .unwrap_or_else(|| self.pos.saturating_sub(2).max(start));
             self.warnings.use_type(&binary, self.words[site].0);
             let known = (!name.contains('/')).then_some(binary.as_str());
-            self.qualified_access(start, name, dots, known)?;
+            self.qualified_access(start, name, dots, known, true)?;
         } else {
             self.missing_type(start, name, false, dots)?;
         }
@@ -745,9 +745,11 @@ impl Parser<'_> {
         name: &str,
         dots: &[usize],
         known: Option<&str>,
+        record_uses: bool,
     ) -> Result<()> {
         let mut candidates = vec![];
         let mut restricted = None;
+        let last = name.split('/').count() - 1;
         let mut owner: Option<String> = None;
         let mut package = String::new();
         for (i, segment) in name.split('/').enumerate() {
@@ -797,6 +799,10 @@ impl Parser<'_> {
             }
             if restricted.is_none() && super::restricted_reference(segment, self.release) {
                 restricted = Some((self.words[site].0, segment.to_owned()));
+            }
+            // javac's Attr checks each selected type of a qualified name (deprecation, preview).
+            if record_uses && i < last {
+                self.warnings.use_type(&binary, self.words[site].0);
             }
             owner = Some(binary);
         }
