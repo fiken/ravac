@@ -490,6 +490,8 @@ ArrayTest.test005
 ArrayTest.test006
 ArrayTest.test007
 ArrayTest.test008
+ArrayTest.test009
+ArrayTest.test010
 ArrayTest.test011
 ArrayTest.test012
 ArrayTest.test014
@@ -512,6 +514,7 @@ AssertionTest.test019
 AssertionTest.test020
 AssertionTest.test021
 AssertionTest.test022
+AssertionTest.testVoidAssertion
 AssignmentTest._test048
 AssignmentTest.test001
 AssignmentTest.test002
@@ -1431,6 +1434,7 @@ EnumTest.test043
 EnumTest.test044
 EnumTest.test045
 EnumTest.test046
+EnumTest.test047
 EnumTest.test048
 EnumTest.test049
 EnumTest.test050
@@ -2477,6 +2481,7 @@ GenericTypeTest.test0642
 GenericTypeTest.test0643
 GenericTypeTest.test0644
 GenericTypeTest.test0645
+GenericTypeTest.test0646
 GenericTypeTest.test0648
 GenericTypeTest.test0650
 GenericTypeTest.test0650#2
@@ -3257,6 +3262,7 @@ GenericsRegressionTest.test375394
 GenericsRegressionTest.test385780
 GenericsRegressionTest.test397888a
 GenericsRegressionTest.test397888b
+GenericsRegressionTest.test401456
 GenericsRegressionTest.test416480
 GenericsRegressionTest.test421922
 GenericsRegressionTest.test425203
@@ -5322,6 +5328,7 @@ LocalEnumTest.test041
 LocalEnumTest.test042
 LocalEnumTest.test045
 LocalEnumTest.test046
+LocalEnumTest.test047
 LocalEnumTest.test048
 LocalEnumTest.test049
 LocalEnumTest.test050
