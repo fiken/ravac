@@ -1002,3 +1002,28 @@ fn diamond_overloads_check_explicit_lambdas_only_for_potential_compatibility() {
     );
     assert_eq!(out, b"T\n");
 }
+
+#[test]
+fn failed_diamonds_are_erroneous_qualifiers() {
+    let diagnostics = compare_diagnostics(
+        "diamond-erroneous-qualifier",
+        &[(
+            "X.java",
+            r#"public class X<T> {
+                X(T t) {}
+                X() {}
+                class Y<K> { <A> Y(T t, K k) {} }
+                void m() {
+                    X<Integer>.Y<String> a = new X<>(1, 1).new Y<>();
+                    X<Integer>.Y<String> b = new X<>(1).new <String> Y<>(1, "");
+                    System.out.println(T.class);
+                    System.out.println(T[].class);
+                }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert!(!diagnostics.contains("inner.raw.param"));
+    assert!(diagnostics.contains("X<java.lang.Integer>.Y<K>"));
+    assert!(!diagnostics.contains("ref.ambiguous"));
+}

@@ -527,6 +527,7 @@ fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
                 | Expr::Anonymous(..)
                 | Expr::MemberNew(..)
                 | Expr::Index(..)
+                | Expr::Erroneous(..)
         ) || expr.member_offset().is_some())
 }
 
@@ -6667,7 +6668,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
-        if self.reject_explicit_diamond(inner, args)? {
+        if self.reject_explicit_diamond(inner, args, Some(&receiver))? {
             self.flush_qualifier(&mut base_code)?;
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
@@ -6754,7 +6755,10 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let diamond = types == Some(&[]);
         let variable_qualifier = anonymous.is_some() && matches!(receiver, Type::Variable(..));
-        let error = if types.is_some()
+        // javac's erroneous qualifier gives the creation an erroneous type.
+        let error = if self.failed_value(base) {
+            None
+        } else if types.is_some()
             && !variable_qualifier
             && let Some(Type::Object(owner)) = &parent
             && self.classes.class_parameters(owner)? != ClassParameters::None
@@ -6939,15 +6943,34 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// javac forbids diamond together with explicit constructor type arguments.
-    fn reject_explicit_diamond(&mut self, class: &Class, args: &InvocationArgs) -> Result<bool> {
+    fn reject_explicit_diamond(
+        &mut self,
+        class: &Class,
+        args: &InvocationArgs,
+        qualifier: Option<&Type>,
+    ) -> Result<bool> {
         let (Some(offset), Some(_)) = (args.diamond, &args.constructor_types) else {
             return Ok(false);
         };
         if self.diagnostics.is_none() || self.probing_types {
             return Err("diamond cannot have explicit constructor type arguments".into());
         }
-        let printed =
-            crate::diagnostics::TypePrinter::new(self.classes).print(&class.declaration_type());
+        // javac names the class as a member of the qualifier's type.
+        let declared = class.declaration_type();
+        let outer = qualifier
+            .zip(class.outer_instance())
+            .and_then(|(q, outer)| generics::as_super(self.classes, q, outer).ok().flatten());
+        let ty = match outer {
+            Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
+                let inner = match declared {
+                    Type::Member(_, inner) => inner,
+                    other => Box::new(other),
+                };
+                Type::Member(Box::new(outer), inner)
+            }
+            _ => declared,
+        };
+        let printed = crate::diagnostics::TypePrinter::new(self.classes).print(&ty);
         self.case_error(
             offset,
             BodyError::Invocation(format!(
@@ -7050,6 +7073,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Type> {
         self.case_error(args.offset, BodyError::Invocation(message))?;
         self.diagnose_argument_expressions(&args.values, false);
+        self.failed_value_site = Some(args.offset);
         self.code.op(0x01, 1);
         Ok(target
             .filter(|t| t.reference() && **t != Type::Wildcard)
@@ -7163,7 +7187,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 return Ok(Type::Null);
             }
-            if self.reject_explicit_diamond(class, args)? {
+            if self.reject_explicit_diamond(class, args, None)? {
                 self.code.op(0x01, 1);
                 return Ok(target.filter(|t| t.reference()).unwrap_or(owner).clone());
             }
@@ -7191,6 +7215,8 @@ impl<'a, 'p> Context<'a, 'p> {
             None
         };
         let constructor = diamond.as_ref().and_then(|d| d.constructor.clone());
+        // javac gives a diamond without an applicable constructor an erroneous type.
+        let failed_diamond = args.diamond.is_some() && diamond.is_none();
         let inferred;
         let expected = match owner {
             Type::Object(_) => {
@@ -7227,7 +7253,11 @@ impl<'a, 'p> Context<'a, 'p> {
             self.instruction_annotations(&types.annotations)?;
         }
         self.instruction_annotations(annotations)?;
+        let before = self.diagnostic_count();
         let constructed = self.construct(&name, args, false, expected, None, constructor)?;
+        if failed_diamond && self.diagnostic_count() > before {
+            self.failed_value_site = Some(args.offset);
+        }
         if self.pool.emitting
             && let Some(site) = args.diamond
         {

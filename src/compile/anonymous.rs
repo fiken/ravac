@@ -242,7 +242,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Null);
         }
-        if self.reject_explicit_diamond(parent, args)? {
+        if self.reject_explicit_diamond(parent, args, None)? {
             if parent.flags & INTERFACE != 0
                 && !anon.qualified
                 && let Some(sites) = &class.hierarchy_sites
