@@ -853,3 +853,28 @@ class W2 extends W<Integer> { void m(W<?> w) {} }"#,
         &[],
     );
 }
+
+#[test]
+fn generic_constructors_do_not_clash_with_superclass_constructors() {
+    let output = compare_program(
+        "generic-constructor-no-clash",
+        r#"package demo;
+        class Main {
+            static abstract class Base<T> {
+                final Class<?> type;
+                protected Base(Class<?> type) { this.type = type; }
+            }
+            static abstract class Typed<T> extends Base<T> {
+                protected Typed(Class<T> type) { super(type); }
+                protected Typed(Typed<?> other) { super(other.type); }
+            }
+            static class Text extends Typed<String> {
+                Text() { super(String.class); }
+            }
+            public static void main(String[] args) {
+                System.out.println(new Text().type.getSimpleName());
+            }
+        }"#,
+    );
+    assert_eq!(output, b"String\n");
+}

@@ -86,6 +86,9 @@ pub(in crate::compile) fn override_clash(
     };
     let mut members = vec![];
     finder.closure(origin, &mut vec![], &mut members);
+    if sym.name.starts_with('<') {
+        return None;
+    }
     members.retain(|&(owner, m)| {
         m.name == sym.name
             && m.flags & SYNTHETIC == 0
