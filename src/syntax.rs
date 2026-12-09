@@ -4155,6 +4155,13 @@ impl<'a> Parser<'a> {
     }
     fn type_identifier(&mut self) -> Result<String> {
         self.restricted_type_warning(self.pos);
+        if let Some(keyword) = ["enum", "assert"].into_iter().find(|k| *k == self.peek()) {
+            let offset = self.words[self.pos].0;
+            return Err(self.syntax_failure(offset, DeclarationError::KeywordAsIdentifier(keyword)));
+        }
+        if !identifier(self.peek()) {
+            return Err(self.expected(&["<identifier>"]));
+        }
         if !type_identifier(self.peek(), self.release) {
             return Err(format!("expected type identifier, found '{}'", self.peek()));
         }

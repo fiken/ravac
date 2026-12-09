@@ -433,3 +433,10 @@ fn sealed_modifiers_are_checked_like_javac() {
         compare(&format!("sealed-modifiers-{i}"), "X.java", source, &[]);
     }
 }
+
+#[test]
+fn missing_type_names_are_reported_like_javac() {
+    compare("class_number", "A.java", "class 56 {}\n", &[]);
+    compare("class_assert", "assert.java", "public class assert {}\n", &[]);
+    compare("type_parameter_gap", "B.java", "class B<T, , V> {}\n", &[]);
+}
