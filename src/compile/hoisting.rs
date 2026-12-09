@@ -445,6 +445,9 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Reserves the bindings of an `if`, loop or `do` statement before it, unless an enclosing
     /// context declares them. Returns the first placeholder.
     pub(super) fn hoist_statement(&mut self, statement: &Statement) -> Option<usize> {
+        if let Stmt::Switch(switch) = &statement.kind {
+            self.hoist_case_preserved(switch);
+        }
         if !matches!(
             statement.kind,
             Stmt::If(..) | Stmt::Loop(..) | Stmt::DoWhile(..) | Stmt::For(..)
@@ -455,7 +458,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut scan = self.scan();
         scan.statement(statement);
         let mut decls = scan.decls;
-        if decls.is_empty() || decls.iter().any(|d| self.placeholder(d.key).is_some()) {
+        // A switch before it may have declared its preserved bindings.
+        decls.retain(|d| self.placeholder(d.key).is_none());
+        if decls.is_empty() {
             return None;
         }
         if !self.unnamed_hoisted() {
@@ -480,6 +485,36 @@ impl<'a, 'p> Context<'a, 'p> {
         self.register(decls);
         self.hoisted_slot(first);
         Some(start + kept)
+    }
+
+    /// javac's `tryPrepend` declares the preserved bindings of a switch's case statements in the
+    /// block around the switch, before it.
+    fn hoist_case_preserved(&mut self, switch: &Switch) {
+        if self.hoist_disabled {
+            return;
+        }
+        let mut preserved = vec![];
+        for group in switch.groups.iter().filter(|g| !g.block) {
+            for statement in &group.body {
+                preserved_bindings(statement, &mut preserved);
+            }
+        }
+        if preserved.is_empty() {
+            return;
+        }
+        let mut scan = self.scan();
+        for group in switch.groups.iter().filter(|g| !g.block) {
+            scan.statements(&group.body);
+        }
+        let mut decls = scan.decls;
+        decls.retain(|d| preserved.contains(&d.key) && self.placeholder(d.key).is_none());
+        if !self.unnamed_hoisted() {
+            decls.retain(|d| !d.unnamed);
+        }
+        if let Some(first) = decls.first().map(|d| d.key) {
+            self.register(decls);
+            self.hoisted_slot(first);
+        }
     }
 
     /// Registers the binary, conditional and `instanceof` contexts in a statement's own
@@ -619,6 +654,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         scan.statements(body);
         let mut decls = scan.decls;
+        decls.retain(|d| self.placeholder(d.key).is_none());
         if decls
             .iter()
             .any(|d| self.hoist_roots.contains_key(&self.hoist_key(d.key)))
