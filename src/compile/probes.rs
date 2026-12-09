@@ -26,7 +26,6 @@ impl Drop for AnonymousParents<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReturnMode {
-    All,
     Inference,
     Standalone,
     Shape,

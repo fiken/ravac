@@ -3360,6 +3360,15 @@ impl<'e> Solver<'_, '_, 'e> {
             let mut attempt = self.clone();
             if attempt.scoped_operand(&probe, e, result, &scopes).is_some() {
                 *self = attempt;
+            } else if let Expr::Call(receiver, name, args, _, _) = e
+                && scopes
+                    .with_scope(&probe, e, |p| {
+                        invoked_methods(p, receiver.as_deref(), name, args)
+                            .map(|(_, methods)| methods.is_empty())
+                    })
+                    .unwrap_or(false)
+            {
+                // No method to invoke: the result is erroneous.
             } else if poly(e) || scopes.with_scope(&probe, e, |p| p.evidence(e)).is_some() {
                 // Keep the bound error for the diagnostic.
                 if self.failure.is_none() {
@@ -3436,13 +3445,17 @@ impl<'e> Solver<'_, '_, 'e> {
         // The ground target of an explicitly typed lambda comes from its parameter types
         // (JLS 15.27.3, 18.5.3).
         let ground = match arg {
-            Expr::Lambda(lambda)
-                if !lambda.explicit_types.is_empty() && proper(f) && wildcarded(f) =>
-            {
+            Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() && wildcarded(f) => {
                 generics::explicit_lambda_parameterization(ctx, f, &lambda.explicit_types)
             }
             _ => None,
         };
+        // JLS 18.2.1: ‹T' <: T› for the ground target type T'.
+        if let Some(ground) = &ground
+            && !proper(f)
+        {
+            self.subtype(ground, f).ok()?;
+        }
         let f = ground.as_ref().unwrap_or(f);
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
         let explicit = matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty());
@@ -3647,9 +3660,19 @@ impl<'e> Solver<'_, '_, 'e> {
                     let mut attempt = self.clone();
                     if let Some(method) = attempt.method_type(call.owner, Some(&owner), &call) {
                         *self = attempt;
-                        output = method.result;
+                        if name != "<init>" {
+                            output = method.result;
+                        }
                         // The parameters of the function type are the invocation's arguments,
-                        // by fixed arity first, then by variable arity.
+                        // captured, by fixed arity first, then by variable arity.
+                        let site = std::ptr::from_ref(&**base) as usize;
+                        let params: Vec<Type> = params
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                generics::capture_at(ctx.classes, p.clone(), site + 1 + i)
+                            })
+                            .collect();
                         let fixed = (method.params.len() == params.len())
                             .then(|| {
                                 let mut fixed = self.clone();
@@ -5361,14 +5384,15 @@ fn argument_target_uncached(
         .map(|t| Solver::apply(&t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
     let formal = Solver::apply(&f, &values);
-    // A void lambda contributes no result constraint. Attribute its body against
-    // the inferred inputs even when the body itself contains a type error.
-    if matches!(arg, Expr::Lambda(lambda) if lambda.explicit_types.is_empty())
-        && ctx
-            .functional_signature(&formal)
-            .is_ok_and(|(_, _, result)| result == Type::Void)
+    // An implicit lambda's body is attributed against the inferred inputs, even when
+    // the body itself contains an error.
+    if solver.jls && implicit_lambda(arg)
+        || matches!(arg, Expr::Lambda(lambda) if lambda.explicit_types.is_empty())
+            && ctx
+                .functional_signature(&formal)
+                .is_ok_and(|(_, _, result)| result == Type::Void)
     {
-        return Some(formal);
+        return Some(uncapture(&formal, arg));
     }
     own.into_iter()
         .chain([formal])
@@ -5626,6 +5650,36 @@ pub(super) fn recovery_argument_target(
         return None;
     }
     let none = vec![None; solver.vars.len()];
+    // javac attributes an implicit lambda body with known inputs; its results bound the
+    // variables nothing else does, even outside their declared bounds.
+    let results = implicit_lambda(arg)
+        .then(|| ctx.functional_signature(formal).ok())
+        .flatten()
+        .filter(|(_, inputs, _)| inputs.iter().all(proper))
+        .and_then(|_| {
+            let mut attempt = solver.clone();
+            if attempt.functional(ctx, arg, formal).is_some() {
+                return Some(attempt);
+            }
+            let mut attempt = solver.clone();
+            for var in &mut attempt.vars {
+                var.upper = vec![object()];
+                var.declared_upper_count = 1;
+            }
+            attempt.functional(ctx, arg, formal).map(|()| attempt)
+        });
+    // Only an instantiation within the declared bounds makes a well-formed target.
+    let result = |a: usize| {
+        results
+            .as_ref()
+            .and_then(|r| r.candidate(a, &none))
+            .filter(|value| {
+                proper(value)
+                    && solver.vars[a].upper[..solver.vars[a].declared_upper_count]
+                        .iter()
+                        .all(|bound| !proper(bound) || solver.assignable(value, bound))
+            })
+    };
     let candidates: Vec<Option<Type>> = (0..solver.vars.len())
         .map(|a| solver.candidate(a, &none).filter(proper))
         .collect();
@@ -5640,16 +5694,23 @@ pub(super) fn recovery_argument_target(
             !proper(&bound) || solver.assignable(value.as_ref().unwrap(), &bound)
         })
     });
+    if !within && results.is_none() {
+        return None;
+    }
     let unknown: Vec<Option<Type>> = candidates
         .into_iter()
         .zip(&solver.vars)
-        .map(|(c, var)| {
-            let bounded = var.eq.iter().chain(&var.lower).any(proper);
-            Some(c.filter(|_| bounded).unwrap_or(Type::Wildcard))
+        .enumerate()
+        .map(|(a, (c, var))| {
+            let bounded = !within || var.eq.iter().chain(&var.lower).any(proper);
+            Some(
+                c.filter(|_| bounded)
+                    .or_else(|| result(a))
+                    .unwrap_or(Type::Wildcard),
+            )
         })
         .collect();
-    Some(substitute(formal, &unknown))
-        .filter(|t| within && proper(t) && !matches!(t, Type::Wildcard))
+    Some(substitute(formal, &unknown)).filter(|t| proper(t) && !matches!(t, Type::Wildcard))
 }
 
 /// Whether capture conversion of `arg`, or of one of its conditional results, introduced `t`.
@@ -6052,11 +6113,16 @@ impl<'e> Solver<'_, '_, 'e> {
         sig: &MethodType,
         uninferred: impl Fn(&[Option<Type>]) -> Option<Vec<Type>>,
     ) -> Option<Vec<Type>> {
-        self.reduce_deferred(ctx);
-        for (arg, param) in args.iter().zip(&sig.params) {
-            if poly(arg) {
-                self.functional(ctx, arg, param)?;
-            }
+        // JLS 18.5.2.2: the functional arguments in dependency order.
+        let nodes = args
+            .iter()
+            .zip(&sig.params)
+            .filter(|(arg, _)| poly(arg))
+            .map(|(arg, param)| Deferred::outer(arg, param))
+            .collect();
+        let failed = self.reduce_nodes(ctx, nodes, &BranchScopes::default())?;
+        if !failed.is_empty() {
+            return None;
         }
         self.solve_diamond(uninferred)
     }

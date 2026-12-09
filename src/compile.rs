@@ -5750,8 +5750,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         })
                         .cloned()
                 })
-                .or_else(|| generics::diamond_context(self, inner, &Type::Wildcard, &args.values))
-                .or_else(|| generics::diamond_from_bounds(inner))
+                                .or_else(|| generics::diamond_from_bounds(inner))
                 .unwrap_or(leaf);
             (leaf, constructor)
         } else {
@@ -6124,14 +6123,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Type::Parameterized(..) => t,
                     _ => &Type::Wildcard,
                 });
-                inferred = diamond.map(|d| d.ty).or_else(|| {
-                    generics::diamond_context(
-                        self,
-                        self.classes.get(&name).ok()?,
-                        target?,
-                        &args.values,
-                    )
-                });
+                inferred = diamond.map(|d| d.ty);
                 inferred.as_ref().or(target)
             }
             Type::Member(outer, _) if args.diamond.is_some() => {

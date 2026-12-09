@@ -434,6 +434,31 @@ abstract class C {
 }
 
 #[test]
+fn later_lambda_body_errors_keep_the_inferred_inputs() {
+    compare_diagnostics(
+        "lambda-sequence-body-error",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class T {
+    <R, I, O> R m(List<I> list, Function<I, O> f, Function<O, R> g) { return null; }
+    <X extends Number> X num(Function<String, X> f) { return null; }
+    interface S<X extends String> { X m(Integer x); }
+    <Z extends String> void str(S<Z> s) {}
+    void test(List<Integer> list) {
+        m(list, s -> s.intValue(), s -> s.nonExistentMethod());
+        m(list, s -> s.intValue(), s -> { missing(); return s; });
+        num(s -> { missing(); return s; });
+        str(i -> { toString(); return i; });
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn nested_generic_arguments_report_their_invocation_constraints() {
     let source = r#"import java.util.Optional;
 import java.util.stream.Stream;

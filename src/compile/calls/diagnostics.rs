@@ -2137,7 +2137,20 @@ impl<'a> Context<'a, '_> {
         if !methods.is_empty() {
             self.report_branch_resolution_errors(args, methods);
         }
-        if let Some(recovery) = recovery {
+        // A sole candidate applicable by JLS 18.5.1 fails in invocation type inference, which
+        // attributes its implicit lambdas first.
+        let inferred = matches!(methods, [method] if method.generic())
+            && args.iter().all(|arg| {
+                !matches!(arg, Expr::Lambda(lambda)
+                    if lambda.params.is_empty() || !lambda.explicit_types.is_empty())
+            })
+            && args.iter().any(|arg| matches!(arg, Expr::Lambda(_)))
+            && [infer::Phase::Strict, infer::Phase::Loose]
+                .into_iter()
+                .any(|phase| {
+                    infer::applicable(self, &methods[0], receiver.ty(), args, phase) == Some(true)
+                });
+        if let Some(recovery) = recovery.filter(|_| !inferred) {
             recovery.finish(
                 self.diagnostics.as_deref_mut().unwrap(),
                 ArgumentOrder::Reverse,

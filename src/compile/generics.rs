@@ -1265,58 +1265,6 @@ pub(super) fn needs_diamond(owner: &Class, receiver: Option<&Type>) -> bool {
     }
 }
 
-pub(super) fn diamond_context(
-    ctx: &Context<'_, '_>,
-    owner: &Class,
-    target: &Type,
-    args: &[Expr],
-) -> Option<Type> {
-    if args.is_empty()
-        || !(*target == Type::Wildcard
-            || matches!(target, Type::Parameterized(_, ts)
-        if ts.iter().any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))))
-    {
-        return None;
-    }
-    let actual: Vec<_> = args
-        .iter()
-        .map(|arg| {
-            let ty = ctx
-                .type_probe(&mut Pool::default())
-                .expr(arg)
-                .unwrap_or(Type::Null);
-            capture_conversion(ctx.classes, ty, arg)
-        })
-        .collect();
-    let mut inferred = None;
-    for ctor in owner.methods.iter().filter(|m| m.name == "<init>") {
-        if ctor.flags & VARARGS != 0 && args.len() + 1 >= ctor.params.len() {
-            return None;
-        }
-        if ctor.params.len() != args.len() {
-            continue;
-        }
-        let mut applicable = true;
-        for (arg, (_, param)) in actual.iter().zip(&ctor.params) {
-            if !ctx.convertible(arg, &param.erased(), true).ok()? {
-                applicable = false;
-                break;
-            }
-        }
-        if !applicable {
-            continue;
-        }
-        let ty = infer_diamond(ctx.classes, owner, None, ctor, &actual, Some((ctx, args)))?;
-        if inferred.as_ref().is_some_and(|t| t != &ty) {
-            return None;
-        }
-        inferred = Some(ty);
-    }
-    inferred.filter(|t| {
-        *target == Type::Wildcard || assignable(ctx.classes, t, target).unwrap_or(false)
-    })
-}
-
 pub(super) fn diamond_from_arguments(
     classes: &Classes<'_>,
     owner: &Class,
@@ -1324,7 +1272,7 @@ pub(super) fn diamond_from_arguments(
     ctor: &Method,
     actual: &[Type],
 ) -> Option<Type> {
-    infer_diamond(classes, owner, receiver, ctor, actual, None)
+    infer_diamond(classes, owner, receiver, ctor, actual)
 }
 
 pub(super) fn uninferred_diamond(
@@ -1394,7 +1342,6 @@ fn infer_diamond(
     receiver: Option<&Type>,
     ctor: &Method,
     actual: &[Type],
-    source: Option<(&Context<'_, '_>, &[Expr])>,
 ) -> Option<Type> {
     let (formals, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match receiver {
@@ -1421,9 +1368,6 @@ fn infer_diamond(
                 bind_argument(classes, &mut formal, arg.capture_upper_bound(), &mut vars);
             }
         }
-        if let Some((ctx, args)) = source {
-            infer_constructor_callbacks(ctx, ctor, args, inputs, symbols, &mut vars)?;
-        }
     }
     for (name, bounds) in &formals {
         if !vars.contains_key(name) {
@@ -1448,51 +1392,6 @@ fn infer_diamond(
         Some(Type::Member(outer, _)) => Type::Member(outer.clone(), Box::new(inner)),
         _ => inner,
     })
-}
-
-fn infer_constructor_callbacks<'a>(
-    ctx: &Context<'_, '_>,
-    ctor: &Method,
-    args: &[Expr],
-    inputs: &str,
-    mut symbols: Bindings<'a>,
-    vars: &mut Bindings<'a>,
-) -> Option<()> {
-    let functional = |arg: &Expr| {
-        matches!(
-            arg,
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
-        )
-    };
-    if !args.iter().any(functional) {
-        return Some(());
-    }
-    while vars.len() < symbols.len() {
-        symbols.extend(vars.clone());
-        let before = vars.len();
-        for (&name, marker) in &symbols {
-            if vars.contains_key(name) {
-                continue;
-            }
-            let mut rest = inputs;
-            let mut outputs = vec![];
-            for arg in args {
-                let formal = ty(&mut rest, &symbols)?;
-                if functional(arg)
-                    && let Some(output) = ctx.callback_result(ctor, arg, &formal, marker)
-                {
-                    outputs.push(output);
-                }
-            }
-            if let Some(output) = common_reference_type(ctx.classes, &outputs) {
-                vars.insert(name, output);
-            }
-        }
-        if vars.len() == before {
-            break;
-        }
-    }
-    Some(())
 }
 
 pub(super) fn lexical_parameters<'a>(
@@ -1673,61 +1572,6 @@ fn infer_argument<'a>(
     Some(())
 }
 
-pub(super) fn callback_binding(
-    classes: &Classes<'_>,
-    pattern: &Type,
-    output: &Type,
-    variable: &Type,
-) -> Option<Type> {
-    if *output == Type::Void {
-        return None;
-    }
-    if pattern == variable {
-        return Some(output.clone());
-    }
-    let Type::Variable(name, _) = variable else {
-        return None;
-    };
-    let signature = pattern.signature();
-    let mut vars = Bindings::default();
-    bind_argument(classes, &mut signature.as_str(), output, &mut vars)?;
-    vars.remove(name.as_str())
-}
-
-pub(super) fn callback_return_type(classes: &Classes<'_>, mut bounds: Vec<Type>) -> Option<Type> {
-    if bounds.iter().any(|t| t.signature().contains("T#")) {
-        let fixed: Vec<_> = bounds
-            .iter()
-            .filter(|t| !t.signature().contains("T#"))
-            .cloned()
-            .collect();
-        let target = common_reference_type(classes, &fixed);
-        for input in &mut bounds {
-            if !input.signature().contains("T#") {
-                continue;
-            }
-            let mut values = HashMap::default();
-            if let Some(target) = &target
-                && target_bindings(classes, input, target, &mut values).is_none()
-            {
-                values.clear();
-            }
-            *input = map_variables(input, &|name, upper| {
-                let key = name.strip_prefix('#')?;
-                Some(
-                    values
-                        .get(key)
-                        .cloned()
-                        .and_then(|b| b.resolve(classes))
-                        .filter(|t| assignable(classes, t, upper).unwrap_or(false))
-                        .unwrap_or_else(|| upper.clone()),
-                )
-            });
-        }
-    }
-    common_reference_type(classes, &bounds)
-}
-
 pub(super) fn hidden_parameters(owner: &Class, method: &Method) -> usize {
     if owner.flags & ENUM != 0 && method.name == "<init>" {
         2
@@ -1757,267 +1601,6 @@ pub(super) fn runtime_exception_bound<'t>(
         .into_iter()
         .all(|t| assignable(classes, &runtime, t).unwrap_or(false))
         .then_some(runtime)
-}
-
-pub(super) fn callback_default(
-    classes: &Classes<'_>,
-    method: &Method,
-    variable: &Type,
-) -> Option<Type> {
-    let Type::Variable(marker, upper) = variable else {
-        return None;
-    };
-    let name = marker.strip_prefix('#')?;
-    let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
-    parameters.iter().find(|(n, _)| *n == name)?;
-    if throws_variable(sig, name)
-        && let Some(runtime) = runtime_exception_bound(classes, [&**upper])
-    {
-        return Some(runtime);
-    }
-    Some((**upper).clone())
-}
-
-fn callback_exception_bound(
-    ctx: &Context<'_, '_>,
-    mut inputs: &str,
-    args: &[Expr],
-    vars: &Bindings<'_>,
-    variable: &Type,
-) -> Option<Type> {
-    let mut lower = Vec::new();
-    let mut constrained = false;
-    for arg in args {
-        let formal = ty(&mut inputs, vars)?;
-        if formal.signature().contains(&variable.signature())
-            && let Some(exceptions) = ctx.callback_checked_exceptions(arg, &formal, variable)
-        {
-            constrained = true;
-            lower.extend(exceptions);
-        }
-    }
-    if !constrained {
-        return None;
-    }
-    if !lower.is_empty() {
-        return common_reference_type(ctx.classes, &lower);
-    }
-    let Type::Variable(_, upper) = variable else {
-        return None;
-    };
-    let runtime = Type::Object("java/lang/RuntimeException".into());
-    Some(if assignable(ctx.classes, &runtime, upper).ok()? {
-        runtime
-    } else {
-        (**upper).clone()
-    })
-}
-
-pub(super) fn argument_context(
-    ctx: &Context<'_, '_>,
-    method: &calls::Candidate<'_>,
-    receiver: Option<&Type>,
-    prefix: &[Type],
-    args: &[Expr],
-) -> Option<Type> {
-    let arg = args.first()?;
-    let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
-    let mut inputs = signature.strip_prefix('(')?;
-    let mut vars = receiver_bindings(ctx.classes, method.owner, receiver)?;
-    for (name, _) in &formals {
-        vars.remove(name);
-    }
-    let fixed = method.params.len() - usize::from(method.flags & VARARGS != 0);
-    let expanded = method.flags & VARARGS != 0
-        && prefix.len() >= fixed
-        && matches!(
-            arg,
-            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
-        );
-    let fixed_prefix = if expanded { &prefix[..fixed] } else { prefix };
-    for input in fixed_prefix.get(hidden_parameters(method.owner, method)..)? {
-        if bind_argument(ctx.classes, &mut inputs, input, &mut vars).is_none() {
-            ty(&mut inputs, &vars)?;
-        }
-    }
-    if expanded {
-        inputs = inputs.strip_prefix('[')?;
-        for input in &prefix[fixed..] {
-            bind_argument(ctx.classes, &mut &*inputs, input, &mut vars)?;
-        }
-        for argument in &args[1..] {
-            if !matches!(
-                argument,
-                Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
-            ) && let Ok(input) = ctx.type_probe(&mut Pool::default()).expr(argument)
-            {
-                bind_argument(ctx.classes, &mut &*inputs, &input, &mut vars);
-            }
-        }
-    }
-    let mut missing = vec![];
-    for (name, bounds) in &formals {
-        if !vars.contains_key(name) {
-            let marker = inference_variable(name, bounds, &vars);
-            vars.insert(name, marker.clone());
-            missing.push((name, marker));
-        }
-    }
-    if !missing.is_empty() && matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..)) {
-        let parameter = ty(&mut &*inputs, &vars)?;
-        let (_, params, _) = ctx.functional_signature(&parameter).ok()?;
-        let declared = match arg {
-            Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() => {
-                Some(lambda.explicit_types.clone())
-            }
-            Expr::MethodReference(base, name, _, _)
-                if params.iter().any(|t| t.signature().contains('#')) =>
-            {
-                ctx.reference_inputs(base, name, params.len())
-            }
-            _ => None,
-        };
-        if let Some(declared) = declared {
-            if params.len() != declared.len() {
-                return None;
-            }
-            let mut values = HashMap::default();
-            for (formal, declared) in params.iter().zip(&declared) {
-                if formal.signature().contains('#') {
-                    let boxed = conversions::wrapper(declared).map(|(n, _)| Type::Object(n.into()));
-                    target_bindings(
-                        ctx.classes,
-                        formal,
-                        boxed.as_ref().unwrap_or(declared),
-                        &mut values,
-                    )?;
-                }
-            }
-            for (name, _) in &missing {
-                if let Some(inferred) = values.remove(**name) {
-                    vars.insert(name, inferred.resolve(ctx.classes)?);
-                }
-            }
-        } else if !expanded && args.len() > 1 {
-            let shared: Vec<_> = missing
-                .iter()
-                .filter_map(|(name, marker)| {
-                    params
-                        .iter()
-                        .any(|p| p.signature().contains(&marker.signature()))
-                        .then_some(**name)
-                })
-                .collect();
-            if !shared.is_empty() {
-                bind_later_inputs(ctx, method, prefix.len(), args, inputs, &shared, &mut vars)?;
-            }
-        }
-    }
-    for (name, marker) in missing {
-        let parameter = ty(&mut &*inputs, &vars)?;
-        if parameter.signature().contains(&marker.signature()) {
-            let inferred = if expanded {
-                let outputs: Vec<_> = args
-                    .iter()
-                    .filter_map(|a| ctx.callback_result(method, a, &parameter, &marker))
-                    .collect();
-                common_reference_type(ctx.classes, &outputs)
-            } else {
-                ctx.callback_result(method, arg, &parameter, &marker)
-            }
-            .or_else(|| callback_exception_bound(ctx, inputs, args, &vars, &marker))
-            .or_else(|| {
-                let Expr::Lambda(_) = arg else {
-                    return None;
-                };
-                let (_, inputs, result) = ctx.functional_signature(&parameter).ok()?;
-                if inputs.iter().any(|input| input.signature().contains('#'))
-                    || !result.signature().contains(&marker.signature())
-                {
-                    return None;
-                }
-                callback_default(ctx.classes, method, &marker)
-            })?;
-            vars.insert(name, inferred);
-        }
-    }
-    check_bounds(
-        ctx.classes,
-        &formals,
-        &vars,
-        true,
-        method.owner.erroneous_formals(Some(method)),
-        &ScopedBounds::method(ctx.classes, method.owner, method, receiver),
-    )?;
-    let target = ty(&mut inputs, &vars)?;
-    Some(if expanded { target.array_of(1) } else { target })
-}
-
-fn bind_later_inputs<'a>(
-    ctx: &Context<'_, '_>,
-    method: &Method,
-    prefix: usize,
-    args: &[Expr],
-    mut tail: &'a str,
-    shared: &[&'a str],
-    vars: &mut Bindings<'a>,
-) -> Option<()> {
-    let mut inferred = vars.clone();
-    for name in shared {
-        inferred.remove(name);
-    }
-    let variables: Vec<_> = shared.iter().map(|name| format!("T{name};")).collect();
-    let fixed = method.params.len() - usize::from(method.flags & VARARGS != 0);
-    ty(&mut tail, vars)?;
-    let mut lower = HashMap::default();
-    for (i, argument) in args.iter().enumerate().skip(1) {
-        let vararg = method.flags & VARARGS != 0 && prefix + i >= fixed;
-        let formal = tail;
-        let mut next = tail;
-        ty(&mut next, vars)?;
-        let parameter = &formal[..formal.len() - next.len()];
-        if !vararg {
-            tail = next;
-        }
-        if !variables.iter().any(|v| parameter.contains(v)) {
-            continue;
-        }
-        let mut evidence = vec![];
-        ctx.argument_evidence(argument, &mut evidence);
-        for actual in evidence {
-            if !vararg
-                || prefix + args.len() == method.params.len() && matches!(actual, Type::Array(_))
-            {
-                let fixed = infer_argument(
-                    ctx.classes,
-                    &mut &*parameter,
-                    &actual,
-                    &mut inferred,
-                    Some(&mut lower),
-                );
-                if !vararg || fixed.is_some() {
-                    continue;
-                }
-            }
-            let mut element = parameter.strip_prefix('[')?;
-            infer_argument(
-                ctx.classes,
-                &mut element,
-                &actual,
-                &mut inferred,
-                Some(&mut lower),
-            );
-        }
-    }
-    for name in shared {
-        if let Some(value) = inferred
-            .remove(name)
-            .or_else(|| common_reference_type(ctx.classes, lower.get(name)?))
-        {
-            vars.insert(name, value);
-        }
-    }
-    Some(())
 }
 
 fn nested_wildcard(ty: &Type) -> bool {

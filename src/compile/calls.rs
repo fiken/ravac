@@ -2283,13 +2283,20 @@ impl<'a> Context<'a, '_> {
                             if guessed {
                                 return None;
                             }
-                            generics::argument_context(
+                            infer::recovery_argument_target(
                                 self,
                                 method,
                                 receiver_type,
-                                &actual,
-                                &args[index..],
+                                args,
+                                index,
                             )
+                            .map(|target| {
+                                if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
+                                    target.array_of(1)
+                                } else {
+                                    target
+                                }
+                            })
                             .or_else(|| {
                                 method
                                     .generic_member_parameters(self.classes, receiver_type)
@@ -2514,23 +2521,14 @@ impl<'a> Context<'a, '_> {
                 let mut target = None;
                 for method in methods.iter() {
                     let param = if !method.fixed_parameters && method.result == method.ret {
-                        generics::argument_context(
+                        infer::argument_target(
                             self,
                             method,
                             receiver_type,
                             &actual,
                             &args[index..],
+                            invocation_target,
                         )
-                        .or_else(|| {
-                            infer::argument_target(
-                                self,
-                                method,
-                                receiver_type,
-                                &actual,
-                                &args[index..],
-                                invocation_target,
-                            )
-                        })
                     } else {
                         None
                     }
