@@ -14,6 +14,15 @@ impl Parser<'_> {
         self.need("{")?;
         let mut groups = vec![];
         while !self.take("}") {
+            if !matches!(self.peek(), "case" | "default" | "") {
+                // javac skips each other token with an error.
+                let offset = self.words[self.pos].0;
+                self.pos += 1;
+                self.set_error_end(offset);
+                let tokens = ["case", "default", "}"].map(String::from).to_vec();
+                self.report_syntax_error(offset, DeclarationError::Expected(tokens));
+                continue;
+            }
             let group_offset = self.words[self.pos].0;
             let mut labels = vec![];
             if self.take("default") {

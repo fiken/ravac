@@ -7222,7 +7222,15 @@ impl<'a> Parser<'a> {
         block
     }
     fn block_statements(&mut self) -> Result<Vec<Statement>> {
-        self.need("{")?;
+        if !self.take("{") {
+            // javac's `block` goes on with the statements after `accept(LBRACE)`.
+            if self.peek().is_empty() {
+                return Err(self.expected(&["{"]));
+            }
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error_at(self.previous_end(), here, DeclarationError::Expected(vec!["{".into()]));
+        }
         self.discard_doc_comments();
         self.with_local_type_scope(|parser| {
             let mut statements = parser.statement_pool.pop().unwrap_or_default();
@@ -7649,11 +7657,26 @@ impl<'a> Parser<'a> {
         let mut alternatives = vec![];
         // The single alternative's type and its deferred `checkClassType` error, since brackets
         // after the name make javac check the array type instead.
-        let mut single;
+        let mut single = None;
         loop {
             let mut site = SupertypeSite::default();
             let start = self.pos;
-            let mut ty = self.declared_prefix_at(&mut annotations, Some(&mut site), true)?;
+            let mut ty = match self.declared_prefix_at(&mut annotations, Some(&mut site), true) {
+                Ok(ty) => ty,
+                // javac's `parseType` leaves an illegal alternative to the parameter name.
+                Err(_)
+                    if !alternatives.is_empty()
+                        && self.pos == start
+                        && matches!(
+                            self.syntax_error,
+                            Some((_, _, DeclarationError::IllegalStartOfType))
+                        )
+                        && self.recover_syntax_error() =>
+                {
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
             if self.peek() == "[" {
                 let (dimensions, _) = self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
                 ty = self.array_type(ty, dimensions, self.words[start].0);
@@ -7705,6 +7728,12 @@ impl<'a> Parser<'a> {
         let name = if self.peek() == ")" {
             self.expected_after_token(DeclarationError::MissingBindingName);
             format!("<error:{}>", self.pos)
+        } else if !identifier(self.peek()) && self.peek() != "_" && !self.peek().is_empty() {
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            let error = DeclarationError::Expected(vec!["<identifier>".into()]);
+            self.report_syntax_error_at(self.previous_end(), here, error);
+            format!("<error:{}>", self.pos)
         } else {
             self.binding_name()?
         };
@@ -7732,7 +7761,9 @@ impl<'a> Parser<'a> {
         if name.starts_with("<unnamed:") && self.peek() == "[" {
             self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
         }
-        self.need(")")?;
+        if !self.take(")") {
+            self.missing_list_separator(&[")"])?;
+        }
         self.catch_writes.push((name.clone(), false));
         let body = self.block()?;
         let (_, reassigned) = self.catch_writes.pop().unwrap();
@@ -7830,7 +7861,7 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            self.need(";")?;
+            self.accept_semicolon()?;
             return Ok(Stmt::Assert(condition, detail));
         }
         if self.take(";") {
@@ -7865,7 +7896,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             let mut args = self.explicit_constructor_args(own, selector)?;
             args.constructor_types = constructor_types;
-            self.need(";")?;
+            self.accept_semicolon()?;
             return Ok(if own {
                 Stmt::This(args)
             } else {
@@ -7891,7 +7922,7 @@ impl<'a> Parser<'a> {
                 self.located_expr()?
             };
             let parenthesized = (self.last_group == Some((start, self.pos))).then_some(start);
-            self.need(";")?;
+            self.end_statement();
             return Ok(Stmt::Yield {
                 value,
                 parenthesized,
@@ -7986,7 +8017,7 @@ impl<'a> Parser<'a> {
         }
         if self.take("throw") {
             let exception = self.expr(0)?;
-            self.need(";")?;
+            self.accept_semicolon()?;
             return Ok(Stmt::Throw(exception));
         }
         if self.take("for") {
@@ -8026,7 +8057,7 @@ impl<'a> Parser<'a> {
             self.need("(")?;
             let condition = self.expr(0)?;
             self.need(")")?;
-            self.need(";")?;
+            self.accept_semicolon()?;
             return Ok(Stmt::DoWhile(body, condition));
         }
         if matches!(self.peek(), "if" | "while") {
@@ -8676,6 +8707,14 @@ impl<'a> Parser<'a> {
                 return Ok(exprs);
             }
         }
+    }
+    /// javac's `accept(SEMI)`, which cannot recover at the end of input.
+    fn accept_semicolon(&mut self) -> Result<()> {
+        if self.peek().is_empty() {
+            return self.need(";");
+        }
+        self.end_statement();
+        Ok(())
     }
     fn end_statement(&mut self) {
         if !self.take(";") {
