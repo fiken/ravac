@@ -2365,6 +2365,17 @@ impl<'a> Context<'a, '_> {
         if !matches!(owner_type, Type::Object(_) | Type::Parameterized(..)) {
             return None;
         }
+        // Like `new`, javac's resolveImplicitThis rejects a local class across a static context.
+        if self.classes.compiler_level >= 24
+            && self
+                .class
+                .local_crosses_static(owner, self.lexical_method.flags & STATIC != 0)
+        {
+            let name = &owner.local.as_ref()?.name;
+            return Some(format!(
+                "compiler.err.local.cant.be.inst.static: kindname.class, {name}"
+            ));
+        }
         let outer = owner.outer_instance()?;
         if self.uninitialized_enclosing_instance(owner).ok()?
             || self
