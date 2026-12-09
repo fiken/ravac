@@ -458,7 +458,10 @@ impl Context<'_, '_> {
         }
         let mut first = left;
         let mut terms = Vec::new();
-        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first {
+        // javac's `StringConcat.collect` keeps a constant operand whole.
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first
+            && self.constant(first)?.is_none()
+        {
             terms.push((rhs.as_ref(), *inner));
             first = lhs;
         }
@@ -467,11 +470,25 @@ impl Context<'_, '_> {
             .rev()
             .chain(std::iter::once((right, site)))
             .peekable();
-        if let Expr::String(s) = first
-            && self.classes.concat_mode != ConcatMode::Inline
+        if self.classes.concat_mode != ConcatMode::Inline
+            && let Some(text) = match first {
+                Expr::String(s) => Some(s.clone()),
+                _ => match self.constant(first)? {
+                    Some(Constant::Text(text)) => Some(text),
+                    _ => None,
+                },
+            }
         {
+            if !matches!(first, Expr::String(_)) {
+                // Compile the operand only for its diagnostics.
+                let outer = std::mem::take(&mut self.code);
+                let result = self.expr(first);
+                let code = std::mem::replace(&mut self.code, outer);
+                result?;
+                self.code.max_locals = self.code.max_locals.max(code.max_locals);
+            }
             let mut call = ConcatCall::default();
-            self.concat_literal(&mut call, s);
+            self.concat_literal(&mut call, &text);
             return self.concat_tail(call, terms, &None);
         }
         let next = terms.peek().unwrap().0;
@@ -652,6 +669,19 @@ impl Context<'_, '_> {
                 && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
             {
                 call.literal(&text, self.pool);
+                continue;
+            }
+            // javac's `IndyConstants` puts any argument with a constant value in the recipe.
+            if self.classes.concat_mode == ConcatMode::IndyWithConstants
+                && !stacked
+                && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
+            {
+                let outer = std::mem::take(&mut self.code);
+                let result = self.string_operand(expr, site.right, compound);
+                let code = std::mem::replace(&mut self.code, outer);
+                result?;
+                self.code.max_locals = self.code.max_locals.max(code.max_locals);
+                self.concat_literal(&mut call, &text);
                 continue;
             }
             let ty = if stacked && call.slots != 0 {

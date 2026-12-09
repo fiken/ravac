@@ -1863,8 +1863,12 @@ impl Code {
                         at.is_none() && locals.get(*index).is_some_and(|ty| ty.width() == 2)
                     })
                     .count();
-                count(&mut table, locals.len() + extra)?;
+                let slotless = locals.iter().filter(|ty| **ty == Type::Void).count();
+                count(&mut table, locals.len() + extra - slotless)?;
                 for (index, ty) in locals.into_iter().enumerate() {
+                    if ty == Type::Void {
+                        continue;
+                    }
                     if index == 0 && offset < self.initialized_this_at {
                         table.push(6);
                         continue;

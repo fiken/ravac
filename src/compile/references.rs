@@ -1543,9 +1543,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         for (name, ty, value) in constants {
-            let slot = inner.declare(&name, &ty)?;
-            inner.code.literal(&value, inner.pool);
-            inner.code.store(slot, &ty)?;
+            inner.declare(&name, &ty)?;
+            inner
+                .virtual_locals
+                .insert(name.clone(), inner.locals.len() - 1);
             inner.local_constants.insert(name.clone(), value);
             inner
                 .final_locals

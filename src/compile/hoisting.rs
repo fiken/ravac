@@ -312,17 +312,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(slot) = self.alias_slot(index) {
             return slot;
         }
-        if self.slot_aliases.is_empty() {
-            return self.locals[..index]
-                .iter()
-                .map(|(_, ty)| ty.width() as usize)
-                .sum();
-        }
-        self.locals[..index]
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !self.slot_aliases.contains_key(i))
-            .map(|(_, (_, ty))| ty.width() as usize)
+        (0..index)
+            .filter(|i| !self.slot_aliases.contains_key(i))
+            .map(|i| self.local_width(i))
             .sum()
     }
 
@@ -331,10 +323,22 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Local types as recorded in stack map frames: aliases share their placeholder's entry, and
-    /// an unassigned placeholder is `top`.
+    /// an unassigned placeholder is `top`. A constant local without a slot is `void`.
     pub(super) fn frame_locals(&self) -> Vec<Type> {
+        let own = |i: usize, name: &String, ty: &Type| {
+            if self.virtual_locals.get(name) == Some(&i) {
+                Type::Void
+            } else {
+                ty.clone()
+            }
+        };
         if self.slot_aliases.is_empty() && self.hoist_roots.is_empty() {
-            return self.locals.iter().map(|(_, ty)| ty.clone()).collect();
+            return self
+                .locals
+                .iter()
+                .enumerate()
+                .map(|(i, (name, ty))| own(i, name, ty))
+                .collect();
         }
         let mut out = Vec::with_capacity(self.locals.len());
         let mut slot = 0;
@@ -354,9 +358,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     None => out.extend((0..ty.width()).map(|_| Type::Wildcard)),
                 }
             } else {
-                out.push(ty.clone());
+                out.push(own(i, name, ty));
             }
-            slot += ty.width() as usize;
+            slot += self.local_width(i);
         }
         out
     }
@@ -379,7 +383,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .iter()
                     .any(|(&i, &s)| s == slot && i < self.locals.len());
             position += if unassigned { ty.width() as usize } else { 1 };
-            slot += ty.width() as usize;
+            slot += self.local_width(i);
         }
         position + index - end
     }

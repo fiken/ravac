@@ -1662,6 +1662,9 @@ struct Context<'a, 'p> {
     protected_writes: Vec<FinalAssignments>,
     final_locals: HashMap<String, (usize, AssignmentError)>,
     local_constants: HashMap<String, Literal>,
+    /// Constant locals without a slot, by index in `locals`, as javac's `Gen.visitVarDef` emits
+    /// no code for them without `-g`.
+    virtual_locals: HashMap<String, usize>,
     probing_types: bool,
     /// The argument parenthesis of a call typed against the formal of an inapplicable
     /// generic method.
@@ -1794,6 +1797,7 @@ impl<'a, 'p> Context<'a, 'p> {
             protected_writes: vec![],
             final_locals: HashMap::default(),
             local_constants: HashMap::default(),
+            virtual_locals: HashMap::default(),
             probing_types: false,
             nested_argument_reason: None,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
@@ -2558,6 +2562,40 @@ impl<'a, 'p> Context<'a, 'p> {
         let index = self.locals.iter().rposition(|(n, _)| n == name)?;
         Some((self.slot_at(index), self.locals[index].1.clone()))
     }
+    fn local_width(&self, index: usize) -> usize {
+        let (name, ty) = &self.locals[index];
+        if self.virtual_locals.get(name) == Some(&index) {
+            0
+        } else {
+            ty.width() as usize
+        }
+    }
+    /// javac's `Gen.visitVarDef` emits nothing for a constant variable without `-g:vars`.
+    /// `LambdaToMethod` copies a lambda body's locals without their constant values.
+    fn slotless_constant(&mut self, local: &LocalDecl, ty: &Type, init: &LocatedExpr) -> Result<bool> {
+        if self.classes.debug.vars
+            || self.lambda_site.is_some()
+            || !local.readonly
+            || !local.annotations.is_empty()
+            || !(ty.numeric()
+                || *ty == Type::Boolean
+                || *ty == Type::Object("java/lang/String".into()))
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .constant(&init.expr)?
+            .and_then(|v| v.into_field(ty))
+            .is_some())
+    }
+    /// Declares a constant local without a slot.
+    fn push_virtual_local(&mut self, local: &LocalDecl, ty: &Type) {
+        let max_locals = self.code.max_locals;
+        self.push_declared_local(local, ty, true);
+        self.code.max_locals = max_locals;
+        self.virtual_locals
+            .insert(local.name.clone(), self.locals.len() - 1);
+    }
     fn truncate_locals(&mut self, scope: usize) {
         self.code.close_locals(scope);
         self.locals.truncate(scope);
@@ -2673,6 +2711,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.capture_uses.remove(name);
         self.final_locals.remove(name);
         self.local_constants.remove(name);
+        self.virtual_locals.remove(name);
         self.finals.local_writes.remove(name);
         self.finals.unassigned.remove(name);
         let slot = self.local_slots();
@@ -7251,6 +7290,11 @@ impl<'a, 'p> Context<'a, 'p> {
                     if name.starts_with(STACKED_ARGUMENT) {
                         return Ok(ty);
                     }
+                    // javac's `Gen.genExpr` loads a constant variable's value.
+                    if let Some(value) = self.local_constants.get(name) {
+                        self.code.literal(value, self.pool);
+                        return Ok(ty);
+                    }
                     self.code.load(slot, &ty)?;
                     if self.erroneous_local(name) {
                         self.failed_value_site = expr.member_offset();
@@ -9755,6 +9799,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::Local(local, init) => {
                 let mut reserved = None;
+                let mut slotless = false;
                 let mut erroneous = local.erroneous_type;
                 let declaring = self.declaring.replace(local.name.clone());
                 if let Some(ty) = &local.ty {
@@ -9778,6 +9823,14 @@ impl<'a, 'p> Context<'a, 'p> {
                         if erroneous {
                             self.check_erroneous_initializer(&expr.expr)?;
                             self.code.default_value(ty);
+                        } else if reserved.is_none() && self.slotless_constant(local, ty, expr)? {
+                            // Compile the initializer only for its diagnostics.
+                            let scratch = self.code.nested();
+                            let outer = std::mem::replace(&mut self.code, scratch);
+                            let result = self.located_assignment(expr, ty);
+                            self.code = outer;
+                            result?;
+                            slotless = true;
                         } else if reserved.is_none()
                             && (expr.expr.branches()
                                 || expr.expr.has_update_temporaries()
@@ -9837,13 +9890,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     None
                 };
-                let slot = if let Some(slot) = reserved {
-                    self.finals.unassigned.remove(&local.name);
-                    slot
+                if slotless {
+                    self.push_virtual_local(local, &ty);
                 } else {
-                    self.push_declared_local(local, &ty, init.is_some())
-                };
-                self.store_declared_local(local, &ty, init.is_some(), slot, self.locals.len())?;
+                    let slot = if let Some(slot) = reserved {
+                        self.finals.unassigned.remove(&local.name);
+                        slot
+                    } else {
+                        self.push_declared_local(local, &ty, init.is_some())
+                    };
+                    self.store_declared_local(local, &ty, init.is_some(), slot, self.locals.len())?;
+                }
                 if erroneous {
                     self.erroneous_locals.insert(self.locals.len() - 1);
                 }
