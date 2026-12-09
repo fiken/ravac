@@ -216,7 +216,10 @@ impl Helper {
                 let end = code.position();
                 let next = code.jump(0xa7, 0);
                 code.handler(start, end, "java/lang/NoSuchFieldError", vec![]);
-                code.op(0x57, -1);
+                code.store(
+                    0,
+                    &crate::syntax::Type::Object("java/lang/NoSuchFieldError".into()),
+                )?;
                 code.land(next, vec![])?;
             }
         }

@@ -19,9 +19,12 @@ pub(super) enum YieldContext {
 
 pub(super) struct YieldTarget {
     offset: usize,
-    slot: usize,
-    /// Type of a dedicated result slot. Otherwise the result shares the selector's slot.
+    /// Slot holding the result. Otherwise each `yield` leaves its value on the stack.
+    slot: Option<usize>,
+    /// Type of a dedicated result slot.
     result: Option<Type>,
+    /// The switch's type, known in advance, for converting values left on the stack.
+    expected: Option<Type>,
     /// Values yielded across cleanup, with stored type and optional int constant (1 for the taken
     /// branch and 0 for fallthrough in a condition).
     crossing: Vec<(Type, Option<i32>)>,
@@ -114,6 +117,15 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
         .ok_or_else(|| "cannot determine switch result type".into())
 }
 
+/// A switch on an int value computed from the selector on the stack, as javac's `Gen` sees it
+/// after `Lower`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectSwitch {
+    Plain,
+    /// The `$SwitchMap` array is on the stack below the selector.
+    EnumMap,
+}
+
 #[derive(Hash, Eq, PartialEq)]
 enum Key {
     Null,
@@ -145,6 +157,9 @@ struct CaseBinding {
 struct Dispatch {
     groups: Vec<Arm>,
     unmatched: Option<usize>,
+    /// Default edges of a direct switch without a default label.
+    unmatched_switch: Vec<crate::classfile::SwitchEdge>,
+    direct_unmatched: bool,
     exhaustive: bool,
     enhanced: bool,
     /// `pattern.dominated` positions, reported by javac after bodies and structural errors.
@@ -462,7 +477,9 @@ impl Context<'_, '_> {
         Ok(self.pool.field(&map.name, &field, "[I"))
     }
 
-    fn prepare_enum_map(&mut self, switch: &Switch) -> Result<Option<usize>> {
+    /// Loads the `$SwitchMap` array before the selector: onto the stack, or into a slot if the
+    /// selector needs an empty stack.
+    fn prepare_enum_map(&mut self, switch: &Switch) -> Result<(Option<usize>, bool)> {
         if !self.pool.emitting
             || !switch.groups.iter().flat_map(|g| &g.labels).all(|label| {
                 matches!(
@@ -475,32 +492,61 @@ impl Context<'_, '_> {
                 )
             })
         {
-            return Ok(None);
+            return Ok((None, false));
         }
         // Load the table before the selector because enum class initialization can have side
         // effects.
         let Ok(Type::Object(owner)) = self.type_probe(&mut Pool::default()).expr(&switch.selector)
         else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let Some(class) = self.classes.find(&owner)? else {
-            return Ok(None);
+            return Ok((None, false));
         };
         if !class.is_enum_declaration()
             || self.classes.nest_host(class)?.name == self.classes.nest_host(self.class)?.name
         {
-            return Ok(None);
+            return Ok((None, false));
         }
         let field = self.enum_map_field(&owner)?;
-        let ty = Type::Array(Box::new(Type::Int));
-        let slot = self.declare(&format!("<enum-map:{}>", self.locals.len()), &ty)?;
         self.code.load_enum_map(
             field,
             &owner,
             crate::classfile::synthetic::Site::new(switch),
         );
+        if !switch.selector.branches() {
+            return Ok((None, true));
+        }
+        let ty = Type::Array(Box::new(Type::Int));
+        let slot = self.declare(&format!("<enum-map:{}>", self.locals.len()), &ty)?;
         self.code.store(slot, &ty)?;
-        Ok(Some(slot))
+        Ok((Some(slot), false))
+    }
+
+    /// Switch keys for enum labels: ordinals for enums of this nest, otherwise `$SwitchMap` values.
+    fn enum_keys(&mut self, labels: &[(usize, String)], owner: &str) -> Result<Vec<(i32, usize)>> {
+        let host = self.classes.nest_host(self.class)?;
+        let class = self.classes.get(owner)?;
+        if self.classes.nest_host(class)?.name == host.name || !self.pool.emitting {
+            let ordinals: HashMap<_, _> = class
+                .fields
+                .iter()
+                .filter(|f| f.flags & ENUM != 0)
+                .enumerate()
+                .map(|(i, f)| (f.name.as_str(), i as i32))
+                .collect();
+            return Ok(labels
+                .iter()
+                .map(|(group, name)| (ordinals[name.as_str()], *group))
+                .collect());
+        }
+        Ok(self
+            .classes
+            .synthetic_helpers
+            .borrow_mut()
+            .get_mut(&host.name)
+            .unwrap()
+            .keys(owner, labels))
     }
 
     fn ordinary_enum_cases(
@@ -557,11 +603,14 @@ impl Context<'_, '_> {
             self.code.op(0x57, -1);
             return Ok(());
         }
-        for (group, edge) in self.code.integer_switch(&mut keys) {
+        let (edges, defaults) = self.code.integer_switch(&mut keys);
+        for (group, edge) in edges {
             groups[group].switch_edges.push(edge);
         }
-        self.code
-            .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
+        self.code.land_switch(
+            &defaults,
+            self.locals.iter().map(|(_, t)| t.clone()).collect(),
+        );
         Ok(())
     }
 
@@ -656,6 +705,8 @@ impl Context<'_, '_> {
         Ok(Dispatch {
             groups,
             unmatched: (!default).then(|| self.code.jump(0xa7, 0)),
+            unmatched_switch: vec![],
+            direct_unmatched: false,
             exhaustive: names || default,
             enhanced: null,
             dominated: vec![],
@@ -670,6 +721,7 @@ impl Context<'_, '_> {
         ty: &Type,
         unresolved: bool,
         map_slot: Option<usize>,
+        direct: Option<DirectSwitch>,
     ) -> Result<Dispatch> {
         let mut seen = HashSet::default();
         let mut enum_counts = HashMap::default();
@@ -704,6 +756,7 @@ impl Context<'_, '_> {
             Type::Object(n) if self.classes.get(n)?.flags & ENUM != 0 => Some(n.as_str()),
             _ => None,
         };
+        let text = matches!(ty, Type::Object(n) if n == "java/lang/String");
         let legacy_selector = enum_selector.is_some()
             || matches!(ty, Type::Object(n) if n == "java/lang/String")
             || primitive.is_some()
@@ -712,7 +765,14 @@ impl Context<'_, '_> {
         let mut enum_cases = vec![];
         let mut ordinary = vec![];
         let mut null_jump = None;
-        if ty.reference() && handles_null {
+        let mut direct_keys = vec![];
+        let mut text_keys = vec![];
+        let mut position = 0;
+        // Labels of a direct switch emit no code. Code for erroneous labels does not use the
+        // selector on the stack.
+        let selector_depth = direct.map(|_| self.code.set_depth(0));
+        if direct.is_some() {
+        } else if ty.reference() && handles_null {
             null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
         } else if ty.reference() && primitive.is_none() && (enum_selector.is_none() || enhanced) {
             self.code.load(slot, ty)?;
@@ -724,7 +784,9 @@ impl Context<'_, '_> {
             self.code.indexed(0xb8, require, 0);
             self.code.op(0x57, -1);
         }
-        let (comparison_slot, comparison_type) = if let Some(primitive) = &primitive {
+        let (comparison_slot, comparison_type) = if direct.is_some() {
+            (slot, ty)
+        } else if let Some(primitive) = &primitive {
             self.code.load(slot, ty)?;
             self.convert(ty, primitive)?;
             let temp = self.local_slots();
@@ -739,6 +801,8 @@ impl Context<'_, '_> {
             let mut previous_bindings: Option<Vec<&LocalDecl>> = None;
             let mut unconditional = true;
             for (label_index, label) in group.labels.iter().enumerate() {
+                // javac's `Lower.visitStringSwitch` numbers each label after expanding groups.
+                position += 1;
                 if let CaseLabel::Default(pos) = label {
                     let error = if default.is_some() {
                         Some("compiler.err.duplicate.default.label")
@@ -995,6 +1059,15 @@ impl Context<'_, '_> {
                     }
                 } else {
                     self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
+                    if direct.is_some() {
+                        match &key {
+                            Key::Integer(n) => direct_keys.push((*n, index)),
+                            Key::Text(text) => text_keys.push((text.clone(), position - 1, index)),
+                            _ => return Err("unexpected key in direct switch".into()),
+                        }
+                        seen.insert(key);
+                        continue;
+                    }
                     let jump = if key == Key::Null {
                         null_jump.take().expect("first null case has a branch")
                     } else {
@@ -1028,7 +1101,43 @@ impl Context<'_, '_> {
             }
         }
         self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
-        if !enhanced && let Some(owner) = enum_selector {
+        let mut unmatched_switch = vec![];
+        if let Some(depth) = selector_depth {
+            self.code.set_depth(depth);
+            let mut keys = direct_keys;
+            if let Some(owner) = enum_selector {
+                keys = self.enum_keys(&ordinary, owner)?;
+                self.code
+                    .indexed(0xb6, self.pool.method(owner, "ordinal", "()I"), 0);
+                if direct == Some(DirectSwitch::EnumMap) {
+                    self.code.op(0x2e, -1);
+                }
+            } else if let Some(primitive) = &primitive {
+                self.convert(ty, primitive)?;
+            } else if text {
+                if switch.groups.is_empty() {
+                    self.code.op(0x59, 1);
+                    self.null_check();
+                } else {
+                    keys = self.string_positions(text_keys)?;
+                }
+            }
+            if switch.groups.is_empty() {
+                self.code.op(0x57, -1);
+            }
+            let (edges, defaults) = if switch.groups.is_empty() {
+                (vec![], vec![])
+            } else {
+                self.code.integer_switch(&mut keys)
+            };
+            for (group, edge) in edges {
+                groups[group].switch_edges.push(edge);
+            }
+            match default {
+                Some(index) => groups[index].switch_edges.extend(defaults),
+                None => unmatched_switch = defaults,
+            }
+        } else if !enhanced && let Some(owner) = enum_selector {
             self.ordinary_enum_cases(&ordinary, owner, slot, ty, &mut groups, switch, map_slot)?;
         }
         for (owner, labels) in enum_counts {
@@ -1043,7 +1152,9 @@ impl Context<'_, '_> {
             || both_booleans(&seen)
             || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
-        let unmatched = if let Some(index) = default {
+        let unmatched = if direct.is_some() {
+            None
+        } else if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
             None
         } else {
@@ -1052,6 +1163,8 @@ impl Context<'_, '_> {
         Ok(Dispatch {
             groups,
             unmatched,
+            unmatched_switch,
+            direct_unmatched: direct.is_some() && default.is_none(),
             exhaustive,
             enhanced,
             dominated: dominated_labels,
@@ -1158,7 +1271,9 @@ impl Context<'_, '_> {
         } else {
             None
         };
-        let ty = match self.yields.last().unwrap().result.clone() {
+        let entry = self.yields.last().unwrap();
+        let (result, expected) = (entry.result.clone(), entry.expected.clone());
+        let ty = match result {
             _ if ty == Type::Void => ty,
             Some(result) => {
                 self.convert_assignment(&ty, &result, expr)?;
@@ -1166,11 +1281,21 @@ impl Context<'_, '_> {
             }
             None => ty,
         };
-        if ty != Type::Void {
+        if ty != Type::Void
+            && let Some(slot) = slot
+        {
             self.code.store(slot, &ty)?;
+        } else if ty != Type::Void
+            && let Some(expected) = &expected
+            && !self.same_switch_value(&ty, expected)?
+        {
+            self.convert(&ty, expected)?;
         }
         let index = self.yields.len() - 1;
         let entry = self.yields.last_mut().unwrap();
+        if crossing && slot.is_none() {
+            return Err("yield across cleanup without a result slot".into());
+        }
         if crossing {
             entry.crossing.push((ty, int_constant));
             let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
@@ -1182,7 +1307,19 @@ impl Context<'_, '_> {
             int_constant,
         });
         merge_state(&mut entry.state, &self.finals);
+        if slot.is_none() {
+            self.code.set_depth(0);
+        }
         Ok(())
+    }
+
+    /// A value of type `ty` needs no conversion to the switch's type `result`.
+    fn same_switch_value(&self, ty: &Type, result: &Type) -> Result<bool> {
+        Ok(ty == result
+            || ty.reference()
+                && result.reference()
+                && assignable(self.classes, &ty.erased(), &result.erased())?
+            || ty.numeric() && result.numeric() && ty.numeric_kind() == result.numeric_kind())
     }
 
     pub(super) fn switch_statement(&mut self, switch: &Switch) -> Result<bool> {
@@ -1328,10 +1465,30 @@ impl Context<'_, '_> {
                 self.code.load(end, ty)?;
                 self.code.store(end + width, ty)?;
             }
+            // Locals of earlier cases are unassigned here. Their default values only satisfy
+            // frames until the blank local analysis removes them.
             let mut slot = first_slot;
-            for (_, ty) in &shared {
+            for (index, (_, ty)) in shared.iter().enumerate() {
+                let at = self.code.position();
                 self.code.default_value(ty);
                 self.code.store(slot, ty)?;
+                self.scoped_locals.push(super::ScopedLocal {
+                    depth: base + index + 1,
+                    start: self.code.position(),
+                    slot,
+                    declaration: LocalDecl {
+                        type_offset: 0,
+                        erroneous_type: false,
+                        name_in_initializer: false,
+                        identity_span: None,
+                        name_offset: 0,
+                        annotations: vec![],
+                        name: "<case-blank>".into(),
+                        ty: Some(ty.clone()),
+                        readonly: false,
+                    },
+                    blank_default: Some(at),
+                });
                 slot += ty.width() as usize;
             }
             self.locals.extend(shared);
@@ -1375,14 +1532,152 @@ impl Context<'_, '_> {
         Ok(())
     }
 
+    /// javac's `Attr`: a switch over an int-convertible or enum selector without patterns or `case
+    /// null` is not a pattern switch.
+    fn direct_selector(&mut self, switch: &Switch, ty: &Type) -> Result<bool> {
+        let null = switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
+            matches!(
+                l,
+                CaseLabel::Value {
+                    expr: Expr::Null,
+                    ..
+                }
+            )
+        });
+        Ok(!null
+            && match ty {
+                Type::Int | Type::Short | Type::Byte | Type::Char => true,
+                Type::Object(n) => {
+                    n == "java/lang/String"
+                        || self.classes.get(n)?.flags & ENUM != 0
+                        || conversions::wrapper_primitive(ty).is_some_and(|p| {
+                            matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
+                        })
+                }
+                _ => false,
+            })
+    }
+
+    fn null_check(&mut self) {
+        let require = self.pool.method(
+            "java/util/Objects",
+            "requireNonNull",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        );
+        self.code.indexed(0xb8, require, 0);
+        self.code.op(0x57, -1);
+    }
+
+    /// javac's `Lower.visitStringSwitch`: stores the selector and maps it to the label's position
+    /// with a switch on its hash code. Returns the keys for the switch on the position.
+    fn string_positions(
+        &mut self,
+        labels: Vec<(String, usize, usize)>,
+    ) -> Result<Vec<(i32, usize)>> {
+        let string = Type::Object("java/lang/String".into());
+        let scope = self.locals.len();
+        let selector = self.declare(&format!("<switch-string:{scope}>"), &string)?;
+        self.code.store(selector, &string)?;
+        let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
+        self.code.op(0x02, 1);
+        self.code.store(index, &Type::Int)?;
+        self.code.load(selector, &string)?;
+        let hash_code = self.pool.method("java/lang/String", "hashCode", "()I");
+        self.code.indexed(0xb6, hash_code, 0);
+        let mut hashes: indexmap::IndexMap<i32, Vec<(&str, usize)>> = Default::default();
+        for (text, position, _) in &labels {
+            hashes
+                .entry(super::serialization::java_hash(text))
+                .or_default()
+                .push((text, *position));
+        }
+        let locals: Vec<Type> = self.locals.iter().map(|(_, t)| t.clone()).collect();
+        let mut exits = vec![];
+        let defaults = if hashes.is_empty() {
+            self.code.op(0x57, -1);
+            vec![]
+        } else {
+            let mut keys: Vec<_> = hashes.keys().enumerate().map(|(i, h)| (*h, i)).collect();
+            let (edges, defaults) = self.code.integer_switch(&mut keys);
+            let mut edges: Vec<_> = edges.into_iter().map(Some).collect();
+            edges.sort_by_key(|edge| edge.unwrap().0);
+            let equals = self
+                .pool
+                .method("java/lang/String", "equals", "(Ljava/lang/Object;)Z");
+            for (case, (_, texts)) in hashes.iter().enumerate() {
+                let (_, edge) = edges[case].take().unwrap();
+                self.code.land_switch(&[edge], locals.clone());
+                let mut miss = None;
+                for (i, (text, position)) in texts.iter().rev().enumerate() {
+                    if let Some(jump) = miss.take() {
+                        self.land(jump)?;
+                    }
+                    self.code.load(selector, &string)?;
+                    self.emit_string(text);
+                    self.code.indexed(0xb6, equals, -1);
+                    let jump = self.code.jump(0x99, -1);
+                    if i + 1 == texts.len() {
+                        exits.push(jump);
+                    } else {
+                        miss = Some(jump);
+                    }
+                    self.code.integer(*position as i32, self.pool);
+                    self.code.store(index, &Type::Int)?;
+                    exits.push(self.code.jump(0xa7, 0));
+                }
+            }
+            defaults
+        };
+        if let Some(&last) = exits.last()
+            && self.code.elide_goto(last)
+        {
+            exits.pop();
+        }
+        self.land_all(exits)?;
+        if !defaults.is_empty() {
+            self.code.land_switch(&defaults, locals);
+        }
+        self.code.load(index, &Type::Int)?;
+        Ok(labels
+            .into_iter()
+            .map(|(_, position, group)| (position as i32, group))
+            .collect())
+    }
+
+    fn throw_unmatched(&mut self) {
+        let (name, constructor, args) = if self.classes.source_level < 21 {
+            ("java/lang/IncompatibleClassChangeError", "()V", 0)
+        } else {
+            (
+                "java/lang/MatchException",
+                "(Ljava/lang/String;Ljava/lang/Throwable;)V",
+                2,
+            )
+        };
+        self.code.indexed(0xbb, self.pool.class(name), 1);
+        self.code.op(0x59, 1);
+        for _ in 0..args {
+            self.code.op(0x01, 1);
+        }
+        self.code.indexed(
+            0xb7,
+            self.pool.method(name, "<init>", constructor),
+            -1 - args,
+        );
+        self.code.op(0xbf, -1);
+    }
+
     fn switch_body(
         &mut self,
         switch: &Switch,
         context: Option<YieldContext>,
     ) -> Result<SwitchOutcome> {
         let scope = self.locals.len();
-        let map_slot = self.prepare_enum_map(switch)?;
-        let result = self.switch_body_with_map(switch, context, map_slot);
+        if !self.code.empty_stack() {
+            return Err("switch requires an empty operand stack".into());
+        }
+        let map = self.prepare_enum_map(switch)?;
+        let result = self.switch_body_with_map(switch, context, map);
         self.truncate_locals(scope);
         result
     }
@@ -1391,12 +1686,9 @@ impl Context<'_, '_> {
         &mut self,
         switch: &Switch,
         context: Option<YieldContext>,
-        map_slot: Option<usize>,
+        (map_slot, map_on_stack): (Option<usize>, bool),
     ) -> Result<SwitchOutcome> {
         let expression = context.is_some();
-        if !self.code.empty_stack() {
-            return Err("switch requires an empty operand stack".into());
-        }
         let scope = self.locals.len();
         let result = match &context {
             Some(
@@ -1426,6 +1718,21 @@ impl Context<'_, '_> {
             }
             _ => None,
         };
+        let expected = match &context {
+            Some(
+                YieldContext::Assignment(ty)
+                | YieldContext::Argument(ty)
+                | YieldContext::Applicability(ty),
+            ) => Some(ty.clone()),
+            Some(YieldContext::Condition(_)) | None => None,
+            Some(_) if result.is_some() => None,
+            Some(context) if self.pool.emitting && !self.probing_types => self
+                .type_probe(&mut Pool::default())
+                .switch_value(switch, context.clone())
+                .ok()
+                .filter(|ty| *ty != Type::Void),
+            Some(_) => None,
+        };
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
         let erroneous = ty == Type::Null && self.failed_value_site != failed;
@@ -1447,15 +1754,38 @@ impl Context<'_, '_> {
         {
             return Err("invalid switch selector".into());
         }
-        let selector_name = format!("<switch:{scope}>");
-        let slot = self.declare(&selector_name, &ty)?;
-        self.code.store(slot, &ty)?;
-        let cases = self.locals.len();
         let patterns = switch
             .groups
             .iter()
             .flat_map(|g| &g.labels)
             .any(|l| matches!(l, CaseLabel::Pattern(..)));
+        // Without a result slot, a `yield` across cleanup stores into the selector's slot.
+        let handler = switch.groups.iter().any(|g| has_handler(&g.body));
+        let stack = expression && (result.is_some() || !handler);
+        let direct = if map_on_stack {
+            Some(DirectSwitch::EnumMap)
+        } else if !erroneous
+            && !unresolved
+            && !patterns
+            && (stack || !expression)
+            && self.direct_selector(switch, &ty)?
+        {
+            Some(DirectSwitch::Plain)
+        } else {
+            None
+        };
+        if map_on_stack && !matches!(&ty, Type::Object(n) if self.classes.get(n)?.flags & ENUM != 0)
+        {
+            return Err("enum switch map without an enum selector".into());
+        }
+        let selector_name = format!("<switch:{scope}>");
+        let slot = if direct.is_some() {
+            usize::MAX
+        } else {
+            let slot = self.declare(&selector_name, &ty)?;
+            self.code.store(slot, &ty)?;
+            slot
+        };
         let mut dispatch = if (erroneous || unresolved) && !patterns {
             self.erroneous_dispatch(switch)?
         } else {
@@ -1466,8 +1796,10 @@ impl Context<'_, '_> {
                 &ty,
                 unresolved,
                 map_slot,
+                direct,
             )?
         };
+        let cases = self.locals.len();
         if !expression {
             self.breaks.push(JumpTarget {
                 switch: true,
@@ -1485,11 +1817,23 @@ impl Context<'_, '_> {
                 }),
             )?;
         }
+        if expression && !dispatch.unmatched_switch.is_empty() {
+            // Like javac's `Lower.addDefaultIfNeeded`, the default comes first.
+            let edges = std::mem::take(&mut dispatch.unmatched_switch);
+            let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+            self.code.land_switch(&edges, locals);
+            self.throw_unmatched();
+        }
         if let Some(context) = context {
+            let stack = stack && result.is_none() && !matches!(context, YieldContext::Condition(_));
             self.yields.push(YieldTarget {
                 offset: switch.offset,
-                slot: result.as_ref().map_or(slot, |(slot, _)| *slot),
+                slot: result
+                    .as_ref()
+                    .map(|(slot, _)| *slot)
+                    .or((!stack).then_some(slot)),
                 result: result.map(|(_, ty)| ty),
+                expected,
                 crossing: vec![],
                 context,
                 exits: vec![],
@@ -1626,26 +1970,7 @@ impl Context<'_, '_> {
                     exits.push(self.code.jump(0xa7, 0));
                 }
                 self.land(edge)?;
-                let (name, constructor, args) = if self.classes.source_level < 21 {
-                    ("java/lang/IncompatibleClassChangeError", "()V", 0)
-                } else {
-                    (
-                        "java/lang/MatchException",
-                        "(Ljava/lang/String;Ljava/lang/Throwable;)V",
-                        2,
-                    )
-                };
-                self.code.indexed(0xbb, self.pool.class(name), 1);
-                self.code.op(0x59, 1);
-                for _ in 0..args {
-                    self.code.op(0x01, 1);
-                }
-                self.code.indexed(
-                    0xb7,
-                    self.pool.method(name, "<init>", constructor),
-                    -1 - args,
-                );
-                self.code.op(0xbf, -1);
+                self.throw_unmatched();
             } else {
                 exits.push(edge);
                 merge_state(&mut joined, &initial);
@@ -1706,7 +2031,28 @@ impl Context<'_, '_> {
                 return Ok(SwitchOutcome::Value(result));
             }
             let result = switch_result(self.classes, &target.exits)?;
-            let slot = target.slot;
+            let Some(slot) = target.slot else {
+                let frame = target.expected.clone().unwrap_or_else(|| result.clone());
+                if self.pool.emitting && !self.probing_types && self.diagnostic_count() == 0 {
+                    let checked = match &target.expected {
+                        Some(_) => vec![&result],
+                        None => target.exits.iter().map(|e| &e.ty).collect(),
+                    };
+                    for ty in checked {
+                        if !self.same_switch_value(ty, &frame)? {
+                            return Err("switch expression value of unexpected type".into());
+                        }
+                    }
+                }
+                let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+                self.code.land_values(
+                    target.exits.into_iter().map(|e| e.jump).collect(),
+                    locals,
+                    &frame,
+                )?;
+                self.finals = target.state.unwrap();
+                return Ok(SwitchOutcome::Value(result));
+            };
             let mut done = vec![];
             for exit in target.exits {
                 if exit.ty == result
@@ -1737,12 +2083,31 @@ impl Context<'_, '_> {
             self.finals = target.state.unwrap();
             Ok(SwitchOutcome::Value(result))
         } else {
+            if dispatch.direct_unmatched {
+                merge_state(&mut joined, &initial);
+            }
+            let mut exits = exits;
+            if let Some(at) = self.code.position().checked_sub(3) {
+                let breaks = &mut self.breaks.last_mut().unwrap().exits;
+                if let Some(i) = exits.iter().position(|&j| j == at) {
+                    if self.code.elide_goto(at) {
+                        exits.remove(i);
+                    }
+                } else if let Some(i) = breaks.iter().position(|&j| j == at)
+                    && self.code.elide_goto(at)
+                {
+                    breaks.remove(i);
+                }
+            }
             self.land_all(exits)?;
             let continues = joined.is_some();
             self.finals = joined.unwrap_or(initial);
-            Ok(SwitchOutcome::Statement(
-                self.finish_break_target(continues)?,
-            ))
+            let falls = self.finish_break_target(continues)?;
+            if !dispatch.unmatched_switch.is_empty() {
+                let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+                self.code.land_switch(&dispatch.unmatched_switch, locals);
+            }
+            Ok(SwitchOutcome::Statement(falls))
         }
     }
 }

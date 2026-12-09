@@ -17,6 +17,13 @@ impl BlankLocals {
         self.removed.is_empty() && self.scopes.is_empty()
     }
 
+    fn reaches(&self, pc: usize) -> bool {
+        self.removed.iter().any(|r| r.end > pc)
+            || self.scopes.iter().any(|((_, end, _), _)| *end > pc)
+            || self.stores.iter().any(|(at, _)| *at > pc)
+            || self.last_cleanup.is_some_and(|at| at > pc)
+    }
+
     pub(super) fn append(&mut self, other: Self, base: usize) {
         self.removed.extend(
             other
@@ -533,25 +540,31 @@ pub(crate) struct SwitchEdge {
 }
 
 impl Code {
-    pub(crate) fn integer_switch(&mut self, keys: &mut [(i32, usize)]) -> Vec<(usize, SwitchEdge)> {
+    /// javac's `Gen.handleSwitch`: picks `tableswitch` or `lookupswitch` by its cost model. Returns
+    /// the edges for each key's group and the default edges, including unused table entries.
+    pub(crate) fn integer_switch(
+        &mut self,
+        keys: &mut [(i32, usize)],
+    ) -> (Vec<(usize, SwitchEdge)>, Vec<SwitchEdge>) {
         keys.sort_unstable_by_key(|(key, _)| *key);
-        let low = keys[0].0;
-        let high = keys.last().unwrap().0;
-        let width = (i64::from(high) - i64::from(low) + 1) as usize;
-        let table = 4 + width + 3 * 3 <= 3 + 2 * keys.len() + 3 * keys.len();
+        let (low, high) = match keys {
+            [] => (0, 0),
+            [first, .., last] => (first.0, last.0),
+            [only] => (only.0, only.0),
+        };
+        let width = i64::from(high) - i64::from(low) + 1;
+        let count = keys.len() as i64;
+        let table = count > 0 && 4 + width + 3 * 3 <= 3 + 2 * count + 3 * count;
         let switch = self.position();
         self.op(if table { 0xaa } else { 0xab }, -1);
         self.bytes
             .resize(self.bytes.len() + switch_padding(switch), 0);
         let base = self.bytes.len();
-        let end = base
-            + if table {
-                12 + width * 4
-            } else {
-                8 + keys.len() * 8
-            };
-        let fallback = ((end - switch) as i32).to_be_bytes();
-        self.bytes.extend(fallback);
+        let mut defaults = vec![SwitchEdge {
+            switch,
+            offset: base,
+        }];
+        self.bytes.extend([0; 4]);
         if table {
             self.bytes.extend(low.to_be_bytes());
             self.bytes.extend(high.to_be_bytes());
@@ -561,9 +574,13 @@ impl Code {
         let mut edges = Vec::with_capacity(keys.len());
         for &(key, group) in keys.iter() {
             if table {
-                let offset = base + 12 + (key - low) as usize * 4;
+                let offset = base + 12 + (i64::from(key) - i64::from(low)) as usize * 4;
                 while self.bytes.len() < offset {
-                    self.bytes.extend(fallback);
+                    defaults.push(SwitchEdge {
+                        switch,
+                        offset: self.bytes.len(),
+                    });
+                    self.bytes.extend([0; 4]);
                 }
             } else {
                 self.bytes.extend(key.to_be_bytes());
@@ -575,17 +592,74 @@ impl Code {
                     offset: self.bytes.len(),
                 },
             ));
-            self.bytes.extend(fallback);
+            self.bytes.extend([0; 4]);
         }
-        edges
+        (edges, defaults)
     }
 
     pub(crate) fn land_switch(&mut self, edges: &[SwitchEdge], locals: Vec<super::Type>) {
         let target = self.mark(locals);
+        self.patch_switch(edges, target);
+    }
+
+    pub(crate) fn patch_switch(&mut self, edges: &[SwitchEdge], target: usize) {
         for edge in edges {
             let delta = (target - edge.switch) as i32;
             self.bytes[edge.offset..edge.offset + 4].copy_from_slice(&delta.to_be_bytes());
         }
+    }
+
+    /// Like javac's `Code.resolve`, drops a `goto` to the next instruction if nothing has landed
+    /// after it.
+    pub(crate) fn elide_goto(&mut self, jump: usize) -> bool {
+        let end = self.bytes.len();
+        if jump + 3 != end
+            || self.bytes[jump] != 0xa7
+            || self.frames.contains_key(&end)
+            || self.fixed == Some(end)
+            || self.distant_jumps.iter().any(|&(from, _)| from == jump)
+            || self
+                .folded
+                .iter()
+                .any(|&(start, at, _)| start >= jump || at >= jump)
+            || self.helper_uses.iter().any(|(pc, _)| *pc >= jump)
+            || self
+                .handlers
+                .iter()
+                .any(|h| h.end > jump || h.entry >= jump)
+            || self.blanks.reaches(jump)
+        {
+            return false;
+        }
+        self.bytes.truncate(jump);
+        self.debug.retract(jump, end);
+        true
+    }
+
+    /// Lands `jumps` with a value of type `ty` on the stack, removing a final `goto` to here.
+    pub(crate) fn land_values(
+        &mut self,
+        mut jumps: Vec<usize>,
+        locals: Vec<super::Type>,
+        ty: &super::Type,
+    ) -> Result<()> {
+        if let Some(last) = jumps.iter().position(|&j| j + 3 == self.position())
+            && self.elide_goto(jumps[last])
+        {
+            jumps.remove(last);
+        }
+        self.depth = 0;
+        if !jumps.is_empty() {
+            self.mark(locals.clone());
+            self.frame(locals).stack = Some(super::Held::Value(super::frame_type(ty)));
+            let target = self.position();
+            for jump in jumps {
+                self.patch_jump(jump, target)?;
+            }
+        }
+        self.depth = ty.width();
+        self.max_stack = self.max_stack.max(self.depth);
+        Ok(())
     }
 }
 

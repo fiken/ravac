@@ -590,7 +590,13 @@ impl SelectedCall<'_, '_> {
         for ty in self.method.exception_types(inferred).into_owned() {
             ctx.escape(Thrown::new(ty, offset))?;
         }
-        ctx.emit_arguments(self.method, &self.actual, self.code, self.expand, self.below)?;
+        ctx.emit_arguments(
+            self.method,
+            &self.actual,
+            self.code,
+            self.expand,
+            self.below,
+        )?;
         Ok(self.actual)
     }
 }

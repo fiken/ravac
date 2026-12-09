@@ -770,3 +770,52 @@ public class Main {
         &["sum"],
     );
 }
+
+#[test]
+fn constant_switches_use_javacs_lowering() {
+    compare_methods(
+        "constant-switches",
+        r#"package demo;
+import java.util.concurrent.TimeUnit;
+public class Main {
+    enum E { A, B, C }
+    static int boxed(Integer p) { switch (p) { case 1: return 1; case 2: return 2; } return 0; }
+    static int chars(char c) { switch (c) { case 'a': case 'b': return 1; default: return 0; case 'z': return 3; } }
+    static void empty(int x) { switch (x) { } }
+    static void onlyDefault(int x) { switch (x) { default: System.out.println("d"); } }
+    static int sparse(int x) { switch (x) { case 100: return 1; case 200: return 2; case 300: return 3; case 400: return 4; } return 0; }
+    static void loop(int x) {
+        for (int i = 0; i < x; i++) { switch (i) { case 1: continue; case 2: break; default: System.out.println(i); } }
+    }
+    static int arrows(int x) { int r = 0; switch (x) { case 1 -> r = 1; case 2 -> { r = 2; } default -> r = 9; } return r; }
+    static int exhaustive(E e) { return switch (e) { case A -> 1; case B -> 2; case C -> 3; }; }
+    static int partial(E e) { switch (e) { case A: return 1; } return 0; }
+    static int mapped(TimeUnit u) { switch (u) { case SECONDS: return 1; case DAYS: return 2; default: return 0; } }
+    static int mappedValue(TimeUnit u) { return switch (u) { case SECONDS -> 1; case DAYS -> 2; default -> 0; }; }
+    static long widened(int x) { return switch (x) { case 1 -> 1; case 2 -> 2L; default -> { int y = x * 3; yield y; } }; }
+    static Object mixed(int x) { var o = switch (x) { case 1 -> "a"; case 2 -> 3; default -> null; }; return o; }
+    static char narrowed(int x) { char c = switch (x) { case 1 -> 'a'; default -> 66; }; return c; }
+    static boolean flag(int x) { return switch (x) { case 1 -> true; default -> false; }; }
+    static void noCases(String s) { switch (s) { } }
+    static void stringDefault(String s) { switch (s) { default: System.out.println(1); } }
+    static int strings(String s) { switch (s) { case "Aa": case "BB": return 1; case "C": return 2; default: return 3; case "x": return 4; } }
+    static int stringValue(String s) {
+        return switch (s) { case "Aa", "BB" -> 1; case "AaAa" -> { int q = s.length(); yield q; } default -> 0; };
+    }
+    static int collisions(String s) { switch (s) { case "BB": return 1; case "Aa": return 2; } return 0; }
+    public static void main(String[] args) {
+        System.out.println(boxed(1) + chars('z') + sparse(300) + arrows(2) + exhaustive(E.B) + partial(E.C));
+        System.out.println(mapped(TimeUnit.DAYS) + mappedValue(TimeUnit.SECONDS) + widened(5) + narrowed(3));
+        System.out.println(mixed(2) + " " + flag(1));
+        loop(4); empty(1); onlyDefault(1); noCases("x"); stringDefault("y");
+        System.out.println(strings("BB") + strings("x") + stringValue("AaAa") + collisions("Aa"));
+    }
+}
+"#,
+        &[
+            "boxed", "chars", "empty", "onlyDefault", "sparse", "loop", "arrows", "exhaustive",
+            "partial", "mapped", "mappedValue", "widened", "mixed", "narrowed", "flag", "noCases",
+            "stringDefault", "strings", "stringValue", "collisions",
+        ],
+    );
+}

@@ -189,6 +189,19 @@ impl Code {
 }
 
 impl DebugTables {
+    /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
+    pub(super) fn retract(&mut self, start: usize, end: usize) {
+        self.lines.retain(|(pc, _)| *pc <= start);
+        for range in &mut self.locals {
+            if range.end > start && range.end <= end {
+                range.end = start;
+            }
+        }
+        self.locals.retain(|r| r.start < r.end);
+        for (_, range) in &mut self.open {
+            range.start = range.start.min(start);
+        }
+    }
     pub(super) fn relocate(&mut self, offsets: &[usize], ranges: &super::branches::LocalRanges) {
         for (start, end, ..) in &mut self.coverage {
             *start = offsets[*start];

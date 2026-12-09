@@ -2184,21 +2184,22 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x01, 1);
                         below.push(Held::Value(Type::Null));
                     }
-                    let Some(mut call) = self.with_argument_positions((positions, None), |this| {
-                        this.select(
-                            owner,
-                            calls::ReceiverType::Lexical(Some(&receiver)),
-                            &mut candidates,
-                            args,
-                            CallContext::Infer,
-                            constructor_site.or(access_site),
-                            calls::ArgumentCheck::Invocation {
-                                originals: Some(input_args),
-                                unchecked: saved.unchecked,
-                                explicit: None,
-                            },
-                        )
-                    })?
+                    let Some(mut call) =
+                        self.with_argument_positions((positions, None), |this| {
+                            this.select(
+                                owner,
+                                calls::ReceiverType::Lexical(Some(&receiver)),
+                                &mut candidates,
+                                args,
+                                CallContext::Infer,
+                                constructor_site.or(access_site),
+                                calls::ArgumentCheck::Invocation {
+                                    originals: Some(input_args),
+                                    unchecked: saved.unchecked,
+                                    explicit: None,
+                                },
+                            )
+                        })?
                     else {
                         return Ok(None);
                     };
@@ -4817,8 +4818,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 .field("java/lang/System", "out", "Ljava/io/PrintStream;");
             self.code.indexed(0xb2, out, 1);
             let ty = if arg.branches_on_stack() {
-                self.code
-                    .hold_below(vec![Held::Value(Type::Object("java/io/PrintStream".into()))])?;
+                self.code.hold_below(vec![Held::Value(Type::Object(
+                    "java/io/PrintStream".into(),
+                ))])?;
                 let result = self.expr(arg);
                 self.code.release(1);
                 result?
@@ -7883,6 +7885,13 @@ impl<'a, 'p> Context<'a, 'p> {
         result
     }
     fn close_block(&mut self, scope: usize) -> Result<()> {
+        // javac's `endScopes` reads the position, which keeps a preceding `goto`.
+        if self.locals[scope.min(self.locals.len())..]
+            .iter()
+            .any(|(n, _)| !n.starts_with('<'))
+        {
+            self.code.fix_position();
+        }
         self.close_scoped_locals(scope)?;
         self.code.close_locals(scope);
         for (n, _) in self.locals.drain(scope..) {

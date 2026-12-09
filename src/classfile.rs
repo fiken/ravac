@@ -720,7 +720,6 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut Pool) -> Result<
     Ok(())
 }
 
-
 /// Give the deferred putfield the first member slot after the store. Keep other constant indices to
 /// preserve ldc widths and bytecode positions.
 #[derive(Default)]
@@ -793,7 +792,11 @@ struct Frame {
 
 impl Frame {
     fn relocate(&mut self, offsets: impl Fn(usize) -> usize) {
-        for alloc in self.uninitialized.iter_mut().filter_map(|(_, at)| at.as_mut()) {
+        for alloc in self
+            .uninitialized
+            .iter_mut()
+            .filter_map(|(_, at)| at.as_mut())
+        {
             *alloc = offsets(*alloc);
         }
         for item in self.held.iter_mut().chain(&mut self.stack) {
@@ -826,6 +829,8 @@ pub struct Code {
     folded: Vec<(usize, usize, bool)>,
     helper_uses: Vec<(usize, synthetic::Use)>,
     labeled_goto: bool,
+    /// Position javac's `Code.curCP` was read at, which prevents removing a preceding `goto`.
+    fixed: Option<usize>,
     distant_jumps: Vec<(usize, usize)>,
     blanks: branches::BlankLocals,
     type_annotations: [Vec<Vec<u8>>; 2],
@@ -1423,8 +1428,15 @@ impl Code {
     pub fn empty_stack(&self) -> bool {
         self.depth == 0
     }
+    pub fn fix_position(&mut self) {
+        self.fixed = Some(self.position());
+    }
     pub fn stack_depth(&self) -> i32 {
         self.depth
+    }
+    /// Sets the tracked operand stack depth, returning the previous one.
+    pub fn set_depth(&mut self, depth: i32) -> i32 {
+        std::mem::replace(&mut self.depth, depth)
     }
     pub fn position(&self) -> usize {
         self.bytes.len()
