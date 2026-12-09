@@ -554,12 +554,20 @@ impl<'a> Context<'a, '_> {
         functional_problem(self.classes, interface, raw_use(target, interface))
     }
 
-    fn report_unknown_reference_qualifier(&mut self, base: &Expr) -> Result<bool> {
+    fn report_unknown_reference_qualifier(&mut self, base: &Expr, name: &str) -> Result<bool> {
         if self.probing_types {
             return Ok(false);
         }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
+        // javac attributes the qualifier of `::new` as a type only.
+        if name == "<init>" && !matches!(base, Expr::TypeQualifier(..) | Expr::Super(..)) {
+            if let Err(ReceiverError::Qualifier(error)) = probe.reference_receiver(base, name) {
+                self.attribution_error(error.offset, error.kind);
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         match probe.qualifier(base, QualifierMode::Diagnose)? {
             Qualifier::Missing(offset, error) => {
                 self.attribution_error(offset, error);
@@ -579,7 +587,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         target: &Type,
         offset: usize,
-        receiver: Option<&Expr>,
+        receiver: Option<(&Expr, &str)>,
     ) -> Result<bool> {
         if self.diagnostics.is_none() || self.probing_types {
             return Ok(false);
@@ -592,8 +600,8 @@ impl<'a> Context<'a, '_> {
         let Some(message) = self.functional_target_problem(target)? else {
             return Ok(false);
         };
-        if let Some(base) = receiver
-            && self.report_unknown_reference_qualifier(base)?
+        if let Some((base, name)) = receiver
+            && self.report_unknown_reference_qualifier(base, name)?
         {
             self.code.default_value(target);
             return Ok(true);
@@ -1575,8 +1583,8 @@ impl<'a> Context<'a, '_> {
                 if result == Type::Void {
                     if let Some(offset) = lambda.statement_error {
                         let unknown_receiver = match expr {
-                            Expr::MethodReference(base, ..) => {
-                                inner.report_unknown_reference_qualifier(base)?
+                            Expr::MethodReference(base, name, ..) => {
+                                inner.report_unknown_reference_qualifier(base, name)?
                             }
                             _ => false,
                         };
@@ -3665,6 +3673,31 @@ impl<'a> Context<'a, '_> {
                         )),
                     )
                 }
+                Qualifier::Value(()) if let Expr::Field(parent, member, Some(site)) = base => {
+                    match self.qualifier(parent, QualifierMode::Constructor)? {
+                        Qualifier::Class(owner) => {
+                            let kind = if owner.flags & INTERFACE != 0 {
+                                "interface"
+                            } else {
+                                "class"
+                            };
+                            let owner = Type::Object(owner.name.clone());
+                            Qualifier::Missing(
+                                site.selector,
+                                BodyError::Invocation(
+                                    self.missing_member_class(&owner, kind, member),
+                                ),
+                            )
+                        }
+                        Qualifier::Missing(offset, kind) => Qualifier::Missing(offset, kind),
+                        Qualifier::Value(()) => match self
+                            .qualifier(base, QualifierMode::Diagnose)?
+                        {
+                            Qualifier::Missing(offset, kind) => Qualifier::Missing(offset, kind),
+                            _ => Qualifier::Value(self.materialized_expr(base)?),
+                        },
+                    }
+                }
                 Qualifier::Value(()) => Qualifier::Value(self.materialized_expr(base)?),
             }
         } else {
@@ -3869,14 +3902,14 @@ impl<'a> Context<'a, '_> {
             self.code.default_value(target);
             return Ok(());
         }
-        if !argument && self.report_functional_target(target, offset, Some(base))? {
+        if !argument && self.report_functional_target(target, offset, Some((base, name)))? {
             return Ok(());
         }
         // javac positions type annotations at the start of the expression, before the receiver.
         let start = self.code.position();
         let key = std::ptr::from_ref(base) as usize;
         let functional = match self.functional_target(target, offset) {
-            Err(_) if self.report_unknown_reference_qualifier(base)? => {
+            Err(_) if self.report_unknown_reference_qualifier(base, name)? => {
                 self.code.default_value(target);
                 return Ok(());
             }
