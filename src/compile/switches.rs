@@ -1069,6 +1069,14 @@ impl Context<'_, '_> {
                         continue;
                     };
                     known = Some((constant, name));
+                } else if let Expr::Name(name, _) = expr
+                    && enum_selector.is_none()
+                    && self.finals.unassigned.contains(name)
+                    && let Some((_, ty)) = self.slot(name)
+                    && let Some(value) = self.local_constants.get(name)
+                {
+                    // An enclosing switch's local is a constant that Flow finds unassigned.
+                    known = Some((Constant::from_field(value, &ty), name));
                 }
                 let uninitialized = known.as_ref().map(|(_, name)| *name);
                 let Some((key, constant_type)) =
@@ -3150,7 +3158,8 @@ impl Context<'_, '_> {
                 }
             }
             self.land_all(exits)?;
-            let continues = joined.is_some();
+            // Flow leaves liveness as it was before a switch without cases.
+            let continues = joined.is_some() || switch.groups.is_empty();
             self.finals = joined.unwrap_or(initial);
             let falls = self.finish_break_target(continues)?;
             if indy {
