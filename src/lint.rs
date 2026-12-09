@@ -988,7 +988,18 @@ impl WarningKind {
                 } else {
                     "method"
                 };
-                let owner = classes.qualified_name(owner);
+                let anonymous = classes
+                    .find(owner)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.anonymous.is_some());
+                let owner = if anonymous && raw {
+                    format!("compiler.misc.anonymous.class: {}", owner.replace('/', "."))
+                } else if anonymous {
+                    format!("<anonymous {}>", owner.replace('/', "."))
+                } else {
+                    classes.qualified_name(owner)
+                };
                 return Some(if raw {
                     format!(
                         "compiler.warn.unchecked.meth.invocation.applied: kindname.{kind}, {name}, {formals}, {actuals}, kindname.{owner_kind}, {owner}"

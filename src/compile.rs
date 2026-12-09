@@ -6089,6 +6089,32 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 positions,
             );
+        } else if self.pool.emitting
+            && binary != owner.name
+            && !raw_outer
+            && allocation_args.diamond.is_none()
+            && (matches!(receiver, Some(Type::Parameterized(..) | Type::Member(..)))
+                || !owner.signature.as_deref().is_some_and(|s| s.starts_with('<')))
+            && !call.errors.invalid_value()
+            && !saved.errors.invalid_value()
+        {
+            // javac checks the anonymous class's constructor, which takes the superclass
+            // constructor's parameters.
+            let start = self.classes.warnings.borrow().len();
+            call.report_unchecked(
+                self.classes,
+                allocation_args.offset,
+                allocation_args.end,
+                &allocation_args.positions,
+            );
+            for warning in &mut self.classes.warnings.borrow_mut()[start..] {
+                if let crate::lint::WarningKind::UncheckedCall { owner, kind, .. } =
+                    &mut warning.kind
+                {
+                    binary.clone_into(owner);
+                    *kind = "class";
+                }
+            }
         }
         call.warn_identity(
             self,
