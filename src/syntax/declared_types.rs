@@ -1195,7 +1195,13 @@ impl Parser<'_> {
             self.record_application(&value, positions);
             if application.is_some() {
                 let count = self.declaration_errors.len() - argument_issues;
-                self.declaration_errors[checks.declarations..].rotate_right(count);
+                // Parser errors keep their order.
+                if !self.declaration_errors[checks.declarations..]
+                    .iter()
+                    .any(|(_, e)| e.syntax())
+                {
+                    self.declaration_errors[checks.declarations..].rotate_right(count);
+                }
                 // Check.Validator visits the member arguments before the enclosing type.
                 let count = self.raw_validations.len() - argument_validations;
                 self.raw_validations[checks.validations..].rotate_right(count);
