@@ -9014,6 +9014,22 @@ impl<'a> Parser<'a> {
         {
             return false;
         }
+        // javac's analyzeParens takes only `final` among the modifiers as a lambda parameter.
+        if matches!(
+            self.words[self.after_annotations(self.pos + 1)].1,
+            "public"
+                | "private"
+                | "protected"
+                | "static"
+                | "abstract"
+                | "native"
+                | "synchronized"
+                | "transient"
+                | "volatile"
+                | "strictfp"
+        ) {
+            return false;
+        }
         let mut depth = 1;
         for (i, (_, token)) in tokens.iter().enumerate().skip(1) {
             match *token {
@@ -9081,6 +9097,7 @@ impl<'a> Parser<'a> {
                     }
                 };
                 let mut kinds = LambdaParameterKinds::default();
+                let mut stray_this = false;
                 let first = self.pos;
                 let enter = self.checks.enter_issues.len();
                 loop {
@@ -9090,7 +9107,8 @@ impl<'a> Parser<'a> {
                     let mut missing_name = false;
                     let mut var_array = false;
                     if explicit {
-                        let (mut annotations, _) = self.optional_final()?;
+                        let (mut annotations, is_final) = self.optional_final()?;
+                        let plain = annotations.is_empty() && !is_final;
                         if matches!(self.words[self.pos + 1].1, "," | ")") {
                         } else if self.release >= 10
                             && self.peek() == "var"
@@ -9127,6 +9145,12 @@ impl<'a> Parser<'a> {
                                 && self.pos > start + 1
                                 && self.lambda_name_end(start) == self.pos
                                 && matches!(self.peek(), "," | ")");
+                            // javac's `variableDeclaratorId` names a plain lambda parameter
+                            // before `this` erroneous without reporting it.
+                            if !missing_name && plain && self.peek() == "this" {
+                                missing_name = true;
+                                stray_this = true;
+                            }
                             if missing_name {
                                 kind = LambdaParameterKind::Implicit;
                             } else {
@@ -9213,6 +9237,16 @@ impl<'a> Parser<'a> {
                     if self.take(")") {
                         break;
                     }
+                    if stray_this {
+                        let here = self.words[self.pos].0;
+                        self.set_error_end(here);
+                        self.report_syntax_error_at(
+                            self.previous_end(),
+                            here,
+                            DeclarationError::Expected(vec![",".into(), ")".into(), "[".into()]),
+                        );
+                        break;
+                    }
                     self.need(",")?;
                 }
                 if let Some(fragment) = kinds.fragment {
@@ -9228,7 +9262,7 @@ impl<'a> Parser<'a> {
             parameter_offsets.push(self.words[self.pos].0);
             params.push(self.binding_name()?);
         }
-        self.need("->")?;
+        self.accept("->");
         self.lambda_names.push(Default::default());
         let body_offset = self.words[self.pos].0;
         let mut statement_error = None;
