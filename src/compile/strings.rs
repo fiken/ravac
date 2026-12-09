@@ -465,14 +465,24 @@ impl Context<'_, '_> {
             terms.push((rhs.as_ref(), *inner));
             first = lhs;
         }
-        let mut terms = terms
-            .into_iter()
-            .rev()
-            .chain(std::iter::once((right, site)))
-            .peekable();
+        let mut flat = Vec::new();
+        for (term, site) in terms.into_iter().rev().chain(std::iter::once((right, site))) {
+            self.flatten_concat(term, site, &mut flat)?;
+        }
+        let mut terms = flat.into_iter().peekable();
         if self.classes.concat_mode != ConcatMode::Inline
             && let Some(text) = match first {
                 Expr::String(s) => Some(s.clone()),
+                // javac's `IndyConstants` writes `null` into the recipe.
+                Expr::Null
+                    if self.classes.concat_mode == ConcatMode::IndyWithConstants
+                        && terms.peek().is_some_and(|(next, _)| {
+                            self.type_probe(&mut Pool::default()).expr(next).ok()
+                                == Some(Type::Object(STRING.into()))
+                        }) =>
+                {
+                    Some("null".into())
+                }
                 _ => match self.constant(first)? {
                     Some(Constant::Text(text)) => Some(text),
                     _ => None,
@@ -517,6 +527,25 @@ impl Context<'_, '_> {
             ty = self.add_terms(ty, rhs, site, &mut terms, false)?;
         }
         Ok(ty)
+    }
+
+    /// javac's `StringConcat.collect` also flattens a non-constant concatenation operand.
+    fn flatten_concat<'e>(
+        &self,
+        expr: &'e Expr,
+        site: OperatorSite,
+        out: &mut Vec<(&'e Expr, OperatorSite)>,
+    ) -> Result<()> {
+        if let Expr::Binary(left, BinaryOp::Add, right, inner) = expr
+            && self.constant(expr)?.is_none()
+            && self.type_probe(&mut Pool::default()).expr(expr).ok()
+                == Some(Type::Object(STRING.into()))
+        {
+            self.flatten_concat(left, site, out)?;
+            return self.flatten_concat(right, *inner, out);
+        }
+        out.push((expr, site));
+        Ok(())
     }
 
     fn first_add_operand(&mut self, left: &Expr, right: &Expr) -> Result<Type> {
@@ -654,6 +683,13 @@ impl Context<'_, '_> {
             }
             if let Expr::String(s) = expr {
                 self.concat_literal(&mut call, s);
+                continue;
+            }
+            // javac's `IndyConstants` writes `null` into the recipe.
+            if self.classes.concat_mode == ConcatMode::IndyWithConstants
+                && matches!(expr, Expr::Null)
+            {
+                call.literal("null", self.pool);
                 continue;
             }
             if self.classes.concat_mode == ConcatMode::IndyWithConstants
