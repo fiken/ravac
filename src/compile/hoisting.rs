@@ -587,7 +587,14 @@ impl<'a, 'p> Context<'a, 'p> {
 
     /// javac's binding context of a `case`: its labels' synthetic records and bindings in label
     /// order, then its guard's bindings in declaration order.
-    pub(super) fn hoist_case(&mut self, labels: &[&RecordPattern], guard: Option<&Expr>) {
+    /// javac's binding context of a pattern `case`: its labels, guard and the bindings of its
+    /// statements outside nested blocks.
+    pub(super) fn hoist_case(
+        &mut self,
+        labels: &[&RecordPattern],
+        guard: Option<&Expr>,
+        body: &[Statement],
+    ) {
         if self.hoist_disabled {
             return;
         }
@@ -599,6 +606,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(guard) = guard {
             scan.expr(guard);
         }
+        scan.statements(body);
         let mut decls = scan.decls;
         if decls
             .iter()
@@ -615,23 +623,24 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
-    /// javac's binding context of a merged `case`: each case's labels and guard in order, without
-    /// the bindings `processCases` replaces.
+    /// javac's binding context of a merged `case`: each case's labels, guard and statements in
+    /// order, without the bindings `processCases` replaces.
     pub(super) fn hoist_merged(
         &mut self,
-        cases: &[(&RecordPattern, Option<&Expr>)],
+        cases: &[(&RecordPattern, Option<&Expr>, &[Statement])],
         unified: Vec<(usize, usize)>,
     ) {
         if self.hoist_disabled {
             return;
         }
         let mut scan = self.scan();
-        for (record, guard) in cases {
+        for (record, guard, body) in cases {
             scan.declare(record_key(record), Type::Object("java/lang/Object".into()));
             scan.record_guard(record);
             if let Some(guard) = guard {
                 scan.expr(guard);
             }
+            scan.statements(body);
         }
         let mut decls = scan.decls;
         decls.retain(|d| !unified.iter().any(|&(from, _)| from == d.key));

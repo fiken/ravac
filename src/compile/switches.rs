@@ -1852,7 +1852,18 @@ impl Context<'_, '_> {
                     |l| matches!(l, CaseLabel::Value { expr, .. } if !matches!(expr, Expr::Null)),
                 )
             });
-        if self.classes.source_level < 21 || !ty.reference() && !primitive || primitive_constants {
+        // Attr checks patterns against the null type itself.
+        let null_patterns = *ty == Type::Null
+            && switch
+                .groups
+                .iter()
+                .flat_map(|g| &g.labels)
+                .any(|l| matches!(l, CaseLabel::Pattern(..)));
+        if self.classes.source_level < 21
+            || !ty.reference() && !primitive
+            || null_patterns
+            || primitive_constants
+        {
             return Ok(false);
         }
         let mut patterns = false;
@@ -1972,7 +1983,12 @@ impl Context<'_, '_> {
                     _ => None,
                 })
                 .collect();
-            self.hoist_case(&labels, group.guard.as_ref().map(|(guard, _)| guard));
+            let body = if group.block {
+                &[][..]
+            } else {
+                &group.body[..]
+            };
+            self.hoist_case(&labels, group.guard.as_ref().map(|(guard, _)| guard), body);
         }
         if records && record.is_none() {
             misses = self.record_labels(group, (slot, selector), guarded, &mut tests)?;
@@ -2037,6 +2053,19 @@ impl Context<'_, '_> {
                 );
                 self.finals.local_writes.insert(name);
             }
+        }
+        if !records
+            && group
+                .labels
+                .iter()
+                .all(|l| matches!(l, CaseLabel::Pattern(..)))
+        {
+            let body = if group.block {
+                &[][..]
+            } else {
+                &group.body[..]
+            };
+            self.hoist_case(&[], group.guard.as_ref().map(|(guard, _)| guard), body);
         }
         // javac tests each of several patterns again before the guard.
         let types: Vec<&Type> = group
@@ -2776,7 +2805,16 @@ impl Context<'_, '_> {
                         {
                             records.insert(g, hoisting::record_key(r));
                             if run.contains(&g) {
-                                cases.push((&**r, other.guard.as_ref().map(|(guard, _)| guard)));
+                                let body = if other.block {
+                                    &[][..]
+                                } else {
+                                    &other.body[..]
+                                };
+                                cases.push((
+                                    &**r,
+                                    other.guard.as_ref().map(|(guard, _)| guard),
+                                    body,
+                                ));
                             }
                         }
                     }
