@@ -1440,3 +1440,25 @@ class T {
         compare_diagnostics("raw-unchecked-top-level", &[("T.java", source)], &[]);
     assert_eq!(diagnostics.matches("compiler.err").count(), 4);
 }
+
+#[test]
+fn inexact_method_references_leave_bound_errors_to_other_arguments() {
+    let diagnostics = compare_diagnostics(
+        "inexact-reference-bounds",
+        &[(
+            "S.java",
+            r#"class S {
+                static class Base {}
+                interface F2<A extends Base> { void apply(A a); }
+                interface F1 { void apply(Object a); }
+                static <A extends Base> void c2(A a, F2<A> op) { }
+                static <A extends Base> void c4(A a, F1 op) { }
+                static void target(Base b) {}
+                static void target(Base b, int x) {}
+                void run() { c2("s", S::target); c4("s", S::target); }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert_eq!(diagnostics.matches("compiler.misc.incompatible.bounds").count(), 2);
+}

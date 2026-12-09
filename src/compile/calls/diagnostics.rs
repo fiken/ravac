@@ -1112,10 +1112,17 @@ impl Context<'_, '_> {
                     }
                     _ => (why, false),
                 };
+                // A function expression without a type is not pertinent to applicability.
                 if !vars.is_empty()
                     && let Some(types) = args
                         .iter()
-                        .map(|a| Some((a.ty.as_ref()?, a.expr)))
+                        .map(|a| match (&a.ty, a.expr) {
+                            (Some(ty), expr) => Some((ty, expr)),
+                            (None, Some(e @ (Expr::Lambda(_) | Expr::MethodReference(..)))) => {
+                                Some((&Type::Null, Some(e)))
+                            }
+                            _ => None,
+                        })
                         .collect::<Option<Vec<_>>>()
                     && let Some(infer::ApplicabilityError::Reason(reason)) = {
                         // The bounds name their own captures, not the speculative argument's.
