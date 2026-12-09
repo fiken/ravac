@@ -4269,7 +4269,8 @@ impl<'a> Context<'a, '_> {
             let capture = self
                 .cast_intersection_receiver(&owner_type, method.qualifier, Some(cast_site))?
                 .unwrap_or(owner_type);
-            // Like javac's `makeNullCheck`, treat `this`, `X.this` and `new` as non-null.
+            // Like javac's `makeNullCheck`, treat `this`, `X.this` and `new` as non-null. Gen
+            // loads only the value of a null check with a constant type.
             if !matches!(
                 base,
                 Expr::This(_)
@@ -4277,7 +4278,8 @@ impl<'a> Context<'a, '_> {
                     | Expr::New(..)
                     | Expr::MemberNew(..)
                     | Expr::Anonymous(..)
-            ) {
+            ) && self.constant(base)?.is_none()
+            {
                 self.check_not_null(Some(offset));
             }
             captures.push(capture);
