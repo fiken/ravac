@@ -1084,6 +1084,28 @@ impl Parser<'_> {
         checks: &TypeChecks,
         mut erroneous: bool,
     ) -> Result<Type> {
+        if creation.is_none()
+            && self.peek() == "."
+            && let Some(end) = self.type_arguments_end(self.pos + 1)
+            && identifier(self.words[end].1)
+        {
+            // javac's `typeArgumentsOpt(EXPR)` rejects `.<T>` in a type with `illegal()`, then
+            // rejects the selected name's leftover type arguments the same way.
+            let here = self.words[self.pos + 1].0;
+            self.set_error_end(here);
+            self.report_syntax_error(here, DeclarationError::IllegalStartOfType);
+            self.pos = end + 1;
+            if self.peek() == "." && identifier(self.words[self.pos + 1].1) {
+                self.pos += 1;
+            }
+            while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                self.pos += 2;
+            }
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error(here, DeclarationError::IllegalStartOfType);
+            return Ok(value.erased());
+        }
         while self.peek() == "."
             && self
                 .words
