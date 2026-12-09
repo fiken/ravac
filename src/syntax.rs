@@ -5108,6 +5108,18 @@ impl<'a> Parser<'a> {
         let offset = self.words[self.pos + usize::from(self.annotation_declaration())].0;
         let mut class = self.type_header(owner, None, flags, annotations)?;
         self.permits_clause(&mut class, sealing)?;
+        if owner.is_none() && class.name.contains('/') {
+            let kind = if class.flags & (ANNOTATION | INTERFACE) == INTERFACE {
+                "interface"
+            } else if class.flags & (ANNOTATION | ENUM) == ENUM {
+                "enum"
+            } else if class.flags & ANNOTATION == 0 && class.components.is_some() {
+                "record"
+            } else {
+                "class"
+            };
+            self.class_clash_issue(offset, class.name.clone(), kind);
+        }
         self.defer_header_uses(start, offset, &class);
         let simple = class
             .member_name

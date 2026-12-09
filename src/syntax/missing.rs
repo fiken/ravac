@@ -85,6 +85,11 @@ enum Problem {
     /// Package declaration. javac's `checkClassPackageClash` reports if this package or an
     /// enclosing package is also a class.
     PackageClash(String),
+    /// Top-level class. javac's `HeaderPhase` reports if a package has the same name.
+    ClassClash {
+        class: String,
+        kind: &'static str,
+    },
     /// A class with a restricted type name (`var`, `yield`) receives javac's error type.
     RestrictedReference {
         name: String,
@@ -151,6 +156,11 @@ pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result
                     break;
                 }
             }
+        }
+        if let Problem::ClassClash { class, .. } = &issue.problem
+            && !classes.has_package(class, true)?
+        {
+            continue;
         }
         if let Problem::PackageClash(package) = &mut issue.problem {
             let mut prefix = package.as_str();
@@ -562,6 +572,14 @@ impl EnterIssue {
                     format!("compiler.err.pkg.clashes.with.class.of.same.name: {name}")
                 } else {
                     format!("package {name} clashes with class of same name")
+                }));
+            }
+            Problem::ClassClash { class, kind } => {
+                let name = class.replace('/', ".");
+                return Ok(Some(if raw {
+                    format!("compiler.err.clash.with.pkg.of.same.name: kindname.{kind}, {name}")
+                } else {
+                    format!("{kind} {name} clashes with package of same name")
                 }));
             }
             Problem::Access { .. } => unreachable!("access is checked in resolve_access"),
@@ -1103,6 +1121,10 @@ impl Parser<'_> {
                 method,
             },
         );
+    }
+
+    pub(super) fn class_clash_issue(&mut self, offset: usize, class: String, kind: &'static str) {
+        self.record_enter_issue(offset, Problem::ClassClash { class, kind });
     }
 
     pub(super) fn package_issue(&mut self, offset: usize, package: String) {
