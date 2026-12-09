@@ -69,19 +69,87 @@ impl Context<'_, '_> {
     pub(super) fn primitive_test_value(&mut self, from: &Type, to: &Type) -> Result<Type> {
         let slot = self.scratch_slot();
         self.code.store(slot, from)?;
-        let mut misses = Vec::new();
-        self.primitive_test_misses(slot, from, to, &mut misses)?;
-        self.code.op(0x04, 1);
-        if !misses.is_empty() {
-            let end = self.code.jump(0xa7, -1);
-            self.code.finish_condition(
-                misses,
-                false,
-                end,
-                self.frame_locals(),
-            )?;
-        }
+        self.exactness_value(slot, from, to, &[])?;
         Ok(Type::Boolean)
+    }
+
+    /// javac 25's `Lower.visitTypeTest` for a primitive test of `current`: `let tmp = current;`
+    /// then the exactness check. Returns the jumps taken when it fails.
+    pub(super) fn lower_type_test(
+        &mut self,
+        current: usize,
+        from: &Type,
+        to: &Type,
+        tmp: usize,
+    ) -> Result<Vec<usize>> {
+        self.code.load(current, from)?;
+        self.code.store(tmp, from)?;
+        self.exactness_value(tmp, from, to, &[(current, from), (tmp, from)])?;
+        Ok(vec![self.code.jump(0x99, -1)])
+    }
+
+    /// javac 25's exactness check of `tmp`, as a value.
+    /// `temps` are javac's `let` temporaries, which its frames include.
+    pub(super) fn exactness_value(
+        &mut self,
+        tmp: usize,
+        from: &Type,
+        to: &Type,
+        temps: &[(usize, &Type)],
+    ) -> Result<()> {
+        if unconditionally_exact(self.classes, from, to)? {
+            self.code.op(0x04, 1);
+            return Ok(());
+        }
+        if !from.reference() {
+            self.code.load(tmp, from)?;
+            return self.exactness_call(from, to);
+        }
+        self.code.load(tmp, from)?;
+        let mut misses = vec![self.code.jump(0xc6, -1)];
+        match conversions::unboxed(from) {
+            Some(primitive) if unconditionally_exact(self.classes, &primitive, to)? => {}
+            Some(primitive) => {
+                self.code.load(tmp, from)?;
+                self.convert(from, &primitive)?;
+                self.exactness_call(&primitive, to)?;
+                misses.push(self.code.jump(0x99, -1));
+            }
+            None => {
+                self.code.load(tmp, from)?;
+                let (wrapper, _) = conversions::wrapper(to).ok_or("expected primitive pattern")?;
+                self.code.indexed(0xc1, self.pool.class(wrapper), 0);
+                misses.push(self.code.jump(0x99, -1));
+            }
+        }
+        self.code.op(0x04, 1);
+        let end = self.code.jump(0xa7, -1);
+        let mut locals = self.frame_locals();
+        let mut slot = self.local_slots();
+        let mut temps = temps.to_vec();
+        temps.sort_by_key(|&(s, _)| s);
+        for (at, ty) in temps {
+            if at < slot {
+                continue;
+            }
+            locals.extend((slot..at).map(|_| Type::Wildcard));
+            locals.push(ty.clone());
+            slot = at + ty.width() as usize;
+        }
+        self.code.finish_condition(misses, false, end, locals)
+    }
+
+    fn exactness_call(&mut self, from: &Type, to: &Type) -> Result<()> {
+        let parameter = if from.int_subrange() { &Type::Int } else { from };
+        let name = format!("is{}To{}Exact", exact_name(parameter)?, exact_name(to)?);
+        let descriptor = format!("({})Z", parameter.descriptor());
+        let method = self.pool.method(
+            "java/lang/runtime/ExactConversionsSupport",
+            &name,
+            &descriptor,
+        );
+        self.code.indexed(0xb8, method, 1 - parameter.width());
+        Ok(())
     }
 
     pub(super) fn primitive_test_misses(
@@ -158,7 +226,6 @@ impl Context<'_, '_> {
             return Ok(());
         }
         if conversions::unboxed(from).is_some() {
-            self.checkcast(from)?;
             return self.convert(from, to);
         }
         let (wrapper, _) = conversions::wrapper(to).ok_or("expected primitive pattern")?;

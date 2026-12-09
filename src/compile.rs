@@ -1635,6 +1635,8 @@ struct Context<'a, 'p> {
     captured_calls: Vec<infer::CapturedCall>,
     erased_read: Option<Box<erasure::ErasedRead>>,
     type_test_read: Option<usize>,
+    /// The type test operand's read skipped a cast to its generic type.
+    type_test_erased: bool,
     deferred_read: Option<usize>,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
@@ -1766,6 +1768,7 @@ impl<'a, 'p> Context<'a, 'p> {
             captured_calls: vec![],
             erased_read: None,
             type_test_read: None,
+            type_test_erased: false,
             deferred_read: None,
             resources: vec![],
             resource_uses: HashMap::default(),
@@ -8656,6 +8659,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => value.member_offset(),
         };
         let saved = std::mem::replace(&mut self.type_test_read, read);
+        self.type_test_erased = false;
         let source = self.expr(value);
         self.type_test_read = saved;
         let source = source?;
@@ -8721,6 +8725,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.discard(from);
                 self.code.default_value(ty);
                 return Ok(Some(ty.clone()));
+            }
+            if std::mem::take(&mut self.type_test_erased) && from.reference() {
+                // javac tests the erased value against its generic type first.
+                self.checkcast(from)?;
             }
             return Ok(source);
         }
@@ -8789,9 +8797,31 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(vec![self.code.jump(0x99, -1)]);
         }
         if let Some(source) = self.type_test_operand(value, ty, Some(local), site.positions())? {
-            let slot = self.scratch_slot();
-            self.code.store(slot, &source)?;
-            return self.primitive_binding_jumps(slot, &source, ty, local);
+            // javac's TransPatterns tests a local without a temporary; Lower then copies it.
+            let operand = match value {
+                Expr::Name(name, _) => self.slot(name).filter(|(_, t)| *t == source),
+                _ => None,
+            };
+            let hoisted = self.hoisted_slot(local.name_offset).is_some();
+            let mut next = self.scratch_slot() + if hoisted { 0 } else { ty.width() as usize };
+            let current = match operand {
+                Some((slot, _)) => slot,
+                None => {
+                    let slot = next;
+                    next += source.width() as usize;
+                    self.code.store(slot, &source)?;
+                    self.code.load(slot, &source)?;
+                    slot
+                }
+            };
+            self.code.store(next, &source)?;
+            self.exactness_value(next, &source, ty, &[(current, &source), (next, &source)])?;
+            let misses = vec![self.code.jump(0x99, -1)];
+            if local.name != "_" {
+                self.primitive_binding_value(current, &source, ty)?;
+                self.store_binding(local, ty)?;
+            }
+            return Ok(misses);
         }
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {

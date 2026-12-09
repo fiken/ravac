@@ -21,6 +21,7 @@ impl Context<'_, '_> {
         site: Option<usize>,
     ) -> Result<()> {
         if site.is_some() && site == self.type_test_read {
+            self.type_test_erased = !self.needless_checkcast(&declared.erased(), &ty.erased())?;
             return Ok(());
         }
         // Like javac's TransTypes, a read whose consumer knows its target is cast to that target.

@@ -2528,11 +2528,18 @@ impl Context<'_, '_> {
                 let copied = &switch.groups[index + 1..];
                 let copy = indy
                     && copied.first().is_some_and(|g| {
-                        g.guard.is_some()
+                        let synthetic_guard = g.labels.iter().any(|l| {
+                            matches!(l, CaseLabel::Pattern(Pattern::Record(r), _)
+                                if !r.components.is_empty())
+                        });
+                        (g.guard.is_some() || synthetic_guard)
                             && g.labels.iter().all(|l| {
-                                !matches!(l, CaseLabel::Pattern(Pattern::Bind(local, _), _)
-                                    if local.name != "_")
+                                !matches!(l, CaseLabel::Pattern(p, _) if p.any_binding(&|_| true))
                             })
+                            && !g
+                                .guard
+                                .as_ref()
+                                .is_some_and(|(guard, _)| guard.any_binding(true, &|_| true))
                     });
                 falls = self.scoped(previous, |s| {
                     let mut falls = s.statements(&group.body)?;

@@ -70,6 +70,8 @@ struct RecordMatch {
     record_temp: Option<usize>,
     /// Slot and type of a `typeSwitch` selector that the record `case` label binds.
     case_selector: Option<(usize, Type)>,
+    /// The operand is a generic read whose cast javac's `TransTypes` leaves to the pattern.
+    erased_operand: bool,
 }
 
 #[derive(Default)]
@@ -131,11 +133,12 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Vec<usize>> {
         let scope = self.locals.len();
         let source = self.type_test_value(value, outer)?.unwrap_or(Type::Null);
+        let erased = std::mem::take(&mut self.type_test_erased);
         let local = match value {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
         };
-        let (_, misses) = self.record_match(&source, record, outer, local, true)?;
+        let (_, misses) = self.record_match(&source, record, outer, (local, erased), true)?;
         if when_true {
             let yes = self.code.jump(0xa7, 0);
             self.truncate_locals(scope);
@@ -233,7 +236,7 @@ impl<'a> Context<'a, '_> {
         record: &RecordPattern,
         outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
-        self.record_match(source, record, outer, None, false)
+        self.record_match(source, record, outer, (None, false), false)
     }
 
     fn record_match(
@@ -241,7 +244,7 @@ impl<'a> Context<'a, '_> {
         source: &Type,
         record: &RecordPattern,
         outer: usize,
-        source_local: Option<(usize, Type)>,
+        (source_local, erased_operand): (Option<(usize, Type)>, bool),
         expression: bool,
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
@@ -266,6 +269,7 @@ impl<'a> Context<'a, '_> {
             component_temp,
             record_temp: (!hoisted).then_some(operand_temp + bindings),
             top: true,
+            erased_operand,
             ..RecordMatch::default()
         };
         let shape = self.deconstruct(source, record, outer, &mut pattern)?;
@@ -390,7 +394,9 @@ impl<'a> Context<'a, '_> {
         if self.primitive_tests_enabled() && (!source.reference() || !target.reference()) {
             let slot = temp;
             self.code.store(slot, source)?;
-            self.primitive_test_misses(slot, source, target, &mut pattern.misses)?;
+            let tmp = slot + source.width() as usize;
+            let misses = self.lower_type_test(slot, source, target, tmp)?;
+            pattern.misses.extend(misses);
             return self.primitive_binding_value(slot, source, target);
         }
         if !reference_cast(self.classes, source, target)? {
@@ -413,7 +419,7 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         self.code.load(slot, source)?;
-        if self.needless_checkcast(source, target)? {
+        if !std::mem::take(&mut pattern.erased_operand) && self.needless_checkcast(source, target)? {
             return Ok(());
         }
         self.checkcast(target)

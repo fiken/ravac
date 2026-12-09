@@ -1648,15 +1648,7 @@ impl Code {
         let pos = self.position();
         self.frames
             .entry(pos)
-            .and_modify(|frame| {
-                let common = frame
-                    .locals
-                    .iter()
-                    .zip(&locals)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                frame.locals.truncate(common);
-            })
+            .and_modify(|frame| merge_frame_locals(&mut frame.locals, &locals))
             .or_insert(Frame {
                 locals,
                 uninitialized: vec![],
@@ -2736,5 +2728,26 @@ pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
                 .contains(&class.name)
     {
         bytes[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    }
+}
+
+/// javac's `State.join`: a local defined differently on two edges is undefined.
+fn merge_frame_locals(merged: &mut Vec<Type>, other: &[Type]) {
+    let mut kept = 0;
+    for (i, (a, b)) in merged.iter_mut().zip(other).enumerate() {
+        if a != b {
+            if a.width() != b.width() {
+                break;
+            }
+            *a = Type::Wildcard;
+            if b.width() == 2 {
+                break;
+            }
+        }
+        kept = i + 1;
+    }
+    merged.truncate(kept);
+    while merged.last() == Some(&Type::Wildcard) {
+        merged.pop();
     }
 }
