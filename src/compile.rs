@@ -667,9 +667,19 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
         }));
     }
     starts.sort_unstable();
+    // Flow checks the default constructor after the initializers.
+    let initializers_end = class
+        .fields
+        .iter()
+        .filter_map(|f| f.offset)
+        .chain(class.initializer_blocks.iter().map(|b| b.offset))
+        .max();
     errors.sort_by_key(|error| {
         let order = match error.kind {
             BodyError::ConstructorPlacement(_, end) => end,
+            BodyError::Assignment(AssignmentError::DefaultConstructor, _) => {
+                initializers_end.map_or(error.offset, |end| end.max(error.offset))
+            }
             _ => error.offset,
         };
         (
@@ -680,6 +690,7 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
                     (1, method_end)
                 }
                 BodyError::ConstructorPlacement(_, _) => (1, error.offset),
+                BodyError::Assignment(AssignmentError::DefaultConstructor, _) => (2, 0),
                 _ => (0, 0),
             },
         )
@@ -1260,6 +1271,8 @@ pub fn compile_shared<'a>(
         context.diagnostics = diagnostics.as_deref_mut();
         methods[index] = context.compile_method(&mut delegates)?;
         if let Some(errors) = diagnostics.as_deref_mut() {
+            // javac attributes the initializers of the body in member order.
+            sort_by_member(class, &mut errors[header_start + class_issue_count..]);
             errors.append(&mut anonymous_method_uncaught);
         }
     }
