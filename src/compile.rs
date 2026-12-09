@@ -1864,6 +1864,9 @@ struct Context<'a, 'p> {
     lower_condition: bool,
     /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
     lower_conditional: bool,
+    /// Checks the receiver of a constant field read by simple name without using it, as javac's
+    /// `Gen.genExpr` loads only the value.
+    constant_receiver: bool,
     discarded_catch: bool,
     /// Number of locals preceding the current `when` guard.
     guard_locals: Option<usize>,
@@ -1980,6 +1983,7 @@ impl<'a, 'p> Context<'a, 'p> {
             dead_code: false,
             lower_condition: false,
             lower_conditional: false,
+            constant_receiver: false,
             discarded_catch: false,
             guard_locals: None,
             conditional: false,
@@ -4218,8 +4222,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.field_reference(owner, scoped.receiver, field, offset)?;
             let mut capture = scoped.capture;
             if field.flags & STATIC == 0 {
-                if self.try_load_lexical_this(scoped.receiver, offset)? {
-                    if let Some(c) = capture {
+                let constant = usage != FieldUse::Write && field.constant.get().is_some();
+                let code = constant.then(|| std::mem::take(&mut self.code));
+                let saved = std::mem::replace(&mut self.constant_receiver, constant);
+                let loaded = self.try_load_lexical_this(scoped.receiver, offset);
+                self.constant_receiver = saved;
+                if let Some(code) = code {
+                    self.code = code;
+                }
+                if loaded? {
+                    if let Some(c) = capture
+                        && !constant
+                    {
                         c.used.set(true);
                     }
                 } else {
@@ -4232,7 +4246,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.non_static_variable(name, offset)?;
                     }
-                    self.code.op(0x01, 1);
+                    if !constant {
+                        self.code.op(0x01, 1);
+                    }
                     capture = None;
                 }
             }
@@ -4714,16 +4730,14 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 self.pool.lambda_constant(pos, &field.ty, value);
             }
-            if field.flags & STATIC == 0 {
-                if receiver.is_some() && !matches!(receiver, Some(Expr::This(_) | Expr::Super(..)))
-                {
-                    let check = self.pool.method(
-                        "java/util/Objects",
-                        "requireNonNull",
-                        "(Ljava/lang/Object;)Ljava/lang/Object;",
-                    );
-                    self.code.indexed(0xb8, check, 0);
-                }
+            // javac's `Gen.visitSelect` null-checks a constant field's selector, even `this`.
+            if field.flags & STATIC == 0 && receiver.is_some() {
+                let check = self.pool.method(
+                    "java/util/Objects",
+                    "requireNonNull",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                );
+                self.code.indexed(0xb8, check, 0);
                 self.code.op(0x57, -1);
             }
             if let Literal::String(text) = value {

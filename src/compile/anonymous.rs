@@ -1117,7 +1117,7 @@ impl<'a> Context<'a, '_> {
         }
         while scope.name != owner.name {
             if let Some(outer) = scope.outer_instance() {
-                if self.pool.emitting && !self.probing_types {
+                if self.pool.emitting && !self.probing_types && !self.constant_receiver {
                     scope.outer_this.used.set(true);
                 }
                 let field = self.pool.field(
@@ -1134,7 +1134,9 @@ impl<'a> Context<'a, '_> {
                 self.code.op(0x57, -1);
                 return Ok(false);
             };
-            enclosing.used.set(true);
+            if !self.constant_receiver {
+                enclosing.used.set(true);
+            }
             let field = &enclosing.field;
             let index = self
                 .pool

@@ -381,8 +381,7 @@ impl Context<'_, '_> {
                 && (field.flags & STATIC != 0
                     || matches!(expr, Expr::Name(_, _))
                         && self.method.flags & STATIC == 0
-                        && !self.before_super
-                        && self.classes.is_subtype(&self.class.name, &owner.name)?)
+                        && !self.before_super)
                 && let Some(value) = field.constant.get()
             {
                 if let Some(kind) = self.initializer_reference(field, expr.member_offset()) {
