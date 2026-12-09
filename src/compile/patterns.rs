@@ -585,6 +585,13 @@ impl<'a> Context<'a, '_> {
                 break;
             }
         }
+        // `instantiatePatternType` leaves type variables the source doesn't constrain as fresh
+        // variables within their declared bounds, like a wildcard's capture.
+        if matches!(inferred, Type::Object(_))
+            && let Type::Parameterized(name, params) = owner.declaration_type()
+        {
+            inferred = Type::Parameterized(name, vec![Type::Wildcard; params.len()]);
+        }
         let target = if matches!(declared, Type::Object(_)) {
             &inferred
         } else {
