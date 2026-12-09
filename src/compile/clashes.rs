@@ -1015,6 +1015,21 @@ pub(super) fn check(
         for m in &group[..n] {
             let site = m.method.source_span.as_deref().unwrap().name;
             if let Some(message) = declared_clash(classes, &receiver, m, &group[n..], raw) {
+                // The clashing method does not implement an inherited abstract one.
+                if class.flags & (ABSTRACT | INTERFACE) == 0
+                    && n == 1
+                    && group[n..]
+                        .iter()
+                        .all(|p| p.method.flags & ABSTRACT != 0)
+                    && let Some(prior) = group[n..].first()
+                    && let Some(sites) = &class.hierarchy_sites
+                    && !errors.iter().any(|(pos, _)| *pos == sites.declaration)
+                {
+                    errors.push((
+                        sites.declaration,
+                        missing_method(classes, class, prior.owner, prior.method, raw),
+                    ));
+                }
                 errors.push((site, message));
                 name_clash = true;
             } else if let Some((prior, problem)) =
