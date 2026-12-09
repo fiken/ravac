@@ -690,3 +690,29 @@ class C<E> {
         &[],
     );
 }
+
+#[test]
+fn intersection_casts_require_class_bounds() {
+    let diagnostics = compare_diagnostics(
+        "array_intersection_bounds",
+        &[(
+            "I.java",
+            r#"interface IJK { void foo(); }
+public class I {
+  void m() {
+    int[] b = (int[] & IJK) null;
+    Object c = (IJK & int[]) null;
+    Object d = (int[] & java.io.Serializable & int[][]) null;
+    Object e = (IJK & java.io.Serializable & int[][]) () -> { int y = "s"; };
+    int x = "s";
+  }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        diagnostics.matches("compiler.err.type.found.req").count(),
+        4
+    );
+}

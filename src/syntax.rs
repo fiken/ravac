@@ -4159,6 +4159,21 @@ impl<'a> Parser<'a> {
     }
     /// Parse `(A & B) x` as an intersection cast when `&` follows the type and an operand follows
     /// `)`.
+    fn array_cast_bound(&mut self, start: usize, ty: &Type) -> bool {
+        if !matches!(ty, Type::Array(_)) {
+            return false;
+        }
+        let Some(bracket) = (start..self.pos).find(|&i| self.words[i].1 == "[") else {
+            return false;
+        };
+        let found = (self.lookup.print_type)(ty);
+        self.invalid_type_use(
+            self.words[bracket].0,
+            DeclarationError::InvalidSupertype(found),
+        );
+        true
+    }
+
     fn intersection_cast(&self, end: usize) -> bool {
         let after = self.type_arguments_end(end).unwrap_or(end);
         if self.words.get(after).map(|t| t.1) != Some("&") {
@@ -8528,12 +8543,20 @@ impl<'a> Parser<'a> {
                     p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
                 })?;
                 if self.peek() == "&" {
+                    // javac's `Attr.checkIntersection` requires class bounds and stops after an
+                    // invalid first bound.
+                    let invalid_head = self.array_cast_bound(cast_type_start, &ty);
                     let mut bounds = vec![ty];
                     while self.take("&") {
                         let index = u8::try_from(bounds.len()).map_err(|_| "too many bounds")?;
-                        bounds.push(self.locate_type_arguments(None, |p| {
+                        let bound_start = self.pos;
+                        let bound = self.locate_type_arguments(None, |p| {
                             p.positioned_type(&mut annotations, TypeTarget::Cast(index), false)
-                        })?);
+                        })?;
+                        if !invalid_head {
+                            self.array_cast_bound(bound_start, &bound);
+                        }
+                        bounds.push(bound);
                     }
                     ty = Type::Intersection(bounds);
                 }

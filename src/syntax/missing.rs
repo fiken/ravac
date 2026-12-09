@@ -332,7 +332,10 @@ impl EnterIssue {
         self.invalid_qualifier
             || matches!(
                 self.problem,
-                Problem::TypeArity(_) | Problem::InvalidTypeUse(DeclarationError::ClassRequired(_))
+                Problem::TypeArity(_)
+                    | Problem::InvalidTypeUse(
+                        DeclarationError::ClassRequired(_) | DeclarationError::InvalidSupertype(_)
+                    )
             )
     }
 
