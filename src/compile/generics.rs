@@ -2298,6 +2298,8 @@ fn projected_supertype_cast(classes: &Classes<'_>, source: &Type, target: &Type)
 fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<Option<Type>> {
     fn unify(pattern: &Type, actual: &Type, vars: &mut Vec<Option<Type>>) -> bool {
         match (pattern, actual) {
+            // A wildcard argument fails javac's `isSubtype(res, t)` check.
+            (Type::Variable(..), Type::Wildcard | Type::Extends(_) | Type::Super(_)) => false,
             (Type::Variable(name, _), value) if name.starts_with("#sub.") => {
                 let index: usize = name["#sub.".len()..].parse().unwrap_or(usize::MAX);
                 match vars.get_mut(index) {
