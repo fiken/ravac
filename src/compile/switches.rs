@@ -2123,6 +2123,20 @@ impl Context<'_, '_> {
             let jumps = self.guard_jumps(guard);
             self.guard_locals = outer;
             let (jumps, missed, state) = jumps?;
+            // Attr's `caseGuard` joins the label's and the guard's bindings.
+            let mut clash = false;
+            for binding in guard.bindings(true) {
+                let declared = group.labels.iter().any(|label| {
+                    matches!(label, CaseLabel::Pattern(pattern, _)
+                        if pattern.any_binding(&|name| name == binding.name))
+                });
+                if declared && self.clashed_bindings.insert(binding.name_offset) {
+                    clash = true;
+                }
+            }
+            if clash {
+                self.match_binding_exists(group.offset)?;
+            }
             misses.extend(missed);
             taken = Some(state);
             jumps
