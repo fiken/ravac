@@ -8036,12 +8036,17 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), "continue" | "break") {
             let is_break = self.peek() == "break";
             self.pos += 1;
-            let label = if self.peek() == ";" {
-                None
-            } else {
+            // javac takes a label only from an identifier, then `accept(SEMI)`.
+            let label = if identifier(self.peek()) || matches!(self.peek(), "_" | "assert" | "enum")
+            {
                 Some(self.name()?)
+            } else {
+                None
             };
-            self.need(";")?;
+            if self.peek().is_empty() {
+                self.need(";")?;
+            }
+            self.end_statement();
             return Ok(if is_break {
                 Stmt::Break(label)
             } else {
@@ -9200,19 +9205,36 @@ impl<'a> Parser<'a> {
                 self.peek(),
                 "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
             );
+            let cast_follows = |next: &str| {
+                identifier(next)
+                    || matches!(
+                        next,
+                        "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false"
+                            | "!" | "~"
+                    )
+                    || next.starts_with(['"', char::from(39)])
+                    || numbers::is_literal(next)
+            };
+            // javac's `analyzeParens` forgets a type after a plain identifier, so `(a.@A b)` is a
+            // cast only by the token after `)`.
+            let annotated_name_cast = || {
+                let mut j = self.after_annotations(end + 1);
+                if !identifier(self.words[j].1) {
+                    return true;
+                }
+                j = self.end_of_name_at(j);
+                self.words[j].1 != ")" || cast_follows(self.words[j + 1].1)
+            };
             let is_cast = primitive
                 || self.peek() == "@"
                 || identifier(self.peek()) && self.intersection_cast(end)
                 || identifier(self.peek())
-                    && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@" | "."))
-                        || matches!(
-                            tail,
-                            [(_, "."), (_, "@"), ..] | [(_, "@"), ..] | [(_, "["), (_, "]"), ..]
-                        )
-                        || matches!(tail, [(_, ")"), (_, next), ..]
-                    if identifier(next)
-                        || matches!(*next, "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false" | "!" | "~")
-                        || next.starts_with(['"', char::from(39)]) || numbers::is_literal(next)));
+                    && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@"))
+                        || self.after_type_arguments(end) == Some(".")
+                            && !matches!(tail, [(_, "."), (_, "@"), ..])
+                        || matches!(tail, [(_, "."), (_, "@"), ..]) && annotated_name_cast()
+                        || matches!(tail, [(_, "@"), ..] | [(_, "["), (_, "]"), ..])
+                        || matches!(tail, [(_, ")"), (_, next), ..] if cast_follows(next)));
             if is_cast
                 && !self.class_literal_suffix(end)
                 && !self
@@ -9654,6 +9676,18 @@ impl<'a> Parser<'a> {
                 if identifier(self.words[first].1) && expr.qualified_name() {
                     self.report_syntax_error(annotation, DeclarationError::MissingExpression);
                 }
+            }
+            if self.peek() == "@"
+                && self.words[self.pos + 1].1 != "interface"
+                && !matches!(self.words[self.after_annotations(self.pos)].1, "[" | "...")
+            {
+                // javac's `term3Rest` takes the annotations and rejects them.
+                let annotation = self.words[self.pos].0;
+                self.pos = self.after_annotations(self.pos);
+                self.set_error_end(annotation);
+                self.report_syntax_error(annotation, DeclarationError::MissingExpression);
+                expr = Expr::erroneous(annotation);
+                break;
             }
             if self.take("[") {
                 *offset = self.words[self.pos - 1].0;
