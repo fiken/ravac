@@ -33,6 +33,8 @@ pub struct ScopingAnnotations {
     pub offset: usize,
     pub annotations: Vec<Annotation>,
     pub modifiers: bool,
+    /// Offsets of the type's annotations, which javac leaves off the type after this error.
+    pub dropped: Vec<usize>,
 }
 
 /// A group in attribution order, with its queue position if it belongs to a body.
@@ -268,6 +270,10 @@ fn check_uses(
             && let Some(message) = group.message(site, sites, host, classes, raw)?
         {
             validation.push((site.validation_order(), false, group.offset, message));
+            if let Some(source) = host.and_then(|c| c.source.as_ref()) {
+                let dropped = group.dropped.iter().copied();
+                source.invalid_repeated_annotations.borrow_mut().extend(dropped);
+            }
             if let Some(at) = site.validated.filter(|_| site.depth > 0) {
                 anchor(group.offset, at);
                 for offset in group.annotations.iter().filter_map(|a| a.offset) {

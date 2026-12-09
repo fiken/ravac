@@ -538,6 +538,18 @@ impl Parser<'_> {
         let scoping = segments
             .len()
             .saturating_sub(1 + self.inner_type_depth(binary)?);
+        let name_offset = self.words[start].0;
+        // javac attributes an annotated leading package name as a type before checking scoping.
+        let leading_missing = !modifiers
+            && scoping > 0
+            && annotations
+                .iter()
+                .any(|a| a.type_use.is_some() && a.offset.is_some_and(|o| o < name_offset))
+            && (self.lookup.flags)(&self.qualified(self.words[start].1)?)?.is_none();
+        let known_issues = self.checks.enter_issues.len();
+        if leading_missing {
+            self.missing_annotated_qualifier(start, self.words[start].1, &[])?;
+        }
         for &(select, token) in segments[..scoping].iter().rev() {
             let begin = if select == start {
                 0
@@ -556,14 +568,10 @@ impl Parser<'_> {
             if group.is_empty() {
                 continue;
             }
-            if !modifiers && select == start {
-                let first = self.words[start].1;
-                if (self.lookup.flags)(&self.qualified(first)?)?.is_none() {
-                    self.missing_annotated_qualifier(start, first, &[])?;
-                    return Ok(());
-                }
+            if leading_missing && select == start {
+                return Ok(());
             }
-            if self.checks.enter_issues.iter().any(|issue| {
+            if self.checks.enter_issues[..known_issues].iter().any(|issue| {
                 issue.unresolved()
                     && segments
                         .iter()
@@ -590,6 +598,7 @@ impl Parser<'_> {
                     offset,
                     annotations: group,
                     modifiers,
+                    dropped: annotations.iter().filter_map(|a| a.offset).collect(),
                 });
             break;
         }

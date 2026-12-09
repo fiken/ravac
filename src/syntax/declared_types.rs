@@ -1560,6 +1560,7 @@ impl Parser<'_> {
                         crate::annotation::ScopingAnnotations {
                             ty: crate::annotation::ScopingType::Unresolved(name.clone()),
                             offset,
+                            dropped: annotations.iter().filter_map(|a| a.offset).collect(),
                             annotations,
                             modifiers: false,
                         }
