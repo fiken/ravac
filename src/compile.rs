@@ -1752,6 +1752,8 @@ struct Context<'a, 'p> {
     concat_result: Option<Type>,
     /// The own type of an argument conditional whose arms were coerced to the parameter type.
     coerced_argument: Option<Type>,
+    /// TransTypes' `pt` for an intersection cast: the erased type its consumer expects.
+    cast_target: Option<Type>,
     /// A string switch's result, declared after Lower's selector temporaries, and then its stash
     /// and slot.
     string_switch_result: Option<(usize, Type)>,
@@ -1905,6 +1907,7 @@ impl<'a, 'p> Context<'a, 'p> {
             erased_read: None,
             concat_result: None,
             coerced_argument: None,
+            cast_target: None,
             string_switch_result: None,
             string_switch_declared: None,
             type_test_read: None,
@@ -3374,6 +3377,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.new_object(owner, args, Some(ty), annotations)
             }
             _ => {
+                if let Expr::ReferenceCast(Type::Intersection(_), ..) = expr {
+                    self.cast_target = Some(ty.erased());
+                }
                 let actual = self.expr(expr)?;
                 if self.failed_value_site.is_some() && self.discard_failed_value(expr, &actual) {
                     self.code.default_value(ty);
@@ -3493,7 +3499,10 @@ impl<'a, 'p> Context<'a, 'p> {
         // The arms go to buffers until the conditional's type places the conversion of each.
         let (left, mut left_code) = self.nested_code(|s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
-            let left = s.scoped(scope, |s| s.conditional_arm(yes, context));
+            // TransTypes casts an erased arm to the conditional's erasure.
+            let left = s.scoped(scope, |s| {
+                s.deferring_read(yes, |s| s.conditional_arm(yes, context))
+            });
             s.truncate_locals(scope);
             left
         });
@@ -3505,7 +3514,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let (right, mut right_code) = self.nested_code_ahead(ahead, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
             s.push_outcome_bindings(&false_bindings, true);
-            let right = s.scoped(scope, |s| s.conditional_arm(no, context));
+            let right =
+                s.scoped(scope, |s| s.deferring_read(no, |s| s.conditional_arm(no, context)));
             s.truncate_locals(scope);
             right
         });
@@ -4760,6 +4770,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Option<Type>> {
         if receiver.intersection_bounds().is_none()
             || receiver.class_name().as_deref() == Some(&owner.name)
+            || owner.name == "java/lang/Object"
         {
             return Ok(None);
         }
@@ -6047,12 +6058,17 @@ impl<'a, 'p> Context<'a, 'p> {
             })
     }
 
-    /// Intersection cast as in javac's `TransTypes`. Cast to each component after the first as an
-    /// inner cast, then to the first (the intersection's erasure).
-    fn intersection_casts(&mut self, from: &Type, bounds: &[Type]) -> Result<()> {
+    /// Intersection cast as in javac's `TransTypes`. Cast to each component after the first that
+    /// the consumer (`target`) does not expect as an inner cast, then to the first (the
+    /// intersection's erasure).
+    fn intersection_casts(&mut self, from: &Type, bounds: &[Type], target: Option<&Type>) -> Result<()> {
         let head = bounds[0].erased();
         let mut current = from.erased();
-        for bound in bounds.iter().map(Type::erased).filter(|b| *b != head) {
+        for bound in bounds
+            .iter()
+            .map(Type::erased)
+            .filter(|b| *b != head && Some(b) != target)
+        {
             if current != Type::Null && !self.needless_checkcast(&current, &bound)? {
                 self.checkcast(&bound)?;
                 current = bound;
@@ -7447,6 +7463,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ))
             }
             Expr::ReferenceCast(ty, value, site, annotations) => {
+                let target = self.cast_target.take();
                 if ty.reference() {
                     self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
                     self.check_intersection_implementation(ty, site.cast)?;
@@ -7467,7 +7484,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                             return Err(format!("invalid cast from {class:?} to {ty:?}"));
                         }
-                        self.intersection_casts(&class, bounds)?;
+                        self.intersection_casts(&class, bounds, target.as_ref())?;
                     }
                     self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
@@ -7542,7 +7559,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.instruction_annotations(annotations)?;
                 let stack = erased.unwrap_or_else(|| actual.clone());
                 if let Type::Intersection(bounds) = ty {
-                    self.intersection_casts(&stack, bounds)?;
+                    self.intersection_casts(&stack, bounds, target.as_ref())?;
                 } else if !self.needless_checkcast(&stack, ty)? {
                     self.code.indexed(0xc0, self.pool.class(&name), 0);
                 }

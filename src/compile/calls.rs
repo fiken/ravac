@@ -1229,7 +1229,8 @@ impl<'a> Context<'a, '_> {
                     if !hierarchy::inheritable_method(&candidate, candidate.owner) {
                         continue;
                     }
-                    if class.name != owner.name {
+                    // An intersection's Object members come from its class, as in javac.
+                    if class.name != owner.name || candidate.owner.name == "java/lang/Object" {
                         candidate.qualifier = candidate.owner;
                     }
                     if let Some(i) = group
