@@ -7800,7 +7800,7 @@ impl<'a> Parser<'a> {
                         .unwrap_or(start);
                     let found = (self.lookup.print_type)(&ty);
                     let error = DeclarationError::InvalidSupertype(found);
-                    if self.peek() == "|" {
+                    if self.peek() == "|" || !alternatives.is_empty() {
                         self.invalid_type_use(self.words[tree].0, error);
                     } else if let Some((_, pending)) = &mut single {
                         *pending = Some((self.words[tree].0, error));
