@@ -280,6 +280,11 @@ impl EnterIssue {
         }
     }
 
+    /// Issue in the first class of its file, which javac completes before checking the imports.
+    pub fn in_first_class(&self) -> bool {
+        self.class == 0
+    }
+
     pub fn bad_class(&self) -> Option<&str> {
         match &self.problem {
             Problem::BadClass(name) => Some(name),

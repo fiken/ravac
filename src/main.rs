@@ -2578,9 +2578,14 @@ fn compile_sources(
     if enter_issues {
         if entered {
             use syntax::missing::Phase;
+            let import_slots = std::cell::RefCell::new(vec![]);
             let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
                 for (file, checks) in source_checks.iter().enumerate() {
+                    let mut slot = None;
                     for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
+                        if slot.is_none() && !issue.in_first_class() {
+                            slot = Some(diagnostics.len());
+                        }
                         if syntax_positions.contains(&(file, issue.offset)) {
                             continue;
                         }
@@ -2597,6 +2602,16 @@ fn compile_sources(
                             entry.2.key = message.key;
                             diagnostics.push(entry);
                         }
+                    }
+                    // Static imports can complete later classes of the file before the check.
+                    let static_import = checks.imports.iter().any(|(_, c)| {
+                        matches!(c, syntax::imports::Check::Static { .. })
+                    });
+                    if phase == Phase::Declaration {
+                        import_slots.borrow_mut().push(
+                            slot.filter(|_| !static_import)
+                                .unwrap_or(diagnostics.len()),
+                        );
                     }
                 }
                 Ok(())
@@ -2618,7 +2633,14 @@ fn compile_sources(
             }
             let import_count = import_errors.len();
             recoverable |= diagnostics.is_empty() && errors.is_empty() && import_count > 0;
-            diagnostics.append(&mut import_errors);
+            // javac checks a file's imports once its first class is complete.
+            let mut imports = std::mem::take(&mut import_errors);
+            for (file, &slot) in import_slots.take().iter().enumerate().rev() {
+                let (own, rest) = imports.into_iter().partition(|e| e.0 == file);
+                imports = rest;
+                diagnostics.splice(slot..slot, own);
+            }
+            diagnostics.append(&mut imports);
             let before = diagnostics.len();
             annotation::attribute(
                 &source_checks,
