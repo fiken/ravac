@@ -151,7 +151,7 @@ def disassemble(javac, jdk, out, target):
 def run_java(jdk, out, main, vm, timeout=20):
     try:
         r = subprocess.run([JDKS[jdk] / "bin/java", *JAVA_OPTS, "-Xshare:auto", *vm, "-cp", out, main],
-                           capture_output=True, timeout=timeout, cwd=out)
+                           capture_output=True, timeout=timeout, cwd=out, stdin=subprocess.DEVNULL)
         return {"rc": r.returncode, "out": r.stdout.decode(errors="replace")[:20000],
                 "err": r.stderr.decode(errors="replace")[:20000]}
     except subprocess.TimeoutExpired:
@@ -245,6 +245,15 @@ def judge(case, base, j, r, javac):
         return "ok"
     if set(j["classes"]) != set(r["classes"]):
         return "class-set"
+    cached = base / "javac.javap"
+    jc = cached.read_text() if cached.is_file() else None
+    if jc is None:
+        jc = disassemble(javac, jdk, base / "javac-out", base / "javap.tmp")
+        cached.write_text(jc)
+    rc = disassemble(javac, jdk, base / "ravac-out", base / "ravac.javap")
+    (base / "ravac.javap").write_text(rc)
+    if POOL_INDEX.sub("# ", jc) == POOL_INDEX.sub("# ", rc):
+        return "ok"
     if main and (main.replace(".", "/") + ".class") in j["classes"]:
         cached = base / "javac-run.json"
         if cached.is_file():
@@ -256,16 +265,7 @@ def judge(case, base, j, r, javac):
         if jr != rr:
             (base / "run.json").write_text(json.dumps({"javac": jr, "ravac": rr}, indent=1))
             return "run"
-    cached = base / "javac.javap"
-    jc = cached.read_text() if cached.is_file() else None
-    if jc is None:
-        jc = disassemble(javac, jdk, base / "javac-out", base / "javap.tmp")
-        cached.write_text(jc)
-    rc = disassemble(javac, jdk, base / "ravac-out", base / "ravac.javap")
-    (base / "ravac.javap").write_text(rc)
-    if POOL_INDEX.sub("# ", jc) != POOL_INDEX.sub("# ", rc):
-        return "code"
-    return "ok"
+    return "code"
 
 
 def run(args):
