@@ -1283,41 +1283,23 @@ impl Context<'_, '_> {
                 false,
                 value.offset.map(|p| (p, "switch.expression")),
             )?;
-            if crossing {
-                // Each branch runs cleanup separately. Mark the taken branch with 1.
-                let index = self.yields.len() - 1;
-                let entry = self.yields.last_mut().unwrap();
-                entry.crossing.push((Type::Boolean, Some(i32::from(when_true))));
-                let value = entry.crossing.len() - 1;
-                self.branch_to(BranchTarget::Yield(index, value), self.finals.clone())?;
-                if branch.jumps.is_empty() {
-                    return Ok(());
-                }
-                self.land_all(branch.jumps)?;
-                self.finals = branch.taken;
-                let entry = self.yields.last_mut().unwrap();
-                entry.crossing.push((Type::Boolean, Some(i32::from(!when_true))));
-                let value = entry.crossing.len() - 1;
-                return self.branch_to(BranchTarget::Yield(index, value), self.finals.clone());
+            let index = self.yields.len() - 1;
+            let stash = self.yields[index].stash.clone();
+            // javac reloads the stashed operands before each exit, so the false path then also
+            // needs its own exit.
+            let fall = self.condition_exit(index, depth, crossing, true, &stash)?;
+            if branch.jumps.is_empty() {
+                return self.add_condition_exits(when_true, fall, vec![], &branch.taken, !crossing);
             }
-            self.unwind(depth)?;
-            let jump = self.code.jump(0xa7, 0);
-            self.end_gaps(depth);
-            let entry = self.yields.last_mut().unwrap();
-            let (exits, taken, exit_state, taken_state) = if when_true {
-                (branch.jumps, vec![jump], &branch.taken, &self.finals)
-            } else {
-                (vec![jump], branch.jumps, &self.finals, &branch.taken)
-            };
-            entry.exits.extend(exits.into_iter().map(|jump| YieldExit {
-                jump,
-                ty: Type::Boolean,
-                int_constant: None,
-                stacked: false,
-            }));
-            merge_state(&mut entry.state, exit_state);
-            entry.taken.extend(taken);
-            merge_state(&mut entry.taken_state, taken_state);
+            if !crossing && stash.is_empty() {
+                return self.add_condition_exits(when_true, fall, branch.jumps, &branch.taken, true);
+            }
+            let fall_state = std::mem::replace(&mut self.finals, branch.taken);
+            self.land_all(branch.jumps)?;
+            let jump = self.condition_exit(index, depth, crossing, false, &stash)?;
+            let jump_state = std::mem::replace(&mut self.finals, fall_state);
+            self.add_condition_exits(when_true, fall, jump.into_iter().collect(), &jump_state, !crossing)?;
+            self.finals = jump_state;
             return Ok(());
         }
         let standalone = !matches!(
@@ -1387,6 +1369,14 @@ impl Context<'_, '_> {
         if ty != Type::Void
             && let Some(slot) = slot
         {
+            // The result slot's frames follow its stores, as for a blank local.
+            if self
+                .scoped_locals
+                .iter()
+                .any(|local| local.blank_default.is_some() && local.slot == slot)
+            {
+                self.code.blank_store(slot);
+            }
             self.code.store(slot, &ty)?;
         } else if ty != Type::Void
             && let Some(expected) = &expected
@@ -1438,6 +1428,82 @@ impl Context<'_, '_> {
         if slot.is_none() || reload {
             self.code.set_depth(0);
         }
+        Ok(())
+    }
+
+    /// One exit of a conditional `yield` for the value `value`, after the cleanup it crosses and
+    /// with the stashed operands loaded again. Returns the jump unless cleanup routes it.
+    fn condition_exit(
+        &mut self,
+        index: usize,
+        depth: usize,
+        crossing: bool,
+        value: bool,
+        stash: &[(usize, Type)],
+    ) -> Result<Option<usize>> {
+        let taken = value == matches!(self.yields[index].context, YieldContext::Condition(true));
+        if crossing {
+            let entry = &mut self.yields[index];
+            entry.crossing.push((Type::Boolean, Some(i32::from(taken))));
+            let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
+            if stash.is_empty() {
+                self.branch_to(target, self.finals.clone())?;
+            } else if self.unwind(depth)? {
+                for (at, ty) in stash {
+                    self.code.load(*at, ty)?;
+                }
+                let edge = self.code.jump(0xa7, 0);
+                self.end_gaps(depth);
+                self.route(target, edge, self.finals.clone());
+                self.code.set_depth(0);
+            } else {
+                self.end_gaps(depth);
+            }
+            return Ok(None);
+        }
+        if self.unwind(depth)? {
+            for (at, ty) in stash {
+                self.code.load(*at, ty)?;
+            }
+        }
+        let jump = self.code.jump(0xa7, 0);
+        self.end_gaps(depth);
+        if !stash.is_empty() {
+            self.code.set_depth(0);
+        }
+        Ok(Some(jump))
+    }
+
+    /// Records the true path's exit `fall` and the false path's `jumps` of a conditional `yield`.
+    fn add_condition_exits(
+        &mut self,
+        when_true: bool,
+        fall: Option<usize>,
+        jumps: Vec<usize>,
+        jump_state: &FinalAssignments,
+        merge: bool,
+    ) -> Result<()> {
+        let fall_state = self.finals.clone();
+        let entry = self.yields.last_mut().unwrap();
+        let fall: Vec<_> = fall.into_iter().collect();
+        let (exits, taken, exit_state, taken_state) = if when_true {
+            (jumps, fall, jump_state, &fall_state)
+        } else {
+            (fall, jumps, &fall_state, jump_state)
+        };
+        if merge || !exits.is_empty() {
+            merge_state(&mut entry.state, exit_state);
+        }
+        entry.exits.extend(exits.into_iter().map(|jump| YieldExit {
+            jump,
+            ty: Type::Boolean,
+            int_constant: None,
+            stacked: false,
+        }));
+        if merge || !taken.is_empty() {
+            merge_state(&mut entry.taken_state, taken_state);
+        }
+        entry.taken.extend(taken);
         Ok(())
     }
 
@@ -2333,9 +2399,9 @@ impl Context<'_, '_> {
             && !self.probing_types
             && !patterns
             && switch.has_try()
-            && self.code.empty_stack()
-            && self.code.held_items().is_empty();
+            && self.code.empty_stack();
         if condition_try {
+            stash = self.stash_operands()?;
             self.declare_switch_result(scope, &Type::Boolean, true)?;
         }
         // Lower evaluates a string selector and its temporaries before the switch on them.
@@ -2842,6 +2908,7 @@ impl Context<'_, '_> {
                 return Ok(SwitchOutcome::Value(ty));
             }
             if matches!(target.context, YieldContext::Condition(_)) {
+                self.restore_stash(&target.stash)?;
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;
                 self.finals = target.state.unwrap();
                 return Ok(SwitchOutcome::Condition(ConditionBranch {
