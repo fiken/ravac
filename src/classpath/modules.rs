@@ -185,6 +185,8 @@ pub(crate) struct SystemModules {
     resolved: HashSet<String>,
     /// The module of each package, kept when a named module is compiled.
     owners: HashMap<String, String>,
+    /// The module exporting each package visible to the sources.
+    exporters: HashMap<String, String>,
 }
 
 impl SystemModules {
@@ -356,7 +358,7 @@ impl SystemModules {
         // Sources compiled as part of a patched module see all its packages.
         let patched: HashSet<_> = options.patches.iter().map(|p| patch(p).0).collect();
         let mut hidden = HashMap::default();
-        let mut visible = HashSet::default();
+        let mut visible = HashMap::default();
         let mut observable = HashMap::default();
         let mut owners = HashMap::default();
         let mut base_exports = None;
@@ -377,7 +379,7 @@ impl SystemModules {
                     || desc.exports.contains(package)
                     || qualified.contains(package.as_str());
                 if read && exports {
-                    visible.insert(package.clone());
+                    visible.insert(package.clone(), desc.name.clone());
                 } else {
                     let reason = if !read {
                         Hidden::NotRead
@@ -405,7 +407,7 @@ impl SystemModules {
         }
         // A package exported by a readable module remains visible if another module has the same
         // package.
-        hidden.retain(|package, _| !visible.contains(package));
+        hidden.retain(|package, _| !visible.contains_key(package));
         Ok(Self {
             reader: reader.map(str::to_owned),
             hidden,
@@ -416,6 +418,10 @@ impl SystemModules {
             owners,
             internal_annotation_readers,
             base_exports,
+            exporters: visible
+                .into_iter()
+                .filter(|(_, module)| !patched.contains(module.as_str()))
+                .collect(),
         })
     }
 
@@ -457,6 +463,13 @@ impl SystemModules {
     /// The module that holds `package`, known when a named module is compiled.
     pub fn package_owner(&self, package: &str) -> Option<&str> {
         self.owners.get(package).map(String::as_str)
+    }
+
+    /// The other module whose package `package` the sources would declare, like javac's
+    /// `package.in.other.module` check in `Enter`.
+    pub fn package_in_other_module(&self, package: &str) -> Option<&str> {
+        let owner = self.exporters.get(package)?;
+        (Some(owner.as_str()) != self.reader.as_deref()).then_some(owner)
     }
 
     pub(super) fn resolved(&self, name: &str) -> bool {

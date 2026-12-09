@@ -1886,6 +1886,17 @@ fn compile_sources(
         let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
         let package_info = path.file_name() == Some(std::ffi::OsStr::new("package-info.java"));
         let package = package_info.then(|| source.package_name()).flatten();
+        let other_module = if release >= 9
+            && let Some(start) = source.package_offset()
+            && let Some((name, _)) = source.package_name()
+        {
+            let modules = binary.system_modules()?;
+            modules
+                .package_in_other_module(&name.replace('.', "/"))
+                .map(|owner| (start, owner.to_owned()))
+        } else {
+            None
+        };
         let parsed = source
             .parse(
                 &lookup,
@@ -1972,6 +1983,14 @@ fn compile_sources(
                 {
                     let package = format!("{}/", name.replace('.', "/"));
                     group.push(syntax::Class::package_info(&package, vec![], Default::default()));
+                }
+                if let Some((offset, owner)) = &other_module {
+                    let message = if draw_diagnostics {
+                        format!("compiler.err.package.in.other.module: {owner}")
+                    } else {
+                        format!("package exists in another module: {owner}")
+                    };
+                    enter_errors.push(located(i, *offset, message));
                 }
                 for class in &group {
                     duplicate_names |= class.local.as_ref().is_some_and(|local| local.is_duplicate());
