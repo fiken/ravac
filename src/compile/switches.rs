@@ -313,6 +313,17 @@ impl Context<'_, '_> {
                 .class_qualifier(base)?
                 .filter(|c| c.flags & ENUM != 0)
                 .map(|c| (c, name)),
+            // Attr attributes the label as an expression, which may name a field in scope or a
+            // statically imported one.
+            Expr::Name(name, _) if self.classes.source_level >= 21 && self.slot(name).is_none() => {
+                let field = match self.lexical_field(name)? {
+                    Some(scoped) => Some((scoped.owner, scoped.field)),
+                    None => self.classes.imported_field(self.class, name)?,
+                };
+                field
+                    .filter(|(owner, field)| owner.flags & ENUM != 0 && field.flags & ENUM != 0)
+                    .map(|(owner, _)| (owner, name))
+            }
             _ => None,
         };
         if let Some((owner, name)) = enum_field
@@ -2500,9 +2511,15 @@ impl Context<'_, '_> {
         // Like javac, a switch with `try` stashes the operand stack and declares its result before
         // the selector. TransPatterns' temporaries come first.
         let trans_patterns = patterns
-            || switch.groups.iter().flat_map(|g| &g.labels).any(
-                |l| matches!(l, CaseLabel::Value { expr: Expr::Null, .. }),
-            );
+            || switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
+                matches!(
+                    l,
+                    CaseLabel::Value {
+                        expr: Expr::Null,
+                        ..
+                    }
+                )
+            });
         let mut stash = vec![];
         // javac's `switchResult` for a condition with `try` takes a slot but holds nothing.
         let condition_try = matches!(context, Some(YieldContext::Condition(_)))
@@ -3250,8 +3267,8 @@ impl Context<'_, '_> {
             let falls = self.finish_break_target(continues)?;
             // javac's `endScopes` for the selector and index temporaries of TransPatterns or
             // Lower's string switch reads the position.
-            let string_temps = ty == Type::Object("java/lang/String".into())
-                && !switch.groups.is_empty();
+            let string_temps =
+                ty == Type::Object("java/lang/String".into()) && !switch.groups.is_empty();
             if indy || string_temps {
                 self.code.resolve_pending();
             }
@@ -3303,12 +3320,15 @@ fn immediate(value: &Constant, pt: &Type) -> Option<Literal> {
         Type::Byte => Literal::Int((int as i8).into()),
         Type::Char => Literal::Int((int as u16).into()),
         Type::Long => Literal::Long(long),
-        Type::Float => Literal::Float((match *value {
-            Constant::Long(n) => n as f32,
-            Constant::Double(n) => n as f32,
-            Constant::Float(n) => n,
-            _ => int as f32,
-        }).to_bits()),
+        Type::Float => Literal::Float(
+            (match *value {
+                Constant::Long(n) => n as f32,
+                Constant::Double(n) => n as f32,
+                Constant::Float(n) => n,
+                _ => int as f32,
+            })
+            .to_bits(),
+        ),
         Type::Double => Literal::Double(double.to_bits()),
         _ => return None,
     })
