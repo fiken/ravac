@@ -65,6 +65,47 @@ pub(super) fn member_type(flags: &mut u16, kind: &str, default: bool) -> Option<
     access_conflict(*flags)
 }
 
+const STANDARD: u16 = PUBLIC
+    | PRIVATE
+    | PROTECTED
+    | STATIC
+    | FINAL
+    | SYNCHRONIZED
+    | VOLATILE
+    | TRANSIENT
+    | NATIVE
+    | ABSTRACT
+    | STRICTFP;
+
+/// javac's `Check.checkFlags`: modifiers outside `mask`, else conflicting ones.
+fn checked(flags: &mut u16, mask: u16) -> Option<DeclarationError> {
+    let illegal = *flags & STANDARD & !mask;
+    if illegal != 0 {
+        *flags &= !illegal;
+        return Some(DeclarationError::IllegalModifier(
+            names(illegal.into()).collect::<Vec<_>>().join(","),
+        ));
+    }
+    if let Some(conflict) = access_conflict(*flags) {
+        return Some(conflict);
+    }
+    (*flags & (FINAL | VOLATILE) == FINAL | VOLATILE)
+        .then_some(DeclarationError::ConflictingModifiers("final", "volatile"))
+}
+
+pub(super) fn field(flags: &mut u16, interface: bool) -> Option<DeclarationError> {
+    let mask = if interface {
+        PUBLIC | STATIC | FINAL
+    } else {
+        PUBLIC | PRIVATE | PROTECTED | STATIC | FINAL | VOLATILE | TRANSIENT
+    };
+    checked(flags, mask)
+}
+
+pub(super) fn constructor(flags: &mut u16, enumeration: bool) -> Option<DeclarationError> {
+    checked(flags, if enumeration { PRIVATE } else { PUBLIC | PRIVATE | PROTECTED })
+}
+
 pub(super) fn method(
     flags: &mut u16,
     interface: bool,

@@ -5679,8 +5679,6 @@ impl<'a> Parser<'a> {
                             return_offset,
                             DeclarationError::MissingReturnType,
                         );
-                    } else if flags & (STATIC | FINAL | ABSTRACT | 0x20) != 0 {
-                        return Err("invalid constructor declaration".into());
                     }
                 }
                 self.pos += 1;
@@ -5774,8 +5772,15 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let field = matches!(self.peek(), ";" | "=" | "," | "[" | "@");
-            if (field || constructor) && (flags & (PUBLIC | PROTECTED | PRIVATE)).count_ones() > 1 {
-                return Err("conflicting member modifiers".into());
+            let modifier_error = if field {
+                modifiers::field(&mut flags, is_interface)
+            } else if constructor {
+                modifiers::constructor(&mut flags, class.flags & ENUM != 0)
+            } else {
+                None
+            };
+            if let Some(error) = modifier_error {
+                self.declaration_errors.push((name_offset, error));
             }
             if field {
                 self.warnings.deferred_type_uses.extend([
@@ -5834,17 +5839,10 @@ impl<'a> Parser<'a> {
                 }
             }
             if field {
-                if flags & (ABSTRACT | NATIVE | 0x20) != 0
-                    || default_method
-                    || flags & (FINAL | VOLATILE) == FINAL | VOLATILE
-                    || is_interface && flags & (TRANSIENT | VOLATILE) != 0
-                {
+                if default_method {
                     return Err("invalid field modifier".into());
                 }
                 if is_interface {
-                    if flags & (PRIVATE | PROTECTED) != 0 {
-                        return Err("interface fields must be public and initialized".into());
-                    }
                     flags |= PUBLIC | STATIC | FINAL;
                     self.static_boundary = self.generic_owners.len();
                     self.parameterized_context = false;
@@ -5879,7 +5877,7 @@ impl<'a> Parser<'a> {
                         self.save_doc_comments(Some(declaration_start), self.words[self.pos].0);
                     let field_type = self.array_type(ty.clone(), dims, name_offset);
                     if is_interface && self.peek() != "=" {
-                        return Err("interface fields must be initialized".into());
+                        return Err(self.expected_here(&["="]));
                     }
                     let mut initializer = None;
                     if self.take("=") {

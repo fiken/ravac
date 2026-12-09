@@ -490,3 +490,26 @@ fn sealed_is_a_modifier_only_before_a_declaration() {
     );
     compare("sealed_annotation", "Z.java", "public sealed @interface Z {}\n", &[]);
 }
+
+#[test]
+fn field_and_constructor_modifiers_follow_javacs_check_flags() {
+    let source = r#"abstract class X {
+  transient private X() {}
+  static transient X(int i) {}
+  synchronized X(long l) {}
+  private volatile final int g;
+}
+interface I {
+  protected int value = 0;
+  transient int b = 1;
+  synchronized int d = 1;
+}
+enum E {
+  A;
+  public E() {}
+}
+class Z { public private Z() {} private public int f; }
+"#;
+    compare("member_modifiers", "X.java", source, &[]);
+    compare("interface_field_initializer", "J.java", "interface J {\n  int[] tab;\n}\n", &[]);
+}
