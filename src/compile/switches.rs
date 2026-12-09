@@ -3200,6 +3200,9 @@ impl Context<'_, '_> {
                 return Ok(SwitchOutcome::Value(result));
             }
             let result = switch_result(self.classes, &target.exits)?;
+            // javac's `endScopes` for the selector and index temporaries reads the position.
+            let switch_temps =
+                indy || ty == Type::Object("java/lang/String".into()) && !switch.groups.is_empty();
             let Some(slot) = target.slot else {
                 let frame = target.expected.clone().unwrap_or_else(|| result.clone());
                 if self.pool.emitting && !self.probing_types && self.diagnostic_count() == 0 {
@@ -3219,6 +3222,9 @@ impl Context<'_, '_> {
                     locals,
                     &frame,
                 )?;
+                if switch_temps {
+                    self.code.resolve_pending();
+                }
                 self.finals = target.state.unwrap();
                 return Ok(SwitchOutcome::Value(result));
             };
@@ -3236,6 +3242,9 @@ impl Context<'_, '_> {
                     locals,
                     &result,
                 )?;
+                if switch_temps {
+                    self.code.resolve_pending();
+                }
                 self.finals = target.state.unwrap();
                 return Ok(SwitchOutcome::Value(result));
             }
