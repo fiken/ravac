@@ -109,13 +109,127 @@ enum ReturnError {
 struct Var {
     diamond_parameter: bool,
     name: String,
-    eq: Vec<Type>,
-    upper: Vec<Type>,
+    eq: Bounds,
+    upper: Bounds,
     declared_upper_count: usize,
-    lower: Vec<Type>,
+    lower: Bounds,
     throws: bool,
     /// The capture variable this variable stands for (JLS 18.5.2.1).
     capture: Option<Box<CapturedType>>,
+}
+
+/// The bounds of one kind on a variable, with the plain inference variables among them
+/// indexed: incorporation asks again and again whether it already has one.
+#[derive(Clone, Default)]
+struct Bounds {
+    list: Vec<Type>,
+    variables: Vec<u64>,
+    stale: bool,
+}
+
+fn plain_variable(t: &Type) -> Option<usize> {
+    let Type::Variable(_, bound) = t else {
+        return None;
+    };
+    let plain = bound.hidden_owner().is_none()
+        && matches!(&**bound, Type::Object(name) if name == "java/lang/Object");
+    ivar(t).filter(|_| plain)
+}
+
+impl Bounds {
+    fn push(&mut self, t: Type) {
+        if self.stale {
+            self.stale = false;
+            self.variables.clear();
+            let indexed: Vec<usize> = self.list.iter().filter_map(plain_variable).collect();
+            for i in indexed {
+                self.index(i);
+            }
+        }
+        if let Some(i) = plain_variable(&t) {
+            self.index(i);
+        }
+        self.list.push(t);
+    }
+
+    fn index(&mut self, i: usize) {
+        if self.variables.len() <= i / 64 {
+            self.variables.resize(i / 64 + 1, 0);
+        }
+        self.variables[i / 64] |= 1 << (i % 64);
+    }
+
+    fn contains(&self, t: &Type) -> bool {
+        match plain_variable(t) {
+            Some(i) if !self.stale => self
+                .variables
+                .get(i / 64)
+                .is_some_and(|w| w & (1 << (i % 64)) != 0),
+            _ => self.list.contains(t),
+        }
+    }
+}
+
+impl From<Vec<Type>> for Bounds {
+    fn from(list: Vec<Type>) -> Self {
+        list.into_iter().collect()
+    }
+}
+
+impl FromIterator<Type> for Bounds {
+    fn from_iter<I: IntoIterator<Item = Type>>(iter: I) -> Self {
+        let mut bounds = Self::default();
+        for t in iter {
+            bounds.push(t);
+        }
+        bounds
+    }
+}
+
+impl std::ops::Deref for Bounds {
+    type Target = Vec<Type>;
+    fn deref(&self) -> &Vec<Type> {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Bounds {
+    fn deref_mut(&mut self) -> &mut Vec<Type> {
+        self.stale = true;
+        &mut self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a Bounds {
+    type Item = &'a Type;
+    type IntoIter = std::slice::Iter<'a, Type>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+/// A variable shared between solver copies until one of them changes it, so trying a
+/// bound on a copy costs only the variables it touches.
+#[derive(Clone, Default)]
+struct SharedVar(std::rc::Rc<Var>);
+
+impl From<Var> for SharedVar {
+    fn from(var: Var) -> Self {
+        Self(std::rc::Rc::new(var))
+    }
+}
+
+impl std::ops::Deref for SharedVar {
+    type Target = Var;
+    fn deref(&self) -> &Var {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedVar {
+    fn deref_mut(&mut self) -> &mut Var {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
 }
 
 impl Var {
@@ -146,7 +260,7 @@ impl Var {
 #[derive(Clone)]
 pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
-    vars: Vec<Var>,
+    vars: Vec<SharedVar>,
     /// Use known parts of an incomplete bound when the arguments do not determine the type.
     incomplete_bounds: Option<Box<Vec<(usize, Type)>>>,
     steps: usize,
@@ -272,10 +386,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 name,
                 Type::Variable(format!("{INFERENCE}{}", first + i), object().into()),
             );
-            self.vars.push(Var {
-                name: (*name).to_owned(),
-                ..Var::default()
-            });
+            self.vars.push(
+                Var {
+                    name: (*name).to_owned(),
+                    ..Var::default()
+                }
+                .into(),
+            );
         }
         for (i, (name, bounds)) in formals.iter().enumerate() {
             let var = vars[formals[i].0].clone();
@@ -419,12 +536,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             && ivar(s).is_some()
             && let Some(b) = ivar(t)
         {
+            if self.known(b, Bound::Lower, s) {
+                return Ok(());
+            }
             return self.add_lower(b, s.clone());
         }
         if let Some(a) = ivar(s) {
+            if self.known(a, Bound::Upper, t) {
+                return Ok(());
+            }
             return self.add_upper(a, t.clone());
         }
         if let Some(a) = ivar(t) {
+            if self.known(a, Bound::Lower, s) {
+                return Ok(());
+            }
             return self.add_lower(a, s.clone());
         }
         match t {
@@ -865,6 +991,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         Ok(())
     }
 
+    /// Whether `add_upper` or `add_lower` would find the bound already there.
+    fn known(&self, a: usize, kind: Bound, t: &Type) -> bool {
+        (!self.infer_captures || self.vars[a].capture.is_none())
+            && (ivar(t) == Some(a)
+                || match kind {
+                    Bound::Upper => self.vars[a].upper.contains(t),
+                    Bound::Lower => self.vars[a].lower.contains(t),
+                    Bound::Eq => self.vars[a].eq.contains(t),
+                })
+    }
+
     fn add_upper(&mut self, a: usize, t: Type) -> Outcome {
         if let Some(outcome) = self.capture_bound(a, Bound::Upper, &t) {
             return outcome;
@@ -884,15 +1021,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Ok(());
         }
         self.vars[a].upper.push(t.clone());
-        let mut var = self.vars[a].clone();
-        if self.trace.is_some() {
-            var.lower.reverse();
-        }
+        let var = self.vars[a].clone();
         for e in &var.eq {
             self.bound_subtype(e, &t)
                 .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
         }
-        for l in &var.lower {
+        let lower: &mut dyn Iterator<Item = &Type> = if self.trace.is_some() {
+            &mut var.lower.iter().rev()
+        } else {
+            &mut var.lower.iter()
+        };
+        for l in lower {
             self.bound_subtype(l, &t)
                 .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
         }
@@ -1237,6 +1376,22 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         out
     }
 
+    fn unresolved_dependency(&self, a: usize, values: &[Option<Type>]) -> Option<usize> {
+        let var = &self.vars[a];
+        let mut found = None;
+        for t in var.eq.iter().chain(&var.upper).chain(&var.lower) {
+            visit(t, &mut |i| {
+                if i != a && values.get(i).is_none_or(Option::is_none) {
+                    found.get_or_insert(i);
+                }
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+
     /// `a` and the unresolved variables it depends on transitively.
     fn cycle(&self, a: usize, remaining: &[usize]) -> Vec<usize> {
         let mut set = vec![a];
@@ -1398,12 +1553,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     declared.vars = self
                         .vars
                         .iter()
-                        .map(|var| Var {
-                            upper: var.upper[..var.declared_upper_count]
-                                .iter()
-                                .map(|u| substitute(u, values))
-                                .collect(),
-                            ..Var::default()
+                        .map(|var| {
+                            Var {
+                                upper: var.upper[..var.declared_upper_count]
+                                    .iter()
+                                    .map(|u| substitute(u, values))
+                                    .collect(),
+                                ..Var::default()
+                            }
+                            .into()
                         })
                         .collect();
                     if declared.add_eq(i, captured.clone()).is_err() {
@@ -1474,18 +1632,25 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         mut remaining: Vec<usize>,
         resolve_lower_dependencies: bool,
     ) -> Option<Vec<Option<Type>>> {
+        let mut open = vec![false; self.vars.len()];
+        for &a in &remaining {
+            open[a] = true;
+        }
         let mut values: Vec<Option<Type>> = self
             .vars
             .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                if remaining.contains(&i) {
+            .zip(open)
+            .map(|(v, open)| {
+                if open {
                     None
                 } else {
                     v.eq.iter().find(|t| proper(t)).cloned()
                 }
             })
             .collect();
+        // An unresolved variable each one depends on: until it is resolved, the
+        // dependent one is not ready either.
+        let mut blocker: Vec<Option<usize>> = vec![None; self.vars.len()];
         while !remaining.is_empty() {
             // Pick the variables whose dependencies are resolved; otherwise the
             // smallest dependency cycle (approximated by all remaining variables
@@ -1493,7 +1658,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let ready: Vec<usize> = remaining
                 .iter()
                 .copied()
-                .filter(|&a| self.depends(a).iter().all(|d| values[*d].is_some()))
+                .filter(|&a| {
+                    if blocker[a].is_some_and(|b| values[b].is_none()) {
+                        return false;
+                    }
+                    blocker[a] = self.unresolved_dependency(a, &values);
+                    blocker[a].is_none()
+                })
                 .collect();
             let batch = if ready.is_empty() {
                 let pick = remaining
@@ -1613,24 +1784,31 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             // Substitute the new instantiations into the remaining bounds and
             // re-incorporate, which can surface new proper bounds.
+            let resolved = |t: &Type| {
+                let mut found = false;
+                visit(t, &mut |i| {
+                    found |= values.get(i).is_some_and(Option::is_some)
+                });
+                found
+            };
             for &r in &remaining.clone() {
                 let var = self.vars[r].clone();
-                let me = Type::Variable(format!("{INFERENCE}{r}"), object().into());
-                for e in &var.eq {
+                let me = || Type::Variable(format!("{INFERENCE}{r}"), object().into());
+                for e in var.eq.iter().filter(|t| resolved(t)) {
                     let s = substitute(e, &values);
-                    if s != *e && self.equal(&me, &s).is_err() {
+                    if s != *e && self.equal(&me(), &s).is_err() {
                         return None;
                     }
                 }
-                for u in &var.upper {
+                for u in var.upper.iter().filter(|t| resolved(t)) {
                     let s = substitute(u, &values);
-                    if s != *u && self.subtype(&me, &s).is_err() {
+                    if s != *u && self.subtype(&me(), &s).is_err() {
                         return None;
                     }
                 }
-                for l in &var.lower {
+                for l in var.lower.iter().filter(|t| resolved(t)) {
                     let s = substitute(l, &values);
-                    if s != *l && self.subtype(&s, &me).is_err() {
+                    if s != *l && self.subtype(&s, &me()).is_err() {
                         return None;
                     }
                 }
@@ -2414,7 +2592,7 @@ pub(super) fn nested_callback_applicability(
     Ok(Some(solver.instantiate(&result)))
 }
 
-fn variable_names(variables: &[Var]) -> String {
+fn variable_names(variables: &[SharedVar]) -> String {
     variables
         .iter()
         .map(|v| v.name.as_str())
@@ -2422,7 +2600,7 @@ fn variable_names(variables: &[Var]) -> String {
         .join(",")
 }
 
-fn argument_inference_error(variables: &[Var], varargs: bool, reason: String) -> String {
+fn argument_inference_error(variables: &[SharedVar], varargs: bool, reason: String) -> String {
     let key = if varargs {
         "varargs.argument.mismatch"
     } else {
@@ -3262,10 +3440,13 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let first = self.vars.len();
         for (name, _) in &found {
-            self.vars.push(Var {
-                name: name.trim_start_matches('#').to_owned(),
-                ..Var::default()
-            });
+            self.vars.push(
+                Var {
+                    name: name.trim_start_matches('#').to_owned(),
+                    ..Var::default()
+                }
+                .into(),
+            );
         }
         let replace = |t: &Type| {
             map_variables(t, &|name, _| {
@@ -4648,7 +4829,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 if let Type::Super(lower) = &c.wildcard {
                     capture.lower.push((**lower).clone());
                 }
-                self.vars.push(capture);
+                self.vars.push(capture.into());
             } else {
                 let mut ready = true;
                 let mut check =
@@ -4658,7 +4839,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 if !ready {
                     return None;
                 }
-                self.vars.push(capture);
+                self.vars.push(capture.into());
                 self.subtype(&var, &c.upper).ok()?;
                 if let Type::Super(lower) = &c.wildcard {
                     self.subtype(lower, &var).ok()?;
@@ -5759,7 +5940,7 @@ pub(super) fn recovery_argument_target(
             }
             let mut attempt = solver.clone();
             for var in &mut attempt.vars {
-                var.upper = vec![object()];
+                var.upper = vec![object()].into();
                 var.declared_upper_count = 1;
             }
             attempt.functional(ctx, arg, formal).map(|()| attempt)
@@ -6027,7 +6208,7 @@ fn diamond_uncached(
                 && args.is_empty()
                 && let Err(index) = solver.validate_uninferred_uppers(inputs.offset)
             {
-                let var = &mut solver.vars[index];
+                let var = &mut *solver.vars[index];
                 var.upper[var.declared_upper_count..].reverse();
                 applicable = false;
                 bound_error = Some((index, Bound::Upper, Bound::Upper));
@@ -6280,7 +6461,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 let name = format!("{}{site}.{i}.{}", crate::syntax::FRESH_VARIABLE, v.name);
                 Some(Type::Variable(
                     name,
-                    Type::from_bounds(v.upper.clone()).into(),
+                    Type::from_bounds(v.upper.to_vec()).into(),
                 ))
             })
             .collect();
