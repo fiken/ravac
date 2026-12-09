@@ -23,6 +23,8 @@ pub(super) struct YieldTarget {
     slot: Option<usize>,
     /// Type of a dedicated result slot.
     result: Option<Type>,
+    /// Each `yield` loads the result slot again before jumping, like javac's `switchResult`.
+    reload: bool,
     /// The switch's type, known in advance, for converting values left on the stack.
     expected: Option<Type>,
     /// Values yielded across cleanup, with stored type and optional int constant (1 for the taken
@@ -47,6 +49,8 @@ struct YieldExit {
     jump: usize,
     ty: Type,
     int_constant: Option<i32>,
+    /// The value is on the operand stack rather than in the result slot.
+    stacked: bool,
 }
 
 /// javac's `hasTry`. An exception handler sees the selector slot with its selector type, preventing
@@ -63,6 +67,24 @@ fn has_handler(body: &[Statement]) -> bool {
         Stmt::Loop(_, body, update, _) => has_handler(body) || has_handler(update),
         Stmt::If(_, yes, no, _) => has_handler(yes) || has_handler(no),
         Stmt::Switch(switch) => switch.groups.iter().any(|g| has_handler(&g.body)),
+        _ => false,
+    })
+}
+
+/// Statements whose cleanup a `yield` crosses.
+fn has_cleanup(body: &[Statement]) -> bool {
+    body.iter().any(|statement| match &statement.kind {
+        Stmt::Finally(..) | Stmt::Resource(..) | Stmt::Synchronized(..) => true,
+        Stmt::Try(body, ..)
+        | Stmt::Block(body)
+        | Stmt::Locals(body)
+        | Stmt::For(body)
+        | Stmt::Labeled(_, _, body)
+        | Stmt::ForEach(_, _, body)
+        | Stmt::DoWhile(body, _) => has_cleanup(body),
+        Stmt::Loop(_, body, update, _) => has_cleanup(body) || has_cleanup(update),
+        Stmt::If(_, yes, no, _) => has_cleanup(yes) || has_cleanup(no),
+        Stmt::Switch(switch) => switch.groups.iter().any(|g| has_cleanup(&g.body)),
         _ => false,
     })
 }
@@ -195,6 +217,7 @@ impl YieldTarget {
             jump,
             ty,
             int_constant,
+            stacked: false,
         });
         merge_state(&mut self.state, state);
     }
@@ -860,7 +883,7 @@ impl Context<'_, '_> {
                         let number = info.labels.len() as i32;
                         info.labels.push(self.pool.class(&name));
                         info.keys.push((number, index));
-                        info.numbers[index] = Some(number);
+                        info.numbers[index].get_or_insert(number);
                     }
                     self.emit_enum_cases(&mut enum_cases, &mut groups, slot, ty, enum_selector)?;
                     let scope = self.locals.len();
@@ -1285,6 +1308,7 @@ impl Context<'_, '_> {
                 jump: self.code.jump(0xa7, 0),
                 ty: Type::Boolean,
                 int_constant: None,
+                stacked: false,
             });
             merge_state(&mut entry.state, &self.finals);
             entry.taken.extend(branch.jumps);
@@ -1375,13 +1399,20 @@ impl Context<'_, '_> {
             let target = BranchTarget::Yield(index, entry.crossing.len() - 1);
             return self.branch_to(target, self.finals.clone());
         }
+        // javac's `switchResult` is loaded again before the jump.
+        let reload = entry.reload && ty != Type::Void;
+        if reload && let Some(slot) = slot {
+            self.code.load(slot, &ty)?;
+        }
+        let entry = self.yields.last_mut().unwrap();
         entry.exits.push(YieldExit {
             jump: self.code.jump(0xa7, 0),
             ty,
             int_constant,
+            stacked: slot.is_none() || reload,
         });
         merge_state(&mut entry.state, &self.finals);
-        if slot.is_none() {
+        if slot.is_none() || reload {
             self.code.set_depth(0);
         }
         Ok(())
@@ -1606,6 +1637,36 @@ impl Context<'_, '_> {
         Ok(())
     }
 
+    /// javac's `switchResult` temporary for a switch expression with a handler. It is unassigned
+    /// until a `yield` stores to it.
+    fn declare_switch_result(&mut self, scope: usize, ty: &Type, blank: bool) -> Result<usize> {
+        let slot = self.declare(&format!("<switch-result:{scope}>"), ty)?;
+        let at = self.code.position();
+        self.code.default_value(ty);
+        self.code.store(slot, ty)?;
+        if !blank {
+            return Ok(slot);
+        }
+        self.scoped_locals.push(super::ScopedLocal {
+            depth: self.locals.len(),
+            start: self.code.position(),
+            slot,
+            declaration: LocalDecl {
+                type_offset: 0,
+                erroneous_type: false,
+                name_in_initializer: false,
+                identity_span: None,
+                name_offset: 0,
+                annotations: vec![],
+                name: "<switch-result>".into(),
+                ty: Some(ty.clone()),
+                readonly: false,
+            },
+            blank_default: Some(at),
+        });
+        Ok(slot)
+    }
+
     fn handles_null(switch: &Switch) -> bool {
         switch.groups.iter().flat_map(|g| &g.labels).any(|l| {
             matches!(
@@ -1653,11 +1714,12 @@ impl Context<'_, '_> {
                 }
             }
             patterns |= count > 0;
-            if count > 0 && group.labels.len() > 1
-                || group
-                    .guard
-                    .as_ref()
-                    .is_some_and(|(guard, _)| guard.any_binding(true, &|_| true))
+            if count > 0 && group.labels.len() > count
+                || count > 1
+                    && group
+                        .labels
+                        .iter()
+                        .any(|l| matches!(l, CaseLabel::Pattern(p, _) if p.any_binding(&|_| true)))
             {
                 return Ok(false);
             }
@@ -1713,22 +1775,98 @@ impl Context<'_, '_> {
                 self.finals.local_writes.insert(name);
             }
         }
-        let Some((guard, _)) = &group.guard else {
-            return Ok(false);
+        // javac tests each of several patterns again before the guard.
+        let types: Vec<&Type> = group
+            .labels
+            .iter()
+            .filter_map(|label| match label {
+                CaseLabel::Pattern(Pattern::Bind(local, _), _) => local.ty.as_ref(),
+                _ => None,
+            })
+            .collect();
+        let mut misses = vec![];
+        let mut tests = vec![];
+        if types.len() > 1 {
+            for (i, ty) in types.iter().enumerate() {
+                self.code.load(slot, selector)?;
+                let erased = ty.erased();
+                let class = erased.class_name().ok_or("pattern requires a class")?;
+                self.code.indexed(0xc1, self.pool.class(&class), 0);
+                let miss = self.code.jump(0x99, -1);
+                if i + 1 < types.len() || group.guard.is_none() {
+                    tests.push(self.code.jump(0xa7, 0));
+                }
+                if i + 1 < types.len() {
+                    self.land(miss)?;
+                } else {
+                    misses.push(miss);
+                }
+            }
+        }
+        let guard = group
+            .guard
+            .as_ref()
+            .map(|(guard, _)| guard)
+            .filter(|guard| !matches!(self.constant(guard), Ok(Some(Constant::Bool(true)))));
+        let scope = self.locals.len();
+        let mut taken = None;
+        let body = if let Some(guard) = guard {
+            self.land_all(std::mem::take(&mut tests))?;
+            let outer = self.guard_locals.replace(scope);
+            let jumps = self.guard_jumps(guard);
+            self.guard_locals = outer;
+            let (jumps, missed, state) = jumps?;
+            misses.extend(missed);
+            taken = Some(state);
+            jumps
+        } else {
+            tests
         };
-        if matches!(self.constant(guard)?, Some(Constant::Bool(true))) {
+        if body.is_empty() && misses.is_empty() {
             return Ok(false);
         }
-        let outer = self.guard_locals.replace(self.locals.len());
-        let branch = self.condition_jumps(guard, true);
-        self.guard_locals = outer;
-        let branch = branch?;
-        self.code.integer(number + 1, self.pool);
+        let hidden = self.hide_bindings(scope);
+        let count = hidden.len();
+        self.land_all(misses)?;
+        self.code
+            .integer(number + types.len().max(1) as i32, self.pool);
         self.code.store(index, &Type::Int)?;
         self.code.goto(restart)?;
-        self.land_all(branch.jumps)?;
-        self.finals = branch.taken;
+        self.restore_bindings(scope, hidden);
+        self.match_bindings.extend(scope..scope + count);
+        self.land_all(body)?;
+        if let Some(taken) = taken {
+            self.finals = taken;
+        }
         Ok(true)
+    }
+
+    /// javac's jumps for a guard that is true, keeping pattern bindings in scope. Returns the jumps
+    /// to the body, jumps to the restart and the state in the body. Falls through when false.
+    fn guard_jumps(&mut self, guard: &Expr) -> Result<(Vec<usize>, Vec<usize>, FinalAssignments)> {
+        if !guard.any_binding(true, &|_| true) {
+            let scope = self.locals.len();
+            let branch = self.condition_jumps(guard, true)?;
+            // Bindings when false do not reach the restart.
+            self.truncate_locals(scope);
+            return Ok((branch.jumps, vec![], branch.taken));
+        }
+        if let Expr::And(a, b, _) = guard {
+            let left: HashSet<&str> = a.bindings(true).iter().map(|l| l.name.as_str()).collect();
+            if b.bindings(true)
+                .iter()
+                .all(|l| !left.contains(l.name.as_str()))
+            {
+                let first = self.condition_jumps(a, false)?;
+                let (body, mut misses, taken) = self.guard_jumps(b)?;
+                misses.splice(0..0, first.jumps);
+                return Ok((body, misses, taken));
+            }
+        }
+        let branch = self.condition_jumps(guard, false)?;
+        let body = vec![self.code.jump(0xa7, 0)];
+        let taken = std::mem::replace(&mut self.finals, branch.taken);
+        Ok((body, branch.jumps, taken))
     }
 
     /// javac's `Attr`: a switch over an int-convertible or enum selector without patterns or `case
@@ -1905,17 +2043,16 @@ impl Context<'_, '_> {
                         .switch_value(switch, context.clone())
                         .ok(),
                 };
-                match ty.filter(|ty| *ty != Type::Void) {
-                    Some(ty) => {
-                        let slot = self.declare(&format!("<switch-result:{scope}>"), &ty)?;
-                        self.code.default_value(&ty);
-                        self.code.store(slot, &ty)?;
-                        Some((slot, ty))
-                    }
-                    None => None,
-                }
+                ty.filter(|ty| *ty != Type::Void)
             }
             _ => None,
+        };
+        // A `yield` across ravac's cleanup stores into a result slot declared first.
+        let cleanup = switch.groups.iter().any(|g| has_cleanup(&g.body));
+        let mut result = match result {
+            Some(ty) if cleanup => Some((self.declare_switch_result(scope, &ty, false)?, ty)),
+            Some(ty) => Some((usize::MAX, ty)),
+            None => None,
         };
         let expected = match &context {
             Some(
@@ -1995,10 +2132,19 @@ impl Context<'_, '_> {
             self.code.store(slot, &ty)?;
             slot
         };
+        if !indy
+            && !cleanup
+            && let Some((slot, ty)) = &mut result
+        {
+            *slot = self.declare_switch_result(scope, ty, true)?;
+        }
         let restart = if indy {
             let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
             self.code.op(0x03, 1);
             self.code.store(index, &Type::Int)?;
+            if !cleanup && let Some((slot, ty)) = &mut result {
+                *slot = self.declare_switch_result(scope, ty, true)?;
+            }
             let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
             Some((index, self.code.mark(locals)))
         } else {
@@ -2034,9 +2180,19 @@ impl Context<'_, '_> {
                 Type::Object(n) if self.classes.get(n)?.flags & ENUM != 0 => Some(n.as_str()),
                 _ => None,
             };
-            let call = self
-                .pool
-                .enum_switch(enum_selector, std::mem::take(&mut info.labels))?;
+            // javac 23+ passes the selector's own type for targets 23+.
+            let (method, descriptor) = match enum_selector {
+                Some(_) => ("enumSwitch", ty.erased().descriptor()),
+                None if self.classes.compiler_level >= 23 && self.classes.target_level >= 23 => {
+                    ("typeSwitch", ty.erased().descriptor())
+                }
+                None => ("typeSwitch", "Ljava/lang/Object;".into()),
+            };
+            let call = self.pool.switch_bootstrap(
+                method,
+                &descriptor,
+                std::mem::take(&mut info.labels),
+            )?;
             self.code.load(slot, &ty)?;
             self.code.load(index, &Type::Int)?;
             self.code.invoke_dynamic(call, -1);
@@ -2095,6 +2251,7 @@ impl Context<'_, '_> {
                     .as_ref()
                     .map(|(slot, _)| *slot)
                     .or((!stack).then_some(slot)),
+                reload: result.is_some() && !cleanup,
                 result: result.map(|(_, ty)| ty),
                 expected,
                 crossing: vec![],
@@ -2344,6 +2501,22 @@ impl Context<'_, '_> {
                 self.finals = target.state.unwrap();
                 return Ok(SwitchOutcome::Value(result));
             };
+            if target.reload {
+                let (stacked, stored): (Vec<_>, Vec<_>) =
+                    target.exits.into_iter().partition(|e| e.stacked);
+                if !stored.is_empty() {
+                    self.land_all(stored.into_iter().map(|e| e.jump).collect())?;
+                    self.code.load(slot, &result)?;
+                }
+                let locals = self.locals.iter().map(|(_, t)| t.clone()).collect();
+                self.code.land_values(
+                    stacked.into_iter().map(|e| e.jump).collect(),
+                    locals,
+                    &result,
+                )?;
+                self.finals = target.state.unwrap();
+                return Ok(SwitchOutcome::Value(result));
+            }
             let mut done = vec![];
             for exit in target.exits {
                 if exit.ty == result

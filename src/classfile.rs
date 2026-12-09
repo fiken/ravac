@@ -536,10 +536,20 @@ impl Pool {
     }
 
     pub fn enum_switch(&mut self, selector: Option<&str>, labels: Vec<u16>) -> Result<u16> {
-        let (method, descriptor) = match selector {
-            Some(name) => ("enumSwitch", format!("(L{name};I)I")),
-            None => ("typeSwitch", "(Ljava/lang/Object;I)I".into()),
-        };
+        match selector {
+            Some(name) => self.switch_bootstrap("enumSwitch", &format!("L{name};"), labels),
+            None => self.switch_bootstrap("typeSwitch", "Ljava/lang/Object;", labels),
+        }
+    }
+
+    /// A `SwitchBootstraps` call site taking a selector of type `selector` and the restart index.
+    pub fn switch_bootstrap(
+        &mut self,
+        method: &str,
+        selector: &str,
+        labels: Vec<u16>,
+    ) -> Result<u16> {
+        let descriptor = format!("({selector}I)I");
         self.bootstrap_phase = true;
         let bootstrap = self.method("java/lang/runtime/SwitchBootstraps", method, "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;");
         let handle = self.add(Constant::Handle(6, bootstrap));

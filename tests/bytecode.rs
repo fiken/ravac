@@ -120,7 +120,29 @@ public class Main {
         }
     }
     static boolean condition(Object o) { return switch (o) { case String s when s.length() > 1 -> true; default -> false; }; }
+    static int bound(S s) { return switch (s) { case S p when p instanceof A a -> a.x(); case S p -> 0; }; }
+    static int caught(Object o) {
+        int r = switch (o) {
+            case String s -> s.length();
+            case Integer i -> { try { yield Integer.parseInt("" + i); } catch (RuntimeException e) { yield -1; } }
+            default -> 0;
+        };
+        return r * 2;
+    }
+    static long parsed(int x) {
+        return switch (x) { case 1 -> { try { yield Long.parseLong("5"); } catch (NumberFormatException e) { yield 1; } } case 2 -> 7; default -> x; };
+    }
+    static Object id(Object o) { return o; }
+    static String chained(Object o) {
+        switch (o) {
+            case String s when s.length() > 1 && id(s.substring(1)) instanceof String c && c.length() > 1: return "long" + c;
+            case String s when !(id(s) instanceof String c) || c.isEmpty(): return "empty";
+            default: return "d";
+        }
+    }
     public static void main(String[] args) {
+        System.out.println(bound(new A(4)) + bound(C.P) + chained("abc") + chained("ab") + chained("") + chained(1));
+        System.out.println(caught("ab") + caught(12) + caught(1.0) + parsed(1) + parsed(2) + parsed(3));
         for (Object o : new Object[] {null, "", "hi", 15, 3, 2.0}) System.out.println(colons(o));
         for (S s : new S[] {new A(3), new A(-2), new B("abc"), C.P, C.Q}) System.out.println(sealed(s));
         for (E e : new E[] {null, E.X, E.Y, E.Z}) System.out.println(enums(e));
@@ -147,6 +169,8 @@ public class Main {
             "fallthrough",
             "empty",
             "condition",
+            "bound",
+            "chained",
         ],
     );
 }
