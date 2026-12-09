@@ -985,7 +985,10 @@ pub fn compile_shared<'a>(
             return Err(format!("invalid superclass {}", parent.name));
         };
         if (class.local.is_some() || class.anonymous.is_some())
-            && let Some(site) = class.hierarchy_sites.as_ref().and_then(|s| s.parent.as_ref())
+            && let Some(site) = class
+                .hierarchy_sites
+                .as_ref()
+                .and_then(|s| s.parent.as_ref())
         {
             let error = crate::diagnostics::bounds::SupertypeKind::Final(parent.name.clone());
             errors.push(BodyDiagnostic {
@@ -2126,6 +2129,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.local(0x15, 2, 1)?;
                 let init = self.pool.method(parent, "<init>", "(Ljava/lang/String;I)V");
                 self.code.indexed(0xb7, init, -3);
+            } else if parent == "java/lang/Enum"
+                && !delegating
+                && self.diagnostics.is_some()
+                && !matches!(
+                    body.first().map(|s| &s.kind),
+                    Some(Stmt::Super(_, args)) if !args.values.is_empty()
+                )
+            {
+                // javac prepends the name and ordinal to the arguments of a `java.lang.Enum`
+                // constructor call; the class already has `enum.no.subclassing`.
+                if matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..))) {
+                    body = &body[1..];
+                }
+                self.before_super = false;
             } else if let Some(super_init) = self
                 .class
                 .anonymous
@@ -7062,6 +7079,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     .filter(|t| matches!(t, Type::Parameterized(..) | Type::Member(..)))
                     .cloned()
                     .unwrap_or_else(|| Type::Object(owner.name.clone())));
+            }
+            if self.diagnostics.is_some() && !self.probing_types {
+                self.diagnose_argument_expressions(&args.values, false);
+                self.case_error(
+                    args.offset,
+                    BodyError::Invocation("compiler.err.enum.cant.be.instantiated".into()),
+                )?;
+                self.code.op(0x01, 1);
+                return Ok(Type::Object(owner.name.clone()));
             }
             return Err(format!("cannot instantiate {}", owner.name));
         }
