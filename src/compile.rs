@@ -3732,6 +3732,13 @@ impl<'a, 'p> Context<'a, 'p> {
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
         if field.flags & STATIC != 0 {
             if loaded {
+                // javac's TransTypes coerces an intersection-typed selector to the member's owner.
+                if let Some(actual) = &receiver_type
+                    && actual.intersection_bounds().is_some()
+                    && !self.needless_checkcast(actual, &Type::Object(owner.name.clone()))?
+                {
+                    self.checkcast(&Type::Object(owner.name.clone()))?;
+                }
                 self.code.op(0x57, -1);
             }
         } else if qualified {

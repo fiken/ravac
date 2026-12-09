@@ -461,3 +461,46 @@ fn folded_constants_retain_their_qualifying_classes() {
         );
     }
 }
+
+#[test]
+fn string_concatenation_casts_erased_reads_only_to_string() {
+    compare_methods(
+        "concat-erased-reads",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static class Box<E> {
+        @SuppressWarnings("unchecked") E[] data = (E[]) new Object[1];
+        E[] data() { return data; }
+    }
+    static class Strings extends Box<String> {}
+    static <T> T id(T t) { return t; }
+    static String concat(Strings box, List<Integer> numbers, List<StringBuilder> builders) {
+        String s = "" + box.data() + box.data + numbers.get(0) + builders.get(0) + id("z");
+        s += numbers.get(0);
+        return numbers.get(0) + s + id(3) + id(new String[0]).length;
+    }
+    public static void main(String[] args) {
+        System.out.println(concat(new Strings(), List.of(1), List.of(new StringBuilder("b"))).length());
+    }
+}
+"#,
+        &["concat"],
+    );
+}
+
+#[test]
+fn static_members_of_intersection_typed_selectors_cast_to_their_owner() {
+    compare_methods(
+        "static-intersection-selector",
+        r#"package demo;
+import java.io.Serializable;
+interface I { int CONST = 1; }
+public class Main implements Serializable, I {
+    static <T extends Serializable & I> int read(T value) { return value.CONST; }
+    public static void main(String[] args) { System.out.println(read(new Main())); }
+}
+"#,
+        &["read"],
+    );
+}

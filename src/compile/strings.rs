@@ -449,7 +449,23 @@ impl Context<'_, '_> {
             self.concat_literal(&mut call, s);
             return self.concat_tail(call, terms, &None);
         }
-        let mut ty = self.first_add_operand(first, terms.peek().unwrap().0)?;
+        let next = terms.peek().unwrap().0;
+        let mut ty = self.deferring_read(first, |s| s.first_add_operand(first, next))?;
+        if self
+            .erased_read
+            .as_ref()
+            .is_some_and(|r| Some(r.offset) == erasure::read_site(first))
+        {
+            let concat = ty == string
+                || matches!(next, Expr::String(_))
+                || ty.reference()
+                    && self.type_probe(&mut Pool::default()).expr(next).ok() == Some(string.clone());
+            if concat {
+                ty = self.concat_read(first, ty)?;
+            } else {
+                self.coerce_erased_read(first, &ty)?;
+            }
+        }
         while let Some((rhs, site)) = terms.next() {
             if ty == string || matches!(rhs, Expr::String(_)) {
                 let terms = std::iter::once((rhs, site)).chain(terms);
@@ -536,9 +552,29 @@ impl Context<'_, '_> {
                 Some(offsets),
                 ConditionalContext::StringOperand,
             )?,
-            _ => self.expr(expr)?,
+            _ => {
+                let ty = self.deferring_read(expr, |s| s.expr(expr))?;
+                self.concat_read(expr, ty)?
+            }
         };
         self.concat_operand(ty, offset, compound)
+    }
+
+    /// Like javac's `TransTypes`, an erased generic read is cast only for the `String`
+    /// concatenation operator. Other references use the `Object` operator and keep their erasure.
+    fn concat_read(&mut self, expr: &Expr, ty: Type) -> Result<Type> {
+        let Some(read) = self.take_erased_read(expr) else {
+            return Ok(ty);
+        };
+        if ty == Type::Object(STRING.into()) || !ty.reference() {
+            self.coerce_read(&read, &ty)?;
+            return Ok(ty);
+        }
+        Ok(if self.needless_checkcast(&read.descriptor, &ty)? {
+            ty
+        } else {
+            read.descriptor.clone()
+        })
     }
 
     fn concat_from_value<'e>(
