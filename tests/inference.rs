@@ -2924,3 +2924,20 @@ class G<N extends Node<N,E>, E extends Edge<N,E>> {
         &[],
     );
 }
+
+#[test]
+fn fresh_variables_see_instantiated_variables_in_their_bounds() {
+    compare_diagnostics(
+        "inference-fresh-after-instantiation",
+        &[(
+            "X.java",
+            r#"public class X {
+    void m(EntityKey k) { condense(k); }
+    <I, E extends EntityType<I, E, K>, K extends EntityKey<I>> void condense(K entityKey) {}
+    public class EntityKey<I> {}
+    public interface EntityType<I, E extends EntityType<I, E, K>, K extends EntityKey<I>> {}
+}"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+}

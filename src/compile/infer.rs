@@ -1884,7 +1884,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return None;
         }
         let name = |a: usize| format!("{prefix}{a}.{}", self.vars[a].name);
-        let mut inner: Vec<Option<Type>> = vec![None; self.vars.len()];
+        // Bounds recorded before other variables were instantiated still mention them.
+        let mut inner: Vec<Option<Type>> = self
+            .vars
+            .iter()
+            .map(|var| var.eq.iter().find(|t| proper(t)).cloned())
+            .collect();
         let mut links = vec![];
         for &a in set {
             let link = std::rc::Rc::new(crate::syntax::VariableDeclaration::default());
