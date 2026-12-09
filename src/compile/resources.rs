@@ -12,7 +12,7 @@ pub(super) struct Cleanup {
     finalizer: Finalizer,
     scope: CopyScope,
     /// javac's `gaps`: ranges of finalizer copies excluded from the handlers.
-    gaps: Vec<usize>,
+    pub(super) gaps: Vec<usize>,
     missing_return_fields: Vec<(String, Option<usize>)>,
     branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }

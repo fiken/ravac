@@ -9573,7 +9573,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let (max_stack, max_locals) = (self.code.max_stack, self.code.max_locals);
         self.code.set_alive(false);
         self.code.skipped += 1;
+        // Lower removes the branch, so its exits leave no finalizer gaps.
+        let gaps: Vec<usize> = self.resources.iter().map(|r| r.gaps.len()).collect();
         let result = f(self);
+        for (cleanup, len) in self.resources.iter_mut().zip(gaps) {
+            cleanup.gaps.truncate(len);
+        }
         self.code.skipped -= 1;
         if self.code.position() > start {
             self.code.discard_empty_try(start);
