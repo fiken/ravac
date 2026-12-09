@@ -1428,11 +1428,31 @@ impl<'a> Context<'a, '_> {
                             && (*prior_params == params
                                 || prior_owner.flags & INTERFACE == 0
                                     && erased_parameters(&prior_params, &params));
+                        // javac compares the signatures as members of the overriding class,
+                        // not of the receiver, unless a concrete method implements an abstract
+                        // or default one.
+                        let declared = || {
+                            if (method.flags & ABSTRACT != 0 || declaring.flags & INTERFACE != 0)
+                                && prior_method.flags & ABSTRACT == 0
+                            {
+                                return true;
+                            }
+                            let erased: Vec<_> =
+                                method.params.iter().map(|(_, t)| t.erased()).collect();
+                            prior_method.params.iter().map(|(_, t)| t.erased()).eq(erased)
+                                || clashes::declared_subsignature(
+                                    self.classes,
+                                    prior_owner,
+                                    prior_method,
+                                    declaring,
+                                    method,
+                                )
+                        };
                         if (matching_parameters || method.generic())
                             && self
                                 .classes
                                 .is_subtype(&prior_owner.name, &declaring.name)?
-                            && (matching_parameters
+                            && (matching_parameters && declared()
                                 || clashes::declared_subsignature(
                                     self.classes,
                                     prior_owner,
