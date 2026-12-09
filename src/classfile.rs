@@ -777,6 +777,8 @@ pub struct Code {
     /// The constructor's `this.this$N = this$N` and its required stack depth. Remove it if the
     /// field is omitted. Otherwise fill in the field index during serialization.
     outer_this_store: Option<OuterStore>,
+    /// The constant pushed by the code's final bytes, which a conversion may replace.
+    constant_push: Option<(usize, crate::constant::Constant)>,
 }
 
 impl Code {
@@ -835,6 +837,11 @@ impl Code {
                 .map(|(s, j, b)| (base + s, base + j, b)),
         );
         self.debug.append(expression.debug, base);
+        if let Some((start, value)) = expression.constant_push
+            && expression.frames.is_empty()
+        {
+            self.constant_push = Some((base + start, value));
+        }
         self.bytes.extend(expression.bytes);
         Ok(())
     }
@@ -844,6 +851,19 @@ impl Code {
         debug_assert!(self.depth >= 0);
         self.max_stack =
             (self.depth + i32::from(self.field_receiver.is_some())).max(self.max_stack);
+    }
+    /// Removes a trailing one-byte push of `opcode` that ends the code, if there is one.
+    pub fn retract_push(&mut self, opcode: u8) -> bool {
+        let end = self.bytes.len();
+        if self.bytes.last() != Some(&opcode) || self.frames.contains_key(&end) {
+            return false;
+        }
+        if end >= 2 && matches!(self.bytes[end - 2], 0x10 | 0x12 | 0x15..=0x19 | 0xbc) {
+            return false;
+        }
+        self.bytes.pop();
+        self.depth -= 1;
+        true
     }
     pub fn ldc(&mut self, index: u16) {
         if let Ok(index) = u8::try_from(index) {
@@ -1039,17 +1059,74 @@ impl Code {
             Literal::String(s) => self.ldc(pool.string(s)),
         }
     }
+    /// javac's `ImmediateItem.load`.
     pub fn float(&mut self, value: f32, pool: &mut Pool) {
-        self.ldc(pool.add(Constant::Float(value.to_bits())));
+        let start = self.bytes.len();
+        if value.to_bits() == 0 || value == 1.0 || value == 2.0 {
+            self.op(0x0b + value as u8, 1);
+        } else {
+            self.ldc(pool.add(Constant::Float(value.to_bits())));
+        }
+        self.constant_push = Some((start, crate::constant::Constant::Float(value)));
     }
     pub fn double(&mut self, value: f64, pool: &mut Pool) {
-        self.indexed(0x14, pool.add(Constant::Double(value.to_bits())), 2);
+        let start = self.bytes.len();
+        if value.to_bits() == 0 || value == 1.0 {
+            self.op(0x0e + value as u8, 2);
+        } else {
+            self.indexed(0x14, pool.add(Constant::Double(value.to_bits())), 2);
+        }
+        self.constant_push = Some((start, crate::constant::Constant::Double(value)));
     }
     pub fn long(&mut self, value: i64, pool: &mut Pool) {
+        let start = self.bytes.len();
         match value {
             0 | 1 => self.op(0x09 + value as u8, 2),
             _ => self.indexed(0x14, pool.add(Constant::Long(value)), 2),
         }
+        self.constant_push = Some((start, crate::constant::Constant::Long(value)));
+    }
+    /// Pushes a numeric constant of `ty` like javac's `ImmediateItem`.
+    pub fn numeric_constant(
+        &mut self,
+        value: crate::constant::Constant,
+        ty: &Type,
+        pool: &mut Pool,
+    ) -> bool {
+        use crate::constant::Constant as Value;
+        match value.cast(ty) {
+            Some(Value::Long(n)) => self.long(n, pool),
+            Some(Value::Float(n)) => self.float(n, pool),
+            Some(Value::Double(n)) => self.double(n, pool),
+            Some(Value::Bool(b)) => self.integer(i32::from(b), pool),
+            Some(v) => match v.as_int() {
+                Some(n) => self.integer(n, pool),
+                None => return false,
+            },
+            None => return false,
+        }
+        true
+    }
+    /// Removes the constant the code ends with, unless a branch lands after its start.
+    pub fn take_constant_push(&mut self) -> Option<crate::constant::Constant> {
+        let (start, value) = self.constant_push.take()?;
+        let end = start + match &value {
+            crate::constant::Constant::Long(0 | 1) => 1,
+            crate::constant::Constant::Long(_) | crate::constant::Constant::Double(_) => {
+                if matches!(self.bytes.get(start), Some(0x0e | 0x0f)) { 1 } else { 3 }
+            }
+            _ => match self.bytes.get(start)? {
+                0x02..=0x0d => 1,
+                0x10 | 0x12 => 2,
+                _ => 3,
+            },
+        };
+        if end != self.bytes.len() || self.frames.range(start + 1..).next().is_some() {
+            return None;
+        }
+        self.bytes.truncate(start);
+        self.depth -= value.ty().width();
+        Some(value)
     }
     pub fn default_value(&mut self, ty: &Type) {
         match ty {
@@ -1081,6 +1158,11 @@ impl Code {
         self.local(op, slot, -ty.width())
     }
     pub fn integer(&mut self, value: i32, pool: &mut Pool) {
+        let start = self.bytes.len();
+        self.push_int(value, pool);
+        self.constant_push = Some((start, crate::constant::Constant::Int(value)));
+    }
+    fn push_int(&mut self, value: i32, pool: &mut Pool) {
         match value {
             -1..=5 => self.op((3 + value) as u8, 1),
             -128..=127 => {

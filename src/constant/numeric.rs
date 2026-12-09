@@ -76,7 +76,7 @@ impl Constant {
         })
     }
 
-    pub(super) fn cast(self, ty: &Type) -> Option<Self> {
+    pub(crate) fn cast(self, ty: &Type) -> Option<Self> {
         // A floating-point cast to byte, short or char goes through int, with saturation.
         let as_int = || {
             Some(match self {

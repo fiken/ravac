@@ -3,6 +3,7 @@ mod text;
 
 use crate::syntax::{BinaryOp, Compare, Expr, Result, Shift, Type, UnaryOp};
 
+#[derive(Clone)]
 pub enum Constant {
     Byte(i8),
     Short(i16),

@@ -524,3 +524,42 @@ public class Main {
         &["exact", "wide"],
     );
 }
+
+#[test]
+fn constants_load_their_value_and_compare_against_null_and_zero_like_javac() {
+    compare_methods(
+        "constant-operands",
+        r#"package demo;
+public class Main {
+    static final int Z = 5;
+    static Object constants() {
+        float f = 1.0f; double d = 0; long l = 2; double e = 1.0; float g = 2;
+        long m = Z * 2; int i = 2 * 3; boolean t = 1 < 2; char c = (char) 65; float h = -1;
+        return "" + f + d + l + e + g + m + i + t + c + h;
+    }
+    static long promoted(long l, int i, double d, Long boxed) {
+        return (l + 1) + (1 + l) + (i + l) + (long) (d * 2) + (boxed + 1);
+    }
+    static int compares(Object o, int i, boolean b, char c) {
+        int n = 0;
+        if (o != null) n++;
+        if (o == null) n++;
+        if (null == o) n++;
+        if (i == 0) n++;
+        if (i < 0) n++;
+        if (0 != i) n++;
+        if (b == false) n++;
+        if (c == '\0') n++;
+        return n;
+    }
+    public static void main(String[] args) {
+        System.out.println(constants());
+        System.out.println(promoted(4, 5, 1.5, 7L));
+        System.out.println(compares(null, 0, false, 'x'));
+    }
+}
+"#,
+        &["constants", "promoted", "compares"],
+    );
+}
+

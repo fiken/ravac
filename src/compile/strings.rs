@@ -317,6 +317,14 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
+        self.constant_with(expr, self.pool.emitting && self.classes.lint_cast)
+    }
+
+    pub(super) fn constant_without_lint(&self, expr: &Expr) -> Result<Option<Constant>> {
+        self.constant_with(expr, false)
+    }
+
+    fn constant_with(&self, expr: &Expr, lint: bool) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
             let search = match expr {
                 Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
@@ -370,7 +378,7 @@ impl Context<'_, '_> {
                 Ok(None)
             }
         };
-        if self.pool.emitting && self.classes.lint_cast {
+        if lint {
             constant::evaluate_with_casts(expr, &field, &|target, value, site| {
                 if let Ok(source) = self.type_probe(&mut Pool::default()).expr(value) {
                     self.redundant_cast(&source, target, site);
@@ -708,7 +716,8 @@ impl Context<'_, '_> {
                 ctx.start_string(lhs)?;
                 Ok(Type::Object(BUILDER.into()))
             } else {
-                ctx.unbox_operand(lhs)
+                let lhs = ctx.unbox_operand(lhs)?;
+                Ok(ctx.promote_left(&lhs, rhs))
             }
         })?;
         if concat && self.classes.concat_mode != ConcatMode::Inline {

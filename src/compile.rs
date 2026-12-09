@@ -6378,6 +6378,38 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
+        let operation = matches!(
+            expr,
+            Expr::Binary(..)
+                | Expr::Unary(..)
+                | Expr::ReferenceCast(..)
+                | Expr::Conditional(..)
+                | Expr::Compare(..)
+                | Expr::And(..)
+                | Expr::Or(..)
+        );
+        let value = if operation {
+            self.constant_without_lint(expr)?
+        } else {
+            None
+        };
+        let Some(value) = value.filter(|v| !matches!(v, crate::constant::Constant::Text(_))) else {
+            return self.unfolded_expr(expr);
+        };
+        // javac's `Gen.genExpr` loads a constant expression's value. Compile the operation only
+        // for its diagnostics.
+        let outer = std::mem::take(&mut self.code);
+        let result = self.unfolded_expr(expr);
+        let code = std::mem::replace(&mut self.code, outer);
+        let ty = result?;
+        if !(!ty.reference() && ty != Type::Void && self.code.numeric_constant(value, &ty, self.pool)) {
+            self.code.default_value(&ty);
+        }
+        self.code.max_locals = self.code.max_locals.max(code.max_locals);
+        Ok(ty)
+    }
+
+    fn unfolded_expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
             Expr::TemplateProcessor { receiver, .. } => {
                 let actual = self.materialized_expr(receiver)?;
@@ -6795,8 +6827,15 @@ impl<'a, 'p> Context<'a, 'p> {
         if op == BinaryOp::Add {
             return self.add_value(lhs, rhs, site, compound);
         }
-        let (left, declared_right) =
-            self.binary_operands(lhs.clone(), rhs, |ctx, left, _| ctx.unbox_operand(left))?;
+        let promotes = !matches!(op, BinaryOp::Shift(_));
+        let (left, declared_right) = self.binary_operands(lhs.clone(), rhs, |ctx, left, right| {
+            let left = ctx.unbox_operand(left)?;
+            Ok(if promotes {
+                ctx.promote_left(&left, right)
+            } else {
+                left
+            })
+        })?;
         let right = self.unbox_operand(&declared_right)?;
         if !operators::OperatorKind::of(op).accepts(&left, &right) {
             let recovery = self.reject_binary(
@@ -6876,6 +6915,15 @@ impl<'a, 'p> Context<'a, 'p> {
         })
     }
     fn convert_numeric(&mut self, from: &Type, to: &Type) {
+        if from.numeric_kind() != to.numeric_kind()
+            && let Some(value) = self.code.take_constant_push()
+        {
+            let ty = value.ty();
+            if self.code.numeric_constant(value.clone(), to, self.pool) {
+                return;
+            }
+            self.code.numeric_constant(value, &ty, self.pool);
+        }
         let opcode = match (from.numeric_kind(), to.numeric_kind()) {
             (0, 1) => 0x85,
             (0, 2) => 0x86,
@@ -6907,6 +6955,19 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.convert_numeric(right, &target);
         Ok(target)
+    }
+    /// Converts the stacked left operand to the promoted type before the right one is evaluated,
+    /// as javac's `Gen.visitBinary` does.
+    fn promote_left(&mut self, left: &Type, right: &Type) -> Type {
+        let right = conversions::unboxed(right).unwrap_or_else(|| right.clone());
+        if !left.numeric() || !right.numeric() || left.numeric_kind() >= right.numeric_kind() {
+            return left.clone();
+        }
+        let target = [Type::Int, Type::Long, Type::Float, Type::Double]
+            [right.numeric_kind() as usize]
+            .clone();
+        self.convert_numeric(left, &target);
+        target
     }
     fn arithmetic(&mut self, left: &Type, right: &Type, opcode: u8) -> Result<Type> {
         let ty = self.promote(left, right)?;
@@ -8409,11 +8470,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     let object = Type::Object("java/lang/Object".into());
                     ctx.coerce_read(&read, if right.reference() { &object } else { left })?;
                 }
-                if equality && right.reference() || failed_left {
-                    Ok(left.clone())
-                } else {
-                    ctx.unbox_operand(left)
+                if failed_left {
+                    return Ok(left.clone());
                 }
+                let left = if equality && right.reference() {
+                    left.clone()
+                } else {
+                    ctx.unbox_operand(left)?
+                };
+                Ok(ctx.promote_left(&left, right))
             })?;
         if declared_right == Type::Void {
             self.report_body_error(site.right, BodyError::VoidNotAllowed)?;
@@ -8485,6 +8550,16 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.case_error(offset, BodyError::Incomparable(left, right))?;
                 }
             }
+            // javac's `Gen.completeBinop` tests a null literal operand with ifnull/ifnonnull.
+            if matches!(rhs, Expr::Null) && self.code.retract_push(0x01) {
+                return Ok(self.code.jump(
+                    match op {
+                        Compare::Eq => 0xc7,
+                        _ => 0xc6,
+                    },
+                    -1,
+                ));
+            }
             match op {
                 Compare::Eq => 0xa6,
                 Compare::Ne => 0xa5,
@@ -8497,6 +8572,28 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 expect(self.classes, &left, &Type::Int)?;
                 expect(self.classes, &right, &Type::Int)?;
+            }
+            use crate::constant::Constant;
+            let zero = match self.constant(rhs)? {
+                Some(Constant::Int(v)) => v == 0,
+                Some(Constant::Short(v)) => v == 0,
+                Some(Constant::Byte(v)) => v == 0,
+                Some(Constant::Char(v)) => v == 0,
+                Some(Constant::Bool(v)) => !v,
+                _ => false,
+            };
+            if zero && self.code.retract_push(0x03) {
+                return Ok(self.code.jump(
+                    match op {
+                        Compare::Eq => 0x9a,
+                        Compare::Ne => 0x99,
+                        Compare::Lt => 0x9c,
+                        Compare::Le => 0x9d,
+                        Compare::Gt => 0x9e,
+                        Compare::Ge => 0x9b,
+                    },
+                    -1,
+                ));
             }
             match op {
                 Compare::Eq => 0xa0,
