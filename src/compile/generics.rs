@@ -1242,7 +1242,6 @@ pub(super) fn constructed_type(
             || matches!(target, Type::Parameterized(_, args) if args.iter().all(|t|
                 !matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))))
     {
-        check_type(target, classes)?;
         return Ok(target.clone());
     }
     let raw = Type::Object(class.name.clone());

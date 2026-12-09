@@ -123,9 +123,9 @@ impl<'a> Context<'a, '_> {
                 (None, name)
             }
             Expr::Field(receiver, name, _) => (Some(receiver.as_ref()), name),
-            Expr::Index(base, index, _) => {
+            Expr::Index(base, index, site) => {
                 return Ok(self
-                    .array_index(base, index)?
+                    .array_index(base, index, *site)?
                     .map(|ty| (UpdateTarget::Array, ty)));
             }
             _ => return Err("expected a variable to update".into()),
@@ -133,6 +133,11 @@ impl<'a> Context<'a, '_> {
         self.guard_assignment(place)?;
         let member = self.field_access(receiver, name, place.member_offset(), FieldUse::Write)?;
         if matches!(member, Member::Missing) {
+            return Ok(None);
+        }
+        if matches!(member, Member::ArrayLength) {
+            self.assignment_error(AssignmentError::FinalLocal, name, place.member_offset())?;
+            self.code.op(0x57, -1);
             return Ok(None);
         }
         let capture = member.capture();

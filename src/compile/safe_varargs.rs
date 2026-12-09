@@ -76,6 +76,25 @@ pub(super) fn check_declaration(
     None
 }
 
+/// `@SafeVarargs` on a record component reaches its implicit accessor, which is never varargs.
+pub(super) fn check_accessor(classes: &Classes<'_>, method: &Method) -> Option<(usize, String)> {
+    if method.source_span.is_some() || !annotated(method) {
+        return None;
+    }
+    let offset = method
+        .annotations
+        .iter()
+        .find(|a| a.name == "java/lang/SafeVarargs")?
+        .offset?;
+    let symbol = crate::diagnostics::method_symbol(classes, method, &method.name);
+    Some((
+        offset,
+        format!(
+            "compiler.err.varargs.invalid.trustme.anno: java.lang.SafeVarargs, (compiler.misc.varargs.trustme.on.non.varargs.accessor: {symbol})"
+        ),
+    ))
+}
+
 fn mentions_variable(ty: &Type) -> bool {
     match ty {
         Type::Variable(..) | Type::Capture(_) => true,

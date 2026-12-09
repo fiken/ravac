@@ -507,9 +507,15 @@ impl Context<'_, '_> {
         offset: Option<usize>,
     ) -> Result<bool> {
         let scope = self.locals.len();
-        let ty = self.materialized_expr(monitor)?;
+        let mut ty = self.materialized_expr(monitor)?;
         if !ty.reference() {
-            return Err("synchronized requires a reference".into());
+            let Some(site) = offset else {
+                return Err("synchronized requires a reference".into());
+            };
+            self.report_body_error(site, BodyError::TypeTestOperand(ty.clone()))?;
+            self.discard(&ty);
+            self.code.op(0x01, 1);
+            ty = Type::Object("java/lang/Object".into());
         }
         if self.pool.emitting
             && let Some(offset) = offset

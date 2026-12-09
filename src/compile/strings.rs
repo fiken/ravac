@@ -214,6 +214,7 @@ impl Context<'_, '_> {
             self.array_initializer(
                 &Type::Object("java/lang/Object".into()).array_of(1),
                 values,
+                &[],
                 None,
             )?;
             self.code.integer(fragments.len() as i32, self.pool);

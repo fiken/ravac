@@ -702,11 +702,14 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 };
                 let inaccessible = match search {
                     FieldSearch::Inaccessible(owner, field) => Some((owner, field)),
+                    // Outside every class body, as for a top-level class's annotations, no private
+                    // member is accessible.
                     FieldSearch::Found(owner, field)
                         if field.flags & crate::syntax::PRIVATE != 0
-                            && !self
-                                .classes
-                                .member_accessible(context, owner, field.flags)? =>
+                            && (scope.is_none()
+                                || !self
+                                    .classes
+                                    .member_accessible(context, owner, field.flags)?) =>
                     {
                         Some((owner, field))
                     }

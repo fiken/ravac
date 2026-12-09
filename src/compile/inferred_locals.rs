@@ -29,7 +29,7 @@ impl Context<'_, '_> {
             None => "local.missing.init",
             Some(Expr::Lambda(_)) => "local.lambda.missing.target",
             Some(Expr::MethodReference(..)) => "local.mref.missing.target",
-            Some(Expr::ArrayInit(.., false)) => "local.array.missing.target",
+            Some(Expr::ArrayInit(_, _, _, _, false, _)) => "local.array.missing.target",
             Some(expr) => {
                 self.check_local_annotations(local, init)?;
                 let reported = Rc::new(Cell::new(false));

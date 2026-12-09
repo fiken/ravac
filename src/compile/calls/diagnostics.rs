@@ -2698,12 +2698,19 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(Some(message));
         }
+        // javac's enum constructors have no name and ordinal parameters.
+        let hidden = if constructor && owner.flags & ENUM != 0 {
+            2
+        } else {
+            0
+        };
+        let shown_arguments = &arguments[hidden.min(arguments.len())..];
         let actual = match shown {
             Some(shown) => shown.to_string(),
-            None if arguments.is_empty() => "compiler.misc.no.args".into(),
+            None if shown_arguments.is_empty() => "compiler.misc.no.args".into(),
             None => {
                 let _scope = clauses.scope(self.classes, caller);
-                argument_types(&mut TypePrinter::new(self.classes), arguments)
+                argument_types(&mut TypePrinter::new(self.classes), shown_arguments)
             }
         };
         let mut details = Vec::new();
@@ -2809,6 +2816,7 @@ impl<'a> Context<'a, '_> {
                 None
             };
             let params = declared.as_deref().unwrap_or(&declaration.params);
+            let params = &params[hidden.min(params.len())..];
             let declaring = TypePrinter::new(self.classes).class_name(&m.symbol_owner().name);
             let _method_names = clauses.scope_for(self.classes, &|name| member_scope(m, name));
             let symbol = crate::diagnostics::instantiated_method_symbol(

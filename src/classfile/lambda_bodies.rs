@@ -110,7 +110,7 @@ impl Tree {
             }
             ClassLiteral(t, _) => op("class", vec![ty(t)]),
             TypeQualifier(t, _) => ty(t),
-            ArrayInit(t, exprs, annotations, _, explicit) if annotations.is_empty() => {
+            ArrayInit(t, exprs, annotations, _, explicit, _) if annotations.is_empty() => {
                 let mut nodes = vec![ty(t)];
                 nodes.extend(exprs.iter().map(child).collect::<Option<Vec<_>>>()?);
                 op(

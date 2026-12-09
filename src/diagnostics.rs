@@ -1127,6 +1127,7 @@ pub enum BodyError {
     UnexpectedFunctional(&'static str),
     ExactTypeRequired(Type),
     ForeachNotApplicable(Type),
+    ArrayRequired(Type),
     /// `None` for javac's `Type.noType` inside an erroneous initializer.
     IllegalInitializer(Option<Type>),
     EnumSuperCall(String),
@@ -1328,6 +1329,10 @@ impl BodyError {
                 "unexpected type\n  required: reference\n  found:    {}",
                 TypePrinter::new(classes).print(ty)
             ),
+            Self::ArrayRequired(ty) => format!(
+                "array required, but {} found",
+                TypePrinter::new(classes).print(ty)
+            ),
             Self::ForeachNotApplicable(ty) => format!(
                 "for-each not applicable to expression type\n  required: array or java.lang.Iterable\n  found:    {}",
                 TypePrinter::new(classes).print(ty)
@@ -1508,6 +1513,12 @@ impl BodyError {
                 "compiler.err.type.found.req: {}, (compiler.misc.type.req.ref)",
                 TypePrinter::new(classes).print(ty)
             ),
+            Self::ArrayRequired(ty) => {
+                return format!(
+                    "compiler.err.array.req.but.found: {}",
+                    TypePrinter::new(classes).print(ty)
+                );
+            }
             Self::ForeachNotApplicable(ty) => {
                 return format!(
                     "compiler.err.foreach.not.applicable.to.type: {}, (compiler.misc.type.req.array.or.iterable)",

@@ -2368,6 +2368,8 @@ pub struct QualifiedNew {
     pub name_site: usize,
     pub type_site: usize,
     pub types: Option<Vec<Type>>,
+    /// javac's position of each type argument.
+    pub type_positions: Vec<usize>,
     pub args: InvocationArgs,
     pub annotations: Vec<Annotation>,
 }
@@ -2386,7 +2388,8 @@ pub enum Expr {
     Char(u16),
     Lambda(Box<Lambda>),
     /// The last field is true for `new T[] {...}` and false for a plain `{...}` initializer.
-    ArrayInit(Type, Vec<Expr>, Vec<Annotation>, usize, bool),
+    /// javac's preferred positions of the elements follow.
+    ArrayInit(Type, Box<[Expr]>, Box<[Annotation]>, usize, bool, Box<[usize]>),
     NewArray(Type, Vec<LocatedExpr>, Vec<Annotation>),
     Anonymous(String, Box<InvocationArgs>),
     /// `C.this` with the dot position.
@@ -2645,9 +2648,8 @@ impl Expr {
             Self::New(_, args, _, _) | Self::Anonymous(_, args) | Self::EnumNew(args) => {
                 args.values.iter().any(Self::branches)
             }
-            Self::ArrayInit(_, args, ..) | Self::TemplateLiteral(_, args) => {
-                args.iter().any(Self::branches)
-            }
+            Self::ArrayInit(_, args, ..) => args.iter().any(Self::branches),
+            Self::TemplateLiteral(_, args) => args.iter().any(Self::branches),
             Self::TemplateProcessor { receiver, .. } => receiver.branches(),
             Self::ReferenceCast(_, value, ..)
             | Self::Field(value, _, _)
@@ -2691,9 +2693,8 @@ impl Expr {
             | Self::Anonymous(_, args)
             | Self::EnumNew(args)
             | Self::ConstructorInvocation(_, args) => args.values.iter().any(Self::contains_switch),
-            Self::ArrayInit(_, args, ..) | Self::TemplateLiteral(_, args) => {
-                args.iter().any(Self::contains_switch)
-            }
+            Self::ArrayInit(_, args, ..) => args.iter().any(Self::contains_switch),
+            Self::TemplateLiteral(_, args) => args.iter().any(Self::contains_switch),
             Self::Erroneous(_, args) => args.iter().any(Self::contains_switch),
             Self::TemplateProcessor { receiver, .. } => receiver.contains_switch(),
             Self::ReferenceCast(_, value, ..)
@@ -8149,12 +8150,15 @@ impl<'a> Parser<'a> {
         self.need("{")?;
         self.skip_empty_list_comma(&["}"]);
         let mut values = vec![];
+        let mut starts = vec![];
         while !self.take("}") {
+            let mut at = self.words[self.pos].0;
             let value = if self.peek() == "{" {
-                self.array_initializer(element.clone(), vec![], self.words[self.pos].0, false)?
+                self.array_initializer(element.clone(), vec![], at, false)?
             } else {
-                self.expr(0)?
+                self.expr_at(0, &mut at)?
             };
+            starts.push(at);
             values.push(value);
             if self.take("}") {
                 break;
@@ -8167,7 +8171,14 @@ impl<'a> Parser<'a> {
         if matches!(ty, Type::Array(_)) && !ty.reifiable() {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
-        Ok(Expr::ArrayInit(ty, values, annotations, offset, explicit))
+        Ok(Expr::ArrayInit(
+            ty,
+            values.into(),
+            annotations.into(),
+            offset,
+            explicit,
+            starts.into(),
+        ))
     }
     fn explicit_constructor_args(&mut self, own: bool, selector: usize) -> Result<InvocationArgs> {
         if let Some(record) = &mut self.record_constructor
@@ -8815,15 +8826,14 @@ impl<'a> Parser<'a> {
             }
             let diamond = angle && self.take(">");
             let arguments_start = annotations.len();
-            let arguments = if angle && !diamond {
-                self.declared_arguments_at(
-                    &mut annotations,
-                    base == "Ljava/lang/Class;",
-                    true,
-                    &mut vec![],
-                )?
+            let mut positions = vec![];
+            let (arguments, mut applications) = if angle && !diamond {
+                let class_owner = base == "Ljava/lang/Class;";
+                self.with_type_applications(self.locate_bounds, |p| {
+                    p.declared_arguments_at(&mut annotations, class_owner, true, &mut positions)
+                })?
             } else {
-                vec![]
+                (vec![], vec![])
             };
             let depth = match base.strip_prefix('L').and_then(|b| b.strip_suffix(';')) {
                 Some(class) => self.inner_type_depth(class)?,
@@ -8857,6 +8867,15 @@ impl<'a> Parser<'a> {
                 ty,
                 angle.then_some(angle_offset),
             )?;
+            if self.locate_bounds && !positions.is_empty() && !invalid {
+                applications.push(TypeApplication {
+                    ty: ty.clone(),
+                    arguments: positions,
+                });
+                self.checks
+                    .type_applications
+                    .insert(TypeUseSite::At(angle_offset), applications.into());
+            }
             let mut creation = CreationSite {
                 name: class_offset,
                 arguments: angle.then_some(angle_offset),
@@ -9140,11 +9159,20 @@ impl<'a> Parser<'a> {
                 let name_site = self.words[self.pos].0;
                 let member = self.name()?;
                 let angle = self.words[self.pos].0;
+                let mut type_positions = vec![];
                 let types = if self.take("<") {
                     Some(if self.take(">") {
                         vec![]
                     } else {
-                        self.declared_arguments_at(&mut annotations, false, false, &mut vec![])?
+                        self.with_type_applications(self.locate_bounds, |p| {
+                            p.declared_arguments_at(
+                                &mut annotations,
+                                false,
+                                false,
+                                &mut type_positions,
+                            )
+                        })?
+                        .0
                     })
                 } else {
                     None
@@ -9180,6 +9208,7 @@ impl<'a> Parser<'a> {
                         name_site,
                         type_site: if types.is_some() { angle } else { type_start },
                         types,
+                        type_positions,
                         args,
                         annotations,
                     }),

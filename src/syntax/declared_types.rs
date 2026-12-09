@@ -45,7 +45,7 @@ impl Parser<'_> {
         Ok(ty)
     }
 
-    fn with_type_applications<R>(
+    pub(super) fn with_type_applications<R>(
         &mut self,
         enabled: bool,
         parse: impl FnOnce(&mut Self) -> Result<R>,
@@ -321,6 +321,9 @@ impl Parser<'_> {
                 self.warnings.identity_type(bound, offset, offset);
             }
             if !duplicate {
+                if !self.type_variables.contains_key(&name) && !matches!(self.peek(), ">" | ",") {
+                    return Err(self.expected(&[">"]));
+                }
                 let variable = self
                     .type_variables
                     .get_mut(&name)

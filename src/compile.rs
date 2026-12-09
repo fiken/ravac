@@ -1098,7 +1098,8 @@ pub fn compile_shared<'a>(
                 .iter()
                 .find(|c| method.params.is_empty() && c.name == method.name)
         });
-        for (offset, message) in record_member_errors(class, method) {
+        let accessor_error = component.and_then(|_| safe_varargs::check_accessor(classes, method));
+        for (offset, message) in record_member_errors(class, method).into_iter().chain(accessor_error) {
             let Some(errors) = diagnostics.as_deref_mut() else {
                 return Err(format!("invalid record member {}", method.name));
             };
@@ -2150,7 +2151,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         Some(&receiver),
                         args,
                         explicit,
-                        access_site,
+                        if explicit.is_some() {
+                            constructor_site
+                        } else {
+                            access_site
+                        },
                         calls::ConstructorUse::Super,
                     )?
                     else {
@@ -2775,9 +2780,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.convert(&actual, ty)
     }
     fn checked_assignment(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
+        self.checked_assignment_at(expr, ty, None)
+    }
+    fn checked_assignment_at(&mut self, expr: &Expr, ty: &Type, at: Option<usize>) -> Result<()> {
         let actual = self.deferring_read(expr, |s| s.target_expr(expr, ty))?;
         self.coerce_erased_read(expr, ty)?;
-        self.convert_assignment(&actual, ty, expr)
+        self.convert_assignment_at(&actual, ty, expr, at)
     }
     fn return_value(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
         if !self.lambda_argument {
@@ -2866,7 +2874,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.check_erroneous_initializer(yes)?;
                 self.check_erroneous_initializer(no)?;
             }
-            Expr::ArrayInit(_, items, _, _, false) => {
+            Expr::ArrayInit(_, items, _, _, false, _) => {
                 for item in items {
                     self.check_erroneous_initializer(item)?;
                 }
@@ -2884,7 +2892,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.attribution_error(offset, BodyError::IllegalInitializer(ty.cloned()));
         let mut elements = vec![];
         for value in values {
-            if let Expr::ArrayInit(_, nested, _, offset, _) = value {
+            if let Expr::ArrayInit(_, nested, _, offset, ..) = value {
                 self.illegal_initializer(None, nested, *offset);
             } else {
                 elements.push(value.clone());
@@ -5866,6 +5874,7 @@ impl<'a, 'p> Context<'a, 'p> {
             name_site,
             type_site,
             types,
+            type_positions,
             args,
             annotations,
         } = new;
@@ -6192,7 +6201,21 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(qualified);
         }
-        check_type(&qualified, self.classes)?;
+        let application = [TypeApplication {
+            ty: qualified.clone(),
+            arguments: type_positions.clone(),
+        }];
+        let sites = if type_positions.is_empty() {
+            &[][..]
+        } else {
+            &application[..]
+        };
+        validate_type(
+            &qualified,
+            self.classes,
+            &mut sites.iter().peekable(),
+            &mut self.diagnostics.as_deref_mut(),
+        )?;
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
         if let Some(types) = &args.constructor_types {
             self.instruction_annotations(&types.annotations)?;
@@ -6526,7 +6549,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     .or(Some(owner))
             }
             Type::Parameterized(..) | Type::Member(..) => {
-                check_type(owner, self.classes)?;
+                self.check_declared_type(owner, args.type_arguments.map(TypeUseSite::At))?;
                 Some(owner)
             }
             _ => return Err("expected a class to instantiate".into()),
@@ -6727,6 +6750,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         ty: &Type,
         values: &[Expr],
+        positions: &[usize],
         offset: Option<usize>,
     ) -> Result<()> {
         let Type::Array(element) = ty else {
@@ -6741,13 +6765,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 let array = Held::Value(ty.clone());
                 self.code
                     .hold_below(vec![array.clone(), array, Held::Value(Type::Int)])?;
-                let value = self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element));
+                let value = self.attribution_at(offset, |ctx| ctx.checked_assignment_at(v, element, positions.get(index).copied()));
                 self.code.release(3);
                 value?;
             } else if v.branches() {
                 let array = self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
                 self.code.store(array, ty)?;
-                self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element))?;
+                self.attribution_at(offset, |ctx| ctx.checked_assignment_at(v, element, positions.get(index).copied()))?;
                 let value = self.scratch_slot();
                 self.code.store(value, element)?;
                 self.code.load(array, ty)?;
@@ -6758,7 +6782,7 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 self.code.op(0x59, 1);
                 self.code.integer(index as i32, self.pool);
-                self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element))?;
+                self.attribution_at(offset, |ctx| ctx.checked_assignment_at(v, element, positions.get(index).copied()))?;
             }
             self.code.array_store(element);
         }
@@ -6821,7 +6845,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
             Expr::MemberNew(base, new) => self.member_new(base, new, None),
             Expr::Index(base, index, site) => {
-                if let Some(element) = self.array_index(base, index)? {
+                if let Some(element) = self.array_index(base, index, *site)? {
                     self.code.array_load(&element);
                     Ok(element)
                 } else {
@@ -6869,7 +6893,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Ok(ty.clone())
             }
             Expr::Switch(s) => self.switch_value(s, YieldContext::Standalone),
-            Expr::ArrayInit(ty, values, annotations, offset, _) => {
+            Expr::ArrayInit(ty, values, annotations, offset, _, starts) => {
                 self.code.annotate_instruction(
                     annotations,
                     self.pool,
@@ -6883,7 +6907,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.default_value(ty);
                     return Ok(ty.clone());
                 }
-                self.array_initializer(ty, values, Some(*offset))?;
+                self.array_initializer(ty, values, starts, Some(*offset))?;
                 Ok(ty.clone())
             }
             Expr::ClassLiteral(ty, _) => {
@@ -7648,7 +7672,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
-    fn array_index(&mut self, base: &Expr, index: &Expr) -> Result<Option<Type>> {
+    fn array_index(&mut self, base: &Expr, index: &Expr, site: usize) -> Result<Option<Type>> {
         let array = self.expr(base)?;
         let element = match &array {
             Type::Array(element) => element.as_ref(),
@@ -7657,7 +7681,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.discard(&Type::Int);
                 return Ok(None);
             }
-            _ => return Err("indexing requires an array".into()),
+            _ => {
+                self.report_body_error(site, BodyError::ArrayRequired(array.clone()))?;
+                self.discard(&array);
+                self.checked_expr(index, &Type::Int)?;
+                self.discard(&Type::Int);
+                return Ok(None);
+            }
         };
         if index.branches_on_stack() {
             self.code.hold_below(vec![Held::Value(array.clone())])?;
@@ -7724,8 +7754,8 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(ty);
         }
         let keep = site.is_some();
-        if let Expr::Index(base, index, _) = lhs {
-            let Some(element) = self.array_index(base, index)? else {
+        if let Expr::Index(base, index, site) = lhs {
+            let Some(element) = self.array_index(base, index, *site)? else {
                 self.check_erroneous_initializer(&rhs.expr)?;
                 if keep {
                     self.code.default_value(&Type::Null);
@@ -7837,6 +7867,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     .op(if ty.width() == 2 { 0x58 } else { 0x57 }, -ty.width());
             }
             return Ok(ty);
+        }
+        if matches!(target, Member::ArrayLength) {
+            self.assignment_error(AssignmentError::FinalLocal, name, offset)?;
+            self.code.op(0x57, -1);
+            self.located_assignment(rhs, &Type::Int)?;
+            if !keep {
+                self.code.op(0x57, -1);
+            }
+            return Ok(Type::Int);
         }
         let (index, field, owner, value_type) = target.writable()?;
         let early_instance = early.is_some() && field.flags & STATIC == 0;
@@ -8294,7 +8333,7 @@ impl<'a, 'p> Context<'a, 'p> {
             array = Type::Parameterized("java/lang/Iterable".into(), vec![element]);
         }
         let Type::Array(element) = &array else {
-            return self.for_each_iterable(&array, local, body, erroneous);
+            return self.for_each_iterable(&array, local, body, erroneous, iterable.offset);
         };
         let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
@@ -8316,7 +8355,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
-        self.convert(element, ty)?;
+        self.convert_at(element, ty, iterable.offset, None)?;
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
         let writes = self.begin_loop_writes();
@@ -8339,6 +8378,7 @@ impl<'a, 'p> Context<'a, 'p> {
         local: &LocalDecl,
         body: &[Statement],
         erroneous: bool,
+        site: Option<usize>,
     ) -> Result<()> {
         if self.classes.compiler_level >= 23
             && self.pool.emitting
@@ -8380,10 +8420,13 @@ impl<'a, 'p> Context<'a, 'p> {
             .interface_method("java/util/Iterator", "next", "()Ljava/lang/Object;");
         self.code.invoke_interface(next, 0, 0)?;
         if ty.reference() {
-            expect(self.classes, &element, ty)?;
-            if ty != &Type::Object("java/lang/Object".into()) {
+            if !assignable(self.classes, &element, ty)? {
+                self.convert_at(&element, ty, site, None)?;
+            } else if ty != &Type::Object("java/lang/Object".into()) {
                 self.checkcast(ty)?;
             }
+        } else if !self.convertible(&element, ty, true)? {
+            self.convert_at(&element, ty, site, None)?;
         } else {
             self.checkcast(&element)?;
             self.convert(&element, ty)?;

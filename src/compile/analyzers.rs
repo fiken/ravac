@@ -455,7 +455,7 @@ impl<'a> Context<'a, '_> {
         if local.name_in_initializer
             || matches!(
                 init,
-                Expr::ArrayInit(.., false)
+                Expr::ArrayInit(_, _, _, _, false, _)
                     | Expr::Lambda(_)
                     | Expr::MethodReference(..)
                     | Expr::Null

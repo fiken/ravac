@@ -176,6 +176,11 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(Type::Null);
         }
+        if !anon.diamond
+            && let Some(ty) = anon.generic_parent.get()
+        {
+            self.check_declared_type(ty, args.type_arguments.map(TypeUseSite::At))?;
+        }
         let parent = self.classes.get(class.anonymous_parent())?;
         if self.classes.compiler_level >= 24
             && qualifier.is_none()

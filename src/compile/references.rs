@@ -1467,8 +1467,12 @@ impl<'a> Context<'a, '_> {
         if !is_static {
             inner.declare("this", &Type::Object(self.class.name.clone()))?;
         }
-        for (n, t) in &method.params {
-            inner.declare(n, t)?;
+        for (i, (n, t)) in method.params.iter().enumerate() {
+            check_type(t, self.classes)?;
+            let offset = i
+                .checked_sub(capture_count)
+                .and_then(|i| lambda.parameter_offsets.get(i).copied());
+            inner.declare_validated_at(n, t, offset)?;
         }
         for name in &erroneous_captures {
             if let Some(index) = inner.locals.iter().rposition(|(n, _)| n == name) {

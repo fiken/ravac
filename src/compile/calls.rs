@@ -1146,9 +1146,12 @@ impl<'a> Context<'a, '_> {
             for arg in &types.args {
                 check_type(arg, self.classes)?;
             }
+            let mut rejected = None;
             methods.retain_mut(|m| {
                 let declared = m.params.clone();
+                let original = m.clone();
                 if generics::explicit_arguments(self.classes, receiver, m, &types.args).is_err() {
+                    rejected = Some(original);
                     return false;
                 }
                 // The generic signature omits synthetic leading parameters, such
@@ -1158,6 +1161,18 @@ impl<'a> Context<'a, '_> {
                 true
             });
             if methods.is_empty() {
+                if let Some(rejected) = rejected
+                    && self.report_inapplicable(
+                        owner,
+                        ReceiverType::allocation(receiver, false),
+                        RejectedCandidates::Explicit(std::slice::from_ref(&rejected), &types.args),
+                        args,
+                        None,
+                        offset,
+                    )?
+                {
+                    return Ok(None);
+                }
                 return Err(format!(
                     "no constructor of {} accepts these explicit type arguments",
                     owner.name

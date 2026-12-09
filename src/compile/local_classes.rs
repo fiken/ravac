@@ -437,7 +437,8 @@ impl FreeNames<'_, '_> {
                 }
                 self.exprs(&args.values)?;
             }
-            Expr::ArrayInit(_, es, ..) | Expr::TemplateLiteral(_, es) => self.exprs(es)?,
+            Expr::ArrayInit(_, es, ..) => self.exprs(es)?,
+            Expr::TemplateLiteral(_, es) => self.exprs(es)?,
             Expr::TemplateProcessor { receiver: e, .. } => self.expr(e)?,
             Expr::NewArray(_, es, _) => {
                 for v in es {
