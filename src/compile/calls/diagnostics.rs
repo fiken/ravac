@@ -1110,6 +1110,14 @@ impl Context<'_, '_> {
                     {
                         (why, true)
                     }
+                    // A conditional that is not pertinent to applicability fails in javac's
+                    // check phase, which reports at the call's parenthesis.
+                    Some(expr @ Expr::Conditional(..))
+                        if matches!(site, MismatchSite::Branch(_))
+                            && !super::super::infer::pertinent_result(self, expr) =>
+                    {
+                        (why, true)
+                    }
                     _ => (why, false),
                 };
                 // A function expression without a type is not pertinent to applicability.

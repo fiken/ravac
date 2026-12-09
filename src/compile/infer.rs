@@ -3489,7 +3489,7 @@ fn pertinent(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> bool {
     }
 }
 
-fn pertinent_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+pub(super) fn pertinent_result(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
     match arg {
         Expr::Lambda(lambda) => !ctx.deferred_lambda(lambda),
         Expr::MethodReference(base, name, _, _) => ctx.exact_reference(base, name),

@@ -1504,3 +1504,25 @@ fn non_boolean_conditions_are_reported_at_their_value() {
     );
     assert_eq!(diagnostics.matches("compiler.err.prob.found.req").count(), 5);
 }
+
+#[test]
+fn conditionals_with_implicit_lambdas_fail_at_the_call_parenthesis() {
+    compare_diagnostics(
+        "conditional-check-phase",
+        &[(
+            "X.java",
+            r#"interface Op<T> { T operate(T x, T y); }
+            class SC implements Op<String> { public String operate(String x, String y) { return x + y; } }
+            public class X {
+                void m(boolean b) {
+                    foo(b ? (a, c) -> a + c : new SC());
+                    foo(b ? (Integer a, Integer c) -> a + c : new SC());
+                    foo(b ? X::op : new SC());
+                }
+                static Integer op(Integer a, Integer b) { return a; }
+                static void foo(Op<Integer> x) { }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}
