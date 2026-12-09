@@ -727,11 +727,17 @@ impl Parser<'_> {
             Err(_) if self.recover_syntax_error() => return Ok(None),
             Err(error) => return Err(error),
         };
-        if self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)?
-            || self.checks.enter_issues[issues..]
-                .iter_mut()
-                .any(|issue| issue.recover_missing_supertype(site.offset))
+        if self.erroneous_supertype(&ty, site.offset, issues, index != u16::MAX)? {
+            return Ok(None);
+        }
+        if self.checks.enter_issues[issues..]
+            .iter_mut()
+            .any(|issue| issue.recover_missing_supertype(site.offset))
         {
+            // The whole supertype is dropped, with any missing types in its arguments.
+            for issue in &mut self.checks.enter_issues[issues..] {
+                issue.recover_missing_type();
+            }
             return Ok(None);
         }
         if let Type::Variable(name, _) = ty {
