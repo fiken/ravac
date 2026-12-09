@@ -478,7 +478,12 @@ impl<'a> Context<'a, '_> {
             return self.convert_at(&result, ty, Some(site.right), None);
         }
         target.read(self, ty, duplicate)?;
-        let result = self.binary_value(left, op, rhs, site, true)?;
+        if op == BinaryOp::Add && ty.reference() {
+            self.concat_result = Some(ty.erased());
+        }
+        let result = self.binary_value(left, op, rhs, site, true);
+        self.concat_result = None;
+        let result = result?;
         if result.numeric() && ty.numeric() {
             self.convert_numeric(&result, ty);
             self.narrow_integer(ty);

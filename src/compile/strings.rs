@@ -22,6 +22,7 @@ struct ConcatCall {
     slots: i32,
     recipe: String,
     constants: Vec<u16>,
+    result: Option<Type>,
 }
 
 impl ConcatCall {
@@ -43,7 +44,10 @@ impl ConcatCall {
     }
 
     fn emit(self, ctx: &mut Context<'_, '_>) -> Result<()> {
-        let descriptor = format!("({})Ljava/lang/String;", self.descriptor);
+        let result = self
+            .result
+            .map_or_else(|| format!("L{STRING};"), |ty| ty.descriptor());
+        let descriptor = format!("({}){result}", self.descriptor);
         let recipe = (ctx.classes.concat_mode == ConcatMode::IndyWithConstants)
             .then_some((self.recipe.as_str(), self.constants));
         let call = ctx.pool.string_concat(&descriptor, recipe)?;
@@ -661,7 +665,10 @@ impl Context<'_, '_> {
             self.start_string(&first)?;
             return self.append_terms(terms, first_offset, compound);
         }
-        let mut call = ConcatCall::default();
+        let mut call = ConcatCall {
+            result: compound.as_ref().and(self.concat_result.take()),
+            ..ConcatCall::default()
+        };
         call.argument(&self.concat_type(&first));
         self.concat_tail(call, terms, compound)
     }
@@ -678,7 +685,9 @@ impl Context<'_, '_> {
             if call.slots > MAX_CONCAT_SLOTS - 2
                 || call.recipe.len() >= RECIPE_LIMIT
             {
+                let result = call.result.clone();
                 std::mem::take(&mut call).emit(self)?;
+                call.result = result;
                 call.argument(&string);
             }
             if let Expr::String(s) = expr {
@@ -795,6 +804,16 @@ impl Context<'_, '_> {
         compound: bool,
     ) -> Result<Type> {
         let string = Type::Object(STRING.into());
+        // javac's `StringConcat.collect` flattens the value of a compound concatenation.
+        if compound
+            && left.reference()
+            && self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string.clone())
+        {
+            let mut flat = Vec::new();
+            self.flatten_concat(right, site, &mut flat)?;
+            let compound = Some((left.clone(), site.operator));
+            return self.concat_from_value(left, site.left, flat.into_iter(), &compound);
+        }
         if left == string || matches!(right, Expr::String(_)) {
             let compound = compound.then(|| (left.clone(), site.operator));
             let terms = std::iter::once((right, site)).chain(rest);

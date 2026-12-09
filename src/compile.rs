@@ -1634,6 +1634,8 @@ struct Context<'a, 'p> {
     own_result: bool,
     captured_calls: Vec<infer::CapturedCall>,
     erased_read: Option<Box<erasure::ErasedRead>>,
+    /// The variable type of a compound concatenation, javac's indy result type.
+    concat_result: Option<Type>,
     type_test_read: Option<usize>,
     /// The type test operand's read skipped a cast to its generic type.
     type_test_erased: bool,
@@ -1773,6 +1775,7 @@ impl<'a, 'p> Context<'a, 'p> {
             own_result: false,
             captured_calls: vec![],
             erased_read: None,
+            concat_result: None,
             type_test_read: None,
             type_test_erased: false,
             erased_test: None,
