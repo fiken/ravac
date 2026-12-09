@@ -9,6 +9,17 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+
+CDS_SAMPLE = """import java.util.*; import java.util.function.*;
+public class Sample<T extends Comparable<T>> {
+  record R(int a, String b) {} sealed interface S permits A {} final class A implements S {} enum E { X, Y }
+  @Deprecated List<? extends T> xs = new ArrayList<>();
+  <U> U map(Function<? super T, U> f, T t) { return f.apply(t); }
+  void m() { Runnable r = () -> {}; switch (E.X) { case X -> {} case Y -> {} } Object o = 1;
+    if (o instanceof Integer i) {} String s = "a" + 1; for (var x : xs) {} try {} catch (RuntimeException e) {} }
+}
+"""
 
 
 def outcomes(results, log):
@@ -42,26 +53,59 @@ def build_shim():
     return target / "release/jtreg-shim"
 
 
+def cds_archive(home):
+    """Builds a class data sharing archive of javac's classes, cached per JDK."""
+    key = hashlib.sha256(str(home).encode() + (home / "release").read_bytes()).hexdigest()[:12]
+    archive = Path("~/.cache/ravac/cds").expanduser() / key / "javac.jsa"
+    if archive.is_file():
+        return archive
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        (temp / "Sample.java").write_text(CDS_SAMPLE)
+        java = home / "bin/java"
+        quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        subprocess.run([java, f"-XX:DumpLoadedClassList={temp / 'classes.lst'}", "-m",
+                        "jdk.compiler/com.sun.tools.javac.Main", "-d", temp / "out", temp / "Sample.java"],
+                       check=True, **quiet)
+        subprocess.run([java, "-Xshare:dump", f"-XX:SharedClassListFile={temp / 'classes.lst'}",
+                        f"-XX:SharedArchiveFile={temp / 'javac.jsa'}"], check=True, **quiet)
+        os.replace(temp / "javac.jsa", archive)
+    return archive
+
+
+def default_java_flags(home):
+    """C1 only and javac's classes from a CDS archive. JDK 25 logs an error to stdout when module options
+    don't match the archive, then runs without it, so those logs are off."""
+    logs = ["-Xlog:cds=off"]
+    if subprocess.run([home / "bin/java", "-Xlog:aot=off", "-version"], capture_output=True).returncode == 0:
+        logs.append("-Xlog:aot=off")
+    return " ".join(["-XX:TieredStopAtLevel=1", f"-XX:SharedArchiveFile={cds_archive(home)}", *logs])
+
+
 def run(args):
     home = Path(os.environ["JAVA_HOME"]).resolve()
     suite = args.checkout.resolve() / "test/langtools/tools/javac"
     work = args.output.resolve()
     work.mkdir(parents=True, exist_ok=False)
     jdk = work / "jdk"
+    if args.java_flags is None:
+        args.java_flags = default_java_flags(home)
     (jdk / "bin").mkdir(parents=True)
     for path in home.iterdir():
         if path.name != "bin":
             (jdk / path.name).symlink_to(path)
     for path in (home / "bin").iterdir():
-        if path.name != "javac" and (path.name != "java" or not args.memo):
+        if path.name != "javac" and (path.name != "java" or not (args.memo or args.java_flags)):
             (jdk / "bin" / path.name).symlink_to(path)
     (work / "calls.jsonl").touch()
     jtreg_hash = hashlib.sha256(args.jtreg.read_bytes()).hexdigest()
     store = args.memo.expanduser().resolve() if args.memo else ""
     (work / "shim.conf").write_text(
-        f"home={home}\nravac={args.ravac.resolve()}\nstore={store}\njtreg_hash={jtreg_hash}\n")
+        f"home={home}\nravac={args.ravac.resolve()}\nstore={store}\njtreg_hash={jtreg_hash}\n"
+        f"java_flags={args.java_flags}\n")
     shim = build_shim()
-    for tool in ["javac", "java"] if args.memo else ["javac"]:
+    for tool in ["javac", "java"] if args.memo or args.java_flags else ["javac"]:
         shutil.copy2(shim, jdk / "bin" / tool)
     ignore = ["-ignore:run"] if args.run_ignored else []
     command = [home / "bin/java", "-jar", args.jtreg.resolve(), "-othervm",
@@ -111,4 +155,6 @@ if __name__ == "__main__":
                         help="store of test JVM results, replayed when their inputs are unchanged")
     parser.add_argument("--no-memo", dest="memo", action="store_const", const=None,
                         help="run every test JVM")
+    parser.add_argument("--java-flags", help="JVM flags for test JVMs that set no -XX options; default: C1 "
+                        "only and a cached CDS archive of javac, which halves a cold run; \"\" for none")
     sys.exit(run(parser.parse_args()))
