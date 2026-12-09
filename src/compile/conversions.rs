@@ -90,7 +90,10 @@ fn side_cast_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<Op
     let (Some(from_name), Some(to_name)) = (from.class_name(), to.class_name()) else {
         return Ok(None);
     };
-    if !matches!(from, Type::Object(_) | Type::Parameterized(..) | Type::Member(..)) {
+    if !matches!(
+        from,
+        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+    ) {
         return Ok(None);
     }
     let (Some(from_class), Some(to_class)) = (classes.find(&from_name)?, classes.find(&to_name)?)
@@ -110,12 +113,7 @@ fn side_cast_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<Op
     } else {
         (from, to, from_name)
     };
-    fn super_closure(
-        classes: &Classes<'_>,
-        t: &Type,
-        s: &str,
-        out: &mut Vec<Type>,
-    ) -> Result<()> {
+    fn super_closure(classes: &Classes<'_>, t: &Type, s: &str, out: &mut Vec<Type>) -> Result<()> {
         let Some(class) = t.class_name().map(|n| classes.get(&n)).transpose()? else {
             return Ok(());
         };
