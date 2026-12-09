@@ -68,6 +68,13 @@ The adapter passes jtreg's source files, search paths and compiler flags to rava
 
 Results include `report/html/report.html`, `report/text/summary.txt`, one `.jtr` per test under `work/`, the adapter log `calls.jsonl` and `summary.json`. The `with_ravac_call` field counts tests with at least one recorded ravac invocation per outcome. Jtreg exits nonzero on discrepancies. Add `--run-ignored` to run tests marked `@ignore`.
 
+By default the script memoizes test JVMs in `~/.cache/ravac/jtreg-memo`. The suite, the JDK and jtreg are fixed, so a `java` run's result depends only on what ravac wrote. A run whose arguments, environment, scratch directory and test classes match a stored run that passed is replayed. Its stdout, stderr, exit code and file changes are replayed too. Library class directories are shared by concurrent tests and fill up in varying order, so only files present in both runs must match. Runs that start ravac themselves are not stored. After a ravac change, only tests whose class files changed start a JVM. `summary.json` reports hits and misses under `memo`. Use `--no-memo` for result runs, or delete the directory to reset the memo.
+
+Three checks on JDK 21 confirmed the memo:
+- With a warm memo, 96% of JVM runs were replayed, with the same results.
+- An older binary that loses `TargetType02` lost the same test as its run without the memo.
+- A mutant that compiles `i--` as `i -= 2` failed the same 8 tests with and without the memo.
+
 All 3,747 active OpenJDK 21 tests and all 884 Cargo tests passed on JDK 21. Nine jtreg tests were marked `@ignore`. [OpenJDK 21 results](openjdk-21-javac.json)
 
 All 3,931 active OpenJDK 25 GA javac tests passed on December 5, 2026. Of these, 3,916 recorded at least one ravac invocation. The default run reported four `Test ignored` results. One additional variant of `T7142086` requires a debug JVM. The release JVM variant passed. Use `jdk-25-ga`, JDK 25 and jtreg 7.5.1 in the setup above. Include `make/langtools/src/classes/build/tools/symbolgenerator` in the sparse checkout. [OpenJDK 25 results](openjdk-25-javac.json)
