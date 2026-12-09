@@ -913,3 +913,27 @@ fn generated_synthetic_fields_are_not_visible() {
     );
     assert_eq!(diagnostics.matches("compiler.err.cant.resolve").count(), 2);
 }
+
+#[test]
+fn qualified_names_prefer_fields_to_member_types() {
+    compare_diagnostics(
+        "field-before-member-type",
+        &[(
+            "B.java",
+            r#"class A {
+    public final class B { public final String length = "very long"; }
+    public static int [] B = new int[5];
+    static class C { static int v; }
+    static String C = "s";
+}
+public class B {
+    public static void main(String[] args) {
+        System.out.println(A.B.length);
+        System.out.println(A.C.length());
+        System.out.println(A.C.v);
+    }
+}"#,
+        )],
+        &[],
+    );
+}

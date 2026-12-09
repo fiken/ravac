@@ -3508,6 +3508,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 Err(error) => return Err(error.into()),
             }
         };
+        // javac's `findIdentInType` prefers an accessible field to a member type.
+        if class.is_some() && !matches!(root, Expr::ScopedName(..)) {
+            for k in 1..components.len() {
+                if let Some(owner) = resolve(&components[..k].join("/"))?
+                    && matches!(
+                        self.classes
+                            .search_field_from(owner, components[k], self.class)?,
+                        FieldSearch::Found(..)
+                    )
+                {
+                    return Ok(Qualifier::Value(()));
+                }
+            }
+        }
         if let Some(class) = class {
             if mode == QualifierMode::Diagnose
                 && self.classes.is_bad_class(&class.name)
