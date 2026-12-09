@@ -4814,11 +4814,16 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         if storage != ArgumentStorage::Locals {
+            // Names for operands on the stack, without slots.
+            let max_locals = self.code.max_locals;
             for ty in &parameter_types[..args.len()] {
                 let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
                 self.declare(&name, ty)?;
+                self.virtual_locals
+                    .insert(name.clone(), self.locals.len() - 1);
                 saved.names.push(Expr::Name(name, None));
             }
+            self.code.max_locals = max_locals;
         }
         Ok(saved)
     }

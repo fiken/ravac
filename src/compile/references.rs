@@ -1624,6 +1624,7 @@ impl<'a> Context<'a, '_> {
                     inner.source_line(Some(lambda.body_end));
                     inner.emit_return()?;
                 }
+                inner.finish_scoped_locals(0)?;
             }
         }
         if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
