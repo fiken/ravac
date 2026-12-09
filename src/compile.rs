@@ -9420,6 +9420,8 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<(Type, Type)> {
         if !rhs.contains_switch() {
             let outer = std::mem::take(&mut self.code);
+            // Record accessors in the operand join the enclosing handler.
+            self.code.record_accessors = outer.record_accessors.as_ref().map(|_| Vec::new());
             let right = self.expr(rhs);
             let code = std::mem::replace(&mut self.code, outer);
             let right = right?;
