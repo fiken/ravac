@@ -1027,6 +1027,12 @@ pub fn compile_shared<'a>(
                 });
             }
             local_header = true;
+            // javac drops a class from the interfaces; ravac stops at the reported header.
+            for name in &class.interfaces {
+                if classes.find(name)?.is_some_and(|c| c.flags & INTERFACE == 0) {
+                    return Ok(None);
+                }
+            }
         }
     }
     let supers = classes.superclasses(&class.name)?;

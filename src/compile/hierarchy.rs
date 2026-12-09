@@ -466,6 +466,8 @@ pub(super) fn check_supertype_kinds(
     raw: bool,
     mut report: impl FnMut(usize, String),
 ) -> Result<()> {
+    // javac's Attr reports these after `TypeEnter` checked all supertypes.
+    let mut attributed = vec![];
     for (name, site, interface) in root
         .parent
         .iter()
@@ -488,7 +490,8 @@ pub(super) fn check_supertype_kinds(
         }
         if !interface {
             if sites.parameterized && classes.is_subtype(name, "java/lang/Throwable")? {
-                report(
+                attributed.push((
+                    1,
                     site.offset,
                     if raw {
                         "compiler.err.generic.throwable"
@@ -496,23 +499,35 @@ pub(super) fn check_supertype_kinds(
                         "a generic class cannot extend Throwable"
                     }
                     .into(),
-                );
+                ));
             }
-            let restriction = match base.name.as_str() {
-                "java/lang/Record" => Some((
-                    "compiler.err.invalid.supertype.record: java.lang.Record",
-                    "only records can extend java.lang.Record",
-                )),
-                _ if base.flags & ENUM != 0 => Some((
-                    "compiler.err.enum.types.not.extensible",
-                    "cannot subclass an enum",
-                )),
-                _ => None,
-            };
-            if let Some((code, message)) = restriction {
-                report(sites.declaration, if raw { code } else { message }.into());
+            if base.name == "java/lang/Record" {
+                report(
+                    sites.declaration,
+                    if raw {
+                        "compiler.err.invalid.supertype.record: java.lang.Record"
+                    } else {
+                        "only records can extend java.lang.Record"
+                    }
+                    .into(),
+                );
+            } else if base.flags & ENUM != 0 {
+                attributed.push((
+                    0,
+                    sites.declaration,
+                    if raw {
+                        "compiler.err.enum.types.not.extensible"
+                    } else {
+                        "cannot subclass an enum"
+                    }
+                    .into(),
+                ));
             }
         }
+    }
+    attributed.sort_by_key(|(order, ..)| *order);
+    for (_, offset, message) in attributed {
+        report(offset, message);
     }
     Ok(())
 }
