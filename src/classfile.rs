@@ -683,10 +683,43 @@ impl Pool {
     }
 }
 
-enum StackItem {
-    Integer,
-    Object(String),
+fn frame_type(ty: &Type) -> Type {
+    match ty {
+        Type::Extends(bound) => frame_type(bound),
+        Type::Super(_) | Type::Wildcard => Type::Object("java/lang/Object".into()),
+        _ => ty.clone(),
+    }
 }
+
+fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut Pool) -> Result<()> {
+    match ty {
+        Type::Char | Type::Byte | Type::Short | Type::Int | Type::Boolean => table.push(1),
+        Type::Float => table.push(2),
+        Type::Double => table.push(3),
+        Type::Long => table.push(4),
+        Type::Variable(..) | Type::Intersection(_) | Type::Member(..) | Type::Capture(_) => {
+            table.push(7);
+            u2(
+                table,
+                pool.class(&ty.class_name().ok_or("invalid variable bound")?),
+            );
+        }
+        Type::Object(name) | Type::Parameterized(name, _) => {
+            table.push(7);
+            u2(table, pool.class(name));
+        }
+        Type::Array(_) => {
+            table.push(7);
+            u2(table, pool.class(&ty.descriptor()));
+        }
+        Type::Null => table.push(5),
+        Type::Void | Type::Extends(_) | Type::Super(_) | Type::Wildcard => {
+            return Err("invalid verification type".into());
+        }
+    }
+    Ok(())
+}
+
 
 /// Give the deferred putfield the first member slot after the store. Keep other constant indices to
 /// preserve ldc widths and bytecode positions.
@@ -733,11 +766,42 @@ impl MemberOrder {
     }
 }
 
+/// An operand held on the stack below a branching subexpression, recorded in its frames.
+#[derive(Clone, PartialEq)]
+pub enum Held {
+    Value(Type),
+    Class(u16),
+    Uninitialized(usize),
+    UninitializedThis,
+}
+
+impl Held {
+    fn width(&self) -> i32 {
+        match self {
+            Self::Value(ty) => ty.width(),
+            _ => 1,
+        }
+    }
+}
+
 struct Frame {
     locals: Vec<Type>,
     uninitialized: Vec<(usize, Option<usize>)>,
-    stack: Option<StackItem>,
-    field_receiver: Option<u16>,
+    stack: Option<Held>,
+    held: Vec<Held>,
+}
+
+impl Frame {
+    fn relocate(&mut self, offsets: impl Fn(usize) -> usize) {
+        for alloc in self.uninitialized.iter_mut().filter_map(|(_, at)| at.as_mut()) {
+            *alloc = offsets(*alloc);
+        }
+        for item in self.held.iter_mut().chain(&mut self.stack) {
+            if let Held::Uninitialized(at) = item {
+                *at = offsets(*at);
+            }
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -768,7 +832,8 @@ pub struct Code {
     pub initialized_this_at: usize,
     bytes: Vec<u8>,
     depth: i32,
-    field_receiver: Option<u16>,
+    held: Vec<Held>,
+    held_width: i32,
     pub max_stack: i32,
     pub max_locals: usize,
     frames: BTreeMap<usize, Frame>,
@@ -792,29 +857,52 @@ impl Code {
         });
     }
     pub fn append_expression(&mut self, expression: Code) -> Result<()> {
-        if !expression.frames.is_empty() || !expression.handlers.is_empty() {
-            return Err("unsupported control flow inside call argument".into());
-        }
         let base = self.position();
+        let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
+        self.handlers
+            .extend(expression.handlers.into_iter().map(|h| Handler {
+                start: h.start + base,
+                end: h.end + base,
+                entry: h.entry + base,
+                exception: h.exception,
+            }));
+        let branch_free = expression.frames.is_empty();
+        if let Some(ranges) = expression.record_accessors.filter(|r| !r.is_empty()) {
+            self.record_accessors
+                .as_mut()
+                .ok_or("record pattern outside its region")?
+                .extend(ranges.into_iter().map(|(s, e)| (s + base, e + base)));
+        }
+        for (pc, mut frame) in expression.frames {
+            frame.relocate(|at| at + base);
+            // Exception dispatch clears the operand stack.
+            if !entries.contains(&pc) {
+                frame.held.splice(0..0, self.held.iter().cloned());
+            }
+            self.frames.entry(base + pc).or_insert(frame);
+        }
+        self.labeled_goto |= expression.labeled_goto;
         for (attrs, batch) in self
             .type_annotations
             .iter_mut()
             .zip(expression.type_annotations)
         {
             for mut annotation in batch {
-                if !matches!(annotation[0], 0x43..=0x4b) {
-                    return Err("unsupported local scope inside call argument".into());
-                }
-                let relative = u16::from_be_bytes([annotation[1], annotation[2]]);
+                let at = match annotation[0] {
+                    0x43..=0x4b => 1,
+                    0x40 | 0x41 if annotation[1..3] == [0, 1] => 3,
+                    _ => return Err("unsupported local scope inside call argument".into()),
+                };
+                let relative = u16::from_be_bytes([annotation[at], annotation[at + 1]]);
                 let offset = u16::try_from(base + usize::from(relative))
                     .map_err(|_| "instruction exceeds JVM code limit")?;
-                annotation[1..3].copy_from_slice(&offset.to_be_bytes());
+                annotation[at..at + 2].copy_from_slice(&offset.to_be_bytes());
                 attrs.push(annotation);
             }
         }
         self.max_stack = self
             .max_stack
-            .max(self.depth + i32::from(self.field_receiver.is_some()) + expression.max_stack);
+            .max(self.depth + self.held_width + expression.max_stack);
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
         self.blanks.append(expression.blanks, base);
@@ -838,7 +926,7 @@ impl Code {
         );
         self.debug.append(expression.debug, base);
         if let Some((start, value)) = expression.constant_push
-            && expression.frames.is_empty()
+            && branch_free
         {
             self.constant_push = Some((base + start, value));
         }
@@ -849,8 +937,7 @@ impl Code {
         self.bytes.push(opcode);
         self.depth += delta;
         debug_assert!(self.depth >= 0);
-        self.max_stack =
-            (self.depth + i32::from(self.field_receiver.is_some())).max(self.max_stack);
+        self.max_stack = (self.depth + self.held_width).max(self.max_stack);
     }
     /// Removes a trailing one-byte push of `opcode` that ends the code, if there is one.
     pub fn retract_push(&mut self, opcode: u8) -> bool {
@@ -895,13 +982,74 @@ impl Code {
     /// RHS branches use a relative stack depth above the initialized receiver.
     pub fn hold_field_receiver(&mut self, class: u16) {
         debug_assert_eq!(self.depth, 1);
-        self.depth = 0;
-        self.field_receiver = Some(class);
+        self.hold(Held::Class(class));
     }
 
     pub fn release_field_receiver(&mut self) {
-        self.depth += 1;
-        self.field_receiver = None;
+        self.release(1);
+    }
+
+    /// Treats the top operand as held below the relative stack, so that branches inside the next
+    /// subexpression record it in their frames.
+    pub fn hold(&mut self, item: Held) {
+        let width = item.width();
+        self.depth -= width;
+        debug_assert!(self.depth >= 0);
+        self.held_width += width;
+        self.held.push(item);
+    }
+
+    /// Holds `items`, listed bottom first, which must make up the whole relative stack.
+    pub fn hold_below(&mut self, items: Vec<Held>) -> Result<()> {
+        if self.depth != items.iter().map(Held::width).sum::<i32>() {
+            return Err("operand below a branching argument has no frame type".into());
+        }
+        self.depth = 0;
+        for item in items {
+            self.held_width += item.width();
+            self.held.push(item);
+        }
+        Ok(())
+    }
+
+    pub fn hold_value(&mut self, ty: &Type) {
+        self.hold(Held::Value(frame_type(ty)));
+    }
+
+    pub fn release(&mut self, count: usize) {
+        for _ in 0..count {
+            let item = self.held.pop().expect("released operand was not held");
+            let width = item.width();
+            self.held_width -= width;
+            self.depth += width;
+        }
+    }
+
+    /// An empty buffer for a subexpression that is appended later.
+    pub fn nested(&self) -> Code {
+        Code {
+            record_accessors: self.record_accessors.as_ref().map(|_| Vec::new()),
+            ..Code::default()
+        }
+    }
+
+    pub fn has_frames(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Appends `expression` with `below` held, if its frames need it.
+    pub fn append_above(&mut self, below: &Type, expression: Code) -> Result<()> {
+        if expression.frames.is_empty() {
+            return self.append_expression(expression);
+        }
+        self.hold_value(below);
+        let result = self.append_expression(expression);
+        self.release(1);
+        result
+    }
+
+    pub fn held_count(&self) -> usize {
+        self.held.len()
     }
 
     pub fn move_receiver_below(&mut self, value: &Type) {
@@ -1225,7 +1373,12 @@ impl Code {
             self.patch_jump(jump, target)?;
         }
         self.op(if taken { 0x04 } else { 0x03 }, 1);
-        self.frame(locals).stack = Some(StackItem::Integer);
+        self.frame(locals).stack = Some(Held::Value(Type::Int));
+        self.patch_jump(end, self.position())
+    }
+    /// Lands `end` after a value of type `ty` that every incoming edge leaves on the stack.
+    pub fn land_value(&mut self, end: usize, ty: &Type, locals: Vec<Type>) -> Result<()> {
+        self.frame(locals).stack = Some(Held::Value(frame_type(ty)));
         self.patch_jump(end, self.position())
     }
     pub fn mark(&mut self, locals: Vec<Type>) -> usize {
@@ -1250,7 +1403,7 @@ impl Code {
                 locals,
                 uninitialized: vec![],
                 stack: None,
-                field_receiver: self.field_receiver,
+                held: self.held.clone(),
             })
     }
     pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
@@ -1289,8 +1442,8 @@ impl Code {
         debug_assert_eq!(self.depth, 0);
         let entry = self.position();
         let frame = self.frame(locals);
-        frame.field_receiver = None;
-        frame.stack = Some(StackItem::Object(common.to_owned()));
+        frame.held.clear();
+        frame.stack = Some(Held::Value(Type::Object(common.to_owned())));
         self.handlers
             .extend(ranges.into_iter().map(|(start, end, exception)| Handler {
                 start,
@@ -1300,7 +1453,7 @@ impl Code {
             }));
         self.depth = 1;
         self.max_stack = self.max_stack.max(1);
-        if self.field_receiver.is_some() {
+        if self.held.iter().any(|item| matches!(item, Held::Class(_))) {
             // Exception dispatch clears the operand stack, including the field receiver.
             self.op(0x2a, 0);
             self.op(0x5f, 0);
@@ -1354,7 +1507,7 @@ impl Code {
                     locals,
                     uninitialized,
                     stack,
-                    field_receiver,
+                    held,
                 },
             ) in self.frames
             {
@@ -1384,52 +1537,22 @@ impl Code {
                         }
                         continue;
                     }
-                    match ty {
-                        Type::Char | Type::Byte | Type::Short | Type::Int | Type::Boolean => {
-                            table.push(1)
-                        }
-                        Type::Float => table.push(2),
-                        Type::Double => table.push(3),
-                        Type::Long => table.push(4),
-                        Type::Variable(..)
-                        | Type::Intersection(_)
-                        | Type::Member(..)
-                        | Type::Capture(_) => {
-                            table.push(7);
-                            u2(
-                                &mut table,
-                                pool.class(&ty.class_name().ok_or("invalid variable bound")?),
-                            );
-                        }
-                        Type::Object(name) | Type::Parameterized(name, _) => {
-                            table.push(7);
-                            u2(&mut table, pool.class(&name));
-                        }
-                        Type::Array(_) => {
-                            table.push(7);
-                            u2(&mut table, pool.class(&ty.descriptor()));
-                        }
-                        Type::Null => table.push(5),
-                        Type::Void | Type::Extends(_) | Type::Super(_) | Type::Wildcard => {
-                            unreachable!()
-                        }
-                    }
+                    verification_type(&mut table, &ty, pool)?;
                 }
-                u2(
-                    &mut table,
-                    u16::from(field_receiver.is_some()) + u16::from(stack.is_some()),
-                );
-                if let Some(class) = field_receiver {
-                    table.push(7);
-                    u2(&mut table, class);
-                }
-                match stack {
-                    Some(StackItem::Integer) => table.push(1),
-                    Some(StackItem::Object(name)) => {
-                        table.push(7);
-                        u2(&mut table, pool.class(&name));
+                count(&mut table, held.len() + usize::from(stack.is_some()))?;
+                for item in held.into_iter().chain(stack) {
+                    match item {
+                        Held::Value(ty) => verification_type(&mut table, &ty, pool)?,
+                        Held::Class(class) => {
+                            table.push(7);
+                            u2(&mut table, class);
+                        }
+                        Held::Uninitialized(at) => {
+                            table.push(8);
+                            count(&mut table, at)?;
+                        }
+                        Held::UninitializedThis => table.push(6),
                     }
-                    None => {}
                 }
             }
             attribute(&mut out, pool.utf("StackMapTable"), table)?;

@@ -277,6 +277,8 @@ pub(super) struct SelectedCall<'m, 'a> {
     pub(super) captured: Vec<infer::CapturedCall>,
     pub(super) errors: ArgumentErrors,
     pub(super) expand: bool,
+    /// Operands below the arguments, for the frames of arguments compiled in advance.
+    below: Vec<Held>,
 }
 
 /// A `SelectedCall` that names its method by position among the candidates.
@@ -307,11 +309,24 @@ impl SelectedAt {
             captured: self.captured,
             errors: self.errors,
             expand: self.expand,
+            below: vec![],
         }
     }
 }
 
 impl SelectedCall<'_, '_> {
+    /// Emits the arguments in `code`, compiled in advance, above `below` on the stack.
+    pub(super) fn stack_arguments(&mut self, code: Vec<Code>, below: Vec<Held>) {
+        if code.is_empty() {
+            return;
+        }
+        for (arg, code) in self.code.iter_mut().zip(code) {
+            arg.code = code;
+            arg.erased_read = None;
+        }
+        self.below = below;
+    }
+
     pub(super) fn recovered_names(&self) -> bool {
         self.recovered_actual.is_some()
     }
@@ -575,7 +590,7 @@ impl SelectedCall<'_, '_> {
         for ty in self.method.exception_types(inferred).into_owned() {
             ctx.escape(Thrown::new(ty, offset))?;
         }
-        ctx.emit_arguments(self.method, &self.actual, self.code, self.expand)?;
+        ctx.emit_arguments(self.method, &self.actual, self.code, self.expand, self.below)?;
         Ok(self.actual)
     }
 }
@@ -1497,6 +1512,13 @@ impl<'a> Context<'a, '_> {
         };
         let scope = self.locals.len();
         let spill = args.iter().any(Expr::branches);
+        let stacked = spill && !args.iter().any(Expr::contains_switch);
+        let spill = spill && !stacked;
+        let held = self.code.held_count();
+        if stacked {
+            self.code
+                .hold_below(vec![Held::Value(Type::Object(method.owner.name.clone()))])?;
+        }
         let mut saved = vec![];
         if spill {
             let receiver = Type::Object(method.owner.name.clone());
@@ -1516,12 +1538,16 @@ impl<'a> Context<'a, '_> {
             }
             descriptor.push_str(&ty.descriptor());
             slots += ty.width();
+            if stacked {
+                self.code.hold_value(&ty);
+            }
             if spill {
                 let slot = self.declare(&format!("<call-arg:{}>", self.locals.len()), &ty)?;
                 self.code.store(slot, &ty)?;
                 saved.push((slot, ty));
             }
         }
+        self.code.release(self.code.held_count() - held);
         if slots > 255 {
             return Err("too many argument slots in method invocation".into());
         }
@@ -4159,7 +4185,14 @@ impl<'a> Context<'a, '_> {
         actual: &[Type],
         code: Vec<ArgumentCode>,
         expand: bool,
+        below: Vec<Held>,
     ) -> Result<()> {
+        // Frames inside an argument list the operands below it, like javac's Gen.
+        let branching = code.iter().any(|arg| arg.code.has_frames());
+        let held = self.code.held_count();
+        if branching {
+            self.code.hold_below(below)?;
+        }
         let fixed = method.params.len() - usize::from(expand);
         let mut args = code.into_iter().zip(actual);
         for param in &method.params[..fixed] {
@@ -4169,25 +4202,38 @@ impl<'a> Context<'a, '_> {
                 self.coerce_read(&read, param)?;
             }
             self.convert(ty, param)?;
-        }
-        if !expand {
-            return Ok(());
-        }
-        let Type::Array(element) = &method.params[fixed] else {
-            return Err("invalid varargs descriptor".into());
-        };
-        self.code.integer(args.len() as i32, self.pool);
-        self.code
-            .new_array(&method.params[fixed].descriptor(), self.pool)?;
-        for (i, (arg, ty)) in args.enumerate() {
-            self.code.op(0x59, 1);
-            self.code.integer(i as i32, self.pool);
-            self.code.append_expression(arg.code)?;
-            if let Some(read) = arg.erased_read {
-                self.coerce_read(&read, element)?;
+            if branching {
+                self.code.hold_value(param);
             }
-            self.convert(ty, element)?;
-            self.code.array_store(element);
+        }
+        if expand {
+            let array = &method.params[fixed];
+            let Type::Array(element) = array else {
+                return Err("invalid varargs descriptor".into());
+            };
+            self.code.integer(args.len() as i32, self.pool);
+            self.code.new_array(&array.descriptor(), self.pool)?;
+            for (i, (arg, ty)) in args.enumerate() {
+                self.code.op(0x59, 1);
+                self.code.integer(i as i32, self.pool);
+                if branching {
+                    let array = Held::Value(array.clone());
+                    self.code
+                        .hold_below(vec![array.clone(), array, Held::Value(Type::Int)])?;
+                }
+                self.code.append_expression(arg.code)?;
+                if let Some(read) = arg.erased_read {
+                    self.coerce_read(&read, element)?;
+                }
+                self.convert(ty, element)?;
+                if branching {
+                    self.code.release(3);
+                }
+                self.code.array_store(element);
+            }
+        }
+        if branching {
+            self.code.release(self.code.held_count() - held);
         }
         Ok(())
     }

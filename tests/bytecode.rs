@@ -662,3 +662,88 @@ public class Main {
         assert_eq!(fields(&ours), fields(&reference), "{class}");
     }
 }
+
+#[test]
+fn branching_operands_stay_on_the_stack() {
+    compare_methods(
+        "branching-operands",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    final String s;
+    int f;
+    long lf;
+    int[] arr = new int[4];
+    static int sf;
+    public Main(boolean a, String x) { this(a ? x : "d", x.length() > 2 && a); }
+    Main(String s, boolean b) { this.s = s + b; }
+    static class Sub extends Main { Sub(boolean a) { super(a && !a ? "1" : "2", a || !a); } }
+    class Inner { Inner(int x, boolean b) { System.out.println(x + " " + b); } }
+    static void varargs(String f, Object... xs) { System.out.println(f + Arrays.toString(xs)); }
+    static long pick(boolean a, int x) { return a ? x : 2L; }
+    static Integer boxed(boolean a, int x) { return a ? x : null; }
+    static int nested(boolean a, boolean b, int x) { return x + (a ? (b ? 1 : 2) : 3); }
+    void fields(boolean a, boolean b) {
+        f = a ? 1 : 2;
+        this.lf = b ? 3L : f;
+        arr[a ? 0 : 1] = b ? 5 : 6;
+        arr[1] += a && b ? 1 : 0;
+        f += a ? 2 : 3;
+        lf <<= a ? 1 : 2;
+        int[][] m = new int[2][a ? 3 : 4];
+        Object[] xs = { "a", a ? "b" : "c", b || a };
+        System.out.println(arr[a ? 2 : 3] + m[1].length + xs.length + " " + f + lf + (b ? "q" : "r"));
+        new Inner(3, a && s.isEmpty());
+    }
+    public static void main(String[] args) {
+        boolean a = args.length == 0, b = !a;
+        System.out.println(a && b);
+        System.out.println(new Main(a, "xyz").s + new Sub(a).s);
+        varargs("fmt", 1, a ? "x" : 2, a || b, 4L);
+        System.out.printf("%s %s%n", a ? 1 : 2, b);
+        System.out.println(pick(a, 7) + " " + boxed(b, 1) + nested(a, b, 10));
+        new Main(a, "q").fields(a, b);
+        StringBuilder sb = new StringBuilder();
+        sb.append(1).append(a ? 'c' : 'd').insert(0, b ? "x" : "y");
+        List<String> l = new ArrayList<>(a ? List.of("a") : List.of());
+        System.out.println(sb + " " + l + Math.max(a ? 1 : 2, b ? 3 : 4) + (sf = a ? 7 : 8));
+    }
+}
+"#,
+        &["demo.Main", "fields", "main", "pick", "boxed", "nested"],
+    );
+}
+
+/// javac 21 crashes on record patterns in expression lambdas, so this only runs ravac's output.
+#[test]
+fn record_pattern_handlers_inside_stacked_arguments_verify() {
+    let workspace = Workspace::new("record-pattern-arguments");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.util.function.Consumer;
+public class Main {
+    record R(Object a, Object b) {
+        public Object a() { if (b == null) throw new IllegalStateException(); return a; }
+    }
+    static void check(boolean value, boolean flag) { System.out.println(value + " " + flag); }
+    static void run(Object o, Consumer<Object> c) {
+        try { c.accept(o); } catch (MatchException e) { System.out.println("match"); }
+    }
+    public static void main(String[] args) {
+        run(new R("s", 1), o -> check(o instanceof R(String s, Integer i), args.length == 0));
+        run(new R("s", null), o -> check(o instanceof R(String s, Object x), true));
+        run(new R(1, 2), o -> System.out.println("v" + (o instanceof R(Integer i, Integer j) ? i + j : 0)));
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = workspace.0.join("ours");
+    success(ravac().arg("-d").arg(&out).arg(&file));
+    assert_eq!(
+        String::from_utf8(execute(&out).stdout).unwrap(),
+        "true true\nmatch\nv3\n"
+    );
+}

@@ -59,14 +59,21 @@ impl UpdateTarget<'_> {
         Ok(())
     }
 
-    fn save_address(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<Vec<(usize, Type)>> {
-        let address = match self {
+    fn address(&self, ty: &Type) -> Vec<Type> {
+        match self {
             Self::Field {
                 owner: Some(owner), ..
             } => vec![owner.clone()],
             Self::Array => vec![ty.clone().array_of(1), Type::Int],
-            _ => return Ok(vec![]),
-        };
+            _ => vec![],
+        }
+    }
+
+    fn save_address(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<Vec<(usize, Type)>> {
+        let address = self.address(ty);
+        if address.is_empty() {
+            return Ok(vec![]);
+        }
         let mut saved = vec![];
         for part in address.into_iter().rev() {
             let slot = ctx.declare(&format!("<update-address:{}>", ctx.locals.len()), &part)?;
@@ -275,20 +282,23 @@ impl<'a> Context<'a, '_> {
             return Ok(if discard { Type::Void } else { ty });
         }
         let scope = self.locals.len();
-        let saved = if rhs.branches() {
+        let held = if rhs.branches_on_stack() {
+            target.address(&ty)
+        } else {
+            vec![]
+        };
+        let saved = if rhs.branches() && held.is_empty() {
             target.save_address(self, &ty)?
         } else {
             vec![]
         };
-        target.read(self, &ty, saved.is_empty())?;
-        let left = ty.clone().read_type();
-        let result = self.binary_value(left, op, rhs, site, true)?;
-        if result.numeric() && ty.numeric() {
-            self.convert_numeric(&result, &ty);
-            self.narrow_integer(&ty);
-        } else {
-            self.convert_at(&result, &ty, Some(site.right), None)?;
+        if !held.is_empty() {
+            self.code
+                .hold_below(held.iter().cloned().map(Held::Value).collect())?;
         }
+        let result = self.compound_value(&target, &ty, op, rhs, site, saved.is_empty());
+        self.code.release(held.len());
+        result?;
         if !saved.is_empty() {
             let result_slot = self.scratch_slot();
             self.code.store(result_slot, &ty)?;
@@ -305,6 +315,27 @@ impl<'a> Context<'a, '_> {
         target.copy_result(self, &ty);
         target.store(self, &ty)?;
         Ok(ty.read_type())
+    }
+
+    fn compound_value(
+        &mut self,
+        target: &UpdateTarget<'_>,
+        ty: &Type,
+        op: BinaryOp,
+        rhs: &Expr,
+        site: OperatorSite,
+        duplicate: bool,
+    ) -> Result<()> {
+        target.read(self, ty, duplicate)?;
+        let left = ty.clone().read_type();
+        let result = self.binary_value(left, op, rhs, site, true)?;
+        if result.numeric() && ty.numeric() {
+            self.convert_numeric(&result, ty);
+            self.narrow_integer(ty);
+            Ok(())
+        } else {
+            self.convert_at(&result, ty, Some(site.right), None)
+        }
     }
 
     pub(super) fn narrow_integer(&mut self, ty: &Type) {

@@ -54,7 +54,7 @@ use crate::diagnostics::{
 use crate::hash::{HashMap, HashSet};
 pub use strings::{ConcatMode, resolve_constants};
 
-use crate::classfile::{self, AnnotationScope, Code, Pool};
+use crate::classfile::{self, AnnotationScope, Code, Held, Pool};
 use crate::syntax::*;
 
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
@@ -2166,20 +2166,25 @@ impl<'a, 'p> Context<'a, 'p> {
                         else {
                             return Ok(None);
                         };
-                        saved = self.save_call_arguments(args, &params)?;
+                        let stacked = !args.iter().any(Expr::contains_switch);
+                        saved = self.save_call_arguments(args, &params, stacked)?;
                         saved.names.as_slice()
                     } else {
                         args
                     };
                     self.code.op(0x2a, 1);
+                    let mut below = vec![Held::UninitializedThis];
                     if let Some((slot, ty)) = qualified_outer {
                         self.code.load(slot, &ty)?;
+                        below.push(Held::Value(ty));
                     } else if let Some(scope) = implicit_outer {
                         self.load_lexical_this(scope)?;
+                        below.push(Held::Value(Type::Object(scope.name.clone())));
                     } else if owner.outer_instance().is_some() {
                         self.code.op(0x01, 1);
+                        below.push(Held::Value(Type::Null));
                     }
-                    let Some(call) = self.with_argument_positions((positions, None), |this| {
+                    let Some(mut call) = self.with_argument_positions((positions, None), |this| {
                         this.select(
                             owner,
                             calls::ReceiverType::Lexical(Some(&receiver)),
@@ -2220,6 +2225,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             None,
                         );
                     }
+                    call.stack_arguments(std::mem::take(&mut saved.code), below);
                     call.emit_arguments(&mut self, offset, last_arg)?;
                     self.constructor_call(owner, method)?
                 };
@@ -3123,24 +3129,26 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let first_error = self.diagnostic_count();
         let scope = self.locals.len();
-        let slot = self.local_slots();
         let reverse = condition.any_binding(false, &|_| true);
         let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
         self.source_line(offsets.map(|o| o.start));
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
-        self.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
-        let left = self.scoped(scope, |s| s.conditional_arm(yes, context))?;
+        // The arms go to buffers until the conditional's type places the conversion of each.
+        let (left, mut left_code) = self.nested_code(|s| {
+            s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
+            let left = s.scoped(scope, |s| s.conditional_arm(yes, context));
+            s.truncate_locals(scope);
+            left
+        });
+        let left = left?;
         let left_erased = self.take_erased_read(yes);
-        self.truncate_locals(scope);
         let yes_state = std::mem::replace(&mut self.finals, before);
-        if left != Type::Void {
-            self.code.store(slot, &left)?;
-        }
-        let mut end = self.code.jump(0xa7, 0);
-        self.land_all(otherwise.jumps)?;
-        self.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
-        let right = self.scoped(scope, |s| s.conditional_arm(no, context))?;
+        let (right, mut right_code) = self.nested_code(|s| {
+            s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
+            s.scoped(scope, |s| s.conditional_arm(no, context))
+        });
+        let right = right?;
         let context = match context {
             ConditionalContext::Applicability(target) => ConditionalContext::Argument(target),
             _ => context,
@@ -3173,6 +3181,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         if left == Type::Void || right == Type::Void {
+            self.code.append_expression(left_code)?;
+            self.discard(&left);
+            let end = self.code.jump(0xa7, 0);
+            self.land_all(otherwise.jumps)?;
+            self.code.append_expression(right_code)?;
             self.discard(&right);
             self.land(end)?;
             self.finals.merge(yes_state);
@@ -3249,34 +3262,33 @@ impl<'a, 'p> Context<'a, 'p> {
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
                 .map(|s| s.arms[usize::from(index)].value)
         };
-        self.coerce_erased_read(no, &ty)?;
-        self.convert_assignment_at(&right, &ty, no, arm_site(!reverse))?;
+        self.within_code(&mut right_code, |s| {
+            s.coerce_erased_read(no, &ty)?;
+            s.convert_assignment_at(&right, &ty, no, arm_site(!reverse))
+        })?;
         self.finals.merge(yes_state);
-        self.code.store(slot, &ty)?;
-        let name = format!("<conditional:{slot}>");
         if left_erased.is_some()
             || left != ty
                 && (left.reference() != ty.reference()
                     || left.numeric_kind() != ty.numeric_kind()
                     || !assignable(self.classes, &left, &ty)?)
         {
-            let done = self.code.jump(0xa7, 0);
-            let stack = left_erased.as_ref().map_or(&left, |r| &r.descriptor);
-            self.declare(&name, stack)?;
-            self.land(end)?;
-            self.code.load(slot, stack)?;
-            if let Some(read) = left_erased {
-                self.coerce_read(&read, &ty)?;
-            }
-            self.convert_assignment_at(&left, &ty, yes, arm_site(reverse))?;
-            self.code.store(slot, &ty)?;
-            self.locals.pop();
-            end = done;
+            self.within_code(&mut left_code, |s| {
+                if let Some(read) = left_erased {
+                    s.coerce_read(&read, &ty)?;
+                }
+                s.convert_assignment_at(&left, &ty, yes, arm_site(reverse))
+            })?;
         }
-        self.declare(&name, &ty)?;
-        self.land(end)?;
-        self.code.load(slot, &ty)?;
-        self.locals.pop();
+        self.code.append_expression(left_code)?;
+        let end = self.code.jump(0xa7, -ty.width());
+        self.land_all(otherwise.jumps)?;
+        self.code.append_expression(right_code)?;
+        self.code.land_value(
+            end,
+            &ty,
+            self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
+        )?;
         wrap_errors(self);
         Ok(ty)
     }
@@ -4546,15 +4558,18 @@ impl<'a, 'p> Context<'a, 'p> {
         )
     }
 
+    /// With `stacked`, compiles the arguments into buffers that `emit_arguments` places above the
+    /// receiver, as javac does. Otherwise stores them to locals.
     fn save_call_arguments(
         &mut self,
         args: &[Expr],
         parameters: &BranchParameters,
+        stacked: bool,
     ) -> Result<SavedCallArguments> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
-        let result = self.spill_call_arguments(args, &parameters.params);
+        let result = self.spill_call_arguments(args, &parameters.params, stacked);
         self.captured_calls.truncate(start);
         result
     }
@@ -4562,6 +4577,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         args: &[Expr],
         parameter_types: &[Type],
+        stacked: bool,
     ) -> Result<SavedCallArguments> {
         if parameter_types.len() < args.len() {
             return Err("inconsistent invocation arity".into());
@@ -4569,19 +4585,42 @@ impl<'a, 'p> Context<'a, 'p> {
         let mut saved = SavedCallArguments::default();
         for (index, (arg, ty)) in args.iter().zip(parameter_types).enumerate() {
             let first_error = self.diagnostic_count();
-            let (actual, unchecked) =
-                self.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
+            let evaluate = |ctx: &mut Self| {
+                let (actual, unchecked) =
+                    ctx.track_unchecked(|ctx| ctx.checked_argument(arg, ty, None));
+                let actual = actual.and_then(|actual| {
+                    ctx.coerce_erased_read(arg, ty)?;
+                    Ok(actual)
+                });
+                (actual, unchecked)
+            };
+            let ((actual, unchecked), code) = if stacked {
+                let (result, code) = self.nested_code(evaluate);
+                (result, Some(code))
+            } else {
+                (evaluate(self), None)
+            };
             let actual = actual?;
             saved.unchecked |= unchecked;
-            self.coerce_erased_read(arg, ty)?;
             saved.errors.record(self, index, arg, &actual, first_error);
             if self.diagnostics.is_some() {
                 saved.types.push(actual);
             }
-            let name = format!("<call-arg:{}>", self.locals.len());
-            let slot = self.declare(&name, ty)?;
-            self.code.store(slot, ty)?;
-            saved.names.push(Expr::Name(name, None));
+            if let Some(code) = code {
+                saved.code.push(code);
+            } else {
+                let name = format!("<call-arg:{}>", self.locals.len());
+                let slot = self.declare(&name, ty)?;
+                self.code.store(slot, ty)?;
+                saved.names.push(Expr::Name(name, None));
+            }
+        }
+        if stacked {
+            for ty in &parameter_types[..args.len()] {
+                let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
+                self.declare(&name, ty)?;
+                saved.names.push(Expr::Name(name, None));
+            }
         }
         Ok(saved)
     }
@@ -4777,7 +4816,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 .pool
                 .field("java/lang/System", "out", "Ljava/io/PrintStream;");
             self.code.indexed(0xb2, out, 1);
-            let ty = if arg.branches() {
+            let ty = if arg.branches_on_stack() {
+                self.code
+                    .hold_below(vec![Held::Value(Type::Object("java/io/PrintStream".into()))])?;
+                let result = self.expr(arg);
+                self.code.release(1);
+                result?
+            } else if arg.branches() {
                 let slot = self.local_slots();
                 let stream = Type::Object("java/io/PrintStream".into());
                 self.code.store(slot, &stream)?;
@@ -5078,6 +5123,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let scope = self.locals.len();
         let mut saved = SavedCallArguments::default();
         let mut branch_selected = None;
+        let mut stacked_receiver = None;
         let input_args = args;
         let args = if !matches!(context, CallContext::Evidence) && args.iter().any(Expr::branches) {
             let Some(parameter_types) = self.branch_parameters(
@@ -5100,18 +5146,24 @@ impl<'a, 'p> Context<'a, 'p> {
                     has_instance,
                 ));
             };
+            let stacked = !args.iter().any(Expr::contains_switch);
             let receiver = if has_instance == Some(true) {
                 let ty = super_target
                     .map(|target| Type::Object(target.host.name.clone()))
                     .or_else(|| receiver_type.clone())
                     .unwrap_or_else(|| Type::Object(self.class.name.clone()));
-                let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
-                self.code.store(slot, &ty)?;
-                Some((slot, ty))
+                if stacked {
+                    stacked_receiver = Some(ty);
+                    None
+                } else {
+                    let slot = self.declare(&format!("<call-receiver:{scope}>"), &ty)?;
+                    self.code.store(slot, &ty)?;
+                    Some((slot, ty))
+                }
             } else {
                 None
             };
-            saved = self.save_call_arguments(args, &parameter_types)?;
+            saved = self.save_call_arguments(args, &parameter_types, stacked)?;
             branch_selected = parameter_types.selected.filter(|_| infer::jls());
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
@@ -5357,6 +5409,13 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(self.failed_call_value(context, &Type::Null, site, Some(!is_static)));
         }
+        let below = match (has_instance, is_static) {
+            (_, true) => vec![],
+            (Some(true), false) => stacked_receiver.into_iter().map(Held::Value).collect(),
+            _ => vec![Held::Value(Type::Object(owner.name.clone()))],
+        };
+        let mut call = call;
+        call.stack_arguments(std::mem::take(&mut saved.code), below);
         call.emit_arguments(self, site.map(|s| s.arguments), site.map(|s| s.last.into()))?;
         self.truncate_locals(scope);
         let binary_owner = method.binary_owner();
@@ -5542,12 +5601,18 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 return Ok(None);
             };
-            let ty = Type::Object(binary.into());
-            let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
-            self.code.store(slot, &ty)?;
-            saved = self.save_call_arguments(args, &params)?;
-            self.code.load(slot, &ty)?;
-            self.code.mark_uninitialized_local(scope, allocation);
+            let stacked = matches!(outer, AllocationOuter::Enclosing)
+                && !args.iter().any(Expr::contains_switch);
+            if stacked {
+                saved = self.save_call_arguments(args, &params, true)?;
+            } else {
+                let ty = Type::Object(binary.into());
+                let slot = self.declare(&format!("<new:{scope}>"), &ty)?;
+                self.code.store(slot, &ty)?;
+                saved = self.save_call_arguments(args, &params, false)?;
+                self.code.load(slot, &ty)?;
+                self.code.mark_uninitialized_local(scope, allocation);
+            }
             saved.names.as_slice()
         } else {
             args
@@ -5577,7 +5642,14 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             AllocationOuter::Enclosing => 0,
         };
-        let Some(call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
+        let mut below = vec![Held::Uninitialized(allocation); 2];
+        if pushed_outer != 0 && !saved.code.is_empty() {
+            let scope = self
+                .enclosing_instance(owner)?
+                .ok_or("missing enclosing instance")?;
+            below.push(Held::Value(Type::Object(scope.name.clone())));
+        }
+        let Some(mut call) = self.attribution_at(Some(allocation_args.offset), |ctx| {
             ctx.select(
                 owner,
                 call_receiver,
@@ -5655,6 +5727,7 @@ impl<'a, 'p> Context<'a, 'p> {
             &allocation_args.positions,
         );
         call.warn_unsafe_varargs(self, args, &allocation_args.positions);
+        call.stack_arguments(std::mem::take(&mut saved.code), below);
         let actual = call.emit_arguments(self, Some(allocation_args.offset), Some(last))?;
         self.truncate_locals(scope);
         Ok(Some((method, actual)))
@@ -6553,7 +6626,16 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code.integer(values.len() as i32, self.pool);
         self.code.new_array(&ty.descriptor(), self.pool)?;
         for (index, v) in values.iter().enumerate() {
-            if v.branches() {
+            if v.branches_on_stack() {
+                self.code.op(0x59, 1);
+                self.code.integer(index as i32, self.pool);
+                let array = Held::Value(ty.clone());
+                self.code
+                    .hold_below(vec![array.clone(), array, Held::Value(Type::Int)])?;
+                let value = self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element));
+                self.code.release(3);
+                value?;
+            } else if v.branches() {
                 let array = self.declare(&format!("<array-init:{}>", self.locals.len()), ty)?;
                 self.code.store(array, ty)?;
                 self.attribution_at(offset, |ctx| ctx.checked_assignment(v, element))?;
@@ -6648,10 +6730,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 )?;
                 check_type(ty, self.classes)?;
                 let spill = lengths.iter().skip(1).any(|n| n.expr.branches());
+                let stacked = spill && !lengths.iter().any(|n| n.expr.contains_switch());
+                let spill = spill && !stacked;
                 let scope = self.locals.len();
                 let first_slot = self.local_slots();
-                for length in lengths {
-                    self.located_assignment(length, &Type::Int)?;
+                for (i, length) in lengths.iter().enumerate() {
+                    if stacked && i > 0 {
+                        self.code.hold_below(vec![Held::Value(Type::Int); i])?;
+                    }
+                    let value = self.located_assignment(length, &Type::Int);
+                    if stacked && i > 0 {
+                        self.code.release(i);
+                    }
+                    value?;
                     if spill {
                         let slot = self
                             .declare(&format!("<dimension:{}>", self.locals.len()), &Type::Int)?;
@@ -6890,6 +6981,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));
                     }
                     self.guard_reference(name, expr.member_offset())?;
+                    if name.starts_with(STACKED_ARGUMENT) {
+                        return Ok(ty);
+                    }
                     self.code.load(slot, &ty)?;
                     if self.erroneous_local(name) {
                         self.failed_value_site = expr.member_offset();
@@ -7447,7 +7541,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             _ => return Err("indexing requires an array".into()),
         };
-        if index.branches() {
+        if index.branches_on_stack() {
+            self.code.hold_below(vec![Held::Value(array.clone())])?;
+            let value = self.checked_expr(index, &Type::Int);
+            self.code.release(1);
+            value?;
+        } else if index.branches() {
             let slot = self.declare(&format!("<array:{}>", self.locals.len()), &array)?;
             self.code.store(slot, &array)?;
             self.checked_expr(index, &Type::Int)?;
@@ -7515,7 +7614,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 return Ok(Type::Null);
             };
-            if rhs.expr.branches() {
+            if rhs.expr.branches_on_stack() {
+                let array = element.clone().array_of(1);
+                self.code
+                    .hold_below(vec![Held::Value(array), Held::Value(Type::Int)])?;
+                let value = self.located_assignment(rhs, &element);
+                self.code.release(2);
+                value?;
+            } else if rhs.expr.branches() {
                 let scope = self.locals.len();
                 let array = element.clone().array_of(1);
                 let pos = self.declare(&format!("<array-index:{scope}>"), &Type::Int)?;
@@ -7636,6 +7742,12 @@ impl<'a, 'p> Context<'a, 'p> {
             self.field_assignment_value(rhs, &value_type, &field.ty)?;
             self.code.op(0x2a, 1);
             self.code.move_receiver_below(&field.ty);
+        } else if field.flags & STATIC == 0 && rhs.expr.branches_on_stack() {
+            self.code
+                .hold_below(vec![Held::Value(Type::Object(owner.name.clone()))])?;
+            let value = self.field_assignment_value(rhs, &value_type, &field.ty);
+            self.code.release(1);
+            value?;
         } else if field.flags & STATIC == 0 && rhs.expr.branches() {
             let ty = Type::Object(owner.name.clone());
             let slot = self.declare(&format!("<field receiver:{}>", self.locals.len()), &ty)?;
@@ -8552,6 +8664,19 @@ impl<'a, 'p> Context<'a, 'p> {
             primitive_boolean,
         })
     }
+    /// Compiles into a nested buffer that the caller appends.
+    fn nested_code<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Code) {
+        let nested = self.code.nested();
+        let outer = std::mem::replace(&mut self.code, nested);
+        let result = f(self);
+        (result, std::mem::replace(&mut self.code, outer))
+    }
+    fn within_code<T>(&mut self, code: &mut Code, f: impl FnOnce(&mut Self) -> T) -> T {
+        std::mem::swap(&mut self.code, code);
+        let result = f(self);
+        std::mem::swap(&mut self.code, code);
+        result
+    }
     fn land_all(&mut self, jumps: Vec<usize>) -> Result<()> {
         for jump in jumps {
             self.land(jump)?;
@@ -8604,12 +8729,13 @@ impl<'a, 'p> Context<'a, 'p> {
         rhs: &Expr,
         prepare_left: impl FnOnce(&mut Self, &Type, &Type) -> Result<Type>,
     ) -> Result<(Type, Type)> {
-        if !rhs.branches() {
+        if !rhs.branches() || rhs.branches_on_stack() {
             let outer = std::mem::take(&mut self.code);
-            let right = self.expr(rhs)?;
+            let right = self.expr(rhs);
             let code = std::mem::replace(&mut self.code, outer);
+            let right = right?;
             let left = prepare_left(self, &left, &right)?;
-            self.code.append_expression(code)?;
+            self.code.append_above(&left, code)?;
             return Ok((left, right));
         }
         let right = match rhs {
@@ -9558,9 +9684,13 @@ struct BranchParameters {
     selected: Option<usize>,
 }
 
+/// Names an argument already compiled into `SavedCallArguments::code`. Reading it emits nothing.
+const STACKED_ARGUMENT: &str = "<stacked-arg:";
+
 #[derive(Default)]
 struct SavedCallArguments {
     unchecked: bool,
+    code: Vec<Code>,
     names: Vec<Expr>,
     types: Vec<Type>,
     errors: calls::ArgumentErrors,

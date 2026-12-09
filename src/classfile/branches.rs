@@ -472,13 +472,7 @@ impl Code {
         for (pc, mut frame) in std::mem::take(&mut self.frames) {
             let new_pc = offsets[pc];
             if reachable[pc] && targets.contains(&new_pc) {
-                for alloc in frame
-                    .uninitialized
-                    .iter_mut()
-                    .filter_map(|(_, at)| at.as_mut())
-                {
-                    *alloc = offsets[*alloc];
-                }
+                frame.relocate(|at| offsets[at]);
                 frames.insert(new_pc, frame);
             }
         }
@@ -730,13 +724,7 @@ impl Code {
         self.frames = std::mem::take(&mut self.frames)
             .into_iter()
             .map(|(pc, mut frame)| {
-                for alloc in frame
-                    .uninitialized
-                    .iter_mut()
-                    .filter_map(|(_, at)| at.as_mut())
-                {
-                    *alloc = offsets[*alloc];
-                }
+                frame.relocate(|at| offsets[at]);
                 (offsets[pc], frame)
             })
             .collect();

@@ -18,6 +18,7 @@ pub enum ConcatMode {
 #[derive(Default)]
 struct ConcatCall {
     descriptor: String,
+    types: Vec<Type>,
     slots: i32,
     recipe: String,
     constants: Vec<u16>,
@@ -26,6 +27,7 @@ struct ConcatCall {
 impl ConcatCall {
     fn argument(&mut self, ty: &Type) {
         self.descriptor.push_str(&ty.descriptor());
+        self.types.push(ty.clone());
         self.slots += ty.width();
         self.recipe.push('\u{1}');
     }
@@ -232,10 +234,21 @@ impl Context<'_, '_> {
         }
         let scope = self.locals.len();
         let spill = values.iter().skip(1).any(Expr::branches);
+        let stacked = spill && !values.iter().any(Expr::contains_switch);
+        let spill = spill && !stacked;
         let mut descriptor = String::from("(");
         let mut slots = 0;
+        let mut below = vec![];
         for value in values {
-            let ty = self.materialized_expr(value)?;
+            let held = !below.is_empty();
+            if held {
+                self.code.hold_below(below.clone())?;
+            }
+            let ty = self.materialized_expr(value);
+            if held {
+                self.code.release(below.len());
+            }
+            let ty = ty?;
             if ty == Type::Void {
                 return Err("void is not allowed in a string template".into());
             }
@@ -246,6 +259,9 @@ impl Context<'_, '_> {
             };
             descriptor.push_str(&ty.descriptor());
             slots += ty.width();
+            if stacked {
+                below.push(Held::Value(ty.clone()));
+            }
             if spill {
                 self.code.store(self.local_slots(), &ty)?;
                 self.locals.push(("<template>".into(), ty));
@@ -611,7 +627,8 @@ impl Context<'_, '_> {
     ) -> Result<Type> {
         let string = Type::Object(STRING.into());
         for (expr, site) in terms {
-            let branch = expr.branches();
+            let stacked = expr.branches_on_stack();
+            let branch = expr.branches() && !stacked;
             if branch && call.slots != 0
                 || call.slots > MAX_CONCAT_SLOTS - 2
                 || call.recipe.len() >= RECIPE_LIMIT
@@ -638,7 +655,13 @@ impl Context<'_, '_> {
                 call.literal(&text, self.pool);
                 continue;
             }
-            let ty = if branch && call.slots != 0 {
+            let ty = if stacked && call.slots != 0 {
+                let below = call.types.iter().cloned().map(Held::Value).collect();
+                self.code.hold_below(below)?;
+                let ty = self.string_operand(expr, site.right, compound);
+                self.code.release(call.types.len());
+                ty?
+            } else if branch && call.slots != 0 {
                 self.with_saved_operand(&string, |ctx| {
                     ctx.string_operand(expr, site.right, compound)
                 })?
@@ -660,7 +683,12 @@ impl Context<'_, '_> {
         let builder = Type::Object(BUILDER.into());
         for (expr, site) in terms {
             operator = site.operator;
-            let ty = if expr.branches() {
+            let ty = if expr.branches_on_stack() {
+                self.code.hold_below(vec![Held::Value(builder.clone())])?;
+                let ty = self.string_operand(expr, site.right, compound);
+                self.code.release(1);
+                ty?
+            } else if expr.branches() {
                 self.with_saved_operand(&builder, |ctx| {
                     ctx.string_operand(expr, site.right, compound)
                 })?

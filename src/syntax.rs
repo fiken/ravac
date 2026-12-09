@@ -2661,6 +2661,56 @@ impl Expr {
             _ => false,
         }
     }
+
+    /// Branches that keep the operands below them on the stack, as javac's Gen does. Switch
+    /// expressions still need an empty stack here.
+    pub fn branches_on_stack(&self) -> bool {
+        self.branches() && !self.contains_switch()
+    }
+
+    pub fn contains_switch(&self) -> bool {
+        match self {
+            Self::Switch(_) => true,
+            Self::Conditional(c, y, n, _) => {
+                c.contains_switch() || y.contains_switch() || n.contains_switch()
+            }
+            Self::Call(receiver, _, args, ..) => {
+                receiver.as_deref().is_some_and(Self::contains_switch)
+                    || args.iter().any(Self::contains_switch)
+            }
+            Self::MemberNew(base, new) => {
+                base.contains_switch() || new.args.values.iter().any(Self::contains_switch)
+            }
+            Self::New(_, args, _, _)
+            | Self::Anonymous(_, args)
+            | Self::EnumNew(args)
+            | Self::ConstructorInvocation(_, args) => args.values.iter().any(Self::contains_switch),
+            Self::ArrayInit(_, args, ..) | Self::TemplateLiteral(_, args) => {
+                args.iter().any(Self::contains_switch)
+            }
+            Self::Erroneous(_, args) => args.iter().any(Self::contains_switch),
+            Self::TemplateProcessor { receiver, .. } => receiver.contains_switch(),
+            Self::ReferenceCast(_, value, ..)
+            | Self::Field(value, _, _)
+            | Self::Unary(_, value, _)
+            | Self::Increment(value, ..)
+            | Self::MethodReference(value, ..)
+            | Self::InstanceOf(value, ..)
+            | Self::Matches(value, ..) => value.contains_switch(),
+            Self::NewArray(_, lengths, _) => lengths.iter().any(|n| n.expr.contains_switch()),
+            Self::InvalidWrite(lhs, rhs, _) => {
+                lhs.contains_switch() || rhs.as_ref().is_some_and(|r| r.contains_switch())
+            }
+            Self::Assign(lhs, rhs, _) => lhs.contains_switch() || rhs.expr.contains_switch(),
+            Self::Binary(lhs, _, rhs, ..)
+            | Self::Compound(lhs, _, rhs, _)
+            | Self::Index(lhs, rhs, _)
+            | Self::And(lhs, rhs, _)
+            | Self::Or(lhs, rhs, _)
+            | Self::Compare(lhs, _, rhs, _) => lhs.contains_switch() || rhs.contains_switch(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
