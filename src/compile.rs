@@ -1028,7 +1028,7 @@ pub fn compile_shared<'a>(
         mut issues,
         mut recoverable,
         class_issue_count,
-        invalid_overrides,
+        mut invalid_overrides,
     } = clashes::check(class, &inherited, classes, raw)?;
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()
@@ -1094,15 +1094,15 @@ pub fn compile_shared<'a>(
             kind: BodyError::MethodDeclaration(message),
         }));
     }
-    if invalid_declaration && !recoverable {
-        if let Some(anonymous) = &class.anonymous
-            && let Some(init) = class.methods.iter().find(|m| m.name == "<init>")
-        {
-            anonymous
-                .constructor
-                .get_or_init(|| anonymous.make_constructor(init.flags));
-        }
-        return Ok(None);
+    // javac attributes the bodies after these errors; only the overrides and bridges are unusable.
+    let invalid_members = invalid_declaration && !recoverable;
+    if invalid_members {
+        invalid_overrides.extend(
+            class
+                .methods
+                .iter()
+                .filter_map(|m| Some(m.source_span.as_deref()?.name)),
+        );
     }
     let mut bridges = hierarchy::Bridges::default();
     let serial_access = crate::lint::serial::AccessScope::for_class(class, classes)?;
@@ -1320,6 +1320,9 @@ pub fn compile_shared<'a>(
                 "compiler.err.bad.functional.intf.anno.1: {problem}"
             )),
         });
+    }
+    if invalid_members {
+        return Ok(None);
     }
     if let hierarchy::Implementations::Invalid(message) = hierarchy::check_implementations(
         class,
