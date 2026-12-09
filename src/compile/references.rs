@@ -33,6 +33,8 @@ struct AdapterShape<'a> {
     from_this: bool,
     super_target: Option<SuperReceiver<'a>>,
     offset: usize,
+    /// The descriptor of a signature-polymorphic call, which takes the arguments as they are.
+    polymorphic: Option<String>,
 }
 
 fn package(class: &str) -> &str {
@@ -3506,6 +3508,7 @@ impl<'a> Context<'a, '_> {
             from_this,
             super_target,
             offset,
+            polymorphic,
         } = shape;
         let owner = &target.binary_owner().name;
         let constructor = target.name == "<init>";
@@ -3563,7 +3566,11 @@ impl<'a> Context<'a, '_> {
                 .sum::<usize>();
         // Like javac's `convertArgs`, adapt each argument to the erased parameter type.
         let declared: &Method = target;
-        let params: Vec<Type> = declared.params.iter().map(|(_, t)| t.erased()).collect();
+        let params: Vec<Type> = if polymorphic.is_some() {
+            args.to_vec()
+        } else {
+            declared.params.iter().map(|(_, t)| t.erased()).collect()
+        };
         let fixed = params.len() - usize::from(expand);
         let mut args = args.iter();
         for param in &params[..fixed] {
@@ -3609,6 +3616,8 @@ impl<'a> Context<'a, '_> {
             .transpose()?;
         let member = if let Some((desc, _)) = &constructor_call {
             inner.pool.method(owner, "<init>", desc)
+        } else if let Some(desc) = &polymorphic {
+            inner.pool.method(owner, &target.name, desc)
         } else if let Some(index) = bridge {
             index
         } else if interface {
@@ -3622,9 +3631,19 @@ impl<'a> Context<'a, '_> {
                 &target.qualifier.binary_descriptor(target),
             )
         };
-        let delta = target.ret.width()
+        let parameter_slots = if polymorphic.is_some() {
+            params.iter().map(Type::width).sum()
+        } else {
+            target.parameter_slots()
+        };
+        let returned = if polymorphic.is_some() {
+            &target.result
+        } else {
+            &target.ret
+        };
+        let delta = returned.width()
             - i32::from(instance || constructor)
-            - constructor_call.map_or(target.parameter_slots(), |(_, slots)| slots);
+            - constructor_call.map_or(parameter_slots, |(_, slots)| slots);
         let special = instance
             && bridge.is_none()
             && (super_target.is_some()
@@ -3647,7 +3666,18 @@ impl<'a> Context<'a, '_> {
             && !constructor
             && target.ret.reference()
             && target.result.reference();
-        if *result == Type::Void {
+        if polymorphic.is_some() {
+            // The call already has the descriptor's return type.
+            if *result == Type::Void {
+                match target.result.width() {
+                    1 => inner.code.op(0x57, -1),
+                    2 => inner.code.op(0x58, -2),
+                    _ => {}
+                }
+            } else {
+                inner.coerce(&target.result.erased(), result)?;
+            }
+        } else if *result == Type::Void {
             if javac21_cast {
                 inner.coerce(&target.ret.erased(), &target.result.erased())?;
             }
@@ -4421,7 +4451,7 @@ impl<'a> Context<'a, '_> {
         // javac's `interfaceParameterIsIntersectionOrUnionType` checks only the descriptor's
         // parameters. A signature-polymorphic method keeps its own handle here.
         let intersection_params = params.iter().any(|t| t.intersection_bounds().is_some());
-        let implementation = if polymorphic {
+        let implementation = if polymorphic && !intersection_params {
             let member = LambdaMember::new(
                 &method.owner.name,
                 name,
@@ -4501,14 +4531,20 @@ impl<'a> Context<'a, '_> {
                 self.code.store(slot, receiver)?;
                 self.code.load(slot, receiver)?;
             }
-            let inputs = self.adapter_inputs(
-                &captures[usize::from(from_this)..],
-                &method,
-                sam,
-                &params,
-                unbound,
-                expand,
-            );
+            let inputs = if polymorphic {
+                let mut inputs = captures[usize::from(from_this)..].to_vec();
+                inputs.extend(params.iter().map(Type::erased));
+                inputs
+            } else {
+                self.adapter_inputs(
+                    &captures[usize::from(from_this)..],
+                    &method,
+                    sam,
+                    &params,
+                    unbound,
+                    expand,
+                )
+            };
             let shape = AdapterShape {
                 expand,
                 bridge,
@@ -4516,6 +4552,7 @@ impl<'a> Context<'a, '_> {
                 from_this,
                 super_target,
                 offset,
+                polymorphic: polymorphic.then(|| descriptor(actual, &method.result)),
             };
             let member = self.reference_adapter(key, &method, &inputs, &result, sam, shape)?;
             let kind = if !from_this {
