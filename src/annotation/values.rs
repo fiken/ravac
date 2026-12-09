@@ -2,7 +2,7 @@ use super::UseSite;
 use crate::classpath::{Classes, FieldSearch};
 use crate::constant::Constant;
 use crate::syntax::missing::{EnterIssue, Phase};
-use crate::syntax::{Class, ENUM, Expr, Field, PUBLIC, Result, Type};
+use crate::syntax::{Class, ENUM, Expr, Field, PUBLIC, Result, STATIC, Type};
 use std::rc::Rc;
 
 const ANNOTATION_TYPE: &str = "java/lang/annotation/Annotation";
@@ -65,6 +65,7 @@ pub(crate) enum Problem {
     UnknownVariable(String, Option<(&'static str, String)>),
     MissingPackage(String),
     UnknownPackageClass(String, String),
+    ForwardReference,
 }
 
 impl Problem {
@@ -85,6 +86,8 @@ impl Problem {
             (Self::Incompatible(from, to, _), false) => {
                 format!("incompatible types: {from} cannot be converted to {to}")
             }
+            (Self::ForwardReference, true) => "compiler.err.illegal.forward.ref".into(),
+            (Self::ForwardReference, false) => "illegal forward reference".into(),
             (Self::MustBeAnnotation, true) => {
                 "compiler.err.annotation.value.must.be.annotation".into()
             }
@@ -307,6 +310,7 @@ pub(super) struct Attribution<'u, 'c, 'e> {
     raw: bool,
     /// The current annotation occurs in a method body, so unknown names may be local variables.
     body: bool,
+    static_field: bool,
     pub(super) local_declaration: Option<usize>,
     emit: &'e mut dyn FnMut(usize, String),
     warn_preview: &'e mut dyn FnMut(usize, String),
@@ -329,6 +333,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             host,
             raw,
             body: false,
+            static_field: false,
             local_declaration: None,
             emit,
             warn_preview,
@@ -354,6 +359,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         let site = &uses[index];
         if expected.is_none() {
             self.body = site.in_body;
+            self.static_field = site.static_field;
         }
         // Name lookup fails at the first component or at a dot within the name.
         let name = site.offset..=site.name_offset;
@@ -450,6 +456,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
 
     pub(super) fn default(&mut self, default: &DefaultSite) -> Result<()> {
         self.body = false;
+        self.static_field = false;
         let ty = self.resolved(&default.ty)?.then_some(&default.ty);
         self.value(ty, &default.value, default.scope.as_deref())
     }
@@ -609,6 +616,17 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             }
             match self.member(member, scope) {
                 Ok(Member::Field(owner, field)) => {
+                    // javac's `checkInit` in a static field's annotations.
+                    if self.static_field
+                        && let Expr::Name(..) = member
+                        && let Some(offset) = member.member_offset()
+                        && field.flags & STATIC != 0
+                        && scope == Some(owner.name.as_str())
+                        && field.offset.is_some_and(|at| at > offset)
+                    {
+                        failure = Some((offset, Problem::ForwardReference));
+                        return;
+                    }
                     if let Some(offset) = member.member_offset()
                         && let Some(reflective) = crate::lint::preview::reflective(
                             self.classes,

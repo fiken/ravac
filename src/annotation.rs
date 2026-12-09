@@ -53,6 +53,8 @@ pub struct UseSite {
     pub scope: Option<std::rc::Rc<str>>,
     /// The annotation occurs in a method body, where local variables are also visible.
     pub in_body: bool,
+    /// The annotation is on a static field, where javac checks forward references.
+    pub static_field: bool,
     /// The name resolves to a type variable rather than an annotation type.
     pub type_variable: bool,
     /// Enclosing bodies and initializers. Zero denotes annotations validated by javac's Enter

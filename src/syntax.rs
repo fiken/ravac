@@ -5972,6 +5972,16 @@ impl<'a> Parser<'a> {
                         &field_annotations,
                         declaration_start..self.words[self.pos].0,
                     );
+                    if flags & STATIC != 0 {
+                        for site in self.checks.annotations.iter_mut().rev() {
+                            if site.offset < declaration_start {
+                                break;
+                            }
+                            if !site.nested && !site.in_body && site.offset < name_offset {
+                                site.static_field = true;
+                            }
+                        }
+                    }
                     if legacy_inner && flags & STATIC != 0 {
                         self.checks.inner_statics.push((
                             class.name.clone(),
