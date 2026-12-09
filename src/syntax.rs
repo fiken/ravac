@@ -4554,6 +4554,43 @@ impl<'a> Parser<'a> {
             self.variable_use("this");
             return Ok(Some(Expr::Super(Some(owner), dot)));
         }
+        // `X.@A Y.super.m()`: javac's `term3` reads the annotated qualifier as a type.
+        let mut qualifier_end = name_end;
+        while matches!(self.words.get(qualifier_end..qualifier_end + 2), Some([(_, "."), (_, "@")])) {
+            let next = self.after_annotations(qualifier_end + 1);
+            if !identifier(self.words[next].1) {
+                break;
+            }
+            qualifier_end = self.end_of_name_at(next);
+        }
+        if qualifier_end != name_end
+            && self.statement_start == Some(start)
+            && matches!(
+                self.words.get(qualifier_end..qualifier_end + 2),
+                Some([(_, "."), (_, "super")])
+            )
+            && self.words.get(qualifier_end + 2).is_none_or(|w| w.1 != "(")
+        {
+            let dot = self.words[qualifier_end].0;
+            let first = self.pos;
+            let mut name = String::new();
+            let mut dots = vec![];
+            loop {
+                name.push_str(&self.name()?);
+                if self.pos >= qualifier_end {
+                    break;
+                }
+                dots.push(self.pos);
+                self.pos += 1;
+                // javac resolves these annotations but never checks where they apply.
+                self.annotations()?;
+                name.push('/');
+            }
+            let owner = self.named_type(first, &name, &dots, None)?;
+            self.pos += 2;
+            self.variable_use("this");
+            return Ok(Some(Expr::Super(Some(owner), dot)));
+        }
         let (type_end, end) = self.type_expression_end(name_end);
         if self.peek() == "void" && end != name_end {
             // javac's `term3` takes only `void.class`.
