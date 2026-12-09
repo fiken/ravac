@@ -294,6 +294,7 @@ AnnotationTest.test142b
 AnnotationTest.test142c
 AnnotationTest.test143
 AnnotationTest.test144
+AnnotationTest.test145
 AnnotationTest.test146
 AnnotationTest.test147
 AnnotationTest.test148
@@ -2189,6 +2190,8 @@ GenericTypeTest.test0244
 GenericTypeTest.test0245
 GenericTypeTest.test0246
 GenericTypeTest.test0247
+GenericTypeTest.test0248
+GenericTypeTest.test0249
 GenericTypeTest.test0250
 GenericTypeTest.test0251
 GenericTypeTest.test0252
@@ -3329,6 +3332,7 @@ GenericTypeTest.test1449
 GenericTypeTest.test1450
 GenericTypeTest.test1451
 GenericTypeTest.test1452
+GenericTypeTest.test1453
 GenericTypeTest.test1454
 GenericTypeTest.test1455
 GenericTypeTest.test1456
@@ -5690,7 +5694,9 @@ LocalEnumTest.test162
 LocalEnumTest.test163
 LocalEnumTest.test164
 LocalEnumTest.test166
+LocalEnumTest.test168
 LocalEnumTest.test168_extract
+LocalEnumTest.test169
 LocalEnumTest.test170
 LocalEnumTest.test171
 LocalEnumTest.test172
@@ -5708,6 +5714,7 @@ LocalEnumTest.test181
 LocalEnumTest.test182
 LocalEnumTest.test183
 LocalEnumTest.test184
+LocalEnumTest.test185
 LocalEnumTest.test186
 LocalEnumTest.test187
 LocalEnumTest.test187a
@@ -6077,9 +6084,12 @@ MethodVerifyTest.test041c
 MethodVerifyTest.test042
 MethodVerifyTest.test043
 MethodVerifyTest.test043a
+MethodVerifyTest.test043b
+MethodVerifyTest.test043c
 MethodVerifyTest.test043d
 MethodVerifyTest.test043e
 MethodVerifyTest.test043f
+MethodVerifyTest.test043g
 MethodVerifyTest.test044
 MethodVerifyTest.test044a
 MethodVerifyTest.test044b
@@ -6300,10 +6310,12 @@ MethodVerifyTest.test334306
 MethodVerifyTest.test339447
 MethodVerifyTest.test342819
 MethodVerifyTest.test345949a
+MethodVerifyTest.test346029
 MethodVerifyTest.test346029b
 MethodVerifyTest.test346029c
 MethodVerifyTest.test346029d
 MethodVerifyTest.test346029e
+MethodVerifyTest.test346029f
 MethodVerifyTest.test353089
 MethodVerifyTest.test353089b
 MethodVerifyTest.test353089c
