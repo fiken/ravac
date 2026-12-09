@@ -20,7 +20,13 @@ impl<'a> Source<'a> {
                 return;
             }
             let next = self.words[pos + 1].1;
-            if (identifier(word)
+            if self.compiler_release < 25 {
+                if member_start(&self.words, pos) {
+                    uses.push(self.words[pos].0);
+                } else {
+                    invalid.push(self.words[pos].0);
+                }
+            } else if (identifier(word)
                 || matches!(
                     word,
                     "boolean"
@@ -116,6 +122,64 @@ impl<'a> Source<'a> {
         }
         Some((name, offset))
     }
+}
+
+/// Whether javac 21's speculative `topLevelMethodOrFieldDeclaration` parses a method or field
+/// at `pos`, after the modifiers.
+fn member_start(words: &[(usize, &str)], mut pos: usize) -> bool {
+    let word = |i: usize| words.get(i).map_or("", |w| w.1);
+    let skip_angles = |mut i: usize| {
+        let mut depth = 0usize;
+        loop {
+            match word(i) {
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                "" | ";" | "{" | "}" | "(" | ")" | "=" => return None,
+                _ => {}
+            }
+            i += 1;
+        }
+    };
+    let generic = word(pos) == "<";
+    if generic {
+        let Some(end) = skip_angles(pos) else {
+            return false;
+        };
+        pos = super::annotations::after_modifiers(words, end);
+    }
+    let void = word(pos) == "void";
+    if void || super::primitive_keyword(word(pos)) {
+        pos += 1;
+    } else if identifier(word(pos)) {
+        pos += 1;
+        loop {
+            if word(pos) == "<" {
+                let Some(end) = skip_angles(pos) else {
+                    return false;
+                };
+                pos = end;
+            }
+            if word(pos) == "." && identifier(word(pos + 1)) {
+                pos += 2;
+            } else {
+                break;
+            }
+        }
+    } else {
+        return false;
+    }
+    if !void {
+        while word(pos) == "[" && word(pos + 1) == "]" {
+            pos += 2;
+        }
+    }
+    identifier(word(pos))
+        && (word(pos + 1) == "(" || !void && !generic && matches!(word(pos + 1), "=" | ";"))
 }
 
 impl super::Method {
