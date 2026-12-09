@@ -906,3 +906,29 @@ class Y {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn invalid_functional_intersections_and_arrays_match_javac() {
+    compare_diagnostics(
+        "functional-intersection-problems",
+        &[(
+            "X.java",
+            r#"import java.io.Serializable;
+interface C { int calc(int a, int b); }
+interface S { int test(); int test3(int a, int b); }
+interface I { Integer foo(X x); }
+public class X {
+    void f() {
+        Object a = (C & S) (x, y) -> x + y;
+        Object b = (Serializable & Cloneable) () -> {};
+        Object e = (Runnable & C) () -> {};
+        Object f = (C & S) X::m;
+        g((x) -> { return 10; });
+    }
+    static int m(int a, int b) { return 0; }
+    static int g(I[]... i) { return 10; }
+}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}

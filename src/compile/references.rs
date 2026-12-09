@@ -591,6 +591,8 @@ impl<'a> Context<'a, '_> {
         let not_functional = || {
             let name = match target {
                 Type::Capture(_) => "<captured wildcard>".into(),
+                // javac names the type's symbol, which is `Array` for every array type.
+                Type::Array(_) => "Array".into(),
                 _ => crate::diagnostics::TypePrinter::new(self.classes).print(target),
             };
             Ok(Some(format!(
@@ -604,11 +606,27 @@ impl<'a> Context<'a, '_> {
             if let Some(reason) = self.invalid_functional_component(bounds)? {
                 return Ok(Some(reason));
             }
-            return if self.functional_descriptor(target, None).is_ok() {
-                Ok(None)
-            } else {
-                not_functional()
+            if self.functional_descriptor(target, None).is_ok() {
+                return Ok(None);
+            }
+            // javac looks for the descriptor of a synthetic interface extending the bounds.
+            let mut interfaces = vec![];
+            for bound in bounds {
+                if let Some(name) = bound.class_name()
+                    && name != "java/lang/Object"
+                {
+                    interfaces.push(self.classes.get(&name)?);
+                }
+            }
+            let reason = match joint_abstract_methods(self.classes, &interfaces)? {
+                AbstractMethods::None => "no.abstracts",
+                AbstractMethods::Multiple => "incompatible.abstracts",
+                _ => return not_functional(),
             };
+            let symbol = crate::diagnostics::TypePrinter::new(self.classes).print(target);
+            return Ok(Some(format!(
+                "(compiler.misc.not.a.functional.intf.1: {symbol}, (compiler.misc.{reason}: kindname.interface, {symbol}))"
+            )));
         }
         let Some(name) = target
             .class_name()
