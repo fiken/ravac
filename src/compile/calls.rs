@@ -1370,7 +1370,7 @@ impl<'a> Context<'a, '_> {
                 let fresh = std::ptr::eq(*first_owner, declaring)
                     || !*concrete && method.flags & ABSTRACT == 0;
                 *concrete |= method.flags & ABSTRACT == 0;
-                if fresh || method.flags & ABSTRACT != 0 {
+                if fresh || method.flags & ABSTRACT != 0 || declaring.flags & INTERFACE != 0 {
                     let (params, result) =
                         generics::method_types(self.classes, declaring, receiver, method)?
                             .unwrap_or_else(|| {
@@ -1499,7 +1499,26 @@ impl<'a> Context<'a, '_> {
                     {
                         candidate.erase();
                     }
-                    if candidate.flags & ABSTRACT != 0
+                    // javac's mostSpecific keeps an interface method over the one it overrides.
+                    let mut replaced = None;
+                    if declaring.flags & INTERFACE != 0 {
+                        for (i, m) in group.methods.iter().enumerate() {
+                            if m.owner.flags & INTERFACE != 0
+                                && m.owner.name != declaring.name
+                                && m.params == candidate.params
+                                && (m.flags ^ candidate.flags) & BRIDGE == 0
+                                && self.classes.is_subtype(&declaring.name, &m.owner.name)?
+                            {
+                                replaced = Some(i);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(i) = replaced {
+                        group.methods[i] = candidate;
+                        group.peers.remove(&i);
+                    } else if !fresh && method.flags & ABSTRACT == 0 {
+                    } else if candidate.flags & ABSTRACT != 0
                         && let Some(i) = group
                             .methods
                             .iter()

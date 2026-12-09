@@ -183,3 +183,57 @@ public class Main implements Child {
 }"#,
     );
 }
+
+#[test]
+fn super_calls_pick_the_interface_method_that_overrides_the_others() {
+    compare_diagnostics(
+        "interface-override-super-calls",
+        &[(
+            "P.java",
+            r#"interface I { void m(); }
+interface J extends I { default void m() { System.out.print("J "); } }
+interface K extends J { void m(); }
+interface L extends K { default void m() { System.out.print("L "); } }
+abstract class G implements I, J, K, L {}
+abstract class G2 implements J, K {}
+abstract class G3 implements K, J {}
+abstract class G4 extends G2 implements L {}
+class Q implements I, J { public void m() { J.super.m(); } }
+public class P extends G {
+	public void m() { super.m(); Runnable r = super::m; r.run(); }
+	public static void main(String... args) { new P().m(); new Q().m(); }
+}
+class P2 extends G2 { public void m() { super.m(); } }
+class P3 extends G3 { public void m() { super.m(); } }
+class P4 extends G4 { public void m() { super.m(); } }
+interface HasValue { void setReadOnly(boolean readOnly); }
+interface HasValueAndElement extends HasValue { default void setReadOnly(boolean readOnly) {} }
+abstract class AbstractField implements HasValueAndElement {}
+abstract class CustomField extends AbstractField implements HasValue {}
+class TestField extends CustomField { public void setReadOnly(boolean readOnly) { super.setReadOnly(readOnly); } }"#,
+        )],
+        &[],
+    );
+    let source = r#"package demo;
+interface I { void m(); }
+interface J extends I { default void m() { System.out.print("J "); } }
+interface K extends J { void m(); }
+interface L extends K { default void m() { System.out.print("L "); } }
+abstract class G implements I, J, K, L {}
+abstract class G2 implements J, K {}
+abstract class G3 implements K, J {}
+abstract class G4 extends G2 implements L {}
+class Q implements I, J { public void m() { J.super.m(); } }
+class P extends G {
+	public void m() { super.m(); Runnable r = super::m; r.run(); }
+	public static void main(String... args) { new P().m(); new Q().m(); }
+}
+class P4 extends G4 { public void m() { super.m(); } }
+interface HasValue { void setReadOnly(boolean readOnly); }
+interface HasValueAndElement extends HasValue { default void setReadOnly(boolean readOnly) {} }
+abstract class AbstractField implements HasValueAndElement {}
+abstract class CustomField extends AbstractField implements HasValue {}
+class TestField extends CustomField { public void setReadOnly(boolean readOnly) { super.setReadOnly(readOnly); } }
+public class Main { public static void main(String[] args) { P.main(); } }"#;
+    assert_eq!(compare_program("interface-override-super-run", source), b"L L J ");
+}
