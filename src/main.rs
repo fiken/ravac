@@ -2760,9 +2760,9 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             annotations_checked = true;
-            // As with annotation attribution after Enter, value errors stop compilation before the
-            // bodies.
-            recoverable &= annotation_errors == 0 && !annotation_validation.stops;
+            // Like javac, annotation value errors leave attribution of the bodies to go on.
+            classes.annotation_errors |= annotation_errors > 0;
+            recoverable &= !annotation_validation.stops;
         }
         if missing_types {
             if !recoverable && !binary.policy.is_some_and(|p| p.attributes_after_error()) {
@@ -2822,6 +2822,7 @@ fn compile_sources(
             )?;
         }
         let attributed = diagnostics.len() == before;
+        classes.annotation_errors |= !attributed;
         if !late_annotations {
             annotation_validation = annotation::check(
                 &source_checks,
@@ -2837,7 +2838,7 @@ fn compile_sources(
         if before == 0 && diagnostics.len() > before {
             recoverable = binary.stop.attributes_after_error();
         }
-        recoverable &= attributed && !annotation_validation.stops;
+        recoverable &= !annotation_validation.stops;
     }
     let before_target_warnings = lint.warning_count;
     let checked_targets = classes.report_unknown_targets(

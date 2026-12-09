@@ -210,11 +210,12 @@ fn collect(
         if classes.recover_missing && classes.find(&a.name)?.is_none() {
             continue;
         }
-        let def = classes
-            .get(&a.name)?
-            .definition
-            .as_ref()
-            .ok_or_else(|| format!("{} is not an annotation", a.name))?;
+        let Some(def) = classes.get(&a.name)?.definition.as_ref() else {
+            if classes.annotation_errors {
+                continue;
+            }
+            return Err(format!("{} is not an annotation", a.name));
+        };
         let retention = def.retention;
         let targets = def.targets.as_ref();
         // Local variable declaration annotations are absent from class files. Their values can
@@ -616,6 +617,24 @@ pub(super) fn encode(
 }
 
 fn encode_one(
+    annotation: &Annotation,
+    pool: &mut Pool,
+    scope: AnnotationScope<'_>,
+    classes: &Classes<'_>,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let start = out.len();
+    let result = encode_checked(annotation, pool, scope, classes, out);
+    if result.is_err() && classes.annotation_errors {
+        out.truncate(start);
+        u2(out, pool.descriptor(&format!("L{};", annotation.name)));
+        u2(out, 0);
+        return Ok(());
+    }
+    result
+}
+
+fn encode_checked(
     annotation: &Annotation,
     pool: &mut Pool,
     scope: AnnotationScope<'_>,

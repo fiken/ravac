@@ -1122,6 +1122,8 @@ pub struct Classes<'a> {
     recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
+    /// Annotation values had errors; their class files are never written.
+    pub annotation_errors: bool,
     pub reported_pattern_features: std::cell::Cell<u8>,
     pub primitive_pattern_classes: RefCell<crate::hash::HashSet<String>>,
     /// Like `nerrs` in javac's `Gen`, suppress further string limit diagnostics after the first
@@ -1275,6 +1277,7 @@ impl<'a> Classes<'a> {
             recovered_supers: FrozenMap::default(),
             recover_missing: false,
             entered_with_errors: false,
+            annotation_errors: false,
             reported_pattern_features: Default::default(),
             primitive_pattern_classes: Default::default(),
             generate_failed: Default::default(),

@@ -2498,16 +2498,19 @@ pub fn encode(
             && let crate::annotation::ElementDefault::Source(value) = &element.default
         {
             let mut bytes = vec![];
-            annotations::encode_value(
+            let encoded = annotations::encode_value(
                 value,
                 &element.descriptor,
                 pool,
                 AnnotationScope::new(class, crate::syntax::STATIC),
                 classes,
                 &mut bytes,
-            )?;
-            attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
-            n += 1;
+            );
+            if encoded.is_ok() || !classes.annotation_errors {
+                encoded?;
+                attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
+                n += 1;
+            }
         }
         let canonical = method.name == "<init>"
             && class.components.as_ref().is_some_and(|components| {
