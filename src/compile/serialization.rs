@@ -377,35 +377,102 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
             names.push(&case.implementation.2);
         }
     }
+    // javac's `makeDeserializeMethod` switches on the implementation method name; `Lower` turns
+    // the string switch into a switch on `hashCode()` and one on the case index.
     let lambda = Type::Object(SERIALIZED_LAMBDA.into());
-    let locals = || vec![Type::Object(SERIALIZED_LAMBDA.into())];
+    let string = Type::Object("java/lang/String".into());
+    let outer = || vec![Type::Object(SERIALIZED_LAMBDA.into())];
+    let locals = || {
+        vec![
+            Type::Object(SERIALIZED_LAMBDA.into()),
+            Type::Object("java/lang/String".into()),
+            Type::Int,
+        ]
+    };
     let mut code = Code::default();
-    code.max_locals = 1;
+    code.max_locals = 3;
     let getter = |pool: &mut Pool, name: &str, result: &str| {
         pool.method(SERIALIZED_LAMBDA, name, &format!("(){result}"))
     };
     let string_equals = pool.method("java/lang/String", "equals", "(Ljava/lang/Object;)Z");
     let object_equals = pool.method("java/lang/Object", "equals", "(Ljava/lang/Object;)Z");
-    let mut to_throw = vec![];
-    let mut other_name = None;
-    for index in hash_map_order(&names) {
-        let name = names[index];
-        if let Some(branch) = other_name.take() {
-            code.land(branch, locals())?;
+    let order = hash_map_order(&names);
+    code.load(0, &lambda)?;
+    code.indexed(
+        0xb6,
+        getter(pool, "getImplMethodName", "Ljava/lang/String;"),
+        0,
+    );
+    code.store(1, &string)?;
+    code.integer(-1, pool);
+    code.store(2, &Type::Int)?;
+    code.load(1, &string)?;
+    code.indexed(0xb6, pool.method("java/lang/String", "hashCode", "()I"), 0);
+    let mut hashes: Vec<(i32, Vec<usize>)> = vec![];
+    for (position, &index) in order.iter().enumerate() {
+        let hash = java_hash(names[index]);
+        match hashes.iter_mut().find(|(h, _)| *h == hash) {
+            Some((_, positions)) => positions.push(position),
+            None => hashes.push((hash, vec![position])),
         }
-        code.load(0, &lambda)?;
-        code.indexed(
-            0xb6,
-            getter(pool, "getImplMethodName", "Ljava/lang/String;"),
-            0,
-        );
-        code.ldc(pool.string(name));
-        code.indexed(0xb6, string_equals, -1);
-        other_name = Some(code.jump(0x99, -1));
-        let mut next = vec![];
-        for case in cases.iter().filter(|c| c.implementation.2 == name) {
-            for branch in next.drain(..) {
+    }
+    let mut keys: Vec<(i32, usize)> = hashes
+        .iter()
+        .enumerate()
+        .map(|(group, (hash, _))| (*hash, group))
+        .collect();
+    let (edges, defaults) = code.integer_switch(&mut keys);
+    let mut matched = vec![];
+    for (group, (_, positions)) in hashes.iter().enumerate() {
+        let group_edges: Vec<_> = edges
+            .iter()
+            .filter(|(g, _)| *g == group)
+            .map(|(_, e)| *e)
+            .collect();
+        code.land_switch(&group_edges, locals());
+        let mut otherwise = None;
+        for &position in positions.iter().rev() {
+            if let Some(branch) = otherwise.take() {
                 code.land(branch, locals())?;
+            }
+            code.load(1, &string)?;
+            code.ldc(pool.string(names[order[position]]));
+            code.indexed(0xb6, string_equals, -1);
+            otherwise = Some(code.jump(0x99, -1));
+            code.integer(position as i32, pool);
+            code.store(2, &Type::Int)?;
+            matched.push(code.jump(0xa7, 0));
+        }
+        matched.extend(otherwise);
+    }
+    if let Some(last) = matched.iter().position(|&j| j + 3 == code.position()) {
+        let jump = matched.remove(last);
+        code.elide_goto(jump);
+    }
+    let end = code.mark(locals());
+    code.patch_switch(&defaults, end);
+    for jump in matched {
+        code.patch_jump(jump, end)?;
+    }
+    code.load(2, &Type::Int)?;
+    let mut keys: Vec<(i32, usize)> = (0..order.len()).map(|i| (i as i32, i)).collect();
+    let (edges, defaults) = code.integer_switch(&mut keys);
+    let mut to_throw = vec![];
+    for (position, &index) in order.iter().enumerate() {
+        let name = names[index];
+        let case_edges: Vec<_> = edges
+            .iter()
+            .filter(|(g, _)| *g == position)
+            .map(|(_, e)| *e)
+            .collect();
+        code.land_switch(&case_edges, locals());
+        let mut next: Vec<usize> = vec![];
+        for case in cases.iter().filter(|c| c.implementation.2 == name) {
+            if !next.is_empty() {
+                let target = code.mark(locals());
+                for branch in next.drain(..) {
+                    code.patch_jump(branch, target)?;
+                }
             }
             code.load(0, &lambda)?;
             code.indexed(0xb6, getter(pool, "getImplMethodKind", "I"), 0);
@@ -449,8 +516,10 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
         }
         to_throw.append(&mut next);
     }
-    for branch in to_throw.into_iter().chain(other_name) {
-        code.land(branch, locals())?;
+    let end = code.mark(outer());
+    code.patch_switch(&defaults, end);
+    for branch in to_throw {
+        code.patch_jump(branch, end)?;
     }
     let exception = "java/lang/IllegalArgumentException";
     code.indexed(0xbb, pool.class(exception), 1);

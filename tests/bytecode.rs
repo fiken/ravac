@@ -989,3 +989,33 @@ public class Main {
         &["qualified", "anonymous"],
     );
 }
+
+#[test]
+fn lambda_deserialization_switches_on_the_method_name_like_javac() {
+    compare_methods(
+        "deserialize-lambda-switch",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.function.Function;
+public class Main {
+    interface S extends Runnable, Serializable {}
+    interface F extends Function<String, String>, Serializable {}
+    static void make(int x, String y) {
+        S a = () -> System.out.println(x);
+        S b = () -> System.out.println(y);
+        F c = s -> s + y;
+        F d = String::trim;
+        S e = System.out::println;
+    }
+    static void one() {
+        S a = () -> {};
+    }
+    public static void main(String[] args) {
+        make(1, "y");
+        System.out.println("ok");
+    }
+}
+"#,
+        &["$deserializeLambda$"],
+    );
+}
