@@ -68,6 +68,7 @@ enum Issue {
     WrongModule(String),
     NotPublic(String, String),
     TransitiveAutomatic,
+    PoorName(String),
 }
 
 impl Issue {
@@ -190,6 +191,11 @@ impl Issue {
                 "requires.transitive.automatic",
                 String::new(),
                 "requires transitive directive for an automatic module",
+            ),
+            Self::PoorName(name) => (
+                "poor.choice.for.module.name",
+                name.clone(),
+                "module name component should avoid terminal digits",
             ),
         };
         match (raw, arguments.is_empty()) {
@@ -845,6 +851,26 @@ impl ModuleUnit {
         }
         let mut report = findings.report(lint.expected.active(), false);
         report.warnings.extend(service_warnings);
+        // javac's `checkModuleName` goes from the last name component to the first.
+        let components: Vec<_> = declaration.name.split('.').zip(&declaration.name_positions).collect();
+        let poor = components.iter().rev().filter(|(name, offset)| {
+            name.ends_with(|c: char| c.is_ascii_digit())
+                && lint.enabled(Category::Module, true)
+                && !suppressions.is_suppressed(Category::Module, **offset)
+        });
+        let poor: Vec<_> = poor
+            .map(|(name, offset)| {
+                let issue = Issue::PoorName((*name).to_owned());
+                if lint.expected.active() {
+                    let raw = issue.warning("module", true);
+                    if let Some(key) = crate::diagnostics::keys::Message::raw_key(&raw) {
+                        report.keys.push(key.into());
+                    }
+                }
+                self.located(**offset, &issue.warning("module", raw), raw)
+            })
+            .collect();
+        report.warnings.splice(0..0, poor);
         for (offset, issue) in misplaced {
             report
                 .errors

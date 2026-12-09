@@ -50,6 +50,8 @@ pub struct ModuleDeclaration {
     pub start: usize,
     pub name_offset: usize,
     pub name: String,
+    /// The start of the name, then each dot.
+    pub name_positions: Vec<usize>,
     pub open: bool,
     pub annotated: bool,
     pub has_imports: bool,
@@ -370,6 +372,7 @@ impl Source<'_> {
         let name = cursor.name()?;
         module.name_offset = name.offset;
         module.name = name.name;
+        module.name_positions = name.positions;
         cursor.expect("{", "'{'")?;
         while !cursor.accept("}") {
             let offset = cursor.offset();
