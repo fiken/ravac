@@ -983,3 +983,22 @@ fn compact_diamond_mismatches_preserve_expression_and_capture_details() {
         ],
     );
 }
+
+#[test]
+fn diamond_overloads_check_explicit_lambdas_only_for_potential_compatibility() {
+    let out = compare_program(
+        "diamond-explicit-lambda-overload",
+        r#"package demo;
+        interface I { void bar(String t); }
+        public class Main<T> {
+            Main(String x) { System.out.println("String"); }
+            Main(T x) { System.out.println("T"); }
+            Main(T x, String... strings) { System.out.println("varargs"); }
+            static void one(Main<I> c) {}
+            public static void main(String[] args) {
+                one(new Main<>((String s) -> { }));
+            }
+        }"#,
+    );
+    assert_eq!(out, b"T\n");
+}

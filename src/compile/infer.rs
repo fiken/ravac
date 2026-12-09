@@ -2232,7 +2232,19 @@ pub(super) fn applicable(
     } else {
         declared[hidden..].to_vec()
     };
-    for (arg, formal) in args.iter().zip(&params) {
+    arguments_applicable(ctx, solver, args, &params, phase, true)
+}
+
+/// The argument checks of `applicable` against instantiated formals, then 18.5.1 resolution.
+fn arguments_applicable<'e>(
+    ctx: &Context<'_, '_>,
+    mut solver: Solver<'_, '_, 'e>,
+    args: &'e [Expr],
+    params: &[Type],
+    phase: Phase,
+    resolve: bool,
+) -> Option<bool> {
+    for (arg, formal) in args.iter().zip(params) {
         let fits = if !pertinent(ctx, arg, formal) {
             potentially_compatible(ctx, arg, formal)
         } else if poly(arg) {
@@ -2310,17 +2322,13 @@ pub(super) fn applicable(
                 });
         if !fits {
             if debug() {
-                eprintln!(
-                    "  applicable {}: argument does not fit {}",
-                    method.name,
-                    formal.signature()
-                );
+                eprintln!("  applicable: argument does not fit {}", formal.signature());
             }
             return Some(false);
         }
     }
     let reduced = solver.reduce_pertinent(ctx).is_some();
-    Some(reduced && solver.solve().is_some())
+    Some(reduced && (!resolve || solver.solve().is_some()))
 }
 
 /// Use the nested call's bounds before deferred callbacks contribute their constraints (JLS 18.5.2.2).
@@ -5793,6 +5801,29 @@ pub(super) fn diamond(
     result
 }
 
+fn diamond_applicable(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    ctor: &Method,
+    enclosing: Option<&Type>,
+    args: &[Expr],
+    phase: Phase,
+) -> Option<bool> {
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.applicability_only = true;
+    solver.infer_captures = true;
+    let mut sig = solver.constructor_type(owner, Some(ctor), enclosing)?;
+    if phase == Phase::Varargs {
+        calls::expand_varargs(&mut sig.params, args.len())?;
+    }
+    if sig.params.len() != args.len() {
+        return None;
+    }
+    // Resolution is left to the diamond's own instantiation, which knows uninferred defaults.
+    arguments_applicable(ctx, solver, args, &sig.params, phase, false)
+}
+
 fn diamond_uncached(
     ctx: &Context<'_, '_>,
     owner: &Class,
@@ -5891,6 +5922,18 @@ fn diamond_uncached(
                     }
                     break;
                 }
+            }
+            // JLS 15.9.3: the constructor is applicable as a generic method of the class and
+            // constructor type parameters, so arguments not pertinent to applicability only need
+            // to be potentially compatible.
+            let phase = if expand { Phase::Varargs } else { Phase::Loose };
+            match diamond_applicable(ctx, owner, ctor, enclosing, args, phase) {
+                Some(false) => applicable = false,
+                Some(true) if !applicable => {
+                    applicable = true;
+                    bound_error = None;
+                }
+                _ => {}
             }
             if applicable
                 && args.is_empty()
