@@ -215,14 +215,14 @@ impl<'a> Context<'a, '_> {
             None
         };
         let reference = if let Some(host) = private_host {
-            FieldRef::Bridged(host, &owner.name)
+            FieldRef::Bridged(host, &owner.name, false)
         } else if target.host.name == self.class.name {
             FieldRef::Direct(
                 self.pool
                     .field(&target.owner.name, name, &field.ty.descriptor()),
             )
         } else {
-            FieldRef::Bridged(target.host, &target.owner.name)
+            FieldRef::Bridged(target.host, &target.owner.name, true)
         };
         if field.flags & STATIC != 0 {
             self.code.op(0x57, -1);
@@ -319,6 +319,7 @@ impl<'a> Context<'a, '_> {
             },
             method.declared_params(),
             method.ret.erased(),
+            true,
         )
     }
 }

@@ -787,6 +787,8 @@ impl ProtectedCalls {
 
 pub struct ProtectedCall {
     pub used: bool,
+    /// javac's access number and access code, which order the access methods.
+    pub order: (usize, usize),
     pub owner: String,
     pub name: String,
     pub descriptor: String,

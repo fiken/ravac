@@ -47,7 +47,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 host
             };
-            return Ok((FieldRef::Bridged(host, &target.name), host));
+            return Ok((FieldRef::Bridged(host, &target.name, false), host));
         }
         self.access(owner, field.flags, &field.name)?;
         if !self
@@ -78,11 +78,12 @@ impl<'a> Context<'a, '_> {
         };
         let (opcode, index) = match reference {
             FieldRef::Direct(index) => (opcode, index),
-            FieldRef::Bridged(host, target) => {
-                let (params, ret) = if write {
-                    (vec![field.ty.erased()], Type::Void)
+            FieldRef::Bridged(host, target, qualified_super) => {
+                // javac's access method returns the assigned value.
+                let params = if write {
+                    vec![field.ty.erased()]
                 } else {
-                    (vec![], field.ty.erased())
+                    vec![]
                 };
                 (
                     0xb8,
@@ -92,15 +93,16 @@ impl<'a> Context<'a, '_> {
                         field.ty.descriptor(),
                         opcode,
                         params,
-                        ret,
+                        field.ty.erased(),
+                        qualified_super,
                     ),
                 )
             }
         };
-        let change = if write {
-            -field.ty.width()
-        } else {
-            field.ty.width()
+        let change = match (reference, write) {
+            (FieldRef::Bridged(..), true) => 0,
+            (_, true) => -field.ty.width(),
+            (_, false) => field.ty.width(),
         };
         self.code
             .indexed(opcode, index, change - i32::from(instance));
@@ -121,6 +123,7 @@ impl<'a> Context<'a, '_> {
             },
             method.declared_params(),
             method.ret.erased(),
+            false,
         )
     }
 
@@ -132,16 +135,32 @@ impl<'a> Context<'a, '_> {
         opcode: u8,
         args: Vec<Type>,
         ret: Type,
+        qualified_super: bool,
     ) -> u16 {
+        let field = matches!(opcode, 0xb2..=0xb5);
+        let code = usize::from(matches!(opcode, 0xb3 | 0xb5)) * 2 + usize::from(qualified_super);
+        // javac clones a symbol accessed through another class for each access, so only access
+        // methods of the host's own members are shared.
+        let own = owner == host.name
+            && if field {
+                host.fields
+                    .iter()
+                    .any(|f| f.name == name && f.ty.descriptor() == descriptor)
+            } else {
+                host.methods
+                    .iter()
+                    .any(|m| m.name == name && host.binary_descriptor(m) == descriptor)
+            };
+        let shared = if own { 0 } else { code + 1 };
+        let number = access_number(
+            self.classes,
+            host,
+            format!("{}|{owner}.{name}:{descriptor}|{field}|{shared}", host.name),
+        );
         let mut bridges = host.protected_calls.borrow_mut();
         let index = bridges
             .iter()
-            .position(|b| {
-                b.owner == owner
-                    && b.name == name
-                    && b.descriptor == descriptor
-                    && b.opcode == opcode
-            })
+            .position(|b| b.order == (number, code) && b.name != "<init>")
             .unwrap_or_else(|| {
                 let index = bridges.len();
                 let mut params = vec![];
@@ -157,16 +176,8 @@ impl<'a> Context<'a, '_> {
                     deprecated: false,
                     binary_metadata: None,
                     source_span: None,
-                    name: format!("-access-{index}"),
-                    flags: STATIC
-                        | 0x1000
-                        | if self.classes.target_level >= 11 {
-                            PRIVATE
-                        } else if host.flags & INTERFACE != 0 {
-                            PUBLIC
-                        } else {
-                            0
-                        },
+                    name: format!("access${number}{}{}", code / 10, code % 10),
+                    flags: STATIC | 0x1000 | if host.flags & INTERFACE != 0 { PUBLIC } else { 0 },
                     params,
                     ret,
                     binary_signature: None,
@@ -179,6 +190,7 @@ impl<'a> Context<'a, '_> {
                 };
                 bridges.push(ProtectedCall {
                     used: true,
+                    order: (number, code),
                     owner: owner.into(),
                     name: name.into(),
                     descriptor,
@@ -196,6 +208,22 @@ impl<'a> Context<'a, '_> {
                 .method(&host.name, &bridge.name, &bridge.descriptor())
         }
     }
+}
+
+/// javac's `Lower.accessed`: the number of the accessed symbol within the top-level class.
+fn access_number(classes: &Classes<'_>, host: &Class, key: String) -> usize {
+    let mut top = host;
+    while let Some(outer) = top.enclosing.as_deref()
+        && let Ok(class) = classes.get(outer)
+    {
+        top = class;
+    }
+    let mut numbers = classes.access_numbers.borrow_mut();
+    let accessed = numbers.entry(top.name.clone()).or_default();
+    accessed.iter().position(|k| *k == key).unwrap_or_else(|| {
+        accessed.push(key);
+        accessed.len() - 1
+    })
 }
 
 pub(super) fn constructor_bridge(
@@ -264,8 +292,10 @@ pub(super) fn constructor_bridge(
         override_site: None,
     };
     let result = (owner.binary_descriptor(&bridge), bridges.len());
+    let number = access_number(classes, owner, format!("{}|<init>{descriptor}", owner.name));
     bridges.push(ProtectedCall {
         used: false,
+        order: (number, 0),
         owner: owner.name.clone(),
         name: bridge.name.clone(),
         descriptor,
@@ -295,6 +325,16 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
             ctx.code.load(slot, ty)?;
             slot += ty.width() as usize;
         }
+        if matches!(call.opcode, 0xb3 | 0xb5) {
+            let width = call.bridge.ret.width();
+            let op = match (call.opcode == 0xb5, width) {
+                (true, 1) => 0x5a,
+                (true, _) => 0x5d,
+                (false, 1) => 0x59,
+                (false, _) => 0x5c,
+            };
+            ctx.code.op(op, width);
+        }
         let index = if matches!(call.opcode, 0xb2..=0xb5) {
             ctx.pool.field(&call.owner, &call.name, &call.descriptor)
         } else if classes.get(&call.owner)?.flags & INTERFACE != 0 {
@@ -303,8 +343,13 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
         } else {
             ctx.pool.method(&call.owner, &call.name, &call.descriptor)
         };
+        let produced = if matches!(call.opcode, 0xb3 | 0xb5) {
+            0
+        } else {
+            call.bridge.ret.width()
+        };
         ctx.code
-            .indexed(call.opcode, index, call.bridge.ret.width() - slot as i32);
+            .indexed(call.opcode, index, produced - slot as i32);
         ctx.emit_return()?;
         let code = ctx.code;
         pool.add_access_method(call.bridge, code);

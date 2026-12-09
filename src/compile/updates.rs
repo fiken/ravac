@@ -53,7 +53,12 @@ impl UpdateTarget<'_> {
         match self {
             Self::ClassLiteral => ctx.code.op(0x57, -1),
             Self::Local(slot) => ctx.code.store(*slot, ty)?,
-            Self::Field { index, field, .. } => ctx.emit_field(*index, field, true),
+            Self::Field { index, field, .. } => {
+                ctx.emit_field(*index, field, true);
+                if matches!(index, FieldRef::Bridged(..)) {
+                    ctx.discard(&field.ty);
+                }
+            }
             Self::Array => ctx.code.array_store(ty),
         }
         Ok(())

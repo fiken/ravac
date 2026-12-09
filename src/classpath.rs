@@ -1127,6 +1127,8 @@ pub struct Classes<'a> {
     /// limit error.
     pub generate_failed: std::cell::Cell<bool>,
     pub synthetic_helpers: RefCell<HashMap<String, crate::classfile::synthetic::Helper>>,
+    /// javac's `Lower.accessed` symbols by top-level class, which number access methods.
+    pub access_numbers: RefCell<HashMap<String, Vec<String>>>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
@@ -1285,6 +1287,7 @@ impl<'a> Classes<'a> {
             lower_errors: Default::default(),
             plain_flow: Default::default(),
             synthetic_helpers: Default::default(),
+            access_numbers: Default::default(),
             local_groups: Default::default(),
             local_hosts: Default::default(),
             local_outputs: Default::default(),

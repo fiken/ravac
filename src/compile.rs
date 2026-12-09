@@ -1434,7 +1434,8 @@ struct CastOperand {
 #[derive(Clone, Copy)]
 enum FieldRef<'a> {
     Direct(u16),
-    Bridged(&'a Class, &'a str),
+    /// Through an access method on the host, for the target class, via `C.super` if set.
+    Bridged(&'a Class, &'a str, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7885,7 +7886,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 writes.possible.insert(name.clone());
             }
         }
-        if keep {
+        let bridged = matches!(index, FieldRef::Bridged(..));
+        if keep && !bridged {
             let op = match (field.flags & STATIC != 0, field.ty.width()) {
                 (true, 1) => 0x59,
                 (true, _) => 0x5c,
@@ -7895,6 +7897,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(op, field.ty.width());
         }
         self.emit_field(index, field, true);
+        if bridged && !keep {
+            self.discard(&field.ty);
+        }
         let result = value_type.read_type();
         if keep && result.descriptor() != field.ty.descriptor() {
             self.read_cast(&result, &field.ty, site)?;

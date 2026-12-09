@@ -1117,3 +1117,40 @@ public class Main {
         &["$deserializeLambda$"],
     );
 }
+
+#[test]
+fn access_methods_use_javac_names_and_numbers() {
+    let workspace = Workspace::new("access-methods");
+    let sources = [
+        (
+            "p1/X.java",
+            "package p1;\npublic class X { protected void foo() { System.out.print(1); } protected int f; protected static int s; }\n",
+        ),
+        (
+            "p2/T.java",
+            r#"package p2;
+public class T extends p1.X {
+    private int own;
+    private void hidden() { own = 4; }
+    class I {
+        int a() { foo(); f = 1; int x = f; T.super.foo(); s = 2; own = x; hidden(); return own + s; }
+    }
+    public static void main(String[] args) { System.out.println(new T().new I().a()); }
+}
+"#,
+        ),
+    ];
+    let mut files = vec![];
+    for (path, source) in sources {
+        let file = workspace.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, source).unwrap();
+        files.push(file);
+    }
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    success(jdk("javac").args(["--release", "8", "-d"]).arg(&reference).args(&files));
+    success(ravac().args(["--release", "8", "-d"]).arg(&ours).args(&files));
+    for class in ["p2.T", "p2.T$I"] {
+        assert_eq!(methods(&ours, class), methods(&reference, class), "{class}");
+    }
+}
