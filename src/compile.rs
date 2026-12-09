@@ -882,6 +882,63 @@ fn erroneous_signature(classes: &Classes<'_>, method: &Method) -> Result<bool> {
     Ok(false)
 }
 
+/// javac attributes a class with a missing supertype. Its `@Override` methods must still override
+/// a method of the remaining supertypes.
+fn missing_supertype_overrides(
+    class: &Class,
+    classes: &Classes<'_>,
+    errors: &mut Vec<BodyDiagnostic>,
+) -> Result<()> {
+    if !class.methods.iter().any(|m| m.override_site.is_some()) {
+        return Ok(());
+    }
+    let mut inherited = vec![];
+    let mut pending: Vec<&str> = class
+        .parent
+        .iter()
+        .chain(&class.interfaces)
+        .map(String::as_str)
+        .chain(["java/lang/Object"])
+        .collect();
+    while let Some(name) = pending.pop() {
+        if inherited.iter().any(|c: &&Class| c.name == name) {
+            continue;
+        }
+        if let Some(found) = classes.find(name)? {
+            inherited.push(found);
+            pending.extend(found.parent.as_deref());
+            pending.extend(found.interfaces.iter().map(String::as_str));
+        }
+    }
+    for method in &class.methods {
+        let Some(span) = method.source_span.as_deref() else {
+            continue;
+        };
+        if method.override_site.is_none() {
+            continue;
+        }
+        let overrides = method.flags & STATIC == 0
+            && hierarchy::overrides(
+                class,
+                method,
+                &inherited,
+                classes,
+                &mut Pool::emitting(),
+                &mut hierarchy::Bridges::default(),
+                &[],
+            )
+            .unwrap_or(true);
+        if !overrides {
+            let (offset, message) = invalid_override(method, span.name);
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration(message.into()),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
     match method.override_site {
         Some(site) if method.flags & STATIC != 0 => (
@@ -917,17 +974,18 @@ pub fn compile_shared<'a>(
     lookups: &SharedLookups<'a>,
 ) -> Result<Option<ClassOutput>> {
     if classes.recover_missing {
-        if class
+        let mut missing = class
             .hierarchy_sites
             .as_ref()
-            .is_some_and(|s| s.unresolved_supertype)
-        {
-            return Ok(None);
-        }
+            .is_some_and(|s| s.unresolved_supertype);
         for parent in class.parent.iter().chain(&class.interfaces) {
-            if classes.find(parent)?.is_none() {
-                return Ok(None);
+            missing |= classes.find(parent)?.is_none();
+        }
+        if missing {
+            if let Some(errors) = diagnostics {
+                missing_supertype_overrides(class, classes, errors)?;
             }
+            return Ok(None);
         }
     }
     for (offset, raw, plain) in hierarchy::check_sealing(class, classes)? {

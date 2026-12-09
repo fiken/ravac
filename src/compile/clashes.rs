@@ -612,6 +612,12 @@ pub(crate) fn check_duplicate_methods(
         if !shared(&method.name) {
             continue;
         }
+        // javac's `Check.checkUnique` skips methods with erroneous types.
+        let missing = |ty: &Type| ty.erroneous(&|name| Ok(classes.find(name)?.is_none()));
+        let mut types = method.params.iter().map(|(_, t)| t).chain([&method.ret]);
+        if types.try_fold(false, |found, ty| Ok::<_, String>(found || missing(ty)?))? {
+            continue;
+        }
         let member = Member::new(owner, method);
         let parameters = method
             .params
@@ -909,6 +915,7 @@ pub(super) fn check(
     let receiver = generics::instance_type(classes, class)?;
     let mut errors = vec![];
     let mut implementations = vec![];
+    let mut override_errors = vec![];
     let mut recoverable_errors = 0;
     let mut invalid_overrides = Vec::new();
     let branches: Vec<_> = class
@@ -1078,6 +1085,27 @@ pub(super) fn check(
                     implementations.push((prior.owner, std::cmp::Reverse(index), issue));
                 } else {
                     errors.push(issue);
+                    // javac's `Check.isOverrider` requires a substitutable return type.
+                    if matches!(problem, overrides::OverrideProblem::Return)
+                        && m.method.flags & STATIC == 0
+                        && let Some(at) = m.method.override_site
+                        && !group[n..].iter().any(|p| {
+                            m.signature(classes, &receiver)
+                                .zip(p.signature(classes, &receiver))
+                                .is_some_and(|(a, b)| returns::can_return(classes, a, b))
+                        })
+                    {
+                        override_errors.push((
+                            site,
+                            at.get() as usize - 1,
+                            if raw {
+                                "compiler.err.method.does.not.override.superclass".into()
+                            } else {
+                                "method does not override or implement a method from a supertype"
+                                    .into()
+                            },
+                        ));
+                    }
                 }
             }
         }
@@ -1108,6 +1136,10 @@ pub(super) fn check(
         recoverable_errors += usize::from(issue.recoverable);
     }
     errors.sort_by_key(|(site, _)| *site);
+    for (method, at, message) in override_errors {
+        let index = errors.partition_point(|(site, _)| *site <= method);
+        errors.insert(index, (at, message));
+    }
     let mut ranks = HashMap::default();
     implementations.sort_by_cached_key(|(owner, index, _)| {
         (

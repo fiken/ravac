@@ -2510,21 +2510,31 @@ fn compile_sources(
     }
     let enter_issues = enter_issues && source_checks.iter().any(|c| !c.enter_issues.is_empty());
     let mut header_errors = Vec::new();
-    if !missing_types {
+    // With missing types, javac reports duplicates among the member signatures in MemberEnter.
+    let mut member_duplicates = Vec::new();
+    {
         let start = diagnostics.len();
         let mut duplicates = crate::hash::HashMap::default();
         for (owner, &file) in units.iter().zip(&origins) {
-            compile::check_duplicate_methods(
+            let checked = compile::check_duplicate_methods(
                 &classes,
                 owner,
                 draw_diagnostics,
                 |offset, kind, message| {
                     duplicates.insert((owner.name.as_str(), offset), kind);
                     if !reported_positions.contains(&(file, offset)) {
-                        diagnostics.push(located(file, offset, message));
+                        let error = located(file, offset, message);
+                        if missing_types {
+                            member_duplicates.push(error);
+                        } else {
+                            diagnostics.push(error);
+                        }
                     }
                 },
-            )?;
+            );
+            if !missing_types {
+                checked?;
+            }
         }
         classes.duplicate_methods = duplicates;
         if start == 0 && !diagnostics.is_empty() {
@@ -2656,6 +2666,13 @@ fn compile_sources(
             phases(&mut diagnostics, Phase::Enter)?;
             let before_declarations = diagnostics.len();
             phases(&mut diagnostics, Phase::Declaration)?;
+            for error in member_duplicates.drain(..) {
+                let at = diagnostics[before_declarations..]
+                    .iter()
+                    .position(|(file, offset, _)| (*file, *offset) > (error.0, error.1))
+                    .map_or(diagnostics.len(), |i| before_declarations + i);
+                diagnostics.insert(at, error);
+            }
             let declaration_errors = diagnostics.len() - before_declarations;
             if missing_types {
                 lint.preview.leading_errors = diagnostics.len();
