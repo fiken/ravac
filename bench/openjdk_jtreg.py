@@ -7,12 +7,14 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+import time
 
 # Bump when the memo key or entry format changes.
 MEMO_VERSION = "1"
@@ -42,6 +44,8 @@ def compiler(home, ravac, log, arguments):
             return subprocess.run([Path(home) / "bin/javac", *original]).returncode
     mark_memo_ancestors(Path(log).parent / "memo-active")
     record(log, event="start", test=test, args=arguments)
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    started = time.monotonic()
     result = subprocess.run([ravac, *arguments], env={**os.environ, "JAVA_HOME": str(home)}, stderr=subprocess.PIPE)
     sys.stderr.buffer.write(result.stderr)
     diagnostic = result.stderr.decode(errors="replace")
@@ -52,8 +56,12 @@ def compiler(home, ravac, log, arguments):
         status = 2
     elif status not in (0, 1, 2, 3, 4):
         status = 4
+    seconds = time.monotonic() - started
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = sum(getattr(after, f) - getattr(before, f) for f in ("ru_utime", "ru_stime"))
     record(log, event="finish", test=test, returncode=result.returncode,
-           jtreg_code=status, diagnostic=diagnostic[:1200])
+           jtreg_code=status, diagnostic=diagnostic[:1200],
+           seconds=round(seconds, 3), cpu=round(cpu, 3))
     return status
 
 
