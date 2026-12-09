@@ -874,6 +874,17 @@ impl Parser<'_> {
         dots: &[usize],
     ) -> Result<()> {
         let mut offset = self.words[start].0;
+        // javac's `Resolve.checkRestrictedType`.
+        if !import && name == "var" && super::restricted_reference(name, self.release) {
+            self.record_enter_issue(
+                offset,
+                Problem::RestrictedReference {
+                    name: name.into(),
+                    missing_type: true,
+                },
+            );
+            return Ok(());
+        }
         let mut simple = name;
         fn declares(owner: &Type, name: &str) -> bool {
             match owner {
