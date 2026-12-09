@@ -1993,8 +1993,15 @@ impl<'a> Context<'a, '_> {
         methods.push(selected);
         Ok(())
     }
+    /// An erroneous `var` local, or a member of one, which has javac's error type.
     pub(super) fn erroneous_argument(&self, arg: &Expr) -> bool {
-        matches!(arg, Expr::Name(name, _) if self.erroneous_local(name))
+        match arg {
+            Expr::Name(name, _) => self.erroneous_local(name),
+            Expr::Field(base, ..) | Expr::Call(Some(base), ..) | Expr::Index(base, ..) => {
+                self.erroneous_argument(base)
+            }
+            _ => false,
+        }
     }
     fn ambiguous_call(
         &mut self,

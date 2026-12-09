@@ -30,6 +30,7 @@ impl Context<'_, '_> {
             Some(Expr::Lambda(_)) => "local.lambda.missing.target",
             Some(Expr::MethodReference(..)) => "local.mref.missing.target",
             Some(Expr::ArrayInit(_, _, _, _, false, _)) => "local.array.missing.target",
+            Some(expr) if let Some(reason) = missing_target(expr) => reason,
             Some(expr) => {
                 self.check_local_annotations(local, init)?;
                 let reported = Rc::new(Cell::new(false));
@@ -113,4 +114,122 @@ impl Context<'_, '_> {
 /// Placeholder for javac's error type when inference for a `var` local fails.
 fn erroneous_local() -> Type {
     Type::Object("java/lang/Object".into())
+}
+
+/// javac's `LocalInitScanner`: the last lambda, method reference or array initializer in an
+/// initializer that needs a target outside casts, instance creations and calls.
+fn missing_target(expr: &Expr) -> Option<&'static str> {
+    let mut scan = TargetScan {
+        needs_target: true,
+        reason: None,
+    };
+    scan.expr(expr);
+    scan.reason
+}
+
+struct TargetScan {
+    needs_target: bool,
+    reason: Option<&'static str>,
+}
+
+impl TargetScan {
+    fn without_target(&mut self, f: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.needs_target, false);
+        f(self);
+        self.needs_target = outer;
+    }
+
+    fn found(&mut self, reason: &'static str) {
+        if self.needs_target {
+            self.reason = Some(reason);
+        }
+    }
+
+    fn exprs<'e>(&mut self, values: impl IntoIterator<Item = &'e Expr>) {
+        for value in values {
+            self.expr(value);
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Lambda(_) => self.found("local.lambda.missing.target"),
+            Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
+                self.found("local.mref.missing.target")
+            }
+            Expr::ArrayInit(_, _, _, _, false, _) => self.found("local.array.missing.target"),
+            Expr::ArrayInit(_, values, ..) => self.exprs(values.iter()),
+            Expr::ReferenceCast(_, value, ..) => self.without_target(|s| s.expr(value)),
+            // A cast to a missing type, or javac's unscanned erroneous tree.
+            Expr::Erroneous(..) => {}
+            Expr::Call(receiver, _, args, ..) => self.without_target(|s| {
+                s.exprs(receiver.as_deref());
+                s.exprs(args.iter());
+            }),
+            Expr::New(_, args, ..)
+            | Expr::Anonymous(_, args)
+            | Expr::EnumNew(args)
+            | Expr::ConstructorInvocation(_, args) => {
+                self.without_target(|s| s.exprs(args.values.iter()))
+            }
+            Expr::MemberNew(base, new) => self.without_target(|s| {
+                s.expr(base);
+                s.exprs(new.args.values.iter());
+            }),
+            Expr::Switch(switch) => self.switch(switch),
+            Expr::Conditional(c, y, n, _) => self.exprs([&**c, &**y, &**n]),
+            Expr::TemplateLiteral(_, args) => self.exprs(args.iter()),
+            Expr::TemplateProcessor { receiver, .. } => self.expr(receiver),
+            Expr::Field(value, ..)
+            | Expr::Unary(_, value, _)
+            | Expr::Increment(value, ..)
+            | Expr::InstanceOf(value, ..)
+            | Expr::Matches(value, ..) => self.expr(value),
+            Expr::NewArray(_, lengths, _) => self.exprs(lengths.iter().map(|n| &n.expr)),
+            Expr::InvalidWrite(lhs, rhs, _) => {
+                self.expr(lhs);
+                self.exprs(rhs.as_deref());
+            }
+            Expr::Assign(lhs, rhs, _) => self.exprs([&**lhs, &rhs.expr]),
+            Expr::Binary(lhs, _, rhs, ..)
+            | Expr::Compound(lhs, _, rhs, _)
+            | Expr::Index(lhs, rhs, _)
+            | Expr::And(lhs, rhs, _)
+            | Expr::Or(lhs, rhs, _)
+            | Expr::Compare(lhs, _, rhs, _) => self.exprs([&**lhs, &**rhs]),
+            _ => {}
+        }
+    }
+
+    fn switch(&mut self, switch: &Switch) {
+        self.expr(&switch.selector);
+        for group in &switch.groups {
+            if let Some((guard, _)) = &group.guard {
+                self.expr(guard);
+            }
+            self.statements(&group.body);
+        }
+    }
+
+    fn statements(&mut self, statements: &[Statement]) {
+        for statement in statements {
+            match &statement.kind {
+                Stmt::Local(_, value) => self.exprs(value.as_ref().map(|v| &v.expr)),
+                Stmt::Locals(locals) | Stmt::Block(locals) | Stmt::Labeled(_, _, locals) => {
+                    self.statements(locals)
+                }
+                Stmt::Eval(value) | Stmt::Throw(value) => self.expr(value),
+                Stmt::Yield { value, .. } => self.expr(&value.expr),
+                Stmt::Return { value, .. } => self.exprs(value.as_ref().map(|v| &v.expr)),
+                Stmt::Assign(target, value) => self.exprs([target, &value.expr]),
+                Stmt::If(condition, yes, no, _) => {
+                    self.expr(condition);
+                    self.statements(yes);
+                    self.statements(no);
+                }
+                Stmt::Switch(switch) => self.switch(switch),
+                _ => {}
+            }
+        }
+    }
 }
