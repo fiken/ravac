@@ -969,3 +969,23 @@ public class Main {
     );
     assert_eq!(output, b"[bb, ccc]\n");
 }
+
+#[test]
+fn uninstantiable_constructor_references_are_erroneous_arguments() {
+    compare_diagnostics(
+        "uninstantiable-constructor-reference-arguments",
+        &[(
+            "X.java",
+            r#"import java.util.*;
+import java.util.function.Supplier;
+public class X {
+    public static <T, Y extends Collection<T>> Y foo(Supplier<Y> y) { return null; }
+    public static void main(String[] args) {
+        Set<String> w = foo(Set::new);
+        Object o = foo(Set::new);
+    }
+}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}

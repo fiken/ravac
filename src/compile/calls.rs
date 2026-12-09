@@ -2556,6 +2556,13 @@ impl<'a> Context<'a, '_> {
                     // javac's erroneous qualifier makes the reference fit any target.
                     errors.erroneous |= matches!(arg, Expr::MethodReference(base, ..)
                         if matches!(&**base, Expr::TypeQualifier(ty, _) if !ty.reference()));
+                    // So does javac's `checkConstructorRefType` for a class it cannot instantiate.
+                    errors.erroneous |= matches!(arg, Expr::MethodReference(_, name, ..) if name == "<init>")
+                        && self.reference_argument_errors(arg).iter().any(|e| {
+                            matches!(&e.kind, BodyError::Invocation(m)
+                                if m.starts_with("compiler.err.abstract.cant.be.instantiated")
+                                    || m.starts_with("compiler.err.enum.cant.be.instantiated"))
+                        });
                     actual.push(targets[0].clone());
                     code.push(ArgumentCode {
                         code: std::mem::take(&mut self.code),
