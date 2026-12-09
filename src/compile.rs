@@ -1042,7 +1042,6 @@ pub fn compile_shared<'a>(
                 .unwrap_or(issues.len());
             issues.insert(index, (site, message));
         }
-        recoverable = false;
     }
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()
@@ -4161,6 +4160,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
             Expr::Switch(switch) => Some(switch.offset),
             Expr::Index(_, _, site) => Some(*site),
+            Expr::ReferenceCast(.., site, _) => Some(site.cast),
             Expr::New(_, args, _, _) | Expr::Anonymous(_, args) => Some(args.offset),
             Expr::MemberNew(_, new) => Some(new.type_site),
             Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, ..) => {
@@ -7657,6 +7657,8 @@ impl<'a, 'p> Context<'a, 'p> {
                     let captured =
                         generics::capture_conversion(self.classes, actual.clone(), value);
                     if self.report_mismatch(&captured, ty, Some(site.operand)) {
+                        // javac's failed cast has an erroneous type.
+                        self.failed_value_site = Some(site.cast);
                         return Ok(ty.clone());
                     }
                     return Err(format!("invalid cast from {actual:?} to {ty:?}"));

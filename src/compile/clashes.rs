@@ -1086,6 +1086,8 @@ pub(super) fn check(
                         sites.declaration,
                         missing_method(classes, class, prior.owner, prior.method, raw),
                     ));
+                    // javac's checkAllDefined does not stop attribution.
+                    recoverable_errors += 1;
                 }
                 match problem {
                     overrides::OverrideProblem::Forbidden(_)
