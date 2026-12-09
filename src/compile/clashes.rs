@@ -699,7 +699,10 @@ fn duplicate(
     let class = m.owner;
     let name = classes.qualified_name(&class.name);
     let varargs = (m.method.flags ^ prior.method.flags) & VARARGS != 0;
-    let kind = if !varargs && a.same(b) {
+    // javac's non-strict `hasSameArgs` matches a later generic method with a plain one.
+    let same =
+        a.same(b) || !a.bounds.is_empty() && b.bounds.is_empty() && same_types(&a.keys, &b.keys);
+    let kind = if !varargs && same {
         DuplicateMethod::Hidden
     } else {
         DuplicateMethod::Clash
