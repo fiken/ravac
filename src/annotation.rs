@@ -363,9 +363,10 @@ fn check_uses(
             let suffix = if missing.len() > 1 { ".1" } else { "" };
             let keys = missing.join(",");
             let name = name();
+            // javac's Annotate errors leave attribution to go on.
             validation.push((
                 validated,
-                true,
+                false,
                 site.offset,
                 if raw {
                     format!("compiler.err.annotation.missing.default.value{suffix}: {name}, {keys}")

@@ -2856,6 +2856,14 @@ fn compile_sources(
             recoverable = binary.stop.attributes_after_error();
         }
         recoverable &= !annotation_validation.stops;
+        // javac's Annotate runs before the declaration checks of Attr.
+        if let Some(first) = diagnostics[..before]
+            .iter()
+            .position(|(file, pos, _)| attr_checks.contains(&(*file, *pos)))
+        {
+            let added = diagnostics.len() - before;
+            diagnostics[first..].rotate_right(added);
+        }
     }
     let before_target_warnings = lint.warning_count;
     let checked_targets = classes.report_unknown_targets(
@@ -2891,20 +2899,33 @@ fn compile_sources(
         annotation::check_containers(&units, &classes, draw_diagnostics, |unit, offset, msg| {
             report(origins[unit], offset, msg)
         })?;
+        let mut clashes = vec![];
         annotation::check_element_clashes(
             &units,
             &classes,
             draw_diagnostics,
-            |unit, offset, msg| report(origins[unit], offset, msg),
+            |unit, offset, msg| clashes.push(located(origins[unit], offset, msg)),
         )?;
+        let mut cycles = vec![];
         annotation::check_cycles(&units, &classes, |unit, offset, name| {
             let message = if draw_diagnostics {
                 format!("compiler.err.cyclic.annotation.element: {name}")
             } else {
                 format!("cyclic annotation element type {name}")
             };
-            report(origins[unit], offset, message);
+            cycles.push(located(origins[unit], offset, message));
         })?;
+        // javac's Attr checks an element's clashes with its other declaration checks.
+        for clash in clashes {
+            let at = diagnostics
+                .iter()
+                .position(|(file, pos, _)| {
+                    attr_checks.contains(&(*file, *pos)) && (*file, *pos) > (clash.0, clash.1)
+                })
+                .unwrap_or(diagnostics.len());
+            diagnostics.insert(at, clash);
+        }
+        diagnostics.append(&mut cycles);
     }
     if binary.discovering() {
         return Ok(ExitCode::SUCCESS);
