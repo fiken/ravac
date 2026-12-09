@@ -737,6 +737,23 @@ pub(super) fn check_implementations<'a>(
             classes, class, class, own, raw,
         )));
     }
+    // javac's `firstUnimplementedAbstract` does not search above a concrete superclass.
+    let concrete = supers
+        .iter()
+        .position(|c| c.flags & (ABSTRACT | INTERFACE | ENUM) == 0);
+    let searched = |owner: &Class| -> Result<bool> {
+        let Some(cut) = concrete else {
+            return Ok(true);
+        };
+        if supers[..cut].iter().any(|c| c.name == owner.name) {
+            return Ok(true);
+        }
+        if owner.flags & INTERFACE == 0 {
+            return Ok(false);
+        }
+        let reachable = self::interfaces(class, &supers[..cut], classes)?;
+        Ok(reachable.iter().any(|c| c.name == owner.name))
+    };
     let object = classes.find("java/lang/Object")?;
     let receiver = generics::instance_type(classes, class)?;
     for owner in supers.iter().chain(interfaces) {
@@ -876,7 +893,17 @@ pub(super) fn check_implementations<'a>(
                     if children.len() == class.fields.iter().filter(|f| f.flags & ENUM != 0).count())
             {
                 flags |= ABSTRACT;
-            } else if flags & ABSTRACT == 0 {
+            } else if flags & ABSTRACT == 0 && searched(owner)? {
+                // javac's error types match any parameter type.
+                let mut erroneous = false;
+                for m in &class.methods {
+                    erroneous |= m.name == required.name
+                        && m.params.len() == required.params.len()
+                        && erroneous_signature(classes, m)?;
+                }
+                if erroneous {
+                    continue;
+                }
                 return Ok(Implementations::Invalid(clashes::missing_method(
                     classes, class, owner, required, raw,
                 )));
