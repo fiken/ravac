@@ -4739,6 +4739,9 @@ impl<'a> Parser<'a> {
                 errors.push(dot);
             } else {
                 self.invalid_type_use(dot, DeclarationError::TypeVariableDereference);
+                // javac gives the literal an erroneous type.
+                self.pos += 2;
+                return Ok(Some(Expr::erroneous(dot)));
             }
         }
         // Erase an implicitly parameterized enclosing type (`Inner.class` in a generic class).

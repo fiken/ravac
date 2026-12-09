@@ -3405,7 +3405,10 @@ impl<'a> Context<'a, '_> {
                     );
                 }
                 let (previous, last) = (methods[previous].clone(), methods[last].clone());
-                self.ambiguous_call(offset, &previous, &last, AmbiguousCall::Invocation)?;
+                // javac reports no resolution error for erroneous argument types.
+                if !args.iter().any(|arg| matches!(arg, Expr::Erroneous(..))) {
+                    self.ambiguous_call(offset, &previous, &last, AmbiguousCall::Invocation)?;
+                }
             }
             if self.classes.resolution_notes.is_some() {
                 let chosen = applicable.iter().position(|&i| i == index).unwrap_or(0);

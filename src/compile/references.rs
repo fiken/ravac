@@ -757,6 +757,18 @@ impl<'a> Context<'a, '_> {
         if self.pool.emitting
             && !self.probing_types
             && let Type::Intersection(bounds) = target
+        {
+            // javac's `checkIntersection` runs `checkClassBounds`.
+            let mut conflict = None;
+            let raw = self.diagnostics.is_some();
+            hierarchy::check_interface_bounds(self.classes, bounds, raw, |m| conflict = Some(m))?;
+            if let Some(message) = conflict {
+                return self.case_error(site, BodyError::MethodDeclaration(message));
+            }
+        }
+        if self.pool.emitting
+            && !self.probing_types
+            && let Type::Intersection(bounds) = target
             && let Ok(interfaces) = self.intersection_interfaces(bounds)
         {
             let closure = functional_closure(self.classes, &interfaces)?;

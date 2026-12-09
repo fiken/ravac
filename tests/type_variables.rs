@@ -705,3 +705,22 @@ interface IGrandparent<T> {}
     let diagnostics = compare_diagnostics("class-bound-conflicts", &[("X.java", source)], &[]);
     assert_eq!(diagnostics.matches("cant.inherit.diff.arg").count(), 4);
 }
+
+#[test]
+fn intersection_casts_check_inherited_interface_arguments() {
+    let diagnostics = compare_diagnostics(
+        "intersection-cast-inherit",
+        &[(
+            "X.java",
+            r#"public class X<T> implements MyComparable<T> {
+                void m() {
+                    int r = ((Comparable<Integer> & MyComparable) new X()).compareTo(1);
+                }
+                public int compareTo(T o) { return 0; }
+            }
+            interface MyComparable<T> extends Comparable<T> {}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert!(diagnostics.contains("compiler.err.cant.inherit.diff.arg"));
+}
