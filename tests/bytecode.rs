@@ -1097,3 +1097,23 @@ public class Main {
         ],
     );
 }
+
+#[test]
+fn array_constructor_references_return_the_erased_descriptor_type() {
+    compare_methods(
+        "array-constructor-lambda",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.function.IntFunction;
+public class Main {
+    interface F extends IntFunction<Object>, Serializable {}
+    public static void main(String[] args) {
+        F factory = String[][]::new;
+        IntFunction<String[]> plain = String[]::new;
+        System.out.println(((String[][]) factory.apply(2)).length + plain.apply(3).length);
+    }
+}
+"#,
+        &["$deserializeLambda$"],
+    );
+}

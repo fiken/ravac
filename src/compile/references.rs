@@ -3195,7 +3195,12 @@ impl<'a> Context<'a, '_> {
             name: "lambda$".into(),
             flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),
             params: vec![("length".into(), Type::Int)],
-            ret: array.clone(),
+            // javac's lambda has the erased function descriptor's return type.
+            ret: if result == Type::Void {
+                array.clone()
+            } else {
+                result.erased()
+            },
             annotations: Default::default(),
             parameter_annotations: Default::default(),
             final_params: Default::default(),
