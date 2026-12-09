@@ -50,6 +50,7 @@ AmbiguousMethodTest.test014h
 AmbiguousMethodTest.test014h#2
 AmbiguousMethodTest.test014i
 AmbiguousMethodTest.test015
+AmbiguousMethodTest.test017
 AmbiguousMethodTest.test021
 AmbiguousMethodTest.test022
 AmbiguousMethodTest.test023
@@ -326,6 +327,7 @@ AnnotationTest.test174
 AnnotationTest.test175
 AnnotationTest.test176
 AnnotationTest.test177
+AnnotationTest.test178
 AnnotationTest.test179
 AnnotationTest.test180
 AnnotationTest.test181
@@ -590,6 +592,7 @@ AssignmentTest_1_5.test5
 AssignmentTest_1_5.test6
 AssignmentTest_1_5.test7
 AssignmentTest_1_5.test8
+AssignmentTest_1_5.test9
 AutoBoxingTest._test079
 AutoBoxingTest.test001
 AutoBoxingTest.test001#2
@@ -669,14 +672,17 @@ AutoBoxingTest.test054
 AutoBoxingTest.test055
 AutoBoxingTest.test056
 AutoBoxingTest.test057
+AutoBoxingTest.test058
 AutoBoxingTest.test059
 AutoBoxingTest.test060
 AutoBoxingTest.test061
 AutoBoxingTest.test062
 AutoBoxingTest.test063
 AutoBoxingTest.test064
+AutoBoxingTest.test065
 AutoBoxingTest.test066
 AutoBoxingTest.test067
+AutoBoxingTest.test068
 AutoBoxingTest.test072
 AutoBoxingTest.test073
 AutoBoxingTest.test074
@@ -815,6 +821,7 @@ BatchCompilerTest.test0307e
 BatchCompilerTest.test0307e#2
 BatchCompilerTest.test0308_warn_options
 BatchCompilerTest.test0309_warn_options
+BatchCompilerTest.test032
 BatchCompilerTest.test032#2
 BatchCompilerTest.test033
 BatchCompilerTest.test034
@@ -1619,6 +1626,7 @@ EnumTest.test139
 EnumTest.test140
 EnumTest.test140#2
 EnumTest.test141
+EnumTest.test142
 EnumTest.test143
 EnumTest.test144
 EnumTest.test145
@@ -1920,10 +1928,25 @@ ForeachStatementTest.test018
 ForeachStatementTest.test019
 ForeachStatementTest.test020
 ForeachStatementTest.test021
+ForeachStatementTest.test022
 ForeachStatementTest.test023
+ForeachStatementTest.test024
+ForeachStatementTest.test025
 ForeachStatementTest.test026
 ForeachStatementTest.test027
+ForeachStatementTest.test028
+ForeachStatementTest.test029
 ForeachStatementTest.test030
+ForeachStatementTest.test031
+ForeachStatementTest.test032
+ForeachStatementTest.test033
+ForeachStatementTest.test034
+ForeachStatementTest.test035
+ForeachStatementTest.test036
+ForeachStatementTest.test037
+ForeachStatementTest.test038
+ForeachStatementTest.test039
+ForeachStatementTest.test040
 ForeachStatementTest.test041
 ForeachStatementTest.test042
 ForeachStatementTest.test043
@@ -1931,13 +1954,17 @@ ForeachStatementTest.test044
 ForeachStatementTest.test045
 ForeachStatementTest.test046
 ForeachStatementTest.test047
+ForeachStatementTest.test048
+ForeachStatementTest.test049
 ForeachStatementTest.test050
 ForeachStatementTest.test051
 ForeachStatementTest.test052
 ForeachStatementTest.test053
 ForeachStatementTest.test054
 ForeachStatementTest.test056
+ForeachStatementTest.test057
 ForeachStatementTest.test425632
+ForeachStatementTest.testBug508215
 GenericTypeSignatureTest.test001
 GenericTypeSignatureTest.test002
 GenericTypeSignatureTest.test003
@@ -1950,6 +1977,7 @@ GenericTypeSignatureTest.test009
 GenericTypeSignatureTest.test010
 GenericTypeSignatureTest.test011
 GenericTypeSignatureTest.test012
+GenericTypeSignatureTest.test013
 GenericTypeSignatureTest.test014
 GenericTypeSignatureTest.test015
 GenericTypeSignatureTest.test016
@@ -1976,6 +2004,7 @@ GenericTypeTest.test0008
 GenericTypeTest.test0010
 GenericTypeTest.test0011
 GenericTypeTest.test0012
+GenericTypeTest.test0013
 GenericTypeTest.test0014
 GenericTypeTest.test0015
 GenericTypeTest.test0016
@@ -1984,12 +2013,16 @@ GenericTypeTest.test0018
 GenericTypeTest.test0020
 GenericTypeTest.test0021
 GenericTypeTest.test0022
+GenericTypeTest.test0023
 GenericTypeTest.test0024
 GenericTypeTest.test0025
 GenericTypeTest.test0026
 GenericTypeTest.test0027
+GenericTypeTest.test0028
 GenericTypeTest.test0029
 GenericTypeTest.test0030
+GenericTypeTest.test0031
+GenericTypeTest.test0032
 GenericTypeTest.test0033
 GenericTypeTest.test0034
 GenericTypeTest.test0035
@@ -2005,6 +2038,7 @@ GenericTypeTest.test0044
 GenericTypeTest.test0045
 GenericTypeTest.test0046
 GenericTypeTest.test0048
+GenericTypeTest.test0049
 GenericTypeTest.test0050
 GenericTypeTest.test0050a
 GenericTypeTest.test0050b
@@ -2012,6 +2046,7 @@ GenericTypeTest.test0050c
 GenericTypeTest.test0050d
 GenericTypeTest.test0051
 GenericTypeTest.test0052
+GenericTypeTest.test0053
 GenericTypeTest.test0054
 GenericTypeTest.test0055
 GenericTypeTest.test0056
@@ -2161,6 +2196,7 @@ GenericTypeTest.test0212
 GenericTypeTest.test0213
 GenericTypeTest.test0214
 GenericTypeTest.test0215
+GenericTypeTest.test0216
 GenericTypeTest.test0217
 GenericTypeTest.test0218
 GenericTypeTest.test0219
@@ -2270,6 +2306,7 @@ GenericTypeTest.test0320
 GenericTypeTest.test0321
 GenericTypeTest.test0322
 GenericTypeTest.test0323
+GenericTypeTest.test0324
 GenericTypeTest.test0325
 GenericTypeTest.test0326
 GenericTypeTest.test0327
@@ -2359,6 +2396,7 @@ GenericTypeTest.test0407
 GenericTypeTest.test0408
 GenericTypeTest.test0409
 GenericTypeTest.test0410
+GenericTypeTest.test0411
 GenericTypeTest.test0412
 GenericTypeTest.test0412a
 GenericTypeTest.test0413
@@ -2388,6 +2426,7 @@ GenericTypeTest.test0430
 GenericTypeTest.test0430#2
 GenericTypeTest.test0431
 GenericTypeTest.test0432
+GenericTypeTest.test0433
 GenericTypeTest.test0434
 GenericTypeTest.test0435
 GenericTypeTest.test0436
@@ -2455,6 +2494,7 @@ GenericTypeTest.test0495
 GenericTypeTest.test0496
 GenericTypeTest.test0497
 GenericTypeTest.test0499
+GenericTypeTest.test0500
 GenericTypeTest.test0501
 GenericTypeTest.test0502
 GenericTypeTest.test0503
@@ -2529,6 +2569,7 @@ GenericTypeTest.test0565
 GenericTypeTest.test0566
 GenericTypeTest.test0567
 GenericTypeTest.test0567#2
+GenericTypeTest.test0568
 GenericTypeTest.test0569
 GenericTypeTest.test0570
 GenericTypeTest.test0571
@@ -2651,6 +2692,7 @@ GenericTypeTest.test0694
 GenericTypeTest.test0695
 GenericTypeTest.test0697
 GenericTypeTest.test0698
+GenericTypeTest.test0700
 GenericTypeTest.test0701
 GenericTypeTest.test0702
 GenericTypeTest.test0703
@@ -2719,6 +2761,9 @@ GenericTypeTest.test0765
 GenericTypeTest.test0766
 GenericTypeTest.test0767
 GenericTypeTest.test0768
+GenericTypeTest.test0769
+GenericTypeTest.test0770
+GenericTypeTest.test0771
 GenericTypeTest.test0772
 GenericTypeTest.test0772#2
 GenericTypeTest.test0773
@@ -2727,6 +2772,7 @@ GenericTypeTest.test0774
 GenericTypeTest.test0775
 GenericTypeTest.test0776
 GenericTypeTest.test0777
+GenericTypeTest.test0779
 GenericTypeTest.test0780
 GenericTypeTest.test0781
 GenericTypeTest.test0782
@@ -2778,6 +2824,7 @@ GenericTypeTest.test0833
 GenericTypeTest.test0833#2
 GenericTypeTest.test0834
 GenericTypeTest.test0835
+GenericTypeTest.test0836
 GenericTypeTest.test0837
 GenericTypeTest.test0838
 GenericTypeTest.test0839
@@ -2961,6 +3008,7 @@ GenericTypeTest.test1026
 GenericTypeTest.test1027
 GenericTypeTest.test1028
 GenericTypeTest.test1029
+GenericTypeTest.test1030
 GenericTypeTest.test1032
 GenericTypeTest.test1032a
 GenericTypeTest.test1033
@@ -3026,6 +3074,7 @@ GenericTypeTest.test1094#2
 GenericTypeTest.test1095
 GenericTypeTest.test1096
 GenericTypeTest.test1098
+GenericTypeTest.test1099
 GenericTypeTest.test1106
 GenericTypeTest.test1107
 GenericTypeTest.test1108
@@ -3085,6 +3134,7 @@ GenericTypeTest.test1167
 GenericTypeTest.test1168
 GenericTypeTest.test1169
 GenericTypeTest.test1170
+GenericTypeTest.test1171
 GenericTypeTest.test1172
 GenericTypeTest.test1173
 GenericTypeTest.test1174
@@ -3131,6 +3181,7 @@ GenericTypeTest.test1215
 GenericTypeTest.test1216
 GenericTypeTest.test1217
 GenericTypeTest.test1218
+GenericTypeTest.test1219
 GenericTypeTest.test1220
 GenericTypeTest.test1221
 GenericTypeTest.test1222
@@ -3144,10 +3195,14 @@ GenericTypeTest.test1230
 GenericTypeTest.test1230#2
 GenericTypeTest.test1231
 GenericTypeTest.test1231#2
+GenericTypeTest.test1232
+GenericTypeTest.test1233
 GenericTypeTest.test1234
 GenericTypeTest.test1235
+GenericTypeTest.test1236
 GenericTypeTest.test1237
 GenericTypeTest.test1238
+GenericTypeTest.test1240
 GenericTypeTest.test1241
 GenericTypeTest.test1242
 GenericTypeTest.test1243
@@ -3176,9 +3231,16 @@ GenericTypeTest.test1265
 GenericTypeTest.test1266
 GenericTypeTest.test1267
 GenericTypeTest.test1268
+GenericTypeTest.test1269
+GenericTypeTest.test1270
+GenericTypeTest.test1272
 GenericTypeTest.test1273
+GenericTypeTest.test1274
 GenericTypeTest.test1275
+GenericTypeTest.test1276
+GenericTypeTest.test1277
 GenericTypeTest.test1278
+GenericTypeTest.test1279
 GenericTypeTest.test1280
 GenericTypeTest.test1282
 GenericTypeTest.test1283
@@ -3198,6 +3260,8 @@ GenericTypeTest.test1299
 GenericTypeTest.test1300
 GenericTypeTest.test1301
 GenericTypeTest.test1302
+GenericTypeTest.test1303
+GenericTypeTest.test1304
 GenericTypeTest.test1305
 GenericTypeTest.test1305#2
 GenericTypeTest.test1306
@@ -3224,6 +3288,7 @@ GenericTypeTest.test1328
 GenericTypeTest.test1329
 GenericTypeTest.test1330
 GenericTypeTest.test1331
+GenericTypeTest.test1332
 GenericTypeTest.test1333
 GenericTypeTest.test1334
 GenericTypeTest.test1335
@@ -3353,6 +3418,7 @@ GenericTypeTest.testBug460491
 GenericTypeTest.testBug469201_A
 GenericTypeTest.testBug469201_B
 GenericTypeTest.testBug492450_comment0
+GenericTypeTest.testBug532653
 GenericTypeTest.testBug541772
 GenericTypeTest.testBug541772#2
 GenericTypeTest.testBug541772#3
@@ -3365,6 +3431,7 @@ GenericTypeTest.testBug543480WithSameSubSuperOptimization
 GenericTypeTest.testBug543480WithSameSubSuperOptimization#2
 GenericTypeTest.testBug543480WithoutNullPointerExceptionDuringBytecodeGeneration
 GenericTypeTest.testBugBug571785_001
+GenericsRegressionTest.test282152
 GenericsRegressionTest.test282152b
 GenericsRegressionTest.test282152c
 GenericsRegressionTest.test282152d
@@ -3448,6 +3515,7 @@ GenericsRegressionTest.test426633b
 GenericsRegressionTest.test426678
 GenericsRegressionTest.test426678a
 GenericsRegressionTest.test426836
+GenericsRegressionTest.test427282
 GenericsRegressionTest.test427411
 GenericsRegressionTest.test427728
 GenericsRegressionTest.test427728a
@@ -3503,6 +3571,7 @@ GenericsRegressionTest.testBug430759
 GenericsRegressionTest.testBug430987
 GenericsRegressionTest.testBug431408
 GenericsRegressionTest.testBug431581
+GenericsRegressionTest.testBug432603a
 GenericsRegressionTest.testBug434044
 GenericsRegressionTest.testBug434044_comment20
 GenericsRegressionTest.testBug434044_comment36
@@ -3658,6 +3727,7 @@ GenericsRegressionTest_1_7.testBug469653
 GenericsRegressionTest_1_7.testBug488649_JDK6791481_ex1
 GenericsRegressionTest_1_7.testGH1326
 GenericsRegressionTest_1_7.testGH1326_alt
+GenericsRegressionTest_1_8._test439594_small
 GenericsRegressionTest_1_8._testBug487746_comment9
 GenericsRegressionTest_1_8._testBug499351_small
 GenericsRegressionTest_1_8.test426633c
@@ -3671,6 +3741,7 @@ GenericsRegressionTest_1_8.test433852
 GenericsRegressionTest_1_8.test434394
 GenericsRegressionTest_1_8.test437444_c113
 GenericsRegressionTest_1_8.test437444_c113a
+GenericsRegressionTest_1_8.test439594
 GenericsRegressionTest_1_8.test442769
 GenericsRegressionTest_1_8.test442916
 GenericsRegressionTest_1_8.test445725
@@ -3724,6 +3795,7 @@ GenericsRegressionTest_1_8.testBug425460orig
 GenericsRegressionTest_1_8.testBug425460variant
 GenericsRegressionTest_1_8.testBug425783
 GenericsRegressionTest_1_8.testBug425798
+GenericsRegressionTest_1_8.testBug425798b
 GenericsRegressionTest_1_8.testBug425951
 GenericsRegressionTest_1_8.testBug425951a
 GenericsRegressionTest_1_8.testBug426290
@@ -3819,6 +3891,7 @@ GenericsRegressionTest_1_8.testBug477894
 GenericsRegressionTest_1_8.testBug478848
 GenericsRegressionTest_1_8.testBug479802
 GenericsRegressionTest_1_8.testBug480075
+GenericsRegressionTest_1_8.testBug482416
 GenericsRegressionTest_1_8.testBug483019
 GenericsRegressionTest_1_8.testBug483228a
 GenericsRegressionTest_1_8.testBug484448
@@ -3831,6 +3904,7 @@ GenericsRegressionTest_1_8.testBug488328_002
 GenericsRegressionTest_1_8.testBug488649
 GenericsRegressionTest_1_8.testBug488663
 GenericsRegressionTest_1_8.testBug488672
+GenericsRegressionTest_1_8.testBug488795
 GenericsRegressionTest_1_8.testBug489976
 GenericsRegressionTest_1_8.testBug491485
 GenericsRegressionTest_1_8.testBug491934
@@ -3864,6 +3938,7 @@ GenericsRegressionTest_1_8.testBug506022b
 GenericsRegressionTest_1_8.testBug508834
 GenericsRegressionTest_1_8.testBug508834_comment0
 GenericsRegressionTest_1_8.testBug509324
+GenericsRegressionTest_1_8.testBug509694
 GenericsRegressionTest_1_8.testBug509848
 GenericsRegressionTest_1_8.testBug510004_a
 GenericsRegressionTest_1_8.testBug510004_b
@@ -3913,11 +3988,13 @@ GenericsRegressionTest_1_8.testBug548589
 GenericsRegressionTest_1_8.testBug549446
 GenericsRegressionTest_1_8.testBug559449
 GenericsRegressionTest_1_8.testBug559677
+GenericsRegressionTest_1_8.testBug559951
 GenericsRegressionTest_1_8.testBug560566
 GenericsRegressionTest_1_8.testBug562324comment31
 GenericsRegressionTest_1_8.testBug566989
 GenericsRegressionTest_1_8.testBug568259
 GenericsRegressionTest_1_8.testBug569231
+GenericsRegressionTest_1_8.testBug573933
 GenericsRegressionTest_1_8.testBug576002
 GenericsRegressionTest_1_8.testBug576516
 GenericsRegressionTest_1_8.testConditionalExpression1
@@ -3992,6 +4069,7 @@ GenericsRegressionTest_9.testGH4022b
 GenericsRegressionTest_9.testGH4033
 GenericsRegressionTest_9.testGH4098
 GenericsRegressionTest_9.testGH4281
+GenericsRegressionTest_9.testGH4308
 GenericsRegressionTest_9.testGH4346
 GenericsRegressionTest_9.testGH4392
 GenericsRegressionTest_9.testGH4402
@@ -4022,6 +4100,8 @@ GenericsRegressionTest_9.testIssue5214
 GenericsRegressionTest_9.testIssue5426
 GenericsRegressionTest_9.testIssue5564
 GenericsRegressionTest_9.testIssue5564_variants
+GenericsRegressionTest_9.testIssue5567
+GenericsRegressionTest_9.testIssue5705
 GenericsRegressionTest_9.testListRewrite
 GenericsRegressionTest_9.testNonPolyGenericCallAsArgument
 ImplicitlyDeclaredClassesTest.testGH3137a1
@@ -4463,6 +4543,7 @@ JEP286ReservedWordTest.testBug530920
 JEP286ReservedWordTest.testBug530920a
 JEP286Test.test0001_local_variable_inference
 JEP286Test.test0002_inferred_for
+JEP286Test.test0003_inferred_enhanced_for
 JEP286Test.test0004_try_with_resources
 JEP286Test.test0005_no_initializer
 JEP286Test.test0006_multiple_declarators
@@ -4478,6 +4559,7 @@ JEP286Test.test0014_method_reference
 JEP286Test.test0016_dont_capture_deep_poly_expressions
 JEP286Test.test0017_simple_variable_types
 JEP286Test.test0018_primitive_variable_types
+JEP286Test.test0018_project_variable_types
 JEP286Test.testBug530879
 JEP286Test.testBug530879a
 JEP286Test.testBug531832
@@ -4499,6 +4581,7 @@ JEP286Test.testBug532349_12
 JEP286Test.testBug532349_13
 JEP286Test.testBug532349_14
 JEP286Test.testBug532349_15
+JEP286Test.testBug532349a
 JEP286Test.testBug532349b
 JEP286Test.testBug532351
 JEP286Test.testBug532920
@@ -4529,6 +4612,7 @@ JEP441SnippetsTest.test08
 JEP441SnippetsTest.test09
 JEP441SnippetsTest.test11
 JEP441SnippetsTest.test12
+JEP441SnippetsTest.test13
 JEP441SnippetsTest.test14
 JEP441SnippetsTest.test15
 JEP441SnippetsTest.test16
@@ -5072,6 +5156,7 @@ JavadocTest_1_5.testBug284333
 JavadocTest_1_5.testBug284333a
 JavadocTest_1_5.testBug284333b
 JavadocTest_1_5.testBug322581a
+JavadocTest_1_5.testBug322581b
 JavadocTest_1_5.testBug331872
 JavadocTest_1_5.testBug331872b
 JavadocTest_1_5.testBug331872c
@@ -5126,15 +5211,20 @@ LambdaExpressionsTest.test012
 LambdaExpressionsTest.test013
 LambdaExpressionsTest.test014
 LambdaExpressionsTest.test015
+LambdaExpressionsTest.test016
 LambdaExpressionsTest.test017
 LambdaExpressionsTest.test018
 LambdaExpressionsTest.test019
 LambdaExpressionsTest.test020
 LambdaExpressionsTest.test021
+LambdaExpressionsTest.test022
+LambdaExpressionsTest.test023
 LambdaExpressionsTest.test024
 LambdaExpressionsTest.test025
 LambdaExpressionsTest.test026
 LambdaExpressionsTest.test027
+LambdaExpressionsTest.test028
+LambdaExpressionsTest.test029
 LambdaExpressionsTest.test030
 LambdaExpressionsTest.test031
 LambdaExpressionsTest.test032
@@ -5190,6 +5280,7 @@ LambdaExpressionsTest.test421712
 LambdaExpressionsTest.test421927
 LambdaExpressionsTest.test422515a
 LambdaExpressionsTest.test422800
+LambdaExpressionsTest.test423684
 LambdaExpressionsTest.test424226
 LambdaExpressionsTest.test424628
 LambdaExpressionsTest.test425152
@@ -5300,6 +5391,7 @@ LambdaExpressionsTest.test483219_comment_2b
 LambdaExpressionsTest.test483219_comment_3
 LambdaExpressionsTest.test489631
 LambdaExpressionsTest.test489631a
+LambdaExpressionsTest.test500374
 LambdaExpressionsTest.test500374a
 LambdaExpressionsTest.test509804
 LambdaExpressionsTest.test570511_comment2
@@ -5334,6 +5426,7 @@ LambdaExpressionsTest.testBug529197_003
 LambdaExpressionsTest.testBug529199
 LambdaExpressionsTest.testBug531093
 LambdaExpressionsTest.testBug531093comment1
+LambdaExpressionsTest.testBug540520
 LambdaExpressionsTest.testBug540631
 LambdaExpressionsTest.testBug546161
 LambdaExpressionsTest.testBug546161_2
@@ -5354,6 +5447,7 @@ LambdaExpressionsTest.testBug577719_2
 LambdaExpressionsTest.testGH1060
 LambdaExpressionsTest.testGH1162
 LambdaExpressionsTest.testGH1162_2
+LambdaExpressionsTest.testGH5743_methodRefToInheritedPublicMethodOfPackagePrivateClass
 LambdaExpressionsTest.testGHIssue1048
 LambdaExpressionsTest.testGHIssue1054
 LambdaExpressionsTest.testGHIssue2302
@@ -5361,6 +5455,7 @@ LambdaExpressionsTest.testGHIssue625
 LambdaExpressionsTest.testGHIssue975
 LambdaExpressionsTest.testGenericArrayCreation
 LambdaExpressionsTest.testIssue2065
+LambdaExpressionsTest.testIssue3798
 LambdaExpressionsTest.testIssue3869
 LambdaExpressionsTest.testIssue3869_2
 LambdaExpressionsTest.testIssue3869_3
@@ -5674,6 +5769,7 @@ LocalEnumTest.test138
 LocalEnumTest.test139
 LocalEnumTest.test140
 LocalEnumTest.test141
+LocalEnumTest.test142
 LocalEnumTest.test143
 LocalEnumTest.test144
 LocalEnumTest.test145
@@ -6021,6 +6117,7 @@ MethodVerifyTest.test017
 MethodVerifyTest.test017a
 MethodVerifyTest.test018
 MethodVerifyTest.test019
+MethodVerifyTest.test020
 MethodVerifyTest.test021
 MethodVerifyTest.test021#2
 MethodVerifyTest.test022
@@ -6055,6 +6152,7 @@ MethodVerifyTest.test032b
 MethodVerifyTest.test033
 MethodVerifyTest.test033a
 MethodVerifyTest.test034
+MethodVerifyTest.test034a
 MethodVerifyTest.test034b
 MethodVerifyTest.test034c
 MethodVerifyTest.test034d
@@ -6095,6 +6193,7 @@ MethodVerifyTest.test044a
 MethodVerifyTest.test044b
 MethodVerifyTest.test045
 MethodVerifyTest.test046
+MethodVerifyTest.test047
 MethodVerifyTest.test048
 MethodVerifyTest.test048a
 MethodVerifyTest.test048b
@@ -6120,6 +6219,7 @@ MethodVerifyTest.test050l
 MethodVerifyTest.test051
 MethodVerifyTest.test051a
 MethodVerifyTest.test051b
+MethodVerifyTest.test052
 MethodVerifyTest.test052a
 MethodVerifyTest.test053
 MethodVerifyTest.test054
@@ -6167,6 +6267,7 @@ MethodVerifyTest.test081
 MethodVerifyTest.test082
 MethodVerifyTest.test083
 MethodVerifyTest.test084
+MethodVerifyTest.test084a
 MethodVerifyTest.test084b
 MethodVerifyTest.test085
 MethodVerifyTest.test085b
@@ -6174,6 +6275,7 @@ MethodVerifyTest.test085c
 MethodVerifyTest.test086
 MethodVerifyTest.test086b
 MethodVerifyTest.test087
+MethodVerifyTest.test090
 MethodVerifyTest.test092
 MethodVerifyTest.test093
 MethodVerifyTest.test096
@@ -6228,8 +6330,12 @@ MethodVerifyTest.test142
 MethodVerifyTest.test143
 MethodVerifyTest.test144
 MethodVerifyTest.test145
+MethodVerifyTest.test146
 MethodVerifyTest.test150
 MethodVerifyTest.test151
+MethodVerifyTest.test152
+MethodVerifyTest.test153
+MethodVerifyTest.test154
 MethodVerifyTest.test155
 MethodVerifyTest.test156
 MethodVerifyTest.test157
@@ -6255,6 +6361,7 @@ MethodVerifyTest.test180
 MethodVerifyTest.test181#2
 MethodVerifyTest.test182
 MethodVerifyTest.test182#2
+MethodVerifyTest.test184
 MethodVerifyTest.test186
 MethodVerifyTest.test188
 MethodVerifyTest.test190
@@ -6276,14 +6383,18 @@ MethodVerifyTest.test208a
 MethodVerifyTest.test209
 MethodVerifyTest.test211
 MethodVerifyTest.test212
+MethodVerifyTest.test213
 MethodVerifyTest.test213#2
+MethodVerifyTest.test213a
 MethodVerifyTest.test213a#2
 MethodVerifyTest.test213b
 MethodVerifyTest.test213b#2
+MethodVerifyTest.test213c
 MethodVerifyTest.test213c#2
 MethodVerifyTest.test288658
 MethodVerifyTest.test288658a
 MethodVerifyTest.test322740
+MethodVerifyTest.test326354
 MethodVerifyTest.test328827
 MethodVerifyTest.test328827#2
 MethodVerifyTest.test329584
@@ -6460,6 +6571,7 @@ NegativeLambdaExpressionsTest.test047
 NegativeLambdaExpressionsTest.test048
 NegativeLambdaExpressionsTest.test049
 NegativeLambdaExpressionsTest.test050
+NegativeLambdaExpressionsTest.test051
 NegativeLambdaExpressionsTest.test052
 NegativeLambdaExpressionsTest.test053
 NegativeLambdaExpressionsTest.test054
@@ -7116,6 +7228,7 @@ NullAnnotationTest.test_redundant_annotation_04
 NullAnnotationTest.test_suppress_001
 NullChecksTests.testAsNullable
 NullChecksTests.testBooleanNullAssertions
+NullChecksTests.testBug465085_comment12
 NullReferenceTest._test0034_conditional_expression_4
 NullReferenceTest._test0034_conditional_expression_5
 NullReferenceTest._test0087_shortcut_boolean_expression
@@ -7186,6 +7299,7 @@ NullReferenceTest.test0037_autounboxing_2
 NullReferenceTest.test0037_autounboxing_3
 NullReferenceTest.test0037_autounboxing_4
 NullReferenceTest.test0037_autounboxing_5
+NullReferenceTest.test0037_autounboxing_6
 NullReferenceTest.test0037_conditional_expression_1
 NullReferenceTest.test0037_conditional_expression_2
 NullReferenceTest.test0037_conditional_expression_3
@@ -7456,8 +7570,10 @@ NullReferenceTest.test0734_for_while_break
 NullReferenceTest.test0735_for_nested_break
 NullReferenceTest.test0736_for_embedded_lazy_init
 NullReferenceTest.test0737_for_unknown_protection
+NullReferenceTest.test0739_for
 NullReferenceTest.test0740_for_explicit_label
 NullReferenceTest.test0741_for_explicit_label
+NullReferenceTest.test0742_for_explicit_label
 NullReferenceTest.test0743_for_infinite
 NullReferenceTest.test0744_for_infinite
 NullReferenceTest.test0746_for_try_catch
@@ -7675,6 +7791,9 @@ NullReferenceTest.testBug354554b
 NullReferenceTest.testBug364326
 NullReferenceTest.testBug376263
 NullReferenceTest.testBug380786
+NullReferenceTest.testBug384380
+NullReferenceTest.testBug384380_a
+NullReferenceTest.testBug384380_b
 NullReferenceTest.testBug401088
 NullReferenceTest.testBug401088a
 NullReferenceTest.testBug402993
@@ -7682,15 +7801,19 @@ NullReferenceTest.testBug402993a
 NullReferenceTest.testBug418500
 NullReferenceTest.testBug431016
 NullReferenceTest.testBug431016_simplified
+NullReferenceTest.testBug432109
 NullReferenceTest.testBug435528_notaconstant
+NullReferenceTest.testBug435528_orig
 NullReferenceTest.testBug441737
 NullReferenceTest.testBug447695
+NullReferenceTest.testBug447695b
 NullReferenceTest.testBug447695c
 NullReferenceTest.testBug447695d
 NullReferenceTest.testBug447695e
 NullReferenceTest.testBug447695f
 NullReferenceTest.testBug447695g
 NullReferenceTest.testBug451660
+NullReferenceTest.testBug453305
 NullReferenceTest.testBug454031
 NullReferenceTest.testBug486912KnownNullInLoop
 NullReferenceTest.testBug486912PotNullInLoop
@@ -7699,6 +7822,7 @@ NullReferenceTest.testBug509188
 NullReferenceTest.testBug536408
 NullReferenceTest.testBug542707_1
 NullReferenceTest.testBug544872
+NullReferenceTest.testBug551012
 NullReferenceTest.testBug561280
 NullReferenceTest.testExpressions01
 NullReferenceTest.testExpressions02
@@ -7982,6 +8106,7 @@ NullTypeAnnotationTest.testBug499597simplified
 NullTypeAnnotationTest.testBug499714
 NullTypeAnnotationTest.testBug499862a
 NullTypeAnnotationTest.testBug499862b
+NullTypeAnnotationTest.testBug499862c
 NullTypeAnnotationTest.testBug500885
 NullTypeAnnotationTest.testBug500885#2
 NullTypeAnnotationTest.testBug501031
@@ -8225,6 +8350,7 @@ OverloadResolutionTest8.test015
 OverloadResolutionTest8.test016
 OverloadResolutionTest8.test017
 OverloadResolutionTest8.test018
+OverloadResolutionTest8.test019
 OverloadResolutionTest8.test020
 OverloadResolutionTest8.test021
 OverloadResolutionTest8.test022
@@ -9028,7 +9154,13 @@ RecordsRestrictedClassTest.testBug560496_002
 RecordsRestrictedClassTest.testBug560531_001
 RecordsRestrictedClassTest.testBug560531_002
 RecordsRestrictedClassTest.testBug560569_001
+RecordsRestrictedClassTest.testBug560797_001
+RecordsRestrictedClassTest.testBug560797_002
+RecordsRestrictedClassTest.testBug560798_001
 RecordsRestrictedClassTest.testBug560798_002
+RecordsRestrictedClassTest.testBug560798_003
+RecordsRestrictedClassTest.testBug560798_004
+RecordsRestrictedClassTest.testBug560798_005
 RecordsRestrictedClassTest.testBug560893_001
 RecordsRestrictedClassTest.testBug560893_002
 RecordsRestrictedClassTest.testBug560893_003
@@ -9522,6 +9654,7 @@ ResourceLeakTests.testBug368709a
 ResourceLeakTests.testBug368709b
 ResourceLeakTests.testBug371614_comment0
 ResourceLeakTests.testBug371614_comment2
+ResourceLeakTests.testBug371614_comment8
 ResourceLeakTests.testBug376053
 ResourceLeakTests.testBug381445_1
 ResourceLeakTests.testBug381445_1b
@@ -9555,6 +9688,7 @@ ResourceLeakTests.testBug462371_orig
 ResourceLeakTests.testBug463320
 ResourceLeakTests.testBug463320_comment19
 ResourceLeakTests.testBug463320_comment8
+ResourceLeakTests.testBug473317
 ResourceLeakTests.testBug486506
 ResourceLeakTests.testBug499037_001_since_9
 ResourceLeakTests.testBug499037_002_since_9
@@ -9570,11 +9704,14 @@ ResourceLeakTests.testBug527761
 ResourceLeakTests.testBug527761_neg
 ResourceLeakTests.testBug527761_otherClose
 ResourceLeakTests.testBug527761_otherClose#2
+ResourceLeakTests.testBug541705
+ResourceLeakTests.testBug541705b
 ResourceLeakTests.testBug542707_001
 ResourceLeakTests.testBug542707_002
 ResourceLeakTests.testBug542707_003
 ResourceLeakTests.testBug552441
 ResourceLeakTests.testBug552521
+ResourceLeakTests.testBug552521_comment14
 ResourceLeakTests.testBug552521_comment14b
 ResourceLeakTests.testBug558574
 ResourceLeakTests.testBug558759
@@ -9592,6 +9729,8 @@ ResourceLeakTests.testGH1867
 ResourceLeakTests.testGH1867_dupes
 ResourceLeakTests.testGH2207_1
 ResourceLeakTests.testGH2642
+ResourceLeakTests.testGH3328
+ResourceLeakTests.testGH3328_2
 ResourceLeakTests.testGH4486
 ResourceLeakTests.testGH4511
 ResourceLeakTests.testStream1
@@ -9919,10 +10058,30 @@ SerialVersionUIDTests.test013
 SerialVersionUIDTests.test014
 SerialVersionUIDTests.test015
 SerialVersionUIDTests.test016
+SerializableLambdaTest.test001_simple
+SerializableLambdaTest.test002_simpleNonSerializable
+SerializableLambdaTest.test003_twoSerializedLambdas
+SerializableLambdaTest.test004_lambdaWithParameterInPackage
+SerializableLambdaTest.test005_capturingVariableLambdaWithParameterInPackage
+SerializableLambdaTest.test006_capturingVariableLambdaWithParameterInPackage
+SerializableLambdaTest.test008_capturingTwoVariableLambdaWithParameterInPackage
+SerializableLambdaTest.test009_capturingTwoSlotVariablesLambdaWithParameterInPackage
+SerializableLambdaTest.test010_VarargsLambdaExpression
+SerializableLambdaTest.test012_intersectionCast
+SerializableLambdaTest.test013_intersectionCast
+SerializableLambdaTest.test014_intersectionCastAndNotSerializable
+SerializableLambdaTest.test015_serializableViaIntersectionCast
 SerializableLambdaTest.test016_bug424211
 SerializableLambdaTest.test017_bug424211
 SerializableLambdaTest.test018_bug424211
+SerializableLambdaTest.test019_bug424211
 SerializableLambdaTest.test020_lambdaNames
+SerializableLambdaTest.test021_lambdaNamesVariants
+SerializableLambdaTest.test022_nestedLambdas
+SerializableLambdaTest.test023_lambdasInOtherPlaces_Field
+SerializableLambdaTest.test024_lambdasInOtherPlaces_MethodParameter
+SerializableLambdaTest.test025_lambdasWithGenericInferencing
+SerializableLambdaTest.test428552
 SerializableLambdaTest.test428642
 SerializableLambdaTest.test428642_2
 SerializableLambdaTest.test429112
@@ -9948,6 +10107,8 @@ SerializableLambdaTest.testbug507011
 SerializableLambdaTest.testbug509782
 SerializableLambdaTest.testbug566155
 SerializableLambdaTest.testbugGH155
+SerializableLambdaTest.xtest007_capturingFieldLambdaWithParameterInPackage
+SerializableLambdaTest.xtest011_CapturingInstance
 StackMapAttributeTest.test001
 StackMapAttributeTest.test002
 StackMapAttributeTest.test003
@@ -9964,6 +10125,7 @@ StackMapAttributeTest.test014
 StackMapAttributeTest.test015
 StackMapAttributeTest.test016
 StackMapAttributeTest.test017
+StackMapAttributeTest.test018
 StackMapAttributeTest.test020
 StackMapAttributeTest.test021
 StackMapAttributeTest.test022
@@ -10013,6 +10175,7 @@ StackMapAttributeTest.test066
 StackMapAttributeTest.test067
 StackMapAttributeTest.test069
 StackMapAttributeTest.test070
+StackMapAttributeTest.test385593_1
 StackMapAttributeTest.test385593_2
 StackMapAttributeTest.test394718
 StackMapAttributeTest.test551368
@@ -10021,6 +10184,7 @@ StackMapAttributeTest.test551368_3
 StackMapAttributeTest.test558844
 StackMapAttributeTest.test562854
 StackMapAttributeTest.test562854_2
+StackMapAttributeTest.testBug359495a
 StackMapAttributeTest.testBug359495b
 StackMapAttributeTest.testBug380313
 StackMapAttributeTest.testBug380313b
@@ -10356,6 +10520,7 @@ SwitchExpressionsYieldTest.testBug544073_062
 SwitchExpressionsYieldTest.testBug544073_063
 SwitchExpressionsYieldTest.testBug544073_064
 SwitchExpressionsYieldTest.testBug544073_065
+SwitchExpressionsYieldTest.testBug544073_066
 SwitchExpressionsYieldTest.testBug544073_067
 SwitchExpressionsYieldTest.testBug544073_068
 SwitchExpressionsYieldTest.testBug544073_070
@@ -10478,6 +10643,7 @@ SwitchExpressionsYieldTest.testIssue4397
 SwitchExpressionsYieldTest.testIssue5790
 SwitchExpressionsYieldTest.testIssue5790_2
 SwitchExpressionsYieldTest.testIssue5832_2
+SwitchExpressionsYieldTest.testIssue5843
 SwitchExpressionsYieldTest.testIssue5848
 SwitchExpressionsYieldTest.testIssue966_001
 SwitchExpressionsYieldTest.testMixingCaseStyles
@@ -10501,6 +10667,7 @@ SwitchPatternTest.testBug573921_7
 SwitchPatternTest.testBug573921_8
 SwitchPatternTest.testBug573921_9
 SwitchPatternTest.testBug573936_01
+SwitchPatternTest.testBug573937_10
 SwitchPatternTest.testBug573937_11
 SwitchPatternTest.testBug573937_2
 SwitchPatternTest.testBug573937_3
@@ -10589,6 +10756,7 @@ SwitchPatternTest.testBug575052_001
 SwitchPatternTest.testBug575052_002
 SwitchPatternTest.testBug575052_003
 SwitchPatternTest.testBug575052_004
+SwitchPatternTest.testBug575053_001
 SwitchPatternTest.testBug575055_001
 SwitchPatternTest.testBug575241_01
 SwitchPatternTest.testBug575241_02
@@ -10685,6 +10853,7 @@ SwitchPatternTest.testIssue1351_6
 SwitchPatternTest.testIssue1351_7
 SwitchPatternTest.testIssue1351_8
 SwitchPatternTest.testIssue1351_9
+SwitchPatternTest.testIssue1466_01
 SwitchPatternTest.testIssue1466_02
 SwitchPatternTest.testIssue1735
 SwitchPatternTest.testIssue1767
@@ -10713,6 +10882,10 @@ SwitchPatternTest.testIssue3009_4
 SwitchPatternTest.testIssue3031
 SwitchPatternTest.testIssue3035
 SwitchPatternTest.testIssue3039_2
+SwitchPatternTest.testIssue3096
+SwitchPatternTest.testIssue3096_2
+SwitchPatternTest.testIssue3096_3
+SwitchPatternTest.testIssue3096_4
 SwitchPatternTest.testIssue3096_full
 SwitchPatternTest.testIssue3169
 SwitchPatternTest.testIssue3334
@@ -10878,6 +11051,7 @@ SwitchTest.testBug443576_1
 SwitchTest.testBug443576_2
 SwitchTest.testBug533475
 SwitchTest.testBug545518
+SwitchTest.testBug576093a
 SwitchTest.testBug576093b
 SwitchTest.testCaseTypeMismatch2
 SwitchTest.testCaseTypeMismatch3
@@ -11387,6 +11561,7 @@ UnnamedPatternsAndVariablesTest.test003
 UnnamedPatternsAndVariablesTest.test004
 UnnamedPatternsAndVariablesTest.test005
 UnnamedPatternsAndVariablesTest.testCatchStatementWithUnnamedVars
+UnnamedPatternsAndVariablesTest.testEnhancedForLoopVariableWithModifier
 UnnamedPatternsAndVariablesTest.testIssue1889_2
 UnnamedPatternsAndVariablesTest.testLambdaBiFunctionBracketedWithNoNamedParam
 UnnamedPatternsAndVariablesTest.testLambdaBiFunctionBracketedWithOneNamedParam
@@ -11400,6 +11575,7 @@ UnnamedPatternsAndVariablesTest.testReuseLocalUnnamedVariable
 UnnamedPatternsAndVariablesTest.testReuseLocalUnnamedVariableUnicodeEscape
 UnnamedPatternsAndVariablesTest.testTryWithResourcesWithUnnamedVars
 UnnamedPatternsAndVariablesTest.testUnnamedVariableAsLambdaParameter
+UnnamedPatternsAndVariablesTest.testUnnamedVariableInEnhancedFor
 UnnamedPatternsAndVariablesTest.testUnnamedVariableWithoutInitializer
 UseOfUnderscoreJava22Test.testReportsUnderscoreInstanceMemberAsError
 UseOfUnderscoreJava22Test.testReportsUnderscoreLocalVariableAsErrorUnicodeEscape
