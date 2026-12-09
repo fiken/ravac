@@ -923,9 +923,6 @@ fn erroneous_signature(classes: &Classes<'_>, method: &Method) -> Result<bool> {
     Ok(false)
 }
 
-fn errors_since(errors: Option<&Vec<BodyDiagnostic>>, start: usize) -> &[BodyDiagnostic] {
-    errors.map_or(&[], |errors| &errors[start.min(errors.len())..])
-}
 
 /// javac's superclass iteration stops at an erroneous superclass, before `Object`.
 pub(super) fn erroneous_superclass(class: &Class, supers: &[&Class]) -> bool {
@@ -1425,15 +1422,7 @@ pub fn compile_shared<'a>(
     }
     if invalid_members {
         // javac's checkAllDefined comes first, and Log drops later errors at its position.
-        // Implementations matched by erasure are unreliable after a same-erasure clash.
-        let reported = |key: &str| {
-            errors_since(diagnostics.as_deref(), header_start)
-                .iter()
-                .any(|e| matches!(&e.kind, BodyError::MethodDeclaration(m) if m.starts_with(key)))
-        };
-        let clash = reported("compiler.err.name.clash.same.erasure.no.override");
         if class.flags & (ABSTRACT | INTERFACE) == 0
-            && (!clash || reported("compiler.err.does.not.override.abstract"))
             && let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics)
             && let Ok(
                 hierarchy::Implementations::Invalid(message)
@@ -1442,9 +1431,10 @@ pub fn compile_shared<'a>(
                 class,
                 &supers,
                 &interfaces,
-                &mut bridges,
+                // The erased overrides marked as implementations need not override.
+                &mut hierarchy::Bridges::default(),
                 classes,
-                &mut pool,
+                &mut Pool::default(),
                 raw,
             )
             && message.starts_with("compiler.err.does.not.override.abstract")

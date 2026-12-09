@@ -866,7 +866,10 @@ pub(super) fn check_implementations<'a>(
                                 classes, &receiver, declaring, m, owner, required,
                             ))
                 }
-                None => inherited_default(owner, required, interfaces, classes)?,
+                None => {
+                    inherited_default(owner, required, interfaces, classes)?
+                        && interface_candidate(class, owner, required, classes)?
+                }
             };
             if implemented {
                 continue;
@@ -955,17 +958,33 @@ pub(super) fn check_implementations<'a>(
                 }
                 // javac's `implementation` also takes a static or weaker member; the override
                 // checks report it.
+                let overrides = |c: &Class, m: &Method| {
+                    m.flags & ABSTRACT == 0
+                        && (m.flags & PRIVATE == 0 || c.name == class.name)
+                        && (m.flags & 0x0040 != 0
+                            || m.binary_signature.is_none()
+                                && required.binary_signature.is_none()
+                                && m.descriptor() == signature
+                            || clashes::adapted_return(classes, &receiver, c, m, owner, required))
+                };
+                // javac's `implementation` takes any member that overrides, not just the erased match.
                 if erroneous
-                    || declared.is_some_and(|(c, m)| {
-                        m.flags & ABSTRACT == 0
-                            && (m.flags & PRIVATE == 0 || c.name == class.name)
-                            && (m.flags & 0x0040 != 0
-                                || m.binary_signature.is_none()
-                                    && required.binary_signature.is_none()
-                                || clashes::adapted_return(
-                                    classes, &receiver, c, m, owner, required,
-                                ))
-                    })
+                    || interface_candidate(class, owner, required, classes)?
+                    || declared.is_some_and(|(c, m)| overrides(c, m))
+                    || std::iter::once(class)
+                        .chain(supers.iter().copied())
+                        .filter(|c| {
+                            required.flags & (PUBLIC | PROTECTED) != 0
+                                || package(&c.name) == package(&owner.name)
+                        })
+                        .any(|c| {
+                            c.methods.iter().any(|m| {
+                                m.name == required.name
+                                    && m.params.len() == required.params.len()
+                                    && m.flags & STATIC == 0
+                                    && overrides(c, m)
+                            })
+                        })
                 {
                     continue;
                 }
@@ -1069,6 +1088,89 @@ fn inherited_default(
         count += 1;
     }
     Ok(count == 1)
+}
+/// javac's `interfaceCandidates(site, required).head` overriding `required`.
+fn interface_candidate(
+    class: &Class,
+    owner: &Class,
+    required: &Method,
+    classes: &Classes<'_>,
+) -> Result<bool> {
+    // `isOverridableIn`: a package-private method only in its package.
+    if required.flags & (PUBLIC | PROTECTED) == 0 && package(&class.name) != package(&owner.name) {
+        return Ok(false);
+    }
+    // `membersClosure` visits the members, the superclass, then the interfaces from the last.
+    fn visit<'c>(
+        class: &'c Class,
+        classes: &'c Classes<'_>,
+        path: &mut Vec<String>,
+        out: &mut Vec<&'c Class>,
+    ) -> Result<()> {
+        if path.contains(&class.name) {
+            return Ok(());
+        }
+        path.push(class.name.clone());
+        out.push(class);
+        for name in class.parent.iter().chain(class.interfaces.iter().rev()) {
+            if let Some(base) = classes.find(name)? {
+                visit(base, classes, path, out)?;
+            }
+        }
+        path.pop();
+        Ok(())
+    }
+    let mut order = vec![];
+    visit(class, classes, &mut vec![], &mut order)?;
+    let receiver = generics::instance_type(classes, class)?;
+    let params = |c: &Class, m: &Method| -> Result<Vec<String>> {
+        let types = match generics::method_types(classes, c, Some(&receiver), m)? {
+            Some((params, _)) => params,
+            None => m.params.iter().map(|(_, t)| t.clone()).collect(),
+        };
+        Ok(types
+            .iter()
+            .map(Type::descriptor)
+            .collect())
+    };
+    let wanted = params(owner, required)?;
+    let mut candidates: Vec<(&Class, &Method)> = vec![];
+    for c in order {
+        for m in &c.methods {
+            if m.name == required.name
+                && m.flags & (STATIC | PRIVATE | 0x0040 | 0x1000) == 0
+                && m.params.len() == required.params.len()
+                && !candidates.iter().any(|(_, k)| std::ptr::eq(*k, m))
+                && params(c, m)? == wanted
+            {
+                candidates.push((c, m));
+            }
+        }
+    }
+    if let Some(&(c, m)) = candidates.iter().find(|(c, _)| c.flags & INTERFACE == 0) {
+        return Ok(m.flags & ABSTRACT == 0
+            && clashes::adapted_return(classes, &receiver, c, m, owner, required));
+    }
+    candidates.reverse();
+    for &(c, m) in &candidates {
+        let minimal = !candidates.iter().any(|(other, _)| {
+            other.name != c.name && classes.is_subtype(&other.name, &c.name).unwrap_or(false)
+        });
+        if !minimal {
+            continue;
+        }
+        return Ok(!std::ptr::eq(m, required)
+            && classes.is_subtype(&c.name, &owner.name)?
+            && clashes::adapted_return(
+                classes,
+                &receiver,
+                c,
+                m,
+                owner,
+                required,
+            ));
+    }
+    Ok(false)
 }
 
 fn return_substitutable(classes: &Classes<'_>, actual: &Type, required: &Type) -> Result<bool> {
