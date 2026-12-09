@@ -8950,8 +8950,26 @@ impl<'a, 'p> Context<'a, 'p> {
         let eq = matches!(op, Compare::Eq);
         Ok(match (&**a, &**b) {
             (Expr::Null, Expr::Null) => Some(eq),
-            (Expr::Null, Expr::String(_)) | (Expr::String(_), Expr::Null) => Some(!eq),
+            (Expr::Null, other) | (other, Expr::Null) if self.lowered_literal(other)? => {
+                Some(!eq)
+            }
             _ => None,
+        })
+    }
+    /// Whether `expr` is a literal after javac's `Lower.access`, which replaces a constant variable
+    /// with its value when a nested class reads it by simple name from an enclosing scope.
+    fn lowered_literal(&self, expr: &Expr) -> Result<bool> {
+        Ok(match expr {
+            Expr::String(_) => true,
+            Expr::Name(name, _) if self.slot(name).is_none() => match self.lexical_field(name)? {
+                Some(found)
+                    if found.capture.is_none() && std::ptr::eq(found.receiver, self.class) =>
+                {
+                    false
+                }
+                _ => self.constant(expr)?.is_some(),
+            },
+            _ => false,
         })
     }
     /// Compiles a branch that javac's Lower drops when `pruned`, then removes its code.
@@ -9603,8 +9621,27 @@ impl<'a, 'p> Context<'a, 'p> {
                 let disabled = self.code.jump(0x9a, -1);
                 let success = self.condition_jumps(condition, true)?;
                 self.truncate_locals(scope);
+                let error = "java/lang/AssertionError";
+                // Lower's `new AssertionError(detail)`. A switch with `try` in the detail would
+                // stash the uninitialized error, so evaluate it first.
+                let stashed = detail.as_ref().is_some_and(Expr::contains_switch);
+                let allocate = |ctx: &mut Self| {
+                    let allocation = ctx.code.position();
+                    ctx.code.indexed(0xbb, ctx.pool.class(error), 1);
+                    ctx.code.op(0x59, 1);
+                    allocation
+                };
+                let allocation = (!stashed).then(|| allocate(self));
                 let arg = if let Some(detail) = detail {
-                    let mut ty = self.expr(detail)?;
+                    if let Some(allocation) = allocation {
+                        self.code
+                            .hold_below(vec![Held::Uninitialized(allocation); 2])?;
+                    }
+                    let ty = self.expr(detail);
+                    if allocation.is_some() {
+                        self.code.release(2);
+                    }
+                    let mut ty = ty?;
                     if ty == Type::Void {
                         let Expr::Call(.., Some(site)) = detail else {
                             return Err("assertion detail must produce a value".into());
@@ -9614,17 +9651,21 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x01, 1);
                         ty = Type::Null;
                     }
-                    self.code.store(self.scratch_slot(), &ty)?;
+                    if stashed {
+                        self.code.store(self.scratch_slot(), &ty)?;
+                    }
                     Some(ty)
                 } else {
                     None
                 };
-                let error = "java/lang/AssertionError";
-                self.code.indexed(0xbb, self.pool.class(error), 1);
-                self.code.op(0x59, 1);
+                if stashed {
+                    allocate(self);
+                }
                 let parameter = match &arg {
                     Some(ty) => {
-                        self.code.load(self.scratch_slot(), ty)?;
+                        if stashed {
+                            self.code.load(self.scratch_slot(), ty)?;
+                        }
                         match ty {
                             t if t.reference() => "Ljava/lang/Object;".into(),
                             Type::Short | Type::Byte => "I".into(),
