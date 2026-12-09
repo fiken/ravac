@@ -9,6 +9,8 @@ use super::*;
 const PLACEHOLDER: &str = "<hoist:";
 /// Keys of the synthetic binding javac declares for a record pattern.
 const RECORD_KEY: usize = 1 << 40;
+/// Keys of the synthetic binding of an erased operand of a primitive type test.
+const ERASED_KEY: usize = 1 << 41;
 
 #[derive(Clone)]
 pub(super) struct HoistDecl {
@@ -19,6 +21,10 @@ pub(super) struct HoistDecl {
 
 pub(super) fn record_key(record: &RecordPattern) -> usize {
     record.span.start | RECORD_KEY
+}
+
+pub(super) fn erased_key(operator: usize) -> usize {
+    operator | ERASED_KEY
 }
 
 struct Scan<'c, 'a, 'p> {
@@ -181,7 +187,31 @@ impl Scan<'_, '_, '_> {
         }
     }
 
+    /// javac's `TransPatterns` tests a generic operand that erasure widened against its type
+    /// first, binding it to a synthetic variable.
+    fn erased_operand(&mut self, value: &Expr, operator: usize) {
+        if let Some(ty) = self.ctx.erased_operand(value) {
+            self.declare(erased_key(operator), ty);
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Matches(value, pattern @ Pattern::Bind(local, _), site)
+                if local.ty.as_ref().is_some_and(|t| !t.reference()) =>
+            {
+                self.expr(value);
+                self.erased_operand(value, site.operator);
+                self.pattern(pattern);
+                return;
+            }
+            Expr::InstanceOf(value, ty, _, site) if !ty.reference() => {
+                self.expr(value);
+                self.erased_operand(value, site.operator);
+                return;
+            }
+            _ => {}
+        }
         for child in children(expr) {
             match child {
                 Child::E(e) => self.expr(e),
@@ -251,15 +281,17 @@ fn children(expr: &Expr) -> Vec<Child<'_>> {
 }
 
 fn root_kind(expr: &Expr) -> bool {
-    matches!(
-        expr,
+    match expr {
         Expr::And(..)
-            | Expr::Or(..)
-            | Expr::Compare(..)
-            | Expr::Binary(..)
-            | Expr::Conditional(..)
-            | Expr::Matches(..)
-    )
+        | Expr::Or(..)
+        | Expr::Compare(..)
+        | Expr::Binary(..)
+        | Expr::Conditional(..)
+        | Expr::Matches(..) => true,
+        // An erased operand's test becomes a binary expression.
+        Expr::InstanceOf(_, ty, ..) => !ty.reference(),
+        _ => false,
+    }
 }
 
 impl<'a, 'p> Context<'a, 'p> {
@@ -506,6 +538,15 @@ impl<'a, 'p> Context<'a, 'p> {
         self.match_bindings.retain(|&i| i < start);
         self.erroneous_locals.retain(|&i| i < start);
         self.locals.extend(kept);
+    }
+
+    /// The slot of an erased operand's synthetic binding outside javac's hoisted contexts.
+    pub(super) fn erased_slot(&mut self, operator: usize, ty: &Type) -> usize {
+        let key = erased_key(operator);
+        if let Some(slot) = self.hoisted_slot(key) {
+            return slot;
+        }
+        self.push_local(&format!("{PLACEHOLDER}{key}>"), ty)
     }
 
     /// Slots of a record pattern's bindings and of its synthetic records.

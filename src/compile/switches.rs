@@ -1743,8 +1743,7 @@ impl Context<'_, '_> {
                     }
                     CaseLabel::Pattern(Pattern::Record(record), _) => {
                         count += 1;
-                        if group.labels.len() > 1
-                            || !group.arrow && declares_locals(&group.body)
+                        if !group.arrow && declares_locals(&group.body)
                             || !self.indy_record(record)?
                         {
                             return Ok(false);
@@ -1877,6 +1876,17 @@ impl Context<'_, '_> {
             [CaseLabel::Pattern(Pattern::Record(record), _)] => Some(record),
             _ => None,
         };
+        let records = record.is_some()
+            || group
+                .labels
+                .iter()
+                .any(|l| matches!(l, CaseLabel::Pattern(Pattern::Record(_), _)));
+        let guarded = group.guard.as_ref().is_some_and(|(guard, _)| {
+            !matches!(self.constant(guard), Ok(Some(Constant::Bool(true))))
+        });
+        if records && record.is_none() {
+            misses = self.record_labels(group, (slot, selector), guarded, &mut tests)?;
+        }
         if let Some(record) = record {
             // The labels already reported the pattern's errors.
             let reported = self.diagnostics.as_ref().map_or(0, |d| d.len());
@@ -1885,9 +1895,6 @@ impl Context<'_, '_> {
                 diagnostics.truncate(reported);
             }
             misses = label?;
-            let guarded = group.guard.as_ref().is_some_and(|(guard, _)| {
-                !matches!(self.constant(guard), Ok(Some(Constant::Bool(true))))
-            });
             if !misses.is_empty() && !guarded {
                 tests.push(self.code.jump(0xa7, 0));
             }
@@ -1898,7 +1905,7 @@ impl Context<'_, '_> {
             ty,
             readonly,
             guard_reads,
-        } in bindings.into_iter().filter(|_| record.is_none())
+        } in bindings.into_iter().filter(|_| !records)
         {
             if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
                 return Err(format!("duplicate local '{name}'"));
@@ -1933,7 +1940,7 @@ impl Context<'_, '_> {
             .labels
             .iter()
             .filter_map(|label| match label {
-                CaseLabel::Pattern(Pattern::Bind(local, _), _) => local.ty.as_ref(),
+                CaseLabel::Pattern(Pattern::Bind(local, _), _) if !records => local.ty.as_ref(),
                 _ => None,
             })
             .collect();
@@ -1978,12 +1985,12 @@ impl Context<'_, '_> {
             return Ok(false);
         }
         // A record's bindings may be unassigned where its components fail.
-        let scope = if record.is_some() { shared } else { scope };
+        let scope = if records { shared } else { scope };
         let hidden = self.hide_bindings(scope);
         let count = hidden.len();
         self.land_all(misses)?;
-        self.code
-            .integer(number + types.len().max(1) as i32, self.pool);
+        let labels = if records { group.labels.len() } else { types.len().max(1) };
+        self.code.integer(number + labels as i32, self.pool);
         self.code.store(index, &Type::Int)?;
         self.code.goto(restart)?;
         self.restore_bindings(scope, hidden);
@@ -1993,6 +2000,62 @@ impl Context<'_, '_> {
             self.finals = taken;
         }
         Ok(true)
+    }
+
+    /// javac's `handleSwitch` for several patterns in one label, at least one a record: each label
+    /// tests its type if the labels' types differ, then its unrolled guard. Returns the jumps taken
+    /// when the last label does not match.
+    fn record_labels(
+        &mut self,
+        group: &SwitchGroup,
+        (slot, selector): (usize, &Type),
+        guarded: bool,
+        tests: &mut Vec<usize>,
+    ) -> Result<Vec<usize>> {
+        let mut types = vec![];
+        for label in &group.labels {
+            let ty = match label {
+                CaseLabel::Pattern(Pattern::Record(record), _) => {
+                    // javac declares every label's synthetic records before testing any.
+                    self.hoist_record(record, false);
+                    self.hoisted_slot(hoisting::record_key(record));
+                    record.ty.declared().cloned()
+                }
+                CaseLabel::Pattern(Pattern::Bind(local, _), _) => local.ty.clone(),
+                _ => None,
+            };
+            types.push(ty.ok_or("pattern label without a type")?.erased());
+        }
+        let different = types.iter().any(|t| *t != types[0]);
+        let mut misses = vec![];
+        for (i, (label, ty)) in group.labels.iter().zip(&types).enumerate() {
+            let mut label_misses = vec![];
+            if different {
+                self.code.load(slot, selector)?;
+                let class = ty.class_name().ok_or("pattern requires a class")?;
+                self.code.indexed(0xc1, self.pool.class(&class), 0);
+                label_misses.push(self.code.jump(0x99, -1));
+            }
+            if let CaseLabel::Pattern(Pattern::Record(record), _) = label {
+                // The labels already reported the pattern's errors.
+                let reported = self.diagnostics.as_ref().map_or(0, |d| d.len());
+                let label = self.record_case_label((slot, selector), record);
+                if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                    diagnostics.truncate(reported);
+                }
+                label_misses.extend(label?);
+            }
+            if i + 1 < types.len() {
+                tests.push(self.code.jump(0xa7, 0));
+                self.land_all(label_misses)?;
+            } else {
+                if !label_misses.is_empty() && !guarded {
+                    tests.push(self.code.jump(0xa7, 0));
+                }
+                misses = label_misses;
+            }
+        }
+        Ok(misses)
     }
 
     /// javac's jumps for a guard that is true, keeping pattern bindings in scope. Returns the jumps

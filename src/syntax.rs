@@ -2634,8 +2634,9 @@ impl Expr {
     pub fn branches(&self) -> bool {
         match self {
             Self::InstanceOf(_, ty, ..) if !ty.reference() => true,
+            // javac assigns a named binding even where only the test's value is used.
             Self::Matches(_, Pattern::Bind(local, _), _)
-                if local.ty.as_ref().is_some_and(|ty| !ty.reference()) =>
+                if local.name != "_" || local.ty.as_ref().is_some_and(|ty| !ty.reference()) =>
             {
                 true
             }

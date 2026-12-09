@@ -1637,6 +1637,9 @@ struct Context<'a, 'p> {
     type_test_read: Option<usize>,
     /// The type test operand's read skipped a cast to its generic type.
     type_test_erased: bool,
+    /// javac's binding of an erased operand, `expr instanceof T $temp && $temp instanceof p`: its
+    /// slot and the jumps taken when the reference test fails.
+    erased_test: Option<(usize, Vec<usize>)>,
     deferred_read: Option<usize>,
     resources: Vec<resources::Cleanup>,
     resource_uses: HashMap<String, std::rc::Rc<std::cell::Cell<bool>>>,
@@ -1769,6 +1772,7 @@ impl<'a, 'p> Context<'a, 'p> {
             erased_read: None,
             type_test_read: None,
             type_test_erased: false,
+            erased_test: None,
             deferred_read: None,
             resources: vec![],
             resource_uses: HashMap::default(),
@@ -7315,7 +7319,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Assign(lhs, rhs, site) => self.assignment(lhs, rhs, Some(*site)),
             Expr::InstanceOf(value, ty, annotations, site) => {
                 if let Some(source) = self.type_test_operand(value, ty, None, *site)? {
-                    return self.primitive_test_value(&source, ty);
+                    return self.erased_test_value(&source, ty);
                 }
                 if !ty.reference() {
                     self.code.op(0x57, -1);
@@ -7327,6 +7331,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.indexed(0xc1, self.pool.class(&name), 0);
                 Ok(Type::Boolean)
             }
+            Expr::Matches(_, Pattern::Bind(local, _), _) if local.name != "_" => {
+                self.boolean_value(expr)
+            }
             Expr::Matches(value, Pattern::Bind(local, _), site) => {
                 let ty = local.ty.as_ref().ok_or("expected a type pattern")?;
                 if self.erroneous_type_pattern(value, PatternSite::Instanceof(*site), local)? {
@@ -7334,7 +7341,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(Type::Boolean);
                 }
                 if let Some(source) = self.type_test_operand(value, ty, Some(local), *site)? {
-                    return self.primitive_test_value(&source, ty);
+                    return self.erased_test_value(&source, ty);
                 }
                 let class = ty.class_name().ok_or("pattern requires a reference type")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
@@ -8726,9 +8733,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.default_value(ty);
                 return Ok(Some(ty.clone()));
             }
-            if std::mem::take(&mut self.type_test_erased) && from.reference() {
-                // javac tests the erased value against its generic type first.
-                self.checkcast(from)?;
+            if std::mem::take(&mut self.type_test_erased) && from.reference() && !ty.reference() {
+                self.erased_primitive_operand(from, site.operator)?;
             }
             return Ok(source);
         }
@@ -8798,7 +8804,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if let Some(source) = self.type_test_operand(value, ty, Some(local), site.positions())? {
             // javac's TransPatterns tests a local without a temporary; Lower then copies it.
+            let erased = self.erased_test.take();
             let operand = match value {
+                _ if erased.is_some() => erased.as_ref().map(|(slot, _)| (*slot, source.clone())),
                 Expr::Name(name, _) => self.slot(name).filter(|(_, t)| *t == source),
                 _ => None,
             };
@@ -8816,7 +8824,8 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             self.code.store(next, &source)?;
             self.exactness_value(next, &source, ty, &[(current, &source), (next, &source)])?;
-            let misses = vec![self.code.jump(0x99, -1)];
+            let mut misses = erased.map(|(_, misses)| misses).unwrap_or_default();
+            misses.push(self.code.jump(0x99, -1));
             if local.name != "_" {
                 self.primitive_binding_value(current, &source, ty)?;
                 self.store_binding(local, ty)?;

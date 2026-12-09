@@ -66,6 +66,49 @@ impl Context<'_, '_> {
         Ok(misses)
     }
 
+    /// The erased type of a generic operand whose read javac's `TransTypes` leaves uncast.
+    pub(super) fn erased_operand(&self, value: &Expr) -> Option<Type> {
+        if !self.primitive_tests_enabled() {
+            return None;
+        }
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let ty = probe.type_test_value(value, 0).ok().flatten()?;
+        (probe.type_test_erased && ty.reference()).then(|| ty.erased())
+    }
+
+    /// javac's `TransPatterns.visitTypeTest` for a primitive test of a generic value that erasure
+    /// widened: `expr instanceof T $temp && $temp instanceof p`. Leaves `$temp` on the stack.
+    pub(super) fn erased_primitive_operand(&mut self, from: &Type, key: usize) -> Result<()> {
+        let temp = self.erased_slot(key, from);
+        let operand = self.scratch_slot();
+        self.code.store(operand, from)?;
+        self.code.load(operand, from)?;
+        let class = from.erased().class_name().ok_or("expected a class")?.into_owned();
+        self.code.indexed(0xc1, self.pool.class(&class), 0);
+        let misses = vec![self.code.jump(0x99, -1)];
+        self.code.load(operand, from)?;
+        self.checkcast(from)?;
+        self.code.store(temp, from)?;
+        self.code.load(temp, from)?;
+        self.erased_test = Some((temp, misses));
+        Ok(())
+    }
+
+    /// Like `primitive_test_value`, after an erased operand's reference test.
+    pub(super) fn erased_test_value(&mut self, from: &Type, to: &Type) -> Result<Type> {
+        let erased = self.erased_test.take();
+        self.primitive_test_value(from, to)?;
+        if let Some((_, mut misses)) = erased {
+            misses.push(self.code.jump(0x99, -1));
+            self.code.op(0x04, 1);
+            let end = self.code.jump(0xa7, -1);
+            self.code
+                .finish_condition(misses, false, end, self.frame_locals())?;
+        }
+        Ok(Type::Boolean)
+    }
+
     pub(super) fn primitive_test_value(&mut self, from: &Type, to: &Type) -> Result<Type> {
         let slot = self.scratch_slot();
         self.code.store(slot, from)?;
@@ -124,18 +167,7 @@ impl Context<'_, '_> {
         }
         self.code.op(0x04, 1);
         let end = self.code.jump(0xa7, -1);
-        let mut locals = self.frame_locals();
-        let mut slot = self.local_slots();
-        let mut temps = temps.to_vec();
-        temps.sort_by_key(|&(s, _)| s);
-        for (at, ty) in temps {
-            if at < slot {
-                continue;
-            }
-            locals.extend((slot..at).map(|_| Type::Wildcard));
-            locals.push(ty.clone());
-            slot = at + ty.width() as usize;
-        }
+        let locals = with_temps(self.frame_locals(), temps);
         self.code.finish_condition(misses, false, end, locals)
     }
 
@@ -246,4 +278,40 @@ fn exact_name(ty: &Type) -> Result<&'static str> {
         Type::Double => Ok("Double"),
         _ => Err("expected numeric pattern conversion".into()),
     }
+}
+
+/// Frame locals with javac's `let` temporaries assigned.
+fn with_temps(locals: Vec<Type>, temps: &[(usize, &Type)]) -> Vec<Type> {
+    // One entry per slot; `None` continues a two-slot type.
+    let mut slots: Vec<Option<Type>> = vec![];
+    for ty in locals {
+        let wide = ty.width() == 2;
+        slots.push(Some(ty));
+        if wide {
+            slots.push(None);
+        }
+    }
+    for &(at, ty) in temps {
+        let end = at + ty.width() as usize;
+        if slots.len() < end {
+            slots.resize(end, Some(Type::Wildcard));
+        }
+        if matches!(slots[at], None) && at > 0 {
+            slots[at - 1] = Some(Type::Wildcard);
+        }
+        if let Some(Some(next)) = slots.get(end - 1).filter(|_| ty.width() == 1)
+            && next.width() == 2
+            && end < slots.len()
+        {
+            slots[end] = Some(Type::Wildcard);
+        }
+        slots[at] = Some(ty.clone());
+        if ty.width() == 2 {
+            if end < slots.len() && matches!(slots[end], None) {
+                slots[end] = Some(Type::Wildcard);
+            }
+            slots[at + 1] = None;
+        }
+    }
+    slots.into_iter().flatten().collect()
 }
