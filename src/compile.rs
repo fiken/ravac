@@ -9540,9 +9540,18 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(None);
         };
         let eq = matches!(op, Compare::Eq);
-        Ok(match (&**a, &**b) {
-            (Expr::Null, Expr::Null) => Some(eq),
-            (Expr::Null, other) | (other, Expr::Null) if self.lowered_literal(other)? => Some(!eq),
+        // Lower's `expValue` looks for an operand of the null type, such as `c ? null : null`.
+        fn null_typed(expr: &Expr) -> bool {
+            match expr {
+                Expr::Null => true,
+                Expr::Conditional(_, yes, no, _) => null_typed(yes) && null_typed(no),
+                _ => false,
+            }
+        }
+        Ok(match (null_typed(a), null_typed(b)) {
+            (true, true) => Some(eq),
+            (true, false) if self.lowered_literal(b)? => Some(!eq),
+            (false, true) if self.lowered_literal(a)? => Some(!eq),
             _ => None,
         })
     }
