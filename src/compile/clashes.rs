@@ -174,6 +174,19 @@ struct Member<'a> {
 }
 
 impl<'a> Member<'a> {
+    /// The method's name, or the enum declaration for javac's generated `values`/`valueOf` trees.
+    fn site(&self) -> usize {
+        self.method.source_span.as_deref().map_or_else(
+            || {
+                self.owner
+                    .hierarchy_sites
+                    .as_ref()
+                    .map_or(0, |s| s.declaration)
+            },
+            |s| s.name,
+        )
+    }
+
     fn new(owner: &'a Class, method: &'a Method) -> Self {
         Self {
             owner,
@@ -580,14 +593,7 @@ pub(crate) fn check_duplicate_methods(
             .map_err(Clone::clone)
     };
     // javac enters an enum's `values` and `valueOf` before its declared methods.
-    let generated = |m: &Method| {
-        m.source_span.is_none()
-            && owner.is_enum_declaration()
-            && matches!(
-                m.body.as_slice().first().map(|s| &s.kind),
-                Some(Stmt::EnumValues(_) | Stmt::EnumValueOf)
-            )
-    };
+    let generated = |m: &Method| generated_enum_method(owner, m);
     // Only methods with the same name can clash. Most names are distinct.
     let mut names: Vec<_> = owner
         .methods
@@ -973,7 +979,7 @@ pub(super) fn check(
             if method.flags & (0x0040 | 0x1000) != 0
                 || classes.duplicate_method(owner, method) == Some(DuplicateMethod::Hidden)
                 || if declared {
-                    method.source_span.as_deref().is_none()
+                    method.source_span.as_deref().is_none() && !generated_enum_method(owner, method)
                 } else {
                     method.name.starts_with('<')
                         || class.flags & INTERFACE != 0
@@ -1004,14 +1010,14 @@ pub(super) fn check(
                                 | overrides::OverrideProblem::Throws(_)
                                 | overrides::OverrideProblem::Return => {
                                     invalid_overrides
-                                        .push(m.method.source_span.as_deref().unwrap().name);
+                                        .push(m.site());
                                     recoverable_errors += 1;
                                 }
                                 overrides::OverrideProblem::Access(_) => recoverable_errors += 1,
                                 _ => {}
                             }
                             hidden_errors.push((
-                                m.method.source_span.as_deref().unwrap().name,
+                                m.site(),
                                 problem.message(classes, &receiver, m, prior, raw),
                             ));
                         }
@@ -1042,7 +1048,7 @@ pub(super) fn check(
             .count();
         if let Some(m) = enum_finalize(class, group, n) {
             errors.push((
-                m.method.source_span.as_deref().unwrap().name,
+                m.site(),
                 if raw {
                     "compiler.err.enum.no.finalize".into()
                 } else {
@@ -1055,7 +1061,7 @@ pub(super) fn check(
             overrides::deprecated_methods(classes, class, &receiver, group, n);
         }
         for m in &group[..n] {
-            let site = m.method.source_span.as_deref().unwrap().name;
+            let site = m.site();
             let clash = if m.method.flags & STATIC == 0 {
                 unimplemented::override_clash(classes, class, &receiver, m.method, &clashed, raw)
             } else {
@@ -1254,4 +1260,14 @@ pub(super) fn check(
         class_issue_count,
         invalid_overrides,
     })
+}
+
+/// javac's `TypeEnter` adds trees for an enum's `values` and `valueOf`.
+fn generated_enum_method(owner: &Class, m: &Method) -> bool {
+    m.source_span.is_none()
+        && owner.is_enum_declaration()
+        && matches!(
+            m.body.as_slice().first().map(|s| &s.kind),
+            Some(Stmt::EnumValues(_) | Stmt::EnumValueOf)
+        )
 }

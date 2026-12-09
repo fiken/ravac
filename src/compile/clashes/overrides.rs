@@ -347,7 +347,7 @@ pub(super) fn deprecated_methods(
             continue;
         }
         let offset = if own {
-            implementation.method.source_span.as_deref().unwrap().name
+            implementation.site()
         } else {
             site.declaration
         };
@@ -394,18 +394,16 @@ pub(super) fn declared_problem<'a>(
                 receiver,
                 m,
                 p,
-                m.method.source_span.as_deref().unwrap().name,
+                m.site(),
                 // javac's Check.checkImplementations checks abstract methods with the class's lint.
                 if p.owner.flags & INTERFACE != 0 || p.owner.flags & p.method.flags & ABSTRACT != 0
                 {
                     m.owner
                         .hierarchy_sites
                         .as_ref()
-                        .map_or(m.method.source_span.as_deref().unwrap().name, |s| {
-                            s.declaration
-                        })
+                        .map_or(m.site(), |s| s.declaration)
                 } else {
-                    m.method.source_span.as_deref().unwrap().name
+                    m.site()
                 },
                 warnings,
             );
