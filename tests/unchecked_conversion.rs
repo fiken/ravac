@@ -716,3 +716,45 @@ public class I {
         4
     );
 }
+
+#[test]
+fn inner_members_of_raw_types_are_raw() {
+    compare_diagnostics(
+        "raw-inner-member",
+        &[(
+            "O.java",
+            r#"import java.util.List;
+public class O<T> {
+	class In { T get(List<T> l) { return l.get(0); } In self() { return this; } }
+	T use(In i, List<T> l) { return i.get(l); }
+	T use2(List<T> l) { In i = new In(); return i.self().get(l); }
+	static String s(O<String>.In i, List<String> l) { return i.get(l); }
+	static void raw(O o, List<Integer> l) { O.In i = o.new In(); Object x = i.get(l); }
+	class Deep { class In2 { T t; } T t(In2 i) { return i.t; } }
+}"#,
+        )],
+        &["-Xlint:unchecked"],
+    );
+    compare_diagnostics(
+        "raw-inner-member-receiver",
+        &[(
+            "App.java",
+            r#"import java.util.List;
+public class App {
+    public interface Command<T> { void execute(T o); }
+    public static class Event<T> {
+        public class Monitor {
+            public Object addListener(final Command<T> l) { return null; }
+        }
+    }
+    public static class Context<T> {
+        public Event<String>.Monitor monitor() { return new Event<String>().new Monitor(); }
+    }
+    static void raw(Context context) {
+        context.monitor().addListener(new Command<String>() { public void execute(String o) {} });
+    }
+}"#,
+        )],
+        &[],
+    );
+}

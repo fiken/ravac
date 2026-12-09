@@ -1487,10 +1487,7 @@ impl<'a> Context<'a, '_> {
                     }
                     if name != "<init>"
                         && method.flags & STATIC == 0
-                        && declaring
-                            .signature
-                            .as_ref()
-                            .is_some_and(|s| s.starts_with('<'))
+                        && self.generic_member_class(declaring)
                         && let Some(ty) = receiver
                         && matches!(
                             generics::as_super(self.classes, ty, &declaring.name)?,
@@ -1544,6 +1541,22 @@ impl<'a> Context<'a, '_> {
             }
         }
         Ok(group)
+    }
+    /// JLS 4.8: an inner member class of a raw type is raw too.
+    fn generic_member_class(&self, class: &Class) -> bool {
+        let mut current = class;
+        loop {
+            if current.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
+                return true;
+            }
+            match current
+                .enclosing_member_type()
+                .and_then(|outer| self.classes.find(outer).ok().flatten())
+            {
+                Some(outer) => current = outer,
+                None => return false,
+            }
+        }
     }
     pub(super) fn polymorphic_call(
         &mut self,
