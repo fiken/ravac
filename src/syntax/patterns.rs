@@ -102,6 +102,12 @@ impl Parser<'_> {
         })
     }
 
+    /// javac's `optFinal`: modifiers and annotations, with `final` as the only legal flag.
+    pub(super) fn optional_final(&mut self) -> Result<(Vec<Annotation>, bool)> {
+        let modifiers = self.pattern_modifiers()?;
+        Ok((modifiers.annotations, modifiers.flags & FINAL != 0))
+    }
+
     /// Reports the lowest illegal flag at the next token, like javac.
     pub(super) fn reject_modifiers(&mut self, flags: u16) {
         if flags == 0 {

@@ -6374,9 +6374,7 @@ impl<'a> Parser<'a> {
             if !compact && !self.take(")") {
                 loop {
                     let parameter_start = self.words[self.pos].0;
-                    let mut modifiers = self.annotations()?;
-                    let is_final = self.take("final");
-                    self.extend_annotations(&mut modifiers)?;
+                    let (mut modifiers, is_final) = self.optional_final()?;
                     let mut positioned = vec![];
                     let type_start = self.pos;
                     // Report the type before parameter annotations. Set the anchor after `throws`.
@@ -8986,9 +8984,7 @@ impl<'a> Parser<'a> {
                     let mut varargs = false;
                     let mut missing_name = false;
                     if explicit {
-                        let mut annotations = self.annotations()?;
-                        self.take("final");
-                        self.extend_annotations(&mut annotations)?;
+                        let (mut annotations, _) = self.optional_final()?;
                         if matches!(self.words[self.pos + 1].1, "," | ")") {
                         } else if self.release >= 10
                             && self.peek() == "var"
@@ -10023,6 +10019,13 @@ impl<'a> Parser<'a> {
                 if types.is_some() {
                     self.illegal_expression();
                 }
+                illegal = true;
+                expr = Expr::erroneous(start);
+                break;
+            }
+            if types.is_some() && matches!(self.peek(), "this" | "new") {
+                // javac's `term3` rejects type arguments before `this` and `new` with `illegal()`.
+                self.illegal_expression();
                 illegal = true;
                 expr = Expr::erroneous(start);
                 break;
