@@ -507,6 +507,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         assignable(self.classes, s, t).unwrap_or(false)
     }
 
+    /// ‹S → T› for a method argument. javac's `MethodResultInfo.U` checks a captured
+    /// argument by its upper bound, unless it is the formal itself.
+    fn argument_compatible(&mut self, s: &Type, t: &Type) -> Outcome {
+        let mut s = s;
+        while s != t
+            && let Type::Capture(c) = s
+        {
+            s = &c.upper;
+        }
+        self.compatible(s, t)
+    }
+
     /// ‹S → T› in a loose invocation context (JLS 18.2.2).
     fn compatible(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
@@ -2000,7 +2012,7 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         for (i, (a, p)) in actual.iter().zip(params).enumerate() {
             let p = Solver::apply(&p, &values);
-            if recovery.compatible(a, &p).is_err() {
+            if recovery.argument_compatible(a, &p).is_err() {
                 let vars = variable_names(&self.vars);
                 let key = if i < fixed {
                     "no.conforming.assignment.exists"
@@ -2199,7 +2211,7 @@ fn invocation(
         if actual
             .iter()
             .zip(&params)
-            .all(|(a, p)| attempt.compatible(a, p).is_ok())
+            .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
         {
             applicable = Some((attempt, false));
         }
@@ -2213,7 +2225,7 @@ fn invocation(
         let ok = actual[..fixed.len()]
             .iter()
             .zip(fixed)
-            .all(|(a, p)| attempt.compatible(a, p).is_ok())
+            .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
             && actual[fixed.len()..]
                 .iter()
                 .all(|a| attempt.compatible(a, component).is_ok());
@@ -3339,7 +3351,7 @@ pub(super) fn applicability_error(
         && actual
             .iter()
             .zip(&params)
-            .any(|((a, _), p)| proper(p) && solver.clone().compatible(a, p).is_err())
+            .any(|((a, _), p)| proper(p) && solver.clone().argument_compatible(a, p).is_err())
     {
         return None;
     }
@@ -3370,7 +3382,7 @@ pub(super) fn applicability_error(
                 solver = attempt;
                 Some(result)
             });
-        if solver.compatible(lower.as_ref().unwrap_or(a), p).is_err() {
+        if solver.argument_compatible(lower.as_ref().unwrap_or(a), p).is_err() {
             if solver.failure.is_none() {
                 if site == InferenceSite::Diamond {
                     return Some(ApplicabilityError::Argument {
@@ -3952,7 +3964,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     && params
                         .iter()
                         .zip(&constructor.params)
-                        .all(|(a, p)| attempt.compatible(a, p).is_ok())
+                        .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
                 {
                     // The constructor's parameters bound the inferred class arguments, as for a diamond.
                     *self = attempt;
@@ -4110,7 +4122,7 @@ impl ReturnedDiamond {
                 .zip(&signature.params)
                 .try_for_each(|(arg, param)| {
                     let arg = solver.lift(arg)?;
-                    solver.compatible(&arg, param).ok()
+                    solver.argument_compatible(&arg, param).ok()
                 });
         let raw = std::mem::replace(&mut solver.unchecked, unchecked);
         compatible?;
@@ -5608,7 +5620,7 @@ pub(super) fn captured_call_argument<'e>(
             {
                 solver.operand(ctx, expr, param)?;
             } else {
-                solver.compatible(ty, param).ok()?;
+                solver.argument_compatible(ty, param).ok()?;
             }
         }
         let formal = &params[prefix.len()];
@@ -5869,7 +5881,7 @@ fn argument_target_uncached(
     let f = param_for(index)?;
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
     for (j, actual) in prefix.iter().enumerate() {
-        solver.compatible(actual, &param_for(j)?).ok()?;
+        solver.argument_compatible(actual, &param_for(j)?).ok()?;
     }
     // Arguments that are pertinent to applicability first, then the target type,
     // then the remaining (functional) arguments.

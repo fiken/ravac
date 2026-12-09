@@ -1462,3 +1462,22 @@ fn inexact_method_references_leave_bound_errors_to_other_arguments() {
     );
     assert_eq!(diagnostics.matches("compiler.misc.incompatible.bounds").count(), 2);
 }
+
+#[test]
+fn captured_arguments_bound_by_their_upper_bound_in_errors() {
+    let diagnostics = compare_diagnostics(
+        "captured-argument-upper-bound",
+        &[(
+            "Test.java",
+            r#"public class Test {
+                void bogus(Attribute<?> attribute) {
+                    addAttribute(attribute, attribute.getDefault());
+                }
+                private <T> void addAttribute(Attribute<T> attribute, T defaultValue) {}
+                static class Attribute<T> { T getDefault() { return null; } }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert!(diagnostics.contains("(compiler.misc.lower.bounds: java.lang.Object)"));
+}
