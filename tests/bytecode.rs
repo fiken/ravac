@@ -747,3 +747,26 @@ public class Main {
         "true true\nmatch\nv3\n"
     );
 }
+
+#[test]
+fn array_for_each_caches_the_length_like_javac() {
+    compare_methods(
+        "array-for-each",
+        r#"package demo;
+public class Main {
+    static int[] values() { return new int[] { 3, 4, 5 }; }
+    static long sum(long[] xs, String[] names) {
+        long total = 0;
+        for (long x : xs) { if (x < 0) continue; total += x; }
+        for (String n : names) for (char c : n.toCharArray()) total += c;
+        for (int v : values()) total -= v;
+        return total;
+    }
+    public static void main(String[] args) {
+        System.out.println(sum(new long[] { 1, -2, 3 }, new String[] { "ab", "c" }));
+    }
+}
+"#,
+        &["sum"],
+    );
+}

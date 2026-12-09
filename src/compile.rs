@@ -8123,8 +8123,13 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.for_each_iterable(&array, local, body, erroneous);
         };
         let ty = local.ty.as_ref().unwrap_or(element);
+        // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
         self.code.local(0x3a, array_slot, -1)?;
+        let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
+        self.code.local(0x19, array_slot, 1)?;
+        self.code.op(0xbe, 0);
+        self.code.local(0x36, length_slot, -1)?;
         let index_slot = self.declare(&format!("<index:{scope}>"), &Type::Int)?;
         self.code.integer(0, self.pool);
         self.code.local(0x36, index_slot, -1)?;
@@ -8132,8 +8137,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .code
             .mark(self.locals.iter().map(|(_, t)| t.clone()).collect());
         self.code.local(0x15, index_slot, 1)?;
-        self.code.local(0x19, array_slot, 1)?;
-        self.code.op(0xbe, 0);
+        self.code.local(0x15, length_slot, 1)?;
         let end = self.code.jump(0xa2, -2);
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
@@ -8144,10 +8148,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let writes = self.begin_loop_writes();
         if self.loop_body(body)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
-            self.code.local(0x15, index_slot, 1)?;
-            self.code.integer(1, self.pool);
-            self.code.op(0x60, -1);
-            self.code.local(0x36, index_slot, -1)?;
+            self.code.iinc(index_slot, 1)?;
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
         }
