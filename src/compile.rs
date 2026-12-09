@@ -3879,6 +3879,16 @@ impl<'a, 'p> Context<'a, 'p> {
             self.mark_qualifier(base);
             return Ok(Qualifier::Class(class));
         }
+        // javac's `findIdentInternal` keeps an inaccessible variable over a missing type or package.
+        if mode != QualifierMode::Constructor
+            && !matches!(root, Expr::ScopedName(..))
+            && (components.is_empty() || resolve(first)?.is_none())
+        {
+            let mut denied = None;
+            if self.lookup_lexical_field(first, &mut denied)?.is_none() && denied.is_some() {
+                return Ok(Qualifier::Value(()));
+            }
+        }
         if mode == QualifierMode::Diagnose
             && let Some(offset) = base.member_offset()
         {
