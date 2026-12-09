@@ -8257,11 +8257,21 @@ impl<'a, 'p> Context<'a, 'p> {
         result
     }
     fn close_block(&mut self, scope: usize) -> Result<()> {
-        // javac's `endScopes` reads the position, which keeps a preceding `goto`.
-        if self.locals[scope.min(self.locals.len())..]
-            .iter()
-            .any(|(n, _)| !n.starts_with('<'))
-        {
+        // javac's `endScopes` reads the position for a local whose live range a store opened,
+        // which keeps a preceding `goto`.
+        let reads_position = (scope.min(self.locals.len())..self.locals.len()).any(|i| {
+            let name = &self.locals[i].0;
+            if name.starts_with('<') || self.virtual_locals.get(name) == Some(&i) {
+                return false;
+            }
+            match self.scoped_locals.iter().rev().find(|l| l.depth == i + 1) {
+                Some(local) if local.blank_default.is_some() => {
+                    self.code.stores_since(local.start, local.slot)
+                }
+                _ => true,
+            }
+        });
+        if reads_position {
             self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;

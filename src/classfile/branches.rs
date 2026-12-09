@@ -262,6 +262,24 @@ impl BlankLocals {
 }
 
 impl Code {
+    /// Whether code since `start` stores to `slot`, which opens javac's live range for it.
+    pub fn stores_since(&self, start: usize, slot: usize) -> bool {
+        let Some(ops) = instructions(&self.bytes) else {
+            return true;
+        };
+        let bytes = &self.bytes;
+        ops.iter().filter(|op| op.pc >= start).any(|op| match op.op {
+            0x36..=0x3a => usize::from(bytes[op.pc + 1]) == slot,
+            0x3b..=0x4e => usize::from((op.op - 0x3b) % 4) == slot,
+            0xc4 => {
+                matches!(bytes[op.pc + 1], 0x36..=0x3a)
+                    && usize::from(u16::from_be_bytes([bytes[op.pc + 2], bytes[op.pc + 3]]))
+                        == slot
+            }
+            _ => false,
+        })
+    }
+
     pub fn empty_since(&self, start: usize) -> bool {
         let end = self.position();
         start == end
@@ -445,7 +463,15 @@ impl Code {
             index: &index,
             handlers: &self.handlers,
         };
-        let (reachable, active_handlers) = flow.trace([0], 0..len + 1, |_| false);
+        // javac emits a handler at an entry point even when its range ends up empty.
+        let empty_entries: Vec<_> = self
+            .handlers
+            .iter()
+            .filter(|h| h.start >= h.end && h.entry < len && self.frames.contains_key(&h.entry))
+            .map(|h| h.entry)
+            .collect();
+        let roots = std::iter::once(0).chain(empty_entries.iter().copied());
+        let (reachable, active_handlers) = flow.trace(roots, 0..len + 1, |_| false);
         let mut live = reachable.clone();
         for range in &self.blanks.removed {
             live[range.clone()].fill(false);
@@ -563,6 +589,7 @@ impl Code {
             })
             .map(|t| offsets[t])
             .chain(self.handlers.iter().map(|h| h.entry))
+            .chain(empty_entries.iter().map(|&entry| offsets[entry]))
             .collect();
         let mut frames = std::collections::BTreeMap::new();
         for (pc, mut frame) in std::mem::take(&mut self.frames) {
