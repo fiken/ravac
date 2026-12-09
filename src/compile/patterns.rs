@@ -121,6 +121,14 @@ impl LocalDecl {
             }
         })
     }
+
+    /// A lone `_`, which javac 22+ parses as an any pattern. `var _` is a binding pattern.
+    pub(super) fn any_pattern(&self, compiler_level: u8) -> bool {
+        self.name == "_"
+            && self.ty.is_none()
+            && self.type_offset == self.name_offset
+            && compiler_level >= 22
+    }
 }
 
 impl<'a> Context<'a, '_> {
@@ -703,7 +711,9 @@ impl<'a> Context<'a, '_> {
                         // javac's `let` temporary for a component its pattern accepts.
                         let temp = pattern.component_temp;
                         self.code.store(temp, ty)?;
-                        if self.classes.compiler_level >= 23 && !ty.reference() {
+                        // javac 22+ parses a lone `_` as an any pattern, which tests nothing.
+                        let any = local.any_pattern(self.classes.compiler_level);
+                        if self.classes.compiler_level >= 23 && !ty.reference() && !any {
                             // javac 25 Lower: `let tmp = temp; true` for an exact primitive test.
                             self.code.load(temp, ty)?;
                             self.code.store(temp + ty.width() as usize, ty)?;

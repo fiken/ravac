@@ -746,6 +746,9 @@ impl Code {
             (at, landed) if at == jump => landed,
             _ => vec![],
         };
+        if self.landing.0 == jump {
+            landed.append(&mut self.landing.1);
+        }
         let moved = self.frames.remove(&end).map(|frame| {
             let locals = frame.locals.clone();
             self.frames.entry(jump).or_insert(frame);

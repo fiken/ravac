@@ -564,6 +564,33 @@ impl<'a, 'p> Context<'a, 'p> {
         (bindings, records)
     }
 
+    /// javac's binding context of a `case`: its labels' synthetic records and bindings in label
+    /// order, then its guard's bindings in declaration order.
+    pub(super) fn hoist_case(&mut self, labels: &[&RecordPattern], guard: Option<&Expr>) {
+        if self.hoist_disabled {
+            return;
+        }
+        let mut scan = self.scan();
+        for record in labels {
+            scan.declare(record_key(record), Type::Object("java/lang/Object".into()));
+            scan.record_guard(record);
+        }
+        if let Some(guard) = guard {
+            scan.expr(guard);
+        }
+        let mut decls = scan.decls;
+        if decls.iter().any(|d| self.hoist_roots.contains_key(&d.key)) {
+            return;
+        }
+        if !self.unnamed_hoisted() {
+            decls.retain(|d| !d.unnamed);
+        }
+        if let Some(first) = decls.first().map(|d| d.key) {
+            self.register(decls);
+            self.hoisted_slot(first);
+        }
+    }
+
     /// Registers a record pattern outside any registered context as its own: an `instanceof`
     /// declares in reverse order, a `case` label in declaration order.
     pub(super) fn hoist_record(&mut self, record: &RecordPattern, expression: bool) {

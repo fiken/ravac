@@ -1885,6 +1885,17 @@ impl Context<'_, '_> {
         let guarded = group.guard.as_ref().is_some_and(|(guard, _)| {
             !matches!(self.constant(guard), Ok(Some(Constant::Bool(true))))
         });
+        if records {
+            let labels: Vec<&RecordPattern> = group
+                .labels
+                .iter()
+                .filter_map(|l| match l {
+                    CaseLabel::Pattern(Pattern::Record(record), _) => Some(&**record),
+                    _ => None,
+                })
+                .collect();
+            self.hoist_case(&labels, group.guard.as_ref().map(|(guard, _)| guard));
+        }
         if records && record.is_none() {
             misses = self.record_labels(group, (slot, selector), guarded, &mut tests)?;
         }
@@ -1982,7 +1993,9 @@ impl Context<'_, '_> {
         } else {
             tests
         };
-        if body.is_empty() && misses.is_empty() && !guarded {
+        if misses.is_empty() && !guarded {
+            // A label that always matches, like javac's `t || true`, leaves no restart.
+            self.land_all(body)?;
             return Ok(false);
         }
         // A record's bindings may be unassigned where its components fail.
