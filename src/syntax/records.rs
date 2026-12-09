@@ -180,16 +180,6 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
     class.fields = fields;
     let params = parameters(components);
     let varargs = components.last().is_some_and(|c| c.varargs);
-    if class.methods.iter().any(|m| {
-        m.name == "<init>"
-            && m.params
-                .iter()
-                .map(|(_, t)| t)
-                .eq(components.iter().map(|c| &c.ty))
-            && (m.flags & VARARGS != 0) != varargs
-    }) {
-        return Err("canonical constructor must match record component varargs".into());
-    }
     let body = RecordMember::Constructor(components.iter().map(|c| c.name.clone()).collect());
     if let Some(constructor) = add_method(
         &mut class.methods,

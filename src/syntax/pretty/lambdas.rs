@@ -113,7 +113,10 @@ impl Printer<'_, '_> {
                     .as_ref()
                     .is_some_and(|s| strict(s.start, s.declaration))
             })
-            || plan.enclosing_span.is_some_and(|s| strict(s.start, s.name))
+            || plan
+                .enclosing_span
+                .as_ref()
+                .is_some_and(|s| strict(s.start, s.name))
         {
             out.push_str("strictfp ");
         }

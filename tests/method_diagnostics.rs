@@ -770,3 +770,52 @@ fn resource_close_lookup_reports_missing_implementations_during_flow() {
         );
     }
 }
+
+#[test]
+fn record_accessors_and_canonical_constructors_are_checked_like_javac() {
+    let cases = [
+        "record A(int a) { int a() { return a; } }",
+        "record B(int b) { public long b() { return b; } }",
+        "record C(int c) { public int c() throws Exception { return c; } }",
+        "record D(int d) { public <T> int d() { return d; } }",
+        "record E(int e) { public static int e() { return 0; } }",
+        "public record F(int f) { F { } }",
+        "record G(int g) { private G(int g) { this.g = g; } }",
+        "record H(int h) { H(int h) { this(); } H() { this(0); } }",
+        "record I(int i) { I { super(); } }",
+        "record J(int j) { <T> J(int j) { this.j = j; } }",
+        "record K<T>(int k, K<T> next) { K(int k, K next) { this.k = k; this.next = null; } }",
+        "record L(int... l) { L(int[] l) { this.l = l; } }",
+        "record M(int m) { M(int n) { this.m = n; } }",
+        "record N(int n) { N(int n) throws Exception { this.n = n; } }",
+        "record O(Integer o) { O { this.o = 0; return; } }",
+        "class P { protected record Q(int q) { Q { } } private record R(int r) { public R { } } }",
+    ];
+    for (i, case) in cases.iter().enumerate() {
+        compare_diagnostics(&format!("record-members-{i}"), &[("X.java", case)], &[]);
+    }
+    compare_diagnostics(
+        "record-compact-throws",
+        &[("X.java", "record R() { public R throws Exception { } }")],
+        &[],
+    );
+}
+
+#[test]
+fn recursive_constructor_invocations_are_reported_at_the_closing_call() {
+    compare_diagnostics(
+        "recursive-constructors",
+        &[(
+            "X.java",
+            r#"class X {
+    X(String s) { this(1, 2); }
+    X(int a, int b) { this("x"); }
+    X(long l) { this(l); }
+    X() { this(""); }
+}
+record R() { R(int i) { this(i); } }
+"#,
+        )],
+        &[],
+    );
+}

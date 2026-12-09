@@ -677,6 +677,192 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
     });
 }
 
+/// `this(...)` calls in source order: caller, callee and call site.
+type Delegations = Vec<(String, String, Option<usize>)>;
+
+/// Sites of javac's `recursive.ctor.invocation` errors, as `Check.checkCyclicConstructors` finds
+/// them.
+fn cyclic_constructor_sites(delegates: &Delegations) -> Vec<Option<usize>> {
+    fn check<'a>(
+        ctor: Option<&'a str>,
+        calls: &mut Vec<(&'a str, &'a str)>,
+        acyclic: &mut HashSet<&'a str>,
+        locked: &mut Vec<&'a str>,
+        found: &mut Vec<&'a str>,
+    ) {
+        let Some(ctor) = ctor.filter(|c| !acyclic.contains(c)) else {
+            return;
+        };
+        if locked.contains(&ctor) {
+            found.push(ctor);
+        } else {
+            locked.push(ctor);
+            let next = calls
+                .iter()
+                .position(|(caller, _)| *caller == ctor)
+                .map(|i| calls.remove(i).1);
+            check(next, calls, acyclic, locked, found);
+            locked.pop();
+        }
+        acyclic.insert(ctor);
+    }
+    let mut calls: Vec<_> = delegates
+        .iter()
+        .map(|(caller, callee, _)| (caller.as_str(), callee.as_str()))
+        .collect();
+    let callers: Vec<_> = calls.iter().map(|(caller, _)| *caller).collect();
+    let (mut acyclic, mut locked, mut found) = (HashSet::default(), vec![], vec![]);
+    for caller in callers {
+        check(
+            Some(caller),
+            &mut calls,
+            &mut acyclic,
+            &mut locked,
+            &mut found,
+        );
+    }
+    found
+        .into_iter()
+        .filter_map(|ctor| delegates.iter().find(|(_, callee, _)| callee == ctor))
+        .map(|(_, _, site)| *site)
+        .collect()
+}
+
+/// javac's record checks in `Attr.visitMethodDef`, one error per position as `Log` reports them.
+fn record_member_errors(class: &Class, method: &Method) -> Vec<(usize, String)> {
+    let (Some(components), Some(span)) = (&class.components, method.source_span.as_deref()) else {
+        return vec![];
+    };
+    let record = match (&class.member_name, &class.local) {
+        (Some(member), _) => member.as_str(),
+        (None, Some(local)) => local.name.as_str(),
+        _ => class.name.rsplit('/').next().unwrap(),
+    };
+    let mut errors = vec![];
+    let at_name = |errors: &mut Vec<(usize, String)>, message: String| {
+        if !errors.iter().any(|(offset, _)| *offset == span.name) {
+            errors.push((span.name, message));
+        }
+    };
+    let generic = method
+        .binary_signature
+        .as_ref()
+        .is_some_and(|s| s.starts_with('<'));
+    if let Some(component) = components
+        .iter()
+        .find(|c| method.params.is_empty() && c.name == method.name)
+    {
+        let reason = if method.flags & PUBLIC == 0 {
+            Some("compiler.misc.method.must.be.public".to_string())
+        } else if method.ret != component.ty {
+            Some(format!(
+                "compiler.misc.accessor.return.type.doesnt.match: {}(), {}",
+                method.name, component.name
+            ))
+        } else if !method.exceptions.is_empty() {
+            Some("compiler.misc.accessor.method.cant.throw.exception".into())
+        } else if generic {
+            Some("compiler.misc.accessor.method.must.not.be.generic".into())
+        } else if method.flags & STATIC != 0 {
+            Some("compiler.misc.accessor.method.must.not.be.static".into())
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            at_name(
+                &mut errors,
+                format!("compiler.err.invalid.accessor.method.in.record: {record}, ({reason})"),
+            );
+        }
+        return errors;
+    }
+    if method.name != "<init>"
+        || !method
+            .params
+            .iter()
+            .map(|(_, t)| t.erased())
+            .eq(components.iter().map(|c| c.ty.erased()))
+    {
+        return errors;
+    }
+    let canonical = |reason: &str| {
+        format!(
+            "compiler.err.invalid.canonical.constructor.in.record: (compiler.misc.canonical), {record}, ({reason})"
+        )
+    };
+    let protection = |flags: u16| match flags & (PUBLIC | PROTECTED | PRIVATE) {
+        PRIVATE => 3,
+        PROTECTED => 1,
+        0 => 2,
+        _ => 0,
+    };
+    if protection(method.flags) > protection(class.flags) {
+        let access = match class.flags & (PUBLIC | PROTECTED | PRIVATE) {
+            PUBLIC => "public",
+            PROTECTED => "protected",
+            PRIVATE => "private",
+            _ => "package",
+        };
+        at_name(
+            &mut errors,
+            canonical(&format!(
+                "compiler.misc.canonical.must.not.have.stronger.access: {access}"
+            )),
+        );
+    }
+    if method
+        .body
+        .as_slice()
+        .iter()
+        .any(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)))
+    {
+        at_name(
+            &mut errors,
+            canonical("compiler.misc.canonical.must.not.contain.explicit.constructor.invocation"),
+        );
+    }
+    if generic {
+        at_name(
+            &mut errors,
+            canonical("compiler.misc.canonical.must.not.declare.type.variables"),
+        );
+    }
+    let varargs = method.flags & VARARGS != 0;
+    for (i, ((_, ty), component)) in method.params.iter().zip(components).enumerate() {
+        let last = i + 1 == components.len();
+        if *ty != component.ty || last && component.varargs != varargs {
+            if let Some(&offset) = span.parameters.get(i) {
+                errors.push((
+                    offset,
+                    canonical(
+                        "compiler.misc.type.must.be.identical.to.corresponding.record.component.type",
+                    ),
+                ));
+            }
+        }
+    }
+    if !method
+        .params
+        .iter()
+        .map(|(n, _)| n)
+        .eq(components.iter().map(|c| &c.name))
+    {
+        at_name(
+            &mut errors,
+            canonical("compiler.misc.canonical.with.name.mismatch"),
+        );
+    }
+    if !method.exceptions.is_empty() {
+        at_name(
+            &mut errors,
+            canonical(
+                "compiler.misc.throws.clause.not.allowed.for.canonical.constructor: (compiler.misc.canonical)",
+            ),
+        );
+    }
+    errors
+}
+
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
     match method.override_site {
         Some(site) if method.flags & STATIC != 0 => (
@@ -837,7 +1023,7 @@ pub fn compile_shared<'a>(
     let serial_access = crate::lint::serial::AccessScope::for_class(class, classes)?;
     let mut pool = Pool::emitting();
     let mut methods = vec![];
-    let mut delegates = HashMap::default();
+    let mut delegates = vec![];
     let method_owners = lookups.clone();
     for field in &class.fields {
         check_declared_type(
@@ -904,16 +1090,14 @@ pub fn compile_shared<'a>(
                 .iter()
                 .find(|c| method.params.is_empty() && c.name == method.name)
         });
-        if let Some(component) = component
-            && (method.ret != component.ty
-                || method.flags & (PUBLIC | STATIC) != PUBLIC
-                || !method.exceptions.is_empty()
-                || method
-                    .binary_signature
-                    .as_ref()
-                    .is_some_and(|s| s.starts_with('<')))
-        {
-            return Err(format!("invalid record accessor {}", method.name));
+        for (offset, message) in record_member_errors(class, method) {
+            let Some(errors) = diagnostics.as_deref_mut() else {
+                return Err(format!("invalid record member {}", method.name));
+            };
+            errors.push(BodyDiagnostic {
+                offset,
+                kind: BodyError::MethodDeclaration(message),
+            });
         }
         let static_override = method.override_site.is_some() && method.flags & STATIC != 0;
         if static_override
@@ -987,7 +1171,7 @@ pub fn compile_shared<'a>(
             let mut context = Context::new(class, classes, &constructor, &mut probe);
             context.method_owners = method_owners.clone();
             context.diagnostics = diagnostics.as_deref_mut();
-            context.compile_method(&mut HashMap::default())?;
+            context.compile_method(&mut vec![])?;
         }
         let _ = anonymous
             .exceptions
@@ -1056,15 +1240,14 @@ pub fn compile_shared<'a>(
     if invalid_declaration {
         return Ok(None);
     }
-    for start in delegates.keys() {
-        let mut seen = HashSet::default();
-        let mut next = start;
-        while let Some(target) = delegates.get(next) {
-            if !seen.insert(next) {
-                return Err("recursive constructor invocation".into());
-            }
-            next = target;
-        }
+    for offset in cyclic_constructor_sites(&delegates) {
+        let Some(errors) = diagnostics.as_deref_mut() else {
+            return Err("recursive constructor invocation".into());
+        };
+        errors.push(BodyDiagnostic {
+            offset: offset.unwrap_or_default(),
+            kind: BodyError::MethodDeclaration("compiler.err.recursive.ctor.invocation".into()),
+        });
     }
     if pool.invalid_parameters
         || !classes
@@ -1596,7 +1779,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
-    fn compile_method(mut self, delegates: &mut HashMap<String, String>) -> Result<Option<Code>> {
+    fn compile_method(mut self, delegates: &mut Delegations) -> Result<Option<Code>> {
         let method = self.method;
         if method.flags & STATIC == 0 {
             self.declare("this", &Type::Object(self.class.name.clone()))?;
@@ -1657,8 +1840,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 && !method
                     .params
                     .iter()
-                    .map(|(_, ty)| ty)
-                    .eq(components.iter().map(|c| &c.ty))
+                    .map(|(_, ty)| ty.erased())
+                    .eq(components.iter().map(|c| c.ty.erased()))
                 && !span.record_delegates
             {
                 self.attribution_error(
@@ -2035,7 +2218,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.truncate_locals(scope);
                 self.before_super = false;
                 if owner_name == self.class.name {
-                    delegates.insert(self.class.binary_descriptor(method), desc.clone());
+                    delegates.push((
+                        self.class.binary_descriptor(method),
+                        desc.clone(),
+                        constructor_site,
+                    ));
                 }
                 let init = self.pool.method(owner_name, "<init>", &desc);
                 self.code.indexed(0xb7, init, -1 - arity);
@@ -7152,6 +7339,16 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
         conditional: bool,
     ) -> Result<()> {
+        // A compact constructor's own field assignments were already rejected by attribution.
+        if offset.is_none()
+            && self
+                .method
+                .source_span
+                .as_deref()
+                .is_some_and(|s| s.compact_constructor)
+        {
+            return Ok(());
+        }
         if self.finals.possible.contains(name) || (conditional && self.lambda_site.is_none()) {
             self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
         } else if self.lambda_site.is_some() {
@@ -9027,6 +9224,17 @@ impl<'a, 'p> Context<'a, 'p> {
                         "return.outside.switch.expression",
                         "return cannot exit a switch expression",
                     );
+                }
+                if self.lambda_site.is_none()
+                    && self.method.name == "<init>"
+                    && let Some(span) = self.method.source_span.as_deref()
+                    && span.compact_constructor
+                {
+                    self.attribution_error(
+                        span.name,
+                        BodyError::MethodDeclaration("compiler.err.invalid.canonical.constructor.in.record: (compiler.misc.compact), <init>, (compiler.misc.canonical.cant.have.return.statement)".into()),
+                    );
+                    return Ok(true);
                 }
                 if self.method.name == "<clinit>" {
                     return self.invalid_exit(

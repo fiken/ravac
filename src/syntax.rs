@@ -1616,12 +1616,14 @@ pub struct Field {
     pub flags: u16,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MethodSpan {
     pub compact_constructor: bool,
     pub record_delegates: bool,
     pub start: usize,
     pub first_parameter: Option<usize>,
+    /// Offsets of parameter names.
+    pub parameters: Box<[usize]>,
     pub name: usize,
     pub body: usize,
     pub end: usize,
@@ -5553,7 +5555,7 @@ impl<'a> Parser<'a> {
             }
             let compact = class.components.is_some()
                 && self.peek() == simple
-                && self.words[self.pos + 1].1 == "{";
+                && matches!(self.words[self.pos + 1].1, "{" | "throws");
             let constructor = compact
                 || !is_interface && identifier(self.peek()) && self.words[self.pos + 1].1 == "(";
             let mut return_offset = self.words[self.pos].0;
@@ -5928,6 +5930,7 @@ impl<'a> Parser<'a> {
             let mut receiver_range = None;
             let mut annotation_param_site = None;
             let mut first_parameter = None;
+            let mut parameter_names = Vec::new();
             let parameter_validations = self.raw_validations.len();
             let parameter_deferrals = self.warnings.deferred_type_uses.len();
             if !compact && !self.take(")") {
@@ -6046,6 +6049,7 @@ impl<'a> Parser<'a> {
                     }
                     first_parameter.get_or_insert(param_site);
                     let method_name = &name;
+                    parameter_names.push(self.words[self.pos].0);
                     let missing_name = void_parameter && matches!(self.peek(), "[" | "@");
                     let mut name = if missing_name {
                         self.report_syntax_error(
@@ -6206,6 +6210,12 @@ impl<'a> Parser<'a> {
                 self.order_raw_validations(return_validations);
             }
             let mut parameters_end = None;
+            if compact && self.peek() == "throws" {
+                self.report_syntax_error(
+                    self.words[self.pos].0,
+                    DeclarationError::CompactConstructorThrows(simple.to_string()),
+                );
+            }
             if self.take("throws") {
                 let before_throws = self.words[self.pos - 1].0;
                 parameters_end = Some(before_throws);
@@ -6433,6 +6443,7 @@ impl<'a> Parser<'a> {
                     record_delegates,
                     start: declaration_start,
                     first_parameter,
+                    parameters: parameter_names.into(),
                     name: name_offset,
                     body: body_start,
                     end: parameter_semicolon.unwrap_or(self.words[self.pos - 1].0),

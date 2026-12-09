@@ -1676,7 +1676,7 @@ impl<'a> Context<'a, '_> {
                         method,
                         captures: capture_count,
                         target: target.clone(),
-                        enclosing_span: self.lexical_method.source_span.as_deref().copied(),
+                        enclosing_span: self.lexical_method.source_span.as_deref().cloned(),
                     }
                 });
         }
