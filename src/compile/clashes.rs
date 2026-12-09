@@ -1135,6 +1135,7 @@ pub(super) fn check(
                     }
                     issue.retain(&mut inherited_problem);
                 } else {
+                    recoverable_errors += usize::from(issue.recoverable);
                     errors.push((sites.declaration, issue.message));
                 }
             } else if let Some(message) = inheritance.defaults(group) {

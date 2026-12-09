@@ -63,7 +63,7 @@ impl From<String> for InheritedProblem {
         Self {
             order: None,
             message,
-            recoverable: false,
+            recoverable: true,
         }
     }
 }
@@ -442,7 +442,7 @@ impl Inheritance<'_> {
                 best = Some(InheritedProblem {
                     order: Some(order),
                     message,
-                    recoverable: erased,
+                    recoverable: true,
                 });
             }
         }
@@ -505,8 +505,13 @@ impl Inheritance<'_> {
                 } else {
                     "abstract.default"
                 };
+                // javac prints the owners' declared types first, then their symbols.
+                let declared = [a.owner.declaration_type(), b.owner.declaration_type()];
+                let mut printer = crate::diagnostics::TypePrinter::new(classes);
+                let left_type = printer.print(&declared[0]);
+                let right_type = printer.print(&declared[1]);
                 return Some(format!(
-                    "compiler.err.types.incompatible: {left}, {right}, (compiler.misc.incompatible.{reason}: kindname.{kind}, {site}, {name}, {}, {left}, {right})",
+                    "compiler.err.types.incompatible: {left_type}, {right_type}, (compiler.misc.incompatible.{reason}: kindname.{kind}, {site}, {name}, {}, {left}, {right})",
                     l.params_text(classes)
                 ));
             }

@@ -612,6 +612,17 @@ pub(super) fn method_interfaces<'a>(
     classes: &'a Classes<'_>,
 ) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
     let (mut interfaces, default_only) = interface_closure(class, supers, classes)?;
+    // javac merges the closures in `TypeSymbol.precedes` order: higher rank first, then by name.
+    let split = default_only.unwrap_or(interfaces.len());
+    let mut ranks = HashMap::default();
+    let mut key = |c: &&'a Class| {
+        (
+            std::cmp::Reverse(generics::hierarchy_rank(classes, &c.name, &mut ranks)),
+            classes.qualified_name(&c.name),
+        )
+    };
+    interfaces[..split].sort_by_cached_key(&mut key);
+    interfaces[split..].sort_by_cached_key(&mut key);
     // After the first concrete class, javac searches only interfaces declaring default methods.
     if let Some(start) = default_only {
         interfaces

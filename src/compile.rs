@@ -1388,13 +1388,19 @@ pub fn compile_shared<'a>(
         raw,
     )? {
         if let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics) {
-            errors.insert(
-                header_start,
-                BodyDiagnostic {
-                    offset: sites.declaration,
-                    kind: BodyError::MethodDeclaration(message),
-                },
-            );
+            // javac reports one error per position.
+            if !errors[header_start..]
+                .iter()
+                .any(|e| e.offset == sites.declaration)
+            {
+                errors.insert(
+                    header_start,
+                    BodyDiagnostic {
+                        offset: sites.declaration,
+                        kind: BodyError::MethodDeclaration(message),
+                    },
+                );
+            }
             return Ok(None);
         }
         return Err(message);

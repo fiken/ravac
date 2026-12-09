@@ -4257,7 +4257,11 @@ impl<'a> Context<'a, '_> {
                         erased = other.method.ret.erased();
                         &erased
                     };
-                most &= assignable(self.classes, result, other_result)?;
+                // javac's covariantReturnType: primitive results must be the same type.
+                most &= result == other_result
+                    || result.reference()
+                        && other_result.reference()
+                        && assignable(self.classes, result, other_result)?;
             }
             if most {
                 return Ok(vec![i]);
