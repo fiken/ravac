@@ -53,7 +53,8 @@ impl Parser<'_> {
             body.reported_order = true;
         }
         if !constant {
-            if bad_separator {
+            // javac's `modifiersOpt` takes an error token with the member.
+            if bad_separator && token != ILLEGAL_TOKEN {
                 let start = self.pos;
                 self.skip_to_statement();
                 if start != self.pos {
