@@ -6074,6 +6074,9 @@ impl<'a, 'p> Context<'a, 'p> {
             || match (&from, &to) {
                 (_, Type::Object(to)) if to == "java/lang/Object" => true,
                 (Type::Object(from), Type::Object(to)) => self.classes.is_subtype(from, to)?,
+                (Type::Array(_), Type::Object(to)) => {
+                    matches!(to.as_ref(), "java/io/Serializable" | "java/lang/Cloneable")
+                }
                 _ => false,
             })
     }
