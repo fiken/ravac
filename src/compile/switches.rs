@@ -2489,11 +2489,15 @@ impl Context<'_, '_> {
             .any(|l| matches!(l, CaseLabel::Pattern(..)));
         // Like javac, a switch with `try` stashes the operand stack and declares its result before
         // the selector. TransPatterns' temporaries come first.
+        let trans_patterns = patterns
+            || switch.groups.iter().flat_map(|g| &g.labels).any(
+                |l| matches!(l, CaseLabel::Value { expr: Expr::Null, .. }),
+            );
         let mut stash = vec![];
         // javac's `switchResult` for a condition with `try` takes a slot but holds nothing.
         let condition_try = matches!(context, Some(YieldContext::Condition(_)))
             && !self.probing_types
-            && !patterns
+            && !trans_patterns
             && switch.has_try()
             && self.code.empty_stack();
         if condition_try {
@@ -2502,7 +2506,7 @@ impl Context<'_, '_> {
         }
         // Lower evaluates a string selector and its temporaries before the switch on them.
         let string_selector = result.is_some()
-            && !patterns
+            && !trans_patterns
             && self
                 .type_probe(&mut Pool::default())
                 .expr(&switch.selector)
@@ -2514,7 +2518,7 @@ impl Context<'_, '_> {
                 deferred = Some((scope, ty.clone()));
                 Some((usize::MAX, ty))
             }
-            Some(ty) if !patterns => {
+            Some(ty) if !trans_patterns => {
                 stash = self.stash_operands()?;
                 Some((self.declare_switch_result(scope, &ty, true)?, ty))
             }
@@ -2627,7 +2631,7 @@ impl Context<'_, '_> {
             slot
         };
         if !indy
-            && patterns
+            && trans_patterns
             && let Some((slot, ty)) = &mut result
         {
             stash = self.stash_operands()?;
@@ -2637,7 +2641,7 @@ impl Context<'_, '_> {
             let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
             self.code.op(0x03, 1);
             self.code.store(index, &Type::Int)?;
-            if patterns && let Some((slot, ty)) = &mut result {
+            if trans_patterns && let Some((slot, ty)) = &mut result {
                 stash = self.stash_operands()?;
                 *slot = self.declare_switch_result(scope, ty, true)?;
             }
