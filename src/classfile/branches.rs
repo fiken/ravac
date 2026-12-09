@@ -357,6 +357,7 @@ impl Code {
                 if next.op == 0xa7
                     && let Some(to) = next.target
                     && to != target
+                    && !self.resolved.contains(&ops[i].pc)
                     && self.frames.contains_key(&to)
                     && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
                 {
@@ -638,6 +639,8 @@ impl Code {
         }
         self.bytes.truncate(jump);
         self.fixed.retain(|&pc| pc <= jump);
+        self.resolved.retain(|&pc| pc < jump);
+        self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
         true
     }

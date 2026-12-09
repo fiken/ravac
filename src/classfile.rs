@@ -844,6 +844,10 @@ pub struct Code {
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
     fixed: Vec<usize>,
+    /// Branches landed at `landing.0` since the code last advanced.
+    landing: (usize, Vec<usize>),
+    /// Branches javac resolved before a later `goto` could adopt them.
+    resolved: Vec<usize>,
     /// Expected position of a nested buffer's start, for switch padding.
     origin: usize,
     switches: bool,
@@ -912,6 +916,9 @@ impl Code {
         self.labeled_goto |= expression.labeled_goto;
         self.fixed
             .extend(expression.fixed.into_iter().map(|pc| base + pc));
+        self.resolved
+            .extend(expression.resolved.into_iter().map(|pc| base + pc));
+        self.landing.1.clear();
         for (attrs, batch) in self
             .type_annotations
             .iter_mut()
@@ -1392,6 +1399,12 @@ impl Code {
         self.patch_jump(branch, pos)
     }
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
+        if target == self.position() {
+            if self.landing.0 != target {
+                self.landing = (target, vec![]);
+            }
+            self.landing.1.push(branch);
+        }
         if let Ok(offset) = i16::try_from(target as i64 - branch as i64) {
             self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
         } else {
@@ -1461,6 +1474,13 @@ impl Code {
     }
     pub fn empty_stack(&self) -> bool {
         self.depth == 0
+    }
+    /// javac's `Code.curCP`, which resolves pending jumps here.
+    pub fn resolve_pending(&mut self) {
+        self.fix_position();
+        if self.landing.0 == self.position() {
+            self.resolved.append(&mut self.landing.1);
+        }
     }
     pub fn fix_position(&mut self) {
         let position = self.position();

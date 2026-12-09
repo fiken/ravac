@@ -1036,3 +1036,23 @@ public class Main {
 }"#,
     );
 }
+
+#[test]
+fn block_ends_resolve_pending_jumps_like_javac() {
+    compare_methods(
+        "pending-jumps",
+        r#"package demo;
+public class Main {
+    static void p(Object o) { System.out.println(o); }
+    static void scoped(int c) { while (c-- > 0) { int y = c * 2; if (y > 3) p(y); } }
+    static void unscoped(int c) { while (c-- > 0) { if (c > 3) p(c); } }
+    static void skip(int x) { do { if (x > 0) continue; p(x); continue; } while (false); }
+    static void each(int[] xs) { loop: for (final int e : xs) { p(e); continue loop; } }
+    public static void main(String[] args) {
+        scoped(4); unscoped(5); skip(1); skip(0); each(new int[] {1, 2});
+    }
+}
+"#,
+        &["scoped", "unscoped", "skip", "each"],
+    );
+}

@@ -8005,7 +8005,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .iter()
             .any(|(n, _)| !n.starts_with('<'))
         {
-            self.code.fix_position();
+            self.code.resolve_pending();
         }
         self.close_scoped_locals(scope)?;
         self.code.close_locals(scope);
@@ -8033,6 +8033,10 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(falls_through)
     }
     fn land(&mut self, branch: usize) -> Result<()> {
+        // javac's `Code.resolve` drops a `goto` to the next instruction.
+        if self.code.elide_goto(branch) {
+            return Ok(());
+        }
         self.code.land(
             branch,
             self.locals.iter().map(|(_, ty)| ty.clone()).collect(),
@@ -8220,9 +8224,17 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(true)
     }
     fn loop_body(&mut self, body: &[Statement]) -> Result<bool> {
+        self.loop_body_in(body, false)
+    }
+    /// With `variable`, the body shares javac's block with the enhanced `for` variable, whose end
+    /// resolves pending jumps.
+    fn loop_body_in(&mut self, body: &[Statement], variable: bool) -> Result<bool> {
         self.breaks.push(self.jump_target());
         self.loops.push(self.jump_target());
         let falls = self.block(body)?;
+        if variable {
+            self.code.resolve_pending();
+        }
         let target = self.loops.pop().unwrap();
         self.finish_jumps(target, falls)
     }
@@ -8303,7 +8315,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.store_local(local, ty, true)?;
         let initial = self.finals.clone();
         let writes = self.begin_loop_writes();
-        if self.loop_body(body)? {
+        if self.loop_body_in(body, true)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
             self.code.iinc(index_slot, 1)?;
             let back = self.code.jump(0xa7, 0);
@@ -8377,7 +8389,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let initial = self.finals.clone();
         let writes = self.begin_loop_writes();
-        if self.loop_body(body)? {
+        if self.loop_body_in(body, true)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
             let back = self.code.jump(0xa7, 0);
             self.code.patch_jump(back, head)?;
@@ -8846,7 +8858,12 @@ impl<'a, 'p> Context<'a, 'p> {
         std::mem::swap(&mut self.code, code);
         result
     }
-    fn land_all(&mut self, jumps: Vec<usize>) -> Result<()> {
+    fn land_all(&mut self, mut jumps: Vec<usize>) -> Result<()> {
+        let end = self.code.position();
+        if let Some(last) = jumps.iter().position(|&jump| jump + 3 == end) {
+            let jump = jumps.remove(last);
+            self.land(jump)?;
+        }
         for jump in jumps {
             self.land(jump)?;
         }
