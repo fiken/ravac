@@ -2290,7 +2290,28 @@ impl<'a, 'p> Context<'a, 'p> {
                         None
                     };
                     let receiver = self.lexical_instance_type(self.class)?;
-                    let qualified_outer = if let Some(base) = qualifier {
+                    let qualified_outer = if let Some(base) = qualifier
+                        && owner.outer_instance().is_none()
+                        && self.diagnostics.is_some()
+                    {
+                        self.attribution_error(
+                            constructor_site.unwrap_or_default(),
+                            BodyError::IllegalQualifiedSuper(owner.name.clone()),
+                        );
+                        // javac attributes the qualifier against the superclass type.
+                        let site = generics::as_super(self.classes, &receiver, &owner.name)?
+                            .unwrap_or_else(|| Type::Object(owner.name.clone()));
+                        if let Some(at) = erasure::read_site(base) {
+                            let depth = self.code.stack_depth();
+                            self.checked_assignment_at(base, &site, Some(at))?;
+                            while self.code.stack_depth() > depth {
+                                self.code.op(0x57, -1);
+                            }
+                        } else {
+                            self.diagnose_argument_expressions(std::slice::from_ref(base), false);
+                        }
+                        None
+                    } else if let Some(base) = qualifier {
                         let outer = owner.outer_instance().ok_or_else(|| {
                             format!("{} does not take an enclosing instance", owner.name)
                         })?;
