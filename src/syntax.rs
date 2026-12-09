@@ -8297,7 +8297,9 @@ impl<'a> Parser<'a> {
     }
     fn end_statement(&mut self) {
         if !self.take(";") {
-            self.expected_after_token(DeclarationError::MissingSemicolon);
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error_at(self.previous_end(), here, DeclarationError::MissingSemicolon);
             self.take(":");
         }
     }
@@ -8753,11 +8755,13 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// javac's `accept` for a missing token.
     fn expected_after_token(&mut self, error: DeclarationError) {
+        let end = self.previous_end();
         let here = self.words[self.pos].0;
         self.set_error_end(here);
-        self.report_syntax_error_at(self.previous_end(), here, error);
+        if !self.source.lexer_suppresses(end, here) {
+            self.declaration_errors.push((end, error));
+        }
     }
 
     fn number(&mut self, negative: bool) -> Expr {
@@ -9496,6 +9500,23 @@ impl<'a> Parser<'a> {
                     args.into(),
                 );
                 continue;
+            }
+            if self.peek() == "@" {
+                // javac's `ident()` fails before a type annotation that only a type may have, and
+                // `term3` returns the selection.
+                let here = self.words[self.pos].0;
+                self.set_error_end(here);
+                self.report_syntax_error_at(
+                    self.previous_end(),
+                    here,
+                    DeclarationError::MissingIdentifier,
+                );
+                if types.is_some() {
+                    self.illegal_expression();
+                }
+                illegal = true;
+                expr = Expr::erroneous(start);
+                break;
             }
             let name = self.name()?;
             let types = match types {
