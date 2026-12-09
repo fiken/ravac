@@ -2765,6 +2765,29 @@ impl<'a> Context<'a, '_> {
 
     /// javac's structural check of an inexact reference against a function type considers arity and
     /// static status (JLS 15.12.2.1). Returns the reason for failure.
+    /// JLS 15.12.2.1: a method reference is potentially compatible with a functional interface
+    /// when some method has the descriptor's arity, or one less for `ReferenceType::name`.
+    pub(super) fn potentially_compatible_reference(
+        &self,
+        base: &Expr,
+        name: &str,
+        target: &Type,
+    ) -> bool {
+        if name == "<init>" {
+            return true;
+        }
+        let Ok((_, inputs, _)) = self.functional_signature(target) else {
+            return true;
+        };
+        let arity = inputs.len();
+        let Some(found) = self.reference_candidates(base, name) else {
+            return true;
+        };
+        found.methods.iter().any(|m| {
+            m.accepts_arity(arity) || found.qualified && arity > 0 && m.accepts_arity(arity - 1)
+        })
+    }
+
     pub(super) fn reference_shape_error(
         &self,
         base: &Expr,

@@ -1549,3 +1549,27 @@ fn explicit_constructor_calls_report_lambda_check_failures_at_the_parenthesis() 
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn conditionals_not_pertinent_to_applicability_check_potential_compatibility() {
+    compare_diagnostics(
+        "conditional-potential-compatibility",
+        &[(
+            "W.java",
+            r#"interface I { String foo(W x); }
+            public class W {
+                int foo(I... i) { return 10; }
+                int bar(I i) { return 10; }
+                {
+                    foo(true ? x -> 1 : x -> 0);
+                    bar(true ? (x, y) -> "" : x -> "");
+                    bar(true ? (String x) -> "" : x -> "");
+                    bar(true ? x -> "" : (x, y) -> "");
+                    bar(true ? W::m : x -> "");
+                }
+                static String m(W a, W b) { return ""; }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}

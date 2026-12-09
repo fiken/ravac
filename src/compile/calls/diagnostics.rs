@@ -472,6 +472,28 @@ impl Context<'_, '_> {
         Ok(None)
     }
 
+    /// javac checks the arms of a conditional that is not pertinent to applicability only for
+    /// potential compatibility (JLS 15.12.2.1) while resolving.
+    fn potential_compatibility_error(&self, expr: &Expr, to: &Type) -> Option<String> {
+        let arity = self.functional_signature(to).ok()?.1.len();
+        let mut why = None;
+        specificity::all_results(expr, &mut |arm| {
+            why = match arm {
+                Expr::Lambda(lambda) if lambda.params.len() != arity => {
+                    Some("(compiler.misc.incompatible.arg.types.in.lambda)")
+                }
+                Expr::MethodReference(base, name, _, _)
+                    if !self.potentially_compatible_reference(base, name, to) =>
+                {
+                    Some("(compiler.misc.incompatible.arg.types.in.mref)")
+                }
+                _ => None,
+            };
+            why.is_none()
+        });
+        why.map(Into::into)
+    }
+
     pub(in crate::compile) fn functional_branch_mismatch(
         &self,
         expr: &Expr,
@@ -511,6 +533,12 @@ impl Context<'_, '_> {
         arg: &Argument,
         to: &Type,
     ) -> Result<Option<(MismatchSite, String)>> {
+        if let Some(expr @ Expr::Conditional(..)) = arg.expr
+            && !super::super::infer::pertinent_result(self, expr)
+            && let Some(why) = self.potential_compatibility_error(expr, to)
+        {
+            return Ok(Some((MismatchSite::Call, why)));
+        }
         if let Some(expr) = arg.expr
             && let Some(mismatch) = self.conditional_mismatch(expr, to)?
         {
@@ -1113,7 +1141,7 @@ impl Context<'_, '_> {
                     // A conditional that is not pertinent to applicability fails in javac's
                     // check phase, which reports at the call's parenthesis.
                     Some(expr @ Expr::Conditional(..))
-                        if matches!(site, MismatchSite::Branch(_))
+                        if matches!(site, MismatchSite::Branch(_) | MismatchSite::LambdaResult(_))
                             && !super::super::infer::pertinent_result(self, expr) =>
                     {
                         (why, true)
