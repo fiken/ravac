@@ -2306,6 +2306,10 @@ impl<'a, 'p> Context<'a, 'p> {
                     Some(Stmt::Super(_, args) | Stmt::This(args)) => Some(args.end),
                     _ => None,
                 };
+                let call_paren = match body.first().map(|s| &s.kind) {
+                    Some(Stmt::Super(_, args) | Stmt::This(args)) => Some(args.offset),
+                    _ => None,
+                };
                 let (owner_name, qualifier, args, last_arg, positions) = match body {
                     [
                         Statement {
@@ -2508,7 +2512,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let input_args = args;
                     let args = if args.iter().any(Expr::branches) {
                         let Some(params) =
-                            self.with_argument_positions((positions, None), |this| {
+                            self.with_argument_positions((positions, call_paren), |this| {
                                 this.branch_parameters(
                                     owner,
                                     calls::ReceiverType::Lexical(Some(&receiver)),
@@ -2548,7 +2552,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         below.push(Held::Value(Type::Null));
                     }
                     let Some(mut call) =
-                        self.with_argument_positions((positions, None), |this| {
+                        self.with_argument_positions((positions, call_paren), |this| {
                             this.select(
                                 owner,
                                 calls::ReceiverType::Lexical(Some(&receiver)),

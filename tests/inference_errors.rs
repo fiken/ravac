@@ -1526,3 +1526,26 @@ fn conditionals_with_implicit_lambdas_fail_at_the_call_parenthesis() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn explicit_constructor_calls_report_lambda_check_failures_at_the_parenthesis() {
+    compare_diagnostics(
+        "explicit-constructor-lambda-parens",
+        &[(
+            "X.java",
+            r#"interface I { String foo(X x); }
+            public class X {
+                X(I i) {}
+                X() {
+                    this((x) -> { return 10; });
+                }
+            }
+            class Z extends X {
+                Z() {
+                    super (x -> 10);
+                }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}
