@@ -9745,9 +9745,12 @@ impl<'a> Parser<'a> {
                 self.record_identity_type(&ty, cast_type_start);
                 self.need(")")?;
                 self.expression_annotations(&annotations, start, 0);
-                let invalid_target = self.checks.enter_issues[primary_issues..]
-                    .iter()
-                    .any(|i| i.invalid_type_tree());
+                let mut invalid_target = false;
+                for issue in &mut self.checks.enter_issues[primary_issues..] {
+                    // javac attributes the operand of a cast to a missing type.
+                    invalid_target |= issue.invalid_type_tree()
+                        || issue.phase == missing::Phase::Body && issue.recover_missing_type();
+                }
                 let mut operand_offset = self.words[self.pos].0;
                 let value = if ty.reference()
                     && mode != ExpressionMode::SwitchLabel
