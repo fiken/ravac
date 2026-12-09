@@ -1777,6 +1777,20 @@ impl Code {
         {
             // Only blank code separates the goto from here, so it goes in the final pass.
             self.blank_jump(jump);
+        } else if self.landing.0 == end
+            && self.fixed.last() != Some(&end)
+            && let Some(&jump) = self.landing.1.iter().find(|&&jump| {
+                // javac's `branch(goto_)` after dead code takes over the pending jumps without
+                // emitting a goto, so the goto before it is the last instruction.
+                jump + 6 == end
+                    && self.bytes[jump] == 0xa7
+                    && self.bytes[jump + 3] == 0xa7
+                    && self.previous_landing.0 == jump + 3
+                    && !self.previous_landing.1.is_empty()
+                    && !self.fixed.contains(&(jump + 3))
+            })
+        {
+            self.blank_jump(jump);
         }
         self.fix_position();
         if self.landing.0 == self.position() {
