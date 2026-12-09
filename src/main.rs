@@ -2514,6 +2514,8 @@ fn compile_sources(
     let mut member_duplicates = Vec::new();
     {
         let start = diagnostics.len();
+        // javac's MemberEnter reports them in member order with the other member errors.
+        let merged = missing_types || enter_issues && start == 0;
         let mut duplicates = crate::hash::HashMap::default();
         for (owner, &file) in units.iter().zip(&origins) {
             let checked = compile::check_duplicate_methods(
@@ -2524,7 +2526,7 @@ fn compile_sources(
                     duplicates.insert((owner.name.as_str(), offset), kind);
                     if !reported_positions.contains(&(file, offset)) {
                         let error = located(file, offset, message);
-                        if missing_types {
+                        if merged {
                             member_duplicates.push(error);
                         } else {
                             diagnostics.push(error);
@@ -2537,7 +2539,9 @@ fn compile_sources(
             }
         }
         classes.duplicate_methods = duplicates;
-        if start == 0 && !diagnostics.is_empty() {
+        if start == 0
+            && (!diagnostics.is_empty() || !missing_types && !member_duplicates.is_empty())
+        {
             recoverable = true;
         }
         diagnostics[start..].sort_by_key(|(file, offset, _)| (*file, *offset));
