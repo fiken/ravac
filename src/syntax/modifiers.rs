@@ -123,7 +123,8 @@ pub(super) fn method(
     }
     let invalid = *flags & forbidden;
     if invalid != 0 {
-        *flags &= !invalid;
+        // javac keeps `native` in the record method's tree, so a missing body is not reported.
+        *flags &= !(if record { invalid & !NATIVE } else { invalid });
         return Some(DeclarationError::IllegalModifier(
             names(invalid.into()).collect::<Vec<_>>().join(","),
         ));
