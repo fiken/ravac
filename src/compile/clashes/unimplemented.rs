@@ -69,6 +69,241 @@ pub(in crate::compile) fn overridden_in(
             .is_some_and(|(a, b)| a.subsignature(&b))
 }
 
+/// javac's `checkOverrideClashes` for the instance method `sym` declared in `origin`. `clashed`
+/// holds the methods of `origin` that already reported a clash.
+pub(super) fn override_clash(
+    classes: &Classes<'_>,
+    origin: &Class,
+    receiver: &Type,
+    sym: &Method,
+    clashed: &[*const Method],
+    raw: bool,
+) -> Option<String> {
+    let finder = Finder {
+        classes,
+        origin,
+        site: receiver.clone(),
+    };
+    let mut members = vec![];
+    finder.closure(origin, &mut vec![], &mut members);
+    members.retain(|&(owner, m)| {
+        m.name == sym.name
+            && m.flags & SYNTHETIC == 0
+            && !(std::ptr::eq(owner, origin)
+                && (clashed.contains(&std::ptr::from_ref(m))
+                    || classes.duplicate_method(owner, m).is_some()))
+            && finder.inherited_in((owner, m), origin)
+    });
+    let this = (origin, sym);
+    for &m1 in &members {
+        if !finder.overrides_with(this, m1, false) {
+            continue;
+        }
+        for &m2 in &members {
+            if same(m1, m2) {
+                continue;
+            }
+            let Some((own, other)) = finder.signatures(receiver, this, m2) else {
+                continue;
+            };
+            if !own.subsignature(&other) && m2.1.same_erased_parameters(m1.1) {
+                let direct = same(m1, this);
+                return Some(clash(
+                    classes,
+                    receiver,
+                    &Member::new(m1.0, m1.1),
+                    &Member::new(m2.0, m2.1),
+                    (!direct).then_some(origin),
+                    raw,
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The name clash javac's `checkCompatibleSupertypes` reports for `origin`, if its first
+/// incompatibility is one.
+pub(super) fn supertype_clash(
+    classes: &Classes<'_>,
+    origin: &Class,
+    receiver: &Type,
+    raw: bool,
+) -> Option<String> {
+    let finder = Finder {
+        classes,
+        origin,
+        site: receiver.clone(),
+    };
+    let mut supertypes: Vec<&Class> = origin.interfaces.iter().filter_map(|i| finder.find(i)).collect();
+    if let Some(parent) = origin.parent.as_deref().and_then(|p| finder.find(p))
+        && parent.flags & ABSTRACT != 0
+    {
+        supertypes.insert(0, parent);
+    }
+    let generic = |c: &Class| c.signature.as_deref().is_some_and(|s| s.starts_with('<'));
+    for (i, &l) in supertypes.iter().enumerate() {
+        let pairs = generic(l)
+            .then_some((l, l))
+            .into_iter()
+            .chain(supertypes[..i].iter().map(|&m| (l, m)));
+        for (t1, t2) in pairs {
+            match finder.first_incompatibility(t1, t2) {
+                Some(Incompatibility::Clash(s1, s2)) => {
+                    return Some(clash(
+                        classes,
+                        receiver,
+                        &Member::new(s1.0, s1.1),
+                        &Member::new(s2.0, s2.1),
+                        None,
+                        raw,
+                    ));
+                }
+                Some(Incompatibility::Return) => return None,
+                None => {}
+            }
+        }
+    }
+    None
+}
+
+enum Incompatibility<'a> {
+    Clash(Symbol<'a>, Symbol<'a>),
+    Return,
+}
+
+impl<'a> Finder<'a, '_> {
+    fn type_closure(&self, c: &'a Class, skip: &[&'a Class], out: &mut Vec<&'a Class>) {
+        if out.len() > 256 || skip.iter().chain(out.iter()).any(|o| o.name == c.name) {
+            return;
+        }
+        out.push(c);
+        if let Some(parent) = c.parent.as_deref().and_then(|p| self.find(p)) {
+            self.type_closure(parent, skip, out);
+        }
+        for i in c.interfaces.iter().filter_map(|i| self.find(i)) {
+            self.type_closure(i, skip, out);
+        }
+    }
+
+    fn first_incompatibility(&self, t1: &'a Class, t2: &'a Class) -> Option<Incompatibility<'a>> {
+        let mut first = vec![];
+        self.type_closure(t1, &[], &mut first);
+        let second = if std::ptr::eq(t1, t2) {
+            first.clone()
+        } else {
+            let mut second = vec![];
+            self.type_closure(t2, &first, &mut second);
+            second
+        };
+        for &t3 in &first {
+            for &t4 in &second {
+                if let Some(found) = self.first_direct_incompatibility(t3, t4) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    fn clash_member(&self, s: Symbol<'a>) -> bool {
+        s.1.flags & SYNTHETIC == 0 && !s.1.name.starts_with('<') && self.inherited_in(s, self.origin)
+    }
+
+    fn first_direct_incompatibility(
+        &self,
+        t1: &'a Class,
+        t2: &'a Class,
+    ) -> Option<Incompatibility<'a>> {
+        let classes = self.classes;
+        for m1 in t1.methods.iter().rev() {
+            let s1 = (t1, m1);
+            if !self.clash_member(s1) {
+                continue;
+            }
+            if self
+                .implementation_with(s1, false)
+                .is_some_and(|(_, m)| m.flags & ABSTRACT == 0)
+            {
+                continue;
+            }
+            for m2 in t2.methods.iter().rev().filter(|m| m.name == m1.name) {
+                let s2 = (t2, m2);
+                if same(s1, s2) || !self.clash_member(s2) {
+                    continue;
+                }
+                let Some((a, b)) = self.signatures(&self.site, s1, s2) else {
+                    continue;
+                };
+                if a.subsignature(&b) || b.subsignature(&a) {
+                    let compatible = same_type(&a.result, &b.result)
+                        || a.result.reference()
+                            && b.result.reference()
+                            && (returns::can_return(classes, &a, &b)
+                                || returns::can_return(classes, &b, &a))
+                        || self.common_overrider(s1, s2, false);
+                    if !compatible {
+                        return Some(Incompatibility::Return);
+                    }
+                } else if m1.same_erased_parameters(m2) && !self.common_overrider(s1, s2, true) {
+                    return Some(Incompatibility::Clash(s1, s2));
+                }
+            }
+        }
+        None
+    }
+
+    /// `checkCommonOverriderIn`.
+    fn common_overrider(&self, s1: Symbol<'a>, s2: Symbol<'a>, _clash: bool) -> bool {
+        let mut types = vec![];
+        self.type_closure(self.origin, &[], &mut types);
+        let Some((st1, st2)) = self.signatures(&self.site, s1, s2) else {
+            return false;
+        };
+        let equivalent = |a: &Signature, b: &Signature| a.subsignature(b) || b.subsignature(a);
+        types.iter().any(|&t| {
+            t.methods.iter().any(|m3| {
+                let s3 = (t, m3);
+                if m3.name != s1.1.name
+                    || same(s3, s1)
+                    || same(s3, s2)
+                    || m3.flags & (BRIDGE | SYNTHETIC) != 0
+                {
+                    return false;
+                }
+                let Some(st3) = Member::new(t, m3).adapt(self.classes, &self.site, "M") else {
+                    return false;
+                };
+                equivalent(&st3, &st1)
+                    && equivalent(&st3, &st2)
+                    && returns::can_return(self.classes, &st3, &st1)
+                    && returns::can_return(self.classes, &st3, &st2)
+            })
+        })
+    }
+
+    fn implementation_with(&self, abs: Symbol<'a>, check_result: bool) -> Option<Symbol<'a>> {
+        for c in self.superclasses(self.origin) {
+            let mut best = None;
+            for m in c.methods.iter().rev() {
+                if m.name != abs.1.name || m.flags & SYNTHETIC != 0 {
+                    continue;
+                }
+                if self.overrides_with((c, m), abs, check_result) {
+                    best = Some((c, m));
+                    if m.flags & ABSTRACT == 0 {
+                        break;
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        None
+    }
+}
+
 impl<'a> Finder<'a, '_> {
     fn find(&self, name: &str) -> Option<&'a Class> {
         self.classes.find(name).ok().flatten()
@@ -189,8 +424,12 @@ impl<'a> Finder<'a, '_> {
         Some((a, b))
     }
 
-    /// `MethodSymbol.overrides` with `checkResult` and `requireConcreteIfInherited`.
+    /// `MethodSymbol.overrides` with `requireConcreteIfInherited`.
     fn overrides(&self, this: Symbol<'a>, other: Symbol<'a>) -> bool {
+        self.overrides_with(this, other, true)
+    }
+
+    fn overrides_with(&self, this: Symbol<'a>, other: Symbol<'a>, check_result: bool) -> bool {
         if same(this, other) {
             return true;
         }
@@ -203,7 +442,7 @@ impl<'a> Finder<'a, '_> {
             && let Ok(site) = generics::instance_type(classes, this.0)
             && let Some((mt, ot)) = self.signatures(&site, this, other)
             && mt.subsignature(&ot)
-            && returns::can_return(classes, &mt, &ot)
+            && (!check_result || returns::can_return(classes, &mt, &ot))
         {
             return true;
         }
@@ -217,8 +456,9 @@ impl<'a> Finder<'a, '_> {
         {
             return false;
         }
-        self.signatures(&self.site, this, other)
-            .is_some_and(|(mt, ot)| mt.subsignature(&ot) && returns::can_return(classes, &mt, &ot))
+        self.signatures(&self.site, this, other).is_some_and(|(mt, ot)| {
+            mt.subsignature(&ot) && (!check_result || returns::can_return(classes, &mt, &ot))
+        })
     }
 
     /// `Types.membersClosure` order: own members, the superclass closure, then the interfaces'

@@ -1016,6 +1016,8 @@ pub(super) fn check(
     };
     let mut inherited_problem = None;
     let mut inherited_position = 0;
+    let mut clashed = vec![];
+    let mut supertypes_checked = false;
     for group in groups.members.iter().filter(|g| g.len() > 1) {
         let mut name_clash = false;
         let n = group
@@ -1038,7 +1040,13 @@ pub(super) fn check(
         }
         for m in &group[..n] {
             let site = m.method.source_span.as_deref().unwrap().name;
-            if let Some(message) = declared_clash(classes, &receiver, m, &group[n..], raw) {
+            let clash = if m.method.flags & STATIC == 0 {
+                unimplemented::override_clash(classes, class, &receiver, m.method, &clashed, raw)
+            } else {
+                declared_clash(classes, &receiver, m, &group[n..], raw)
+            };
+            if let Some(message) = clash {
+                clashed.push(std::ptr::from_ref(m.method));
                 // The clashing method does not implement an inherited abstract one.
                 if class.flags & (ABSTRACT | INTERFACE) == 0
                     && n == 1
@@ -1129,8 +1137,19 @@ pub(super) fn check(
                 }
             }
         }
-        if !name_clash
+        if name_clash
             && let Some(sites) = &class.hierarchy_sites
+            && compare_inherited
+        {
+            if !supertypes_checked {
+                supertypes_checked = true;
+                if let Some(message) = unimplemented::supertype_clash(classes, class, &receiver, raw)
+                {
+                    errors.push((sites.declaration, message));
+                    recoverable_errors += 1;
+                }
+            }
+        } else if let Some(sites) = &class.hierarchy_sites
             && compare_inherited
         {
             if let Some(message) = inheritance.concrete_conflict(group, n, generic_supers) {
@@ -1149,6 +1168,17 @@ pub(super) fn check(
             } else if let Some(message) = inheritance.defaults(group) {
                 errors.push((sites.declaration, message));
             }
+        }
+    }
+    // An erasure clash between inherited methods is reported as javac's
+    // checkCompatibleSupertypes finds it.
+    if let Some(issue) = &mut inherited_problem
+        && (issue.message.starts_with("compiler.err.name.clash.same.erasure")
+            || issue.message.ends_with("clash after type erasure"))
+    {
+        match unimplemented::supertype_clash(classes, class, &receiver, raw) {
+            Some(message) if !supertypes_checked => issue.message = message,
+            _ => inherited_problem = None,
         }
     }
     if let Some(issue) = inherited_problem {
