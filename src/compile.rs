@@ -2632,7 +2632,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
-    fn non_static_variable(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+    pub(super) fn non_static_variable(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         if self.probing_types {
             return Ok(());
         }

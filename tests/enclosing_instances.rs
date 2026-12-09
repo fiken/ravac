@@ -639,3 +639,24 @@ class Parent {
         );
     }
 }
+
+#[test]
+fn inner_classes_cannot_be_created_from_static_contexts() {
+    compare_diagnostics(
+        "inner-creation-static-context",
+        &[(
+            "S.java",
+            r#"public class S {
+  class A { void foo() {} }
+  static A f = new A();
+  static { A a = new A(); a.foo(); }
+  static void m() { new A(); }
+  public class Singleton {
+    private static Singleton p = new Singleton();
+    static Singleton q() { return new Singleton(); }
+  }
+}"#,
+        )],
+        &[],
+    );
+}

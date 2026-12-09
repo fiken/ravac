@@ -991,6 +991,10 @@ impl<'a> Context<'a, '_> {
     fn load_lexical_this_at(&mut self, owner: &Class, site: Option<usize>) -> Result<()> {
         if self.try_load_lexical_this(owner, site)? {
             Ok(())
+        } else if self.method.flags & STATIC != 0 && site.is_some() {
+            self.non_static_variable("this", site)?;
+            self.code.op(0x01, 1);
+            Ok(())
         } else if self.method.flags & STATIC != 0 {
             Err("this requires an instance".into())
         } else {
