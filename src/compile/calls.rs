@@ -118,6 +118,7 @@ pub(super) struct ArgumentErrors {
     pub(super) erroneous: bool,
     failed_value: bool,
     last_failed: bool,
+    failed_arguments: Vec<usize>,
 }
 
 pub(super) fn deferred_argument(arg: &Expr) -> bool {
@@ -155,6 +156,9 @@ impl ArgumentErrors {
         let failed_value = ctx.failed_value(arg);
         self.failed_value |= failed_value;
         self.last_failed = failed_value;
+        if failed_value {
+            self.failed_arguments.push(index);
+        }
         if start >= end {
             self.erroneous |= failed_value;
             return;
@@ -3777,7 +3781,9 @@ impl<'a> Context<'a, '_> {
                 })?;
                 let maximal =
                     self.override_equivalent_choice(&applicable, maximal, receiver_type)?;
+                // javac reports no resolution error for erroneous argument types.
                 if let [.., previous, last] = maximal.as_slice()
+                    && !errors.failed_value
                     && !args
                         .iter()
                         .zip(&actual)
@@ -4043,8 +4049,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         if errors.failed_value && actual.contains(&Type::Void) {
-            for (ty, arg) in actual.iter().zip(args) {
+            for (i, (ty, arg)) in actual.iter().zip(args).enumerate() {
+                // A call javac fails to resolve has an erroneous type, not void.
                 if *ty == Type::Void
+                    && !errors.failed_arguments.contains(&i)
                     && let Expr::Call(_, _, _, _, Some(site)) = arg
                 {
                     self.ordered_attribution_error(

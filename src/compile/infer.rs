@@ -2483,6 +2483,7 @@ fn applicable_uncached(
     solver.jls = true;
     solver.applicability_only = true;
     solver.infer_captures = true;
+    solver.fresh_prefix = Some(format!("{}applicable.", crate::syntax::FRESH_VARIABLE).into());
     let params = if method.generic() && !method.fixed_parameters {
         let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
         if params.len() + hidden != method.params.len() {
