@@ -2987,3 +2987,25 @@ class Main {
     );
     assert_eq!(output, b"{a=[a]}\n");
 }
+
+#[test]
+fn functional_conditional_arguments_do_not_feed_their_captured_target_back() {
+    let output = compare_program(
+        "inference-functional-conditional-target",
+        r#"package demo;
+import java.math.BigDecimal;
+import java.util.Optional;
+import java.util.function.Function;
+class Main {
+    static <U> U apply(Function<? super String, ? extends U> f) { return f.apply("x"); }
+    public static void main(String[] args) {
+        boolean c = args.length == 0;
+        BigDecimal b = Optional.of(BigDecimal.ONE).map(c ? BigDecimal::negate : Function.identity()).orElse(BigDecimal.ZERO);
+        String d = apply(c ? (String s) -> s + "!" : null);
+        String e = Optional.of("y").map(c ? (String s) -> s + "?" : Function.identity()).get();
+        System.out.println(b + " " + d + " " + e);
+    }
+}"#,
+    );
+    assert_eq!(output, b"-1 x! y?\n");
+}

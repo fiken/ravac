@@ -3114,7 +3114,8 @@ impl<'a> Context<'a, '_> {
                         && target.direct_wildcard().is_some()
                         && selected.is_some_and(|method| {
                             !method.fixed_parameters
-                                && self.pertinent_reference_branch(arg)
+                                && (self.pertinent_reference_branch(arg)
+                                    || infer::functional_branch(arg))
                                 && infer::argument_target(
                                     self,
                                     method,
