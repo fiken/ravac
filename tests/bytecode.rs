@@ -617,3 +617,48 @@ public class Main {
         assert_eq!(members(&ours), members(&reference), "{class}");
     }
 }
+
+#[test]
+fn assertion_flags_are_named_like_javacs() {
+    let workspace = Workspace::new("assertion-flag");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+public class Main {
+    int f = 1;
+    void m() { assert f > 0; }
+    class In { void k(int y) { assert y > 0 : "y"; } }
+    enum E { A; void m(int x) { assert x > 0; } }
+    public static void main(String[] args) { new Main().m(); }
+}
+"#,
+    )
+    .unwrap();
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&reference)
+            .arg(&file),
+    );
+    success(ravac().arg("-d").arg(&ours).arg(&file));
+    for class in ["demo.Main", "demo.Main$In", "demo.Main$E"] {
+        let fields = |classes: &Path| {
+            let out = success(
+                jdk("javap")
+                    .args(["-p", "-v", "-cp"])
+                    .arg(classes)
+                    .arg(class),
+            )
+            .stdout;
+            String::from_utf8(out)
+                .unwrap()
+                .lines()
+                .filter(|l| l.contains("assertionsDisabled;") || l.contains("ACC_SYNTHETIC"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(fields(&ours), fields(&reference), "{class}");
+    }
+}

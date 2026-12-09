@@ -61,7 +61,10 @@ impl Parser<'_> {
             } else if class.flags & FINAL != 0 {
                 Some(DeclarationError::ConflictingModifiers("final", modifier))
             } else if conflict {
-                Some(DeclarationError::ConflictingModifiers("sealed", "non-sealed"))
+                Some(DeclarationError::ConflictingModifiers(
+                    "sealed",
+                    "non-sealed",
+                ))
             } else {
                 None
             };

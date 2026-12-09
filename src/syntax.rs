@@ -659,7 +659,7 @@ pub const TRANSIENT: u16 = 0x0080;
 pub const VARARGS: u16 = 0x0080;
 pub const ANNOTATION: u16 = 0x2000;
 pub const ENUM: u16 = 0x4000;
-pub const ASSERTIONS_DISABLED: &str = "assertions-disabled";
+pub const ASSERTIONS_DISABLED: &str = "$assertionsDisabled";
 
 pub struct RecordComponent {
     pub name: String,
@@ -1614,6 +1614,13 @@ pub struct Field {
     pub name: String,
     pub ty: Type,
     pub flags: u16,
+}
+
+impl Field {
+    /// javac's Lower-generated fields (`$VALUES`, `$assertionsDisabled`), invisible to lookup.
+    pub fn hidden_synthetic(&self) -> bool {
+        self.flags & 0x1000 != 0 && self.offset.is_none() && self.name.starts_with('$')
+    }
 }
 
 #[derive(Clone)]
@@ -6540,7 +6547,7 @@ impl<'a> Parser<'a> {
                 binary_signature: None,
                 name: ASSERTIONS_DISABLED.into(),
                 ty: Type::Boolean,
-                flags: STATIC | FINAL | 0x1000 | if is_interface { PUBLIC } else { PRIVATE },
+                flags: STATIC | FINAL | 0x1000 | if is_interface { PUBLIC } else { 0 },
                 initializer: None,
                 annotations: Default::default(),
                 deprecated: false,

@@ -2186,11 +2186,16 @@ impl<'a> Classes<'a> {
                 .as_ref()
                 .is_some_and(|s| s.duplicate_fields)
         {
-            return Ok(class.fields.iter().find(|f| f.name == name));
+            return Ok(class
+                .fields
+                .iter()
+                .find(|f| f.name == name && !f.hidden_synthetic()));
         }
         let mut selected = None;
         for field in class.fields.iter().filter(|f| {
-            f.name == name && before.is_none_or(|limit| f.offset.is_some_and(|p| p < limit))
+            f.name == name
+                && !f.hidden_synthetic()
+                && before.is_none_or(|limit| f.offset.is_some_and(|p| p < limit))
         }) {
             if selected.is_none()
                 || field.flags & (PRIVATE | FINAL) != 0
@@ -2216,7 +2221,7 @@ impl<'a> Classes<'a> {
         }
         if let Some(field) = self.entered_field(class, name, None)? {
             let visible = match field.flags & (PUBLIC | PROTECTED | PRIVATE) {
-                PRIVATE if depth > 0 => false,
+                PRIVATE => depth == 0 && self.member_accessible(caller, class, field.flags)?,
                 PROTECTED => {
                     ArchiveIndex::package(&caller.name) == ArchiveIndex::package(&class.name)
                         || if let Some(site) = qualifier {

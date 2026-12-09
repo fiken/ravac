@@ -873,3 +873,43 @@ fn package_private_methods_stop_at_the_first_foreign_superclass() {
     bad.push(("p/Bad.java", "package p; import static p.Leaf.*; class Bad extends Leaf {int x=lost()+Leaf.lost()+this.local();}"));
     assert!(compare_diagnostics("missing-package-methods", &bad, &[]).ends_with("3 errors\n"));
 }
+
+#[test]
+fn private_fields_of_other_top_level_classes_report_access() {
+    let diagnostics = compare_diagnostics(
+        "private_top_level_fields",
+        &[(
+            "X.java",
+            r#"public class X {
+    private void foo() {
+        new A().a2.a.test = 8;
+        int i = new A().a2.test;
+        new A().test++;
+        new A().test += 1;
+    }
+    class In { int k(A a) { return a.test; } }
+}
+class A { private int test; A a2; A a = new A(); }
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err.report.access").count(), 5);
+}
+
+#[test]
+fn generated_synthetic_fields_are_not_visible() {
+    let diagnostics = compare_diagnostics(
+        "generated_synthetic_fields",
+        &[(
+            "X.java",
+            r#"public class X {
+    void m(int x) { assert x > 0; boolean b = $assertionsDisabled; }
+    enum E { A; static Object m() { return $VALUES; } }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err.cant.resolve").count(), 2);
+}
