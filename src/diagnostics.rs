@@ -4,7 +4,7 @@ pub(crate) mod layout;
 pub(crate) mod names;
 pub(crate) mod where_clauses;
 use crate::classpath::Classes;
-use crate::syntax::{CapturedType, Class, Type};
+use crate::syntax::{CapturedType, Class, STATIC, Statement, Type};
 use std::fmt::Write;
 
 pub(crate) fn member_access_message(name: &str, owner: &str, flags: u16, raw: bool) -> String {
@@ -1080,12 +1080,98 @@ impl MissingQualifier {
     }
 }
 
+/// javac's `Resolve.findVar` reports a local of a method enclosing a local record, enum or
+/// interface as a static error.
+fn local_beyond_static_class(classes: &Classes<'_>, owner: &Class, name: &str) -> bool {
+    let mut class = Some(owner);
+    while let Some(c) = class {
+        let enclosing = c
+            .enclosing
+            .as_deref()
+            .and_then(|e| classes.find(e).ok().flatten());
+        if c.local.is_some()
+            && c.flags & STATIC != 0
+            && let Some(outer) = enclosing
+            && let Some((method, descriptor)) = c.declaring_method()
+            && let Some(sites) = &c.hierarchy_sites
+            && let Some(m) = outer
+                .methods
+                .iter()
+                .find(|m| m.name == *method && m.descriptor() == *descriptor)
+        {
+            let mut locals: Vec<&str> = m.params.iter().map(|(n, _)| n.as_str()).collect();
+            visible_locals(&m.body, sites.declaration, &mut locals);
+            if locals.contains(&name) {
+                return true;
+            }
+        }
+        class = enclosing;
+    }
+    false
+}
+
+fn visible_locals<'a>(body: &'a [Statement], at: usize, out: &mut Vec<&'a str>) {
+    use crate::syntax::Stmt;
+    let before = |s: &Statement| s.offset.is_some_and(|o| o <= at);
+    for (i, s) in body.iter().enumerate() {
+        if s.offset.is_some_and(|o| o > at) {
+            break;
+        }
+        let contains = body
+            .get(i + 1)
+            .is_none_or(|next| next.offset.is_none_or(|o| at < o));
+        let inner = |lists: &[&'a [Statement]], out: &mut Vec<&'a str>| {
+            if let Some(list) = lists.iter().rev().find(|l| l.first().is_some_and(before)) {
+                visible_locals(list, at, out);
+            }
+        };
+        match &s.kind {
+            Stmt::Local(local, _) => out.push(&local.name),
+            Stmt::Locals(list) => visible_locals(list, at, out),
+            _ if !contains => {}
+            Stmt::Block(b)
+            | Stmt::For(b)
+            | Stmt::Labeled(_, _, b)
+            | Stmt::Synchronized(_, b)
+            | Stmt::DoWhile(b, _) => visible_locals(b, at, out),
+            Stmt::Loop(_, b, u, _) => inner(&[b, u], out),
+            Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) => inner(&[a, b], out),
+            Stmt::ForEach(local, _, b) => {
+                out.push(&local.name);
+                visible_locals(b, at, out);
+            }
+            Stmt::Resource(local, _, b, _) => {
+                if let Some(local) = local {
+                    out.push(&local.name);
+                }
+                visible_locals(b, at, out);
+            }
+            Stmt::Try(b, catches) => {
+                let mut lists = vec![&b[..]];
+                lists.extend(catches.iter().map(|c| &c.body[..]));
+                if let Some(c) = catches.iter().rev().find(|c| c.offset <= at) {
+                    out.push(&c.name);
+                }
+                inner(&lists, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn missing_lexical_variable(
     classes: &Classes<'_>,
     owner: &Class,
     name: &str,
     raw: bool,
 ) -> String {
+    if local_beyond_static_class(classes, owner, name) {
+        return if raw {
+            format!("compiler.err.non-static.cant.be.ref: kindname.variable, {name}")
+        } else {
+            format!("non-static variable {name} cannot be referenced from a static context")
+        };
+    }
     if owner.anonymous.is_some() {
         return if raw {
             format!("compiler.err.cant.resolve: kindname.variable, {name}, , ")

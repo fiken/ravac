@@ -885,7 +885,10 @@ impl Parser<'_> {
             }
         }
         let mut location = Location::Enclosing(self.generic_owners.last().cloned());
-        if !import && self.generic_owners.iter().any(|o| declares(o, name)) {
+        if !import
+            && (self.generic_owners.iter().any(|o| declares(o, name))
+                || self.static_type_variables.iter().any(|v| v == name))
+        {
             location = Location::StaticVariable;
         } else if let Some((package, last)) = name.rsplit_once('/') {
             simple = last;

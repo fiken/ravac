@@ -3449,6 +3449,8 @@ struct Parser<'a> {
     /// Errors javac discovers only during class attribution.
     generic_owners: Vec<Type>,
     static_boundary: usize,
+    /// Type variables hidden by an enclosing local record, enum or interface.
+    static_type_variables: Vec<String>,
     /// Number of enclosing classes with an instance for each class in `generic_owners`.
     pub(super) inner_depths: Vec<usize>,
     /// Classes in preorder, matching javac's member completion order.
@@ -3800,6 +3802,7 @@ impl<'a> Source<'a> {
             unnamed_member: false,
             generic_owners: vec![],
             static_boundary: 0,
+            static_type_variables: vec![],
             inner_depths: vec![],
             class_order: vec![],
             classes_entered: 0,
@@ -7744,9 +7747,11 @@ impl<'a> Parser<'a> {
         });
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
+        let hidden = self.static_type_variables.len();
         if annotation || matches!(self.peek(), "record" | "enum" | "interface") {
             flags |= STATIC;
-            self.type_variables.clear();
+            self.static_type_variables
+                .extend(self.type_variables.drain().map(|(name, _)| name));
         } else {
             // Like javac's `LambdaToMethod`, local classes make enclosing lambdas instance lambdas.
             for names in &mut self.lambda_names[self.class_lambdas..] {
@@ -7794,6 +7799,7 @@ impl<'a> Parser<'a> {
         self.enclosing_method = enclosing_method;
         self.initializer_lambda = initializer_lambda;
         self.type_variables = variables;
+        self.static_type_variables.truncate(hidden);
         self.imports = imports;
         Ok(deferred)
     }
