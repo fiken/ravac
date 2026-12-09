@@ -7117,6 +7117,7 @@ impl<'a> Parser<'a> {
                 false
             }
             Some((offset, lookahead, error)) => {
+                self.set_error_end(lookahead);
                 self.report_syntax_error_at(offset, lookahead, error);
                 true
             }

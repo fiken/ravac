@@ -324,6 +324,10 @@ impl Parser<'_> {
                 if !self.type_variables.contains_key(&name) && !matches!(self.peek(), ">" | ",") {
                     return Err(self.expected(&[">"]));
                 }
+                // The scan above may have stopped at an earlier `>`.
+                if !self.type_variables.contains_key(&name) {
+                    return Err(self.expected(&[">"]));
+                }
                 let variable = self
                     .type_variables
                     .get_mut(&name)
@@ -331,18 +335,23 @@ impl Parser<'_> {
                 variable.bound = Type::from_bounds(bounds).into();
                 variable.bounds_known = true;
             }
-            if self.peek() == ">" && self.in_shift_token(self.pos) {
-                // javac's `accept(GT)` sees `>>` or `>>>` and reports a missing `>`.
+            if self.take(",") {
+                continue;
+            }
+            // javac's `accept(GT)`, which fails on the rest of `>>` or `>>>`.
+            if self.peek() == ">" && !self.in_shift_token(self.pos) {
+                self.pos += 1;
+            } else {
                 let here = self.words[self.pos].0;
                 self.set_error_end(here);
-                let error = DeclarationError::Expected(vec![">".into()]);
+                let error = if self.peek().is_empty() {
+                    DeclarationError::PrematureEof
+                } else {
+                    DeclarationError::Expected(vec![">".into()])
+                };
                 self.report_syntax_error_at(self.previous_end(), here, error);
-                break;
             }
-            if self.take(">") {
-                break;
-            }
-            self.need(",")?;
+            break;
         }
         let cyclic = check_bound_cycles(
             &declarations,
