@@ -1990,7 +1990,7 @@ impl<'a> Context<'a, '_> {
         methods.push(selected);
         Ok(())
     }
-    fn erroneous_argument(&self, arg: &Expr) -> bool {
+    pub(super) fn erroneous_argument(&self, arg: &Expr) -> bool {
         matches!(arg, Expr::Name(name, _) if self.erroneous_local(name))
     }
     fn ambiguous_call(

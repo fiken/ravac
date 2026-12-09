@@ -4248,6 +4248,16 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(Member::Type(member));
                 }
             }
+            // javac finds nothing in an erroneous bound and reports nothing.
+            if let Some(Type::Variable(var, bound)) = receiver_type.as_ref()
+                && (bound.incomplete() || self.erroneous_class_bound(var, bound))
+                && self.diagnostics.is_some()
+            {
+                if loaded {
+                    self.code.op(0x57, -1);
+                }
+                return Ok(Member::Missing);
+            }
             let Some(offset) = offset else {
                 return Err(format!("unknown field '{}.{name}'", owner.name));
             };
