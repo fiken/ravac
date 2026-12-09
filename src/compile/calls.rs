@@ -2420,6 +2420,12 @@ impl<'a> Context<'a, '_> {
                 }
                 let mut targets = Vec::new();
                 for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
+                    if self.classes.erroneous_type(param)? {
+                        if !targets.contains(&param) {
+                            targets.push(param);
+                        }
+                        continue;
+                    }
                     let Ok(desc) = self.functional_descriptor(param, None) else {
                         continue;
                     };
@@ -3648,6 +3654,7 @@ impl<'a> Context<'a, '_> {
                 if !self.compatible(&checked, &params, loose)?
                     || errors.functional_arguments.iter().any(|&i| {
                         params[i] != actual[i]
+                            && !self.classes.erroneous_type(&params[i]).unwrap_or(false)
                             && self.functional_descriptor(&params[i], None).is_err()
                     })
                 {

@@ -112,7 +112,9 @@ pub fn check_containers(
         let (Some(offset), Some(name)) = (def.repeatable_offset, &def.container) else {
             continue;
         };
-        let container = classes.get(name)?;
+        let Some(container) = classes.find(name)? else {
+            continue;
+        };
         let cn = || classes.qualified_name(name);
         let rn = || classes.qualified_name(&repeated.name);
         let Some(cd) = &container.definition else {

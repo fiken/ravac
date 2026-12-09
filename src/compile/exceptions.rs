@@ -76,6 +76,9 @@ impl Context<'_, '_> {
             return Ok(());
         }
         let name = event.ty.class_name().ok_or("invalid exception type")?;
+        if self.classes.recover_missing && self.classes.find(&name)?.is_none() {
+            return Ok(());
+        }
         match self.anonymous_initializer_escape(&name, &event)? {
             Some(true) => return Ok(()),
             Some(false) => {}

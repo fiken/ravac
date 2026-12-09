@@ -2501,6 +2501,10 @@ fn arguments_applicable<'e>(
     resolve: bool,
 ) -> Option<bool> {
     for (arg, formal) in args.iter().zip(params) {
+        // javac's error type accepts any argument.
+        if ctx.classes.erroneous_type(formal).unwrap_or(false) {
+            continue;
+        }
         let fits = if !pertinent(ctx, arg, formal) {
             potentially_compatible(ctx, arg, formal)
         } else if poly(arg) {

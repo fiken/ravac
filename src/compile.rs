@@ -106,7 +106,11 @@ fn validate_type(
     let first = diagnostics.as_ref().map_or(0, |d| d.len());
     let leaf = if let Type::Member(outer, inner) = ty {
         validate_type(outer, classes, sites, diagnostics)?;
-        let member = classes.get(&inner.class_name().ok_or("expected member class")?)?;
+        let inner_name = inner.class_name().ok_or("expected member class")?;
+        if classes.recover_missing && classes.find(&inner_name)?.is_none() {
+            return Ok(());
+        }
+        let member = classes.get(&inner_name)?;
         if member.outer_instance() != outer.class_name().as_deref() {
             return Err(format!(
                 "{} is not an inner class of {}",
@@ -122,6 +126,9 @@ fn validate_type(
         return validate_type(element, classes, sites, diagnostics);
     }
     if let Type::Parameterized(name, args) = leaf {
+        if classes.recover_missing && classes.find(name)?.is_none() {
+            return Ok(());
+        }
         let class = classes.get(name)?;
         let (formals, _) = class
             .signature
@@ -863,6 +870,16 @@ fn record_member_errors(class: &Class, method: &Method) -> Vec<(usize, String)> 
     errors
 }
 
+/// javac's error types match any type, so a signature with a missing class may override anything.
+fn erroneous_signature(classes: &Classes<'_>, method: &Method) -> Result<bool> {
+    for (_, ty) in &method.params {
+        if classes.erroneous_type(ty)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn invalid_override(method: &Method, name_site: usize) -> (usize, &'static str) {
     match method.override_site {
         Some(site) if method.flags & STATIC != 0 => (
@@ -1110,7 +1127,11 @@ pub fn compile_shared<'a>(
         }
         let static_override = method.override_site.is_some() && method.flags & STATIC != 0;
         if static_override
-            || requires_override && !object_string && !overrides && component.is_none()
+            || requires_override
+                && !object_string
+                && !overrides
+                && component.is_none()
+                && !erroneous_signature(classes, method)?
         {
             if let (Some(errors), Some(span)) =
                 (diagnostics.as_deref_mut(), method.source_span.as_deref())
@@ -3731,6 +3752,24 @@ impl<'a, 'p> Context<'a, 'p> {
         false
     }
 
+    /// Whether `ty` names a class that javac recovered as missing; members on it are erroneous.
+    fn discard_missing_receiver(&mut self, expr: &Expr, ty: &Type) -> Result<bool> {
+        if self.discard_failed_value(expr, ty) {
+            return Ok(true);
+        }
+        if !self.classes.recover_missing || matches!(ty, Type::Array(_)) {
+            return Ok(false);
+        }
+        let Some(name) = ty.member_lookup_bound().class_name() else {
+            return Ok(false);
+        };
+        if self.classes.find(&name)?.is_some() {
+            return Ok(false);
+        }
+        self.code.op(0x57, -1);
+        Ok(true)
+    }
+
     fn mark_qualifier(&self, mut base: &Expr) {
         if !self.probing_types
             && let Some(source) = &self.class.source
@@ -3847,7 +3886,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, true, false)
                 }
                 Qualifier::Value(ty) => {
-                    if self.discard_failed_value(base, &ty) {
+                    if self.discard_missing_receiver(base, &ty)? {
                         return Ok(Member::Missing);
                     }
                     if ty == Type::Null
@@ -4196,7 +4235,20 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
     ) -> Result<Type> {
         let field = self.field_access(receiver, name, offset, FieldUse::Read)?;
-        self.load_field(field, receiver, name, offset)
+        let ty = self.load_field(field, receiver, name, offset)?;
+        self.missing_value(ty, offset)
+    }
+    /// javac's error type for a value whose declared class is missing: later uses stay silent.
+    fn missing_value(&mut self, ty: Type, site: Option<usize>) -> Result<Type> {
+        if self.classes.recover_missing
+            && !matches!(ty, Type::Array(_))
+            && let Some(name) = ty.class_name()
+            && self.classes.find(&name)?.is_none()
+        {
+            self.failed_value_site = site;
+            return Ok(Type::Null);
+        }
+        Ok(ty)
     }
     fn load_field(
         &mut self,
@@ -4812,6 +4864,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 ctx.resolve_target_call(receiver, name, args, types, site, context)
             })
         })
+        .and_then(|ty| self.missing_value(ty, site.map(|s| s.arguments)))
     }
     /// Makes argument positions available for diagnostics during call resolution.
     fn with_argument_positions<T>(
@@ -4944,7 +4997,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(self.failed_call_value(context, &Type::Null, site, None));
                 }
                 Qualifier::Value(ty) => {
-                    if self.discard_failed_value(expr, &ty) {
+                    if self.discard_missing_receiver(expr, &ty)? {
                         self.diagnose_argument_expressions(args, false);
                         return Ok(self.failed_call_value(context, &Type::Null, site, None));
                     }
@@ -5892,7 +5945,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if base.contains_switch() || self.failed_value(base) {
             self.flush_qualifier(&mut base_code)?;
         }
-        if self.discard_failed_value(base, &receiver) {
+        if self.discard_missing_receiver(base, &receiver)? {
             self.diagnose_argument_expressions(&args.values, false);
             self.failed_value_site = Some(*type_site);
             self.code.default_value(&Type::Null);

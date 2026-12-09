@@ -582,6 +582,11 @@ impl<'a> Context<'a, '_> {
         if self.diagnostics.is_none() || self.probing_types {
             return Ok(false);
         }
+        if self.classes.erroneous_type(target)? {
+            self.failed_value_site = Some(offset);
+            self.code.op(0x01, 1);
+            return Ok(true);
+        }
         let Some(message) = self.functional_target_problem(target)? else {
             return Ok(false);
         };
@@ -806,6 +811,9 @@ impl<'a> Context<'a, '_> {
         &self,
         target: &'t Type,
     ) -> std::result::Result<Cow<'t, Type>, Type> {
+        if self.classes.erroneous_type(target).unwrap_or(false) {
+            return Ok(Cow::Borrowed(target));
+        }
         let ground = self.non_wildcard_target(target);
         if let Cow::Owned(ty) = &ground
             && !self.valid_descriptor_component(ty).unwrap_or(false)
@@ -3821,7 +3829,7 @@ impl<'a> Context<'a, '_> {
             }
             Err(ReceiverError::Other(message)) => return Err(message),
         };
-        if !qualified && self.discard_failed_value(base, &owner_type) {
+        if !qualified && self.discard_missing_receiver(base, &owner_type)? {
             self.code.op(0x01, 1);
             return Ok(());
         }

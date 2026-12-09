@@ -107,6 +107,9 @@ impl<'a> Context<'a, '_> {
         if matches!(target, Type::Variable(..) | Type::Capture(_)) {
             return Err("a type variable is not a functional interface".into());
         }
+        if self.classes.erroneous_type(target)? {
+            return Err("erroneous functional interface".into());
+        }
         let (owner, method) = self.functional_method(self.object(target.clone())?, site)?;
         Ok(FunctionalDescriptor {
             owner,

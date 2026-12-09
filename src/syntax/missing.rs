@@ -1147,7 +1147,11 @@ impl Parser<'_> {
         } else {
             Phase::Declaration
         };
+        // javac enters a missing member type as an error type and goes on to attribute bodies.
         let recoverable = matches!(problem, Problem::Ambiguous(..))
+            || phase == Phase::Declaration
+                && !self.in_supertype()
+                && matches!(problem, Problem::Missing { .. })
             || phase == Phase::Body
                 && !self.in_supertype()
                 && matches!(&problem, Problem::Missing { location, .. } if

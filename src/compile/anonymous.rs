@@ -41,6 +41,9 @@ impl Anonymous {
         }
         for ty in exceptions {
             let name = ty.class_name().ok_or("invalid exception type")?;
+            if classes.recover_missing && classes.find(&name)?.is_none() {
+                continue;
+            }
             if classes.is_subtype(&name, "java/lang/RuntimeException")?
                 || classes.is_subtype(&name, "java/lang/Error")?
             {

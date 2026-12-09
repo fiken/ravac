@@ -88,6 +88,9 @@ pub(super) struct LambdaProbes {
 
 impl<'a> Context<'a, '_> {
     pub(super) fn accepts_target(&self, arg: &Expr, target: &Type) -> bool {
+        if self.classes.erroneous_type(target).unwrap_or(false) {
+            return true;
+        }
         let check = || {
             self.type_probe(&mut Pool::default())
                 .checked_expr(arg, target)
