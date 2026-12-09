@@ -540,3 +540,18 @@ fn static_field_annotations_reject_forward_references() {
         &[],
     );
 }
+
+#[test]
+fn supertypes_reject_wildcard_arguments() {
+    compare_diagnostics(
+        "enter-order-wildcard-supertype",
+        &[(
+            "V.java",
+            r#"import java.util.*;
+            public class V<T> extends Vector<? super V<int[]>> implements Comparable<?>, List<? extends String> {}
+            class W extends java.util.ArrayList<?> { class I<T> {} class J extends W.I<?> {} }
+            enum E implements Comparator<?> { A }"#,
+        )],
+        &[],
+    );
+}

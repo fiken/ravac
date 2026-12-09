@@ -679,6 +679,12 @@ impl Parser<'_> {
             }
             return Ok(None);
         }
+        if let Some(wildcard) = ty.direct_wildcard() {
+            let found = (self.lookup.print_type)(wildcard);
+            self.header_errors
+                .push((site.offset, DeclarationError::WildcardSupertype(found)));
+            return Ok(None);
+        }
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
             site.declared_type = Some(Box::new(ty.clone()));
         }

@@ -170,6 +170,8 @@ pub enum DeclarationError {
     /// Type parameter where javac requires a class.
     ClassRequired(String),
     InvalidSupertype(String),
+    /// Wildcard as a direct type argument of a supertype.
+    WildcardSupertype(String),
     ReferenceTypeRequired(String),
     Number(NumberError),
     MissingSemicolon,
@@ -397,6 +399,7 @@ impl DeclarationError {
             Self::GenericArray
                 | Self::ClassRequired(_)
                 | Self::InvalidSupertype(_)
+                | Self::WildcardSupertype(_)
                 | Self::CyclicBound(_)
                 | Self::RepeatedInterface
                 | Self::RawEnclosingType
@@ -644,6 +647,12 @@ impl DeclarationError {
             (Self::InvalidSupertype(ty), false) => {
                 format!("unexpected type: class required, found {ty}")
             }
+            (Self::WildcardSupertype(ty), true) => {
+                format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.exact)")
+            }
+            (Self::WildcardSupertype(ty), false) => format!(
+                "unexpected type\n  required: class or interface without bounds\n  found:    {ty}"
+            ),
             (Self::ReferenceTypeRequired(ty), true) => {
                 format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class.array)")
             }
