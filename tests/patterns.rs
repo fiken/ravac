@@ -26,7 +26,7 @@ fn primitive_instanceof_operands_are_checked_in_every_condition() {
 }
 
 #[test]
-fn record_accessors_wrap_only_component_failures() {
+fn record_accessors_wrap_only_component_failures_outside_field_initializers() {
     let work = Workspace::new("record-accessor-failures");
     std::fs::write(work.0.join("Main.java"), r#"package demo;
 class Main {
@@ -60,8 +60,8 @@ class Main {
     assert_eq!(
         String::from_utf8(execute(&work.0).stdout).unwrap(),
         concat!(
-            "MatchException IllegalStateException\n",
-            "MatchException IllegalStateException\n",
+            "IllegalStateException -\n",
+            "IllegalStateException -\n",
             "MatchException IllegalStateException\n",
             "IllegalArgumentException -\n",
             "IllegalArgumentException -\n",
@@ -635,3 +635,4 @@ class Main {
         ],
     );
 }
+

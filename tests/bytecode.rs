@@ -504,3 +504,23 @@ public class Main implements Serializable, I {
         &["read"],
     );
 }
+
+#[test]
+fn record_patterns_cast_only_values_not_already_of_the_record_type() {
+    compare_methods(
+        "record-pattern-casts",
+        r#"package demo;
+public class Main {
+    record R(int x) {}
+    record P(R r, Object o) {}
+    static boolean exact() { return new R(0) instanceof R(int i); }
+    static boolean wide(Object o) { return o instanceof R(int i); }
+    static boolean nested(P p) { return p instanceof P(R(int i), R(int j)); }
+    public static void main(String[] args) {
+        System.out.println(exact() && wide(new R(1)) && nested(new P(new R(2), new R(3))));
+    }
+}
+"#,
+        &["exact", "wide"],
+    );
+}

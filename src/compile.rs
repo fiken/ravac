@@ -2683,7 +2683,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         self.initializing_field = Some(field);
-        self.located_assignment(value, &field.ty)?;
+        // javac's TransPatterns wraps no record accessors of field initializers in MatchException.
+        let accessors = self.code.record_accessors.replace(Vec::new());
+        let result = self.located_assignment(value, &field.ty);
+        self.code.record_accessors = accessors;
+        result?;
         self.initializing_field = None;
         if branching {
             self.code.release_field_receiver();

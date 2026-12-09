@@ -57,6 +57,8 @@ impl TypedPattern {
 #[derive(Default)]
 struct RecordMatch<'p> {
     next_temp: usize,
+    /// Local holding the instanceof operand, which javac tests without a temporary.
+    source_local: Option<(usize, Type)>,
     bindings: Vec<PendingBinding<'p>>,
     misses: Vec<usize>,
     accessors: Vec<(usize, usize)>,
@@ -136,7 +138,11 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Vec<usize>> {
         let scope = self.locals.len();
         let source = self.type_test_value(value, outer)?.unwrap_or(Type::Null);
-        let (_, misses) = self.record_case(&source, record, outer)?;
+        let local = match value {
+            Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
+            _ => None,
+        };
+        let (_, misses) = self.record_match(&source, record, outer, local)?;
         if when_true {
             let yes = self.code.jump(0xa7, 0);
             self.truncate_locals(scope);
@@ -234,8 +240,19 @@ impl<'a> Context<'a, '_> {
         record: &RecordPattern,
         outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
+        self.record_match(source, record, outer, None)
+    }
+
+    fn record_match(
+        &mut self,
+        source: &Type,
+        record: &RecordPattern,
+        outer: usize,
+        source_local: Option<(usize, Type)>,
+    ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
         let mut pattern = RecordMatch {
+            source_local,
             next_temp: self.local_slots()
                 + self.record_binding_slots(record.ty.declared(), &record.components),
             ..RecordMatch::default()
@@ -348,6 +365,7 @@ impl<'a> Context<'a, '_> {
         source: &Type,
         target: &Type,
         pattern: &mut RecordMatch,
+        local: Option<(usize, Type)>,
     ) -> Result<()> {
         if self.primitive_tests_enabled() && (!source.reference() || !target.reference()) {
             let slot = pattern.temporary(source);
@@ -359,12 +377,22 @@ impl<'a> Context<'a, '_> {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
         let name = target.class_name().ok_or("expected reference pattern")?;
-        let slot = pattern.temporary(source);
-        self.code.store(slot, source)?;
-        self.code.load(slot, source)?;
+        let (slot, source) = match local {
+            Some(local) => local,
+            None => {
+                let slot = pattern.temporary(source);
+                self.code.store(slot, source)?;
+                self.code.load(slot, source)?;
+                (slot, source.clone())
+            }
+        };
+        let source = &source;
         self.code.indexed(0xc1, self.pool.class(&name), 0);
         pattern.misses.push(self.code.jump(0x99, -1));
         self.code.load(slot, source)?;
+        if self.needless_checkcast(source, target)? {
+            return Ok(());
+        }
         self.checkcast(target)
     }
 
@@ -475,6 +503,7 @@ impl<'a> Context<'a, '_> {
         pattern: &mut RecordMatch<'p>,
     ) -> Result<Option<RecordInput<'a>>> {
         let offset = record.span.start;
+        let local = pattern.source_local.take();
         let Some(declared) = self.record_type(&record.ty, offset)? else {
             self.discard(source);
             self.erroneous_bindings(&record.components, pattern)?;
@@ -509,7 +538,7 @@ impl<'a> Context<'a, '_> {
         let mismatch = self.pattern_cast_error(source, target, !raw)?;
         let slot = pattern.temporary(target);
         if mismatch.is_none() {
-            self.narrow_pattern(source, target, pattern)?;
+            self.narrow_pattern(source, target, pattern, local)?;
         } else {
             self.discard(source);
             self.code.op(0x01, 1);
@@ -613,7 +642,7 @@ impl<'a> Context<'a, '_> {
                                 self.discard(ty);
                                 self.code.default_value(target);
                             } else {
-                                self.narrow_pattern(ty, target, pattern)?;
+                                self.narrow_pattern(ty, target, pattern, None)?;
                             }
                         }
                     }
