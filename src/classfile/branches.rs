@@ -9,6 +9,8 @@ pub(super) struct BlankLocals {
     scopes: Vec<(Scope, Option<usize>)>,
     removed: Vec<std::ops::Range<usize>>,
     stores: Vec<(usize, usize)>,
+    /// `goto`s over blank code that javac does not emit.
+    jumps: Vec<usize>,
 }
 
 impl BlankLocals {
@@ -37,6 +39,7 @@ impl BlankLocals {
         );
         self.stores
             .extend(other.stores.into_iter().map(|(pc, slot)| (base + pc, slot)));
+        self.jumps.extend(other.jumps.into_iter().map(|pc| base + pc));
     }
 }
 
@@ -303,6 +306,11 @@ impl Code {
         }
     }
 
+    /// Marks a `goto` over blank code, which goes even where javac fixed its target.
+    pub fn blank_jump(&mut self, jump: usize) {
+        self.blanks.jumps.push(jump);
+    }
+
     pub fn blank_store(&mut self, slot: usize) {
         self.blanks.stores.push((self.position(), slot));
     }
@@ -443,16 +451,37 @@ impl Code {
             live[range.clone()].fill(false);
         }
 
+        // A position javac fixed stays fixed after the blank code following it.
+        let mut fixed = self.fixed.clone();
+        let mut ranges: Vec<_> = self.blanks.removed.iter().collect();
+        ranges.sort_by_key(|r| r.start);
+        for range in ranges {
+            if fixed.contains(&range.start) {
+                fixed.push(range.end);
+            }
+        }
         // Offsets from the end let us drop jumps over dead code in one reverse pass.
         let mut offsets = vec![0; len + 1];
         let mut size = 0;
+        // Like javac's `Code.resolve`, which fixes the position after eliding a goto there.
+        let mut elided_at = None;
         for op in ops.iter().rev() {
             if live[op.pc] {
+                let blank = self.blanks.jumps.contains(&op.pc);
+                // A goto javac also emitted before a fixed position and the elided goto.
+                let kept = |&(at, pc): &(usize, usize)| {
+                    at == size && fixed.iter().any(|&f| op.pc < f && f <= pc)
+                };
                 if op.op == 0xa7
                     && op.target.is_some_and(|t| {
-                        t > op.pc && offsets[t] == size && !self.fixed.contains(&t)
+                        t > op.pc
+                            && offsets[t] == size
+                            && (blank || !fixed.contains(&t) && !elided_at.as_ref().is_some_and(kept))
                     })
                 {
+                    if !blank {
+                        elided_at = Some((size, op.pc));
+                    }
                     live[op.pc] = false;
                 } else {
                     size += if op.target.is_some() && op.op != 0xc8 {
