@@ -150,7 +150,10 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
     }
     let mut fields = Vec::with_capacity(components.len());
     for RecordComponent {
-        name, annotations, ty, ..
+        name,
+        annotations,
+        ty,
+        ..
     } in components
     {
         fields.push(Field {
@@ -222,7 +225,10 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
         );
     }
     for RecordComponent {
-        name, annotations, ty, ..
+        name,
+        annotations,
+        ty,
+        ..
     } in components
     {
         if let Some(accessor) = add_method(

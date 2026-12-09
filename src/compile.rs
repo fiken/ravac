@@ -6402,7 +6402,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let result = self.unfolded_expr(expr);
         let code = std::mem::replace(&mut self.code, outer);
         let ty = result?;
-        if !(!ty.reference() && ty != Type::Void && self.code.numeric_constant(value, &ty, self.pool)) {
+        if !(!ty.reference()
+            && ty != Type::Void
+            && self.code.numeric_constant(value, &ty, self.pool))
+        {
             self.code.default_value(&ty);
         }
         self.code.max_locals = self.code.max_locals.max(code.max_locals);
@@ -6828,14 +6831,15 @@ impl<'a, 'p> Context<'a, 'p> {
             return self.add_value(lhs, rhs, site, compound);
         }
         let promotes = !matches!(op, BinaryOp::Shift(_));
-        let (left, declared_right) = self.binary_operands(lhs.clone(), rhs, |ctx, left, right| {
-            let left = ctx.unbox_operand(left)?;
-            Ok(if promotes {
-                ctx.promote_left(&left, right)
-            } else {
-                left
-            })
-        })?;
+        let (left, declared_right) =
+            self.binary_operands(lhs.clone(), rhs, |ctx, left, right| {
+                let left = ctx.unbox_operand(left)?;
+                Ok(if promotes {
+                    ctx.promote_left(&left, right)
+                } else {
+                    left
+                })
+            })?;
         let right = self.unbox_operand(&declared_right)?;
         if !operators::OperatorKind::of(op).accepts(&left, &right) {
             let recovery = self.reject_binary(

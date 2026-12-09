@@ -1110,17 +1110,22 @@ impl Code {
     /// Removes the constant the code ends with, unless a branch lands after its start.
     pub fn take_constant_push(&mut self) -> Option<crate::constant::Constant> {
         let (start, value) = self.constant_push.take()?;
-        let end = start + match &value {
-            crate::constant::Constant::Long(0 | 1) => 1,
-            crate::constant::Constant::Long(_) | crate::constant::Constant::Double(_) => {
-                if matches!(self.bytes.get(start), Some(0x0e | 0x0f)) { 1 } else { 3 }
-            }
-            _ => match self.bytes.get(start)? {
-                0x02..=0x0d => 1,
-                0x10 | 0x12 => 2,
-                _ => 3,
-            },
-        };
+        let end = start
+            + match &value {
+                crate::constant::Constant::Long(0 | 1) => 1,
+                crate::constant::Constant::Long(_) | crate::constant::Constant::Double(_) => {
+                    if matches!(self.bytes.get(start), Some(0x0e | 0x0f)) {
+                        1
+                    } else {
+                        3
+                    }
+                }
+                _ => match self.bytes.get(start)? {
+                    0x02..=0x0d => 1,
+                    0x10 | 0x12 => 2,
+                    _ => 3,
+                },
+            };
         if end != self.bytes.len() || self.frames.range(start + 1..).next().is_some() {
             return None;
         }

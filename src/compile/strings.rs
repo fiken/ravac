@@ -467,7 +467,8 @@ impl Context<'_, '_> {
             let concat = ty == string
                 || matches!(next, Expr::String(_))
                 || ty.reference()
-                    && self.type_probe(&mut Pool::default()).expr(next).ok() == Some(string.clone());
+                    && self.type_probe(&mut Pool::default()).expr(next).ok()
+                        == Some(string.clone());
             if concat {
                 ty = self.concat_read(first, ty)?;
             } else {
