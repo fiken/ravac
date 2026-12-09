@@ -3408,6 +3408,12 @@ struct Parser<'a> {
     syntax_error: Option<(usize, usize, DeclarationError)>,
     /// Position of the last syntax error reported (javac's `S.errPos()`).
     syntax_error_end: Option<usize>,
+    /// End of the furthest syntax error (javac's `errorEndPos`). Block statements skip ahead
+    /// after a statement that ends before it.
+    error_end: Option<usize>,
+    /// Token where an erroneous primary ends after javac's in-place recovery, like `?` in
+    /// `m.<?>f()`. The expression continues there.
+    resume_expression: Option<usize>,
     /// Errors javac discovers only during class attribution.
     generic_owners: Vec<Type>,
     static_boundary: usize,
@@ -3736,6 +3742,8 @@ impl<'a> Source<'a> {
             declaration_errors: vec![],
             syntax_error: None,
             syntax_error_end: None,
+            error_end: None,
+            resume_expression: None,
             generic_owners: vec![],
             static_boundary: 0,
             inner_depths: vec![],
@@ -7056,6 +7064,17 @@ impl<'a> Parser<'a> {
     ) -> Result<bool> {
         let start = self.pos;
         let Err(err) = self.block_statement(statements) else {
+            // javac's `blockStatements` skips ahead after a statement that recovered in place.
+            if *last_error == Some(self.pos) {
+                return Ok(false);
+            }
+            if self
+                .error_end
+                .is_some_and(|end| self.words[self.pos].0 <= end)
+            {
+                self.skip_to_statement();
+                *last_error = Some(self.pos);
+            }
             return Ok(true);
         };
         if !self.recover_syntax_error() {
@@ -7098,6 +7117,43 @@ impl<'a> Parser<'a> {
             self.syntax_error_end = Some(offset);
             self.declaration_errors.push((offset, error));
         }
+    }
+    /// javac's `setErrorEndPos`.
+    fn set_error_end(&mut self, offset: usize) {
+        if self.error_end.is_none_or(|end| offset > end) {
+            self.error_end = Some(offset);
+        }
+    }
+    fn resuming(&self) -> bool {
+        self.resume_expression == Some(self.pos)
+    }
+    /// javac's `accept`: reports a missing token at the previous token's end and continues.
+    fn accept(&mut self, token: &str) -> bool {
+        if self.take(token) {
+            return true;
+        }
+        let here = self.words[self.pos].0;
+        self.set_error_end(here);
+        let error = if self.peek().is_empty() {
+            DeclarationError::PrematureEof
+        } else {
+            DeclarationError::Expected(vec![token.into()])
+        };
+        self.report_syntax_error_at(self.previous_end(), here, error);
+        false
+    }
+    /// javac's `illegal()` in an expression: reports the token and yields an erroneous tree
+    /// without consuming it.
+    fn illegal_expression(&mut self) -> Expr {
+        let start = self.words[self.pos].0;
+        self.set_error_end(start);
+        let error = if self.peek().is_empty() {
+            DeclarationError::PrematureEof
+        } else {
+            DeclarationError::MissingExpression
+        };
+        self.report_syntax_error(start, error);
+        Expr::erroneous(start)
     }
     fn skip_statement(&mut self) {
         let mut depth = 0usize;
@@ -7564,9 +7620,12 @@ impl<'a> Parser<'a> {
             && self.words.get(end + 1).map(|t| t.1) == Some("(")
         {
             self.pos += 1;
-            Some(Box::new(
-                self.invocation_types(TypeTarget::ConstructorInvocation)?,
-            ))
+            match self.invocation_types(TypeTarget::ConstructorInvocation) {
+                Ok(types) => Some(Box::new(types)),
+                // javac parses the rest as an expression statement.
+                Err(_) if self.resuming() => None,
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
@@ -8694,11 +8753,11 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// javac's `accept` for a missing token.
     fn expected_after_token(&mut self, error: DeclarationError) {
-        let end = self.previous_end();
-        if !self.source.lexer_suppresses(end, self.words[self.pos].0) {
-            self.declaration_errors.push((end, error));
-        }
+        let here = self.words[self.pos].0;
+        self.set_error_end(here);
+        self.report_syntax_error_at(self.previous_end(), here, error);
     }
 
     fn number(&mut self, negative: bool) -> Expr {
@@ -8769,7 +8828,12 @@ impl<'a> Parser<'a> {
         // block body leaves anything for them.
         let mut reference_annotations = vec![];
         let primary_issues = self.checks.enter_issues.len();
-        let mut expr = if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
+        // javac's `term3` returns `illegal()` without parsing selectors or suffixes.
+        let mut illegal = false;
+        let mut expr = if self.resume_expression.take() == Some(self.pos) {
+            illegal = true;
+            Expr::erroneous(start)
+        } else if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
             self.lambda()?
         } else if self.take("switch") {
             Expr::Switch(self.switch(true)?)
@@ -8922,187 +8986,195 @@ impl<'a> Parser<'a> {
         } else if self.take("null") {
             Expr::Null
         } else if self.take("new") {
-            let mut array_argument_site = None;
-            let constructor_issues = self.checks.enter_issues.len();
-            let constructor_types = match self.type_arguments_end(self.pos) {
-                // javac rejects type arguments to array creation while parsing,
-                // without resolving them.
-                Some(end) if self.array_after_type(end) => {
-                    array_argument_site = Some(self.first_type_argument_site(self.pos + 1));
-                    self.pos = end;
-                    None
+            'creator: {
+                let mut array_argument_site = None;
+                let constructor_issues = self.checks.enter_issues.len();
+                let constructor_types = match self.type_arguments_end(self.pos) {
+                    // javac rejects type arguments to array creation while parsing,
+                    // without resolving them.
+                    Some(end) if self.array_after_type(end) => {
+                        array_argument_site = Some(self.first_type_argument_site(self.pos + 1));
+                        self.pos = end;
+                        None
+                    }
+                    Some(_) => {
+                        self.pos += 1;
+                        match self.invocation_types(TypeTarget::ConstructorInvocation) {
+                            Ok(types) => Some(Box::new(types)),
+                            Err(_) if self.resuming() => {
+                                illegal = true;
+                                break 'creator Expr::erroneous(start);
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    None => None,
+                };
+                let mut annotations = self.type_annotations(TypeTarget::New)?;
+                if constructor_types.is_some() && primitive_keyword(self.peek()) {
+                    self.report_syntax_error(
+                        self.previous_end(),
+                        DeclarationError::Expected(vec!["<identifier>".into()]),
+                    );
+                    self.report_syntax_error(
+                        self.words[self.pos].0,
+                        DeclarationError::Expected(vec!["(".into(), "[".into()]),
+                    );
+                    return Ok(Expr::erroneous(start));
                 }
-                Some(_) => {
-                    self.pos += 1;
-                    Some(Box::new(
-                        self.invocation_types(TypeTarget::ConstructorInvocation)?,
-                    ))
+                let leading = annotations.len();
+                let type_start = self.pos;
+                let end = self.end_of_name();
+                let simple = end == self.pos + 1;
+                let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
+                let checks = self.type_checks();
+                let mut annotated_names = vec![];
+                // javac skips restricted type name checks in `new`.
+                self.allow_restricted_type = true;
+                self.restricted_names = RestrictedNames::Unchecked;
+                let mut base =
+                    self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
+                let base_issues = &self.checks.enter_issues[checks.enter..];
+                let ambiguous = base_issues.iter().any(|issue| issue.ambiguous_type());
+                let unresolved = base_issues.iter().any(|i| i.erroneous_type());
+                let variable_creation = !matches!(self.peek(), "[" | "@")
+                    && self.invalid_variable_application(class_offset, &base);
+                if variable_creation {
+                    base = "Ljava/lang/Object;".into();
                 }
-                None => None,
-            };
-            let mut annotations = self.type_annotations(TypeTarget::New)?;
-            if constructor_types.is_some() && primitive_keyword(self.peek()) {
-                self.report_syntax_error(
-                    self.previous_end(),
-                    DeclarationError::Expected(vec!["<identifier>".into()]),
-                );
-                self.report_syntax_error(
-                    self.words[self.pos].0,
-                    DeclarationError::Expected(vec!["(".into(), "[".into()]),
-                );
-                return Ok(Expr::erroneous(start));
-            }
-            let leading = annotations.len();
-            let type_start = self.pos;
-            let end = self.end_of_name();
-            let simple = end == self.pos + 1;
-            let class_offset = self.words[if simple { self.pos } else { end - 2 }].0;
-            let checks = self.type_checks();
-            let mut annotated_names = vec![];
-            // javac skips restricted type name checks in `new`.
-            self.allow_restricted_type = true;
-            self.restricted_names = RestrictedNames::Unchecked;
-            let mut base = self.annotated_base_at(&mut annotations, None, &mut annotated_names)?;
-            let base_issues = &self.checks.enter_issues[checks.enter..];
-            let ambiguous = base_issues.iter().any(|issue| issue.ambiguous_type());
-            let unresolved = base_issues.iter().any(|i| i.erroneous_type());
-            let variable_creation = !matches!(self.peek(), "[" | "@")
-                && self.invalid_variable_application(class_offset, &base);
-            if variable_creation {
-                base = "Ljava/lang/Object;".into();
-            }
-            let angle_offset = self.words[self.pos].0;
-            let angle = self.take("<");
-            if angle && !base.starts_with('L') {
-                return Err("type arguments require a class or interface".into());
-            }
-            let diamond = angle && self.take(">");
-            let arguments_start = annotations.len();
-            let mut positions = vec![];
-            let (arguments, mut applications) = if angle && !diamond {
-                let class_owner = base == "Ljava/lang/Class;";
-                self.with_type_applications(self.locate_bounds, |p| {
-                    p.declared_arguments_at(&mut annotations, class_owner, true, &mut positions)
-                })?
-            } else {
-                (vec![], vec![])
-            };
-            let depth = match base.strip_prefix('L').and_then(|b| b.strip_suffix(';')) {
-                Some(class) => self.inner_type_depth(class)?,
-                None => 0,
-            };
-            prepend(&mut annotations[arguments_start..], [1, 0], depth);
-            if self.words[type_start + 1].1 == "." {
-                let first = self.qualified(self.words[type_start].1).ok();
-                let depth = first.map(|n| self.inner_type_depth(&n)).transpose()?;
-                prepend(&mut annotations[..leading], [1, 0], depth.unwrap_or(0));
-            } else {
-                prepend(&mut annotations[..leading], [1, 0], depth);
-            }
-            let mut ty = finish_type(
-                base,
-                if ambiguous || variable_creation {
-                    vec![]
+                let angle_offset = self.words[self.pos].0;
+                let angle = self.take("<");
+                if angle && !base.starts_with('L') {
+                    return Err("type arguments require a class or interface".into());
+                }
+                let diamond = angle && self.take(">");
+                let arguments_start = annotations.len();
+                let mut positions = vec![];
+                let (arguments, mut applications) = if angle && !diamond {
+                    let class_owner = base == "Ljava/lang/Class;";
+                    self.with_type_applications(self.locate_bounds, |p| {
+                        p.declared_arguments_at(&mut annotations, class_owner, true, &mut positions)
+                    })?
                 } else {
-                    arguments
-                },
-                0,
-                &self.type_variables,
-            )?;
-            let invalid = unresolved
-                || variable_creation
-                || self.check_arity(&mut ty, angle.then_some(angle_offset))?;
-            let ty = self.named_member(
-                type_start,
-                end,
-                &annotated_names,
-                ty,
-                angle.then_some(angle_offset),
-            )?;
-            if self.locate_bounds && !positions.is_empty() && !invalid {
-                applications.push(TypeApplication {
-                    ty: ty.clone(),
-                    arguments: positions,
-                });
-                self.checks
-                    .type_applications
-                    .insert(TypeUseSite::At(angle_offset), applications.into());
-            }
-            let mut creation = CreationSite {
-                name: class_offset,
-                arguments: angle.then_some(angle_offset),
-                diamond,
-            };
-            let ty = self.member_type_suffix(
-                ty,
-                &mut annotations,
-                None,
-                Some(&mut creation),
-                &checks,
-                invalid,
-            )?;
-            if !invalid {
-                self.scoping_annotations(type_start, &ty, &annotations, false)?;
-            }
-            let diamond = creation.diamond;
-            if !diamond {
-                self.raw_type_use(type_start, &ty, &annotations)?;
-            }
-            self.order_raw_validations(checks.validations);
-            if matches!(self.peek(), "[" | "@") {
-                let array = self.new_array(ty, annotations, start)?;
-                if let Some(site) = creation.arguments.filter(|_| diamond) {
-                    self.report_syntax_error(site, DeclarationError::ArrayDiamond);
-                    Expr::erroneous(start)
-                } else if let Some(site) = array_argument_site {
-                    self.report_syntax_error(site, DeclarationError::ArrayTypeArguments);
-                    Expr::erroneous(start)
+                    (vec![], vec![])
+                };
+                let depth = match base.strip_prefix('L').and_then(|b| b.strip_suffix(';')) {
+                    Some(class) => self.inner_type_depth(class)?,
+                    None => 0,
+                };
+                prepend(&mut annotations[arguments_start..], [1, 0], depth);
+                if self.words[type_start + 1].1 == "." {
+                    let first = self.qualified(self.words[type_start].1).ok();
+                    let depth = first.map(|n| self.inner_type_depth(&n)).transpose()?;
+                    prepend(&mut annotations[..leading], [1, 0], depth.unwrap_or(0));
                 } else {
-                    array
+                    prepend(&mut annotations[..leading], [1, 0], depth);
                 }
-            } else {
-                if !matches!(
+                let mut ty = finish_type(
+                    base,
+                    if ambiguous || variable_creation {
+                        vec![]
+                    } else {
+                        arguments
+                    },
+                    0,
+                    &self.type_variables,
+                )?;
+                let invalid = unresolved
+                    || variable_creation
+                    || self.check_arity(&mut ty, angle.then_some(angle_offset))?;
+                let ty = self.named_member(
+                    type_start,
+                    end,
+                    &annotated_names,
                     ty,
-                    Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-                ) {
-                    return Err("expected a class to instantiate".into());
+                    angle.then_some(angle_offset),
+                )?;
+                if self.locate_bounds && !positions.is_empty() && !invalid {
+                    applications.push(TypeApplication {
+                        ty: ty.clone(),
+                        arguments: positions,
+                    });
+                    self.checks
+                        .type_applications
+                        .insert(TypeUseSite::At(angle_offset), applications.into());
                 }
-                self.record_identity_type(&ty, type_start);
-                match ty.declared_name() {
-                    Some(name) => self.note_constructor(name),
-                    None => self.variable_use("this"),
+                let mut creation = CreationSite {
+                    name: class_offset,
+                    arguments: angle.then_some(angle_offset),
+                    diamond,
+                };
+                let ty = self.member_type_suffix(
+                    ty,
+                    &mut annotations,
+                    None,
+                    Some(&mut creation),
+                    &checks,
+                    invalid,
+                )?;
+                if !invalid {
+                    self.scoping_annotations(type_start, &ty, &annotations, false)?;
                 }
-                let mut erroneous_type = false;
-                for issue in &mut self.checks.enter_issues[constructor_issues..] {
-                    erroneous_type |= issue.recover_missing_type() || issue.erroneous_type();
+                let diamond = creation.diamond;
+                if !diamond {
+                    self.raw_type_use(type_start, &ty, &annotations)?;
                 }
-                let (mut args, first_argument) = self.arguments_with_site(start)?;
-                args.diamond = creation.arguments.filter(|_| diamond);
-                args.type_arguments = creation.arguments.filter(|_| !diamond);
-                args.constructor_types = constructor_types;
-                if self.peek() == "{" {
-                    self.variable_use("this");
-                    let nested = self.anonymous_class(
-                        Some(ty),
-                        diamond,
-                        false,
-                        creation.name,
-                        first_argument,
-                        annotations,
-                    )?;
-                    if erroneous_type {
+                self.order_raw_validations(checks.validations);
+                if matches!(self.peek(), "[" | "@") {
+                    let array = self.new_array(ty, annotations, start)?;
+                    if let Some(site) = creation.arguments.filter(|_| diamond) {
+                        self.report_syntax_error(site, DeclarationError::ArrayDiamond);
+                        Expr::erroneous(start)
+                    } else if let Some(site) = array_argument_site {
+                        self.report_syntax_error(site, DeclarationError::ArrayTypeArguments);
+                        Expr::erroneous(start)
+                    } else {
+                        array
+                    }
+                } else {
+                    if !matches!(
+                        ty,
+                        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+                    ) {
+                        return Err("expected a class to instantiate".into());
+                    }
+                    self.record_identity_type(&ty, type_start);
+                    match ty.declared_name() {
+                        Some(name) => self.note_constructor(name),
+                        None => self.variable_use("this"),
+                    }
+                    let mut erroneous_type = false;
+                    for issue in &mut self.checks.enter_issues[constructor_issues..] {
+                        erroneous_type |= issue.recover_missing_type() || issue.erroneous_type();
+                    }
+                    let (mut args, first_argument) = self.arguments_with_site(start)?;
+                    args.diamond = creation.arguments.filter(|_| diamond);
+                    args.type_arguments = creation.arguments.filter(|_| !diamond);
+                    args.constructor_types = constructor_types;
+                    if self.peek() == "{" {
+                        self.variable_use("this");
+                        let nested = self.anonymous_class(
+                            Some(ty),
+                            diamond,
+                            false,
+                            creation.name,
+                            first_argument,
+                            annotations,
+                        )?;
+                        if erroneous_type {
+                            Expr::Erroneous(start, args.values.into())
+                        } else {
+                            Expr::Anonymous(nested, args.into())
+                        }
+                    } else if erroneous_type {
                         Expr::Erroneous(start, args.values.into())
                     } else {
-                        Expr::Anonymous(nested, args.into())
+                        for annotation in &mut annotations {
+                            annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
+                        }
+                        self.expression_annotations(&annotations, start, 0);
+                        Expr::New(ty, args.into(), diamond, annotations)
                     }
-                } else if erroneous_type {
-                    Expr::Erroneous(start, args.values.into())
-                } else {
-                    for annotation in &mut annotations {
-                        annotation.type_use.as_mut().unwrap().target = TypeTarget::New;
-                    }
-                    self.expression_annotations(&annotations, start, 0);
-                    Expr::New(ty, args.into(), diamond, annotations)
                 }
             }
         } else if let Some(expr) = match self.annotated_class_literal()? {
@@ -9163,10 +9235,12 @@ impl<'a> Parser<'a> {
             if mode != ExpressionMode::ArrayDimension
                 || matches!(self.peek(), "" | "[" | "." | "::")
             {
-                return Err(self.illegal_start(true));
+                illegal = true;
+                self.illegal_expression()
+            } else {
+                self.report_syntax_error(start, DeclarationError::MissingExpression);
+                Expr::erroneous(start)
             }
-            self.report_syntax_error(start, DeclarationError::MissingExpression);
-            Expr::erroneous(start)
         } else {
             let name = self.name()?;
             if self.peek() == "(" {
@@ -9230,7 +9304,7 @@ impl<'a> Parser<'a> {
                 }
             }
         };
-        loop {
+        while !illegal {
             if self.peek() == "@" && self.annotated_index(self.pos) {
                 let annotation = self.words[self.pos].0;
                 self.discard_index_annotations()?;
@@ -9300,9 +9374,15 @@ impl<'a> Parser<'a> {
             if self.take("new") {
                 *offset = self.words[self.pos - 1].0;
                 let constructor_types = if self.take("<") {
-                    Some(Box::new(
-                        self.invocation_types(TypeTarget::ConstructorInvocation)?,
-                    ))
+                    match self.invocation_types(TypeTarget::ConstructorInvocation) {
+                        Ok(types) => Some(Box::new(types)),
+                        Err(_) if self.resuming() => {
+                            illegal = true;
+                            expr = Expr::erroneous(start);
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 } else {
                     None
                 };
@@ -9395,7 +9475,15 @@ impl<'a> Parser<'a> {
                 self.type_annotations(TypeTarget::Declared)?;
             }
             let types = if self.take("<") {
-                Some(Box::new(self.invocation_types(TypeTarget::Invocation)?))
+                match self.invocation_types(TypeTarget::Invocation) {
+                    Ok(types) => Some(Box::new(types)),
+                    Err(_) if self.resuming() => {
+                        illegal = true;
+                        expr = Expr::erroneous(start);
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                }
             } else {
                 None
             };
@@ -9450,77 +9538,89 @@ impl<'a> Parser<'a> {
                 )
             };
         }
-        if self.take("::") {
-            let invalid_qualifier = matches!(expr, Expr::TypeQualifier(..))
-                && self.checks.enter_issues[primary_issues..]
-                    .iter()
-                    .any(|i| i.invalid_type_tree());
-            if invalid_qualifier {
-                expr = Expr::erroneous(start);
-            }
-            let qualifier_end = self.pos - 1;
-            let qualifier_site = *offset;
-            *offset = start;
-            let mut types = if self.take("<") {
-                let before = self.checks.enter_issues.len();
-                let types = self.invocation_types(|index| TypeTarget::ReferenceArgument {
-                    constructor: false,
-                    index,
-                })?;
+        if !illegal && self.take("::") {
+            'reference: {
+                let invalid_qualifier = matches!(expr, Expr::TypeQualifier(..))
+                    && self.checks.enter_issues[primary_issues..]
+                        .iter()
+                        .any(|i| i.invalid_type_tree());
                 if invalid_qualifier {
-                    self.checks.enter_issues.truncate(before);
+                    expr = Expr::erroneous(start);
                 }
-                types
-            } else {
-                InvocationTypes::default()
-            };
-            let name = if self.take("new") {
-                if let Expr::TypeQualifier(ty, site) = &mut expr
-                    && ty.direct_wildcard().is_some()
-                {
-                    *site = self.type_position(first, qualifier_end);
-                }
-                if let Expr::ScopedName(_, Type::Object(name), _) | Expr::Name(name, _) = &expr {
-                    self.note_constructor(name);
-                } else if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
-                    self.variable_use("this");
-                }
-                "<init>".into()
-            } else {
-                if let Expr::TypeQualifier(ty, site) = &mut expr
-                    && self.words[first].1 != "@"
-                    && !ty.direct_arguments().is_empty()
-                {
-                    *site = self.type_position(first, qualifier_end);
-                }
-                self.name()?
-            };
-            types.annotations.splice(0..0, reference_annotations);
-            for annotation in &mut types.annotations {
-                if let Some(
-                    TypeTarget::Reference { constructor }
-                    | TypeTarget::ReferenceArgument { constructor, .. },
-                ) = annotation.type_use.as_mut().map(|t| &mut t.target)
-                {
-                    *constructor = name == "<init>";
-                }
-            }
-            if name == "<init>"
-                && let Expr::TypeQualifier(array @ Type::Array(_), site) = expr
-            {
-                expr = Expr::ArrayConstructor(array, site, types.annotations.into_boxed_slice());
-            } else if !matches!(expr, Expr::Erroneous(..)) {
-                let types = (!types.args.is_empty() || !types.annotations.is_empty())
-                    .then(|| Box::new(types));
-                let site = if name == "<init>" && expr.constructor_value_kind().is_some() {
-                    qualifier_site
+                let qualifier_end = self.pos - 1;
+                let qualifier_site = *offset;
+                *offset = start;
+                let mut types = if self.take("<") {
+                    let before = self.checks.enter_issues.len();
+                    let types = match self.invocation_types(|index| TypeTarget::ReferenceArgument {
+                        constructor: false,
+                        index,
+                    }) {
+                        Ok(types) => types,
+                        Err(_) if self.resuming() => {
+                            illegal = true;
+                            expr = Expr::erroneous(start);
+                            break 'reference;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if invalid_qualifier {
+                        self.checks.enter_issues.truncate(before);
+                    }
+                    types
                 } else {
-                    start
+                    InvocationTypes::default()
                 };
-                expr = Expr::MethodReference(Box::new(expr), name, site, types);
+                let name = if self.take("new") {
+                    if let Expr::TypeQualifier(ty, site) = &mut expr
+                        && ty.direct_wildcard().is_some()
+                    {
+                        *site = self.type_position(first, qualifier_end);
+                    }
+                    if let Expr::ScopedName(_, Type::Object(name), _) | Expr::Name(name, _) = &expr
+                    {
+                        self.note_constructor(name);
+                    } else if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
+                        self.variable_use("this");
+                    }
+                    "<init>".into()
+                } else {
+                    if let Expr::TypeQualifier(ty, site) = &mut expr
+                        && self.words[first].1 != "@"
+                        && !ty.direct_arguments().is_empty()
+                    {
+                        *site = self.type_position(first, qualifier_end);
+                    }
+                    self.name()?
+                };
+                types.annotations.splice(0..0, reference_annotations);
+                for annotation in &mut types.annotations {
+                    if let Some(
+                        TypeTarget::Reference { constructor }
+                        | TypeTarget::ReferenceArgument { constructor, .. },
+                    ) = annotation.type_use.as_mut().map(|t| &mut t.target)
+                    {
+                        *constructor = name == "<init>";
+                    }
+                }
+                if name == "<init>"
+                    && let Expr::TypeQualifier(array @ Type::Array(_), site) = expr
+                {
+                    expr =
+                        Expr::ArrayConstructor(array, site, types.annotations.into_boxed_slice());
+                } else if !matches!(expr, Expr::Erroneous(..)) {
+                    let types = (!types.args.is_empty() || !types.annotations.is_empty())
+                        .then(|| Box::new(types));
+                    let site = if name == "<init>" && expr.constructor_value_kind().is_some() {
+                        qualifier_site
+                    } else {
+                        start
+                    };
+                    expr = Expr::MethodReference(Box::new(expr), name, site, types);
+                }
             }
         }
-        if matches!(self.peek(), "++" | "--") {
+        if !illegal && matches!(self.peek(), "++" | "--") {
             let target_site = *offset;
             *offset = self.words[self.pos].0;
             let operator = *offset;
@@ -9598,7 +9698,7 @@ impl<'a> Parser<'a> {
             let mut yes_pos = yes_start;
             let yes = self.expr_at(0, &mut yes_pos)?;
             let yes_grouped = self.last_group == Some((yes_start, self.pos));
-            self.need(":")?;
+            self.accept(":");
             let no_start = self.words[self.pos].0;
             let arm_mode = match mode {
                 ExpressionMode::SwitchLabel => mode,

@@ -409,7 +409,10 @@ impl Parser<'_> {
                             }
                         }
                     }
-                    _ => self.checks.imports.push((offset, Check::ModuleNotFound(name))),
+                    _ => self
+                        .checks
+                        .imports
+                        .push((offset, Check::ModuleNotFound(name))),
                 }
                 continue;
             }

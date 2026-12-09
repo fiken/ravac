@@ -1618,6 +1618,15 @@ impl Parser<'_> {
             if self.peek() == "void" {
                 return Err(self.illegal_start(false));
             }
+            if self.peek() == "?" {
+                // javac's `illegal()` leaves `?` for the enclosing expression, which reads it as a
+                // conditional operator.
+                let offset = self.words[self.pos].0;
+                self.set_error_end(offset);
+                self.report_syntax_error(offset, DeclarationError::IllegalStartOfType);
+                self.resume_expression = Some(self.pos);
+                return Err("illegal start of type".into());
+            }
             let start = self.words[self.pos].0;
             let ty = self.positioned_type_at(&mut annotations, kind, true, Some(&mut site))?;
             self.warnings.identity_type(&ty, site, site);
