@@ -8021,6 +8021,29 @@ impl<'a> Parser<'a> {
                 parenthesized,
             });
         }
+        if self.peek() == "void" && identifier(self.words[self.pos + 1].1) {
+            // javac parses `void` as an erroneous expression, then as the type of a local
+            // variable declaration.
+            let at = self.words[self.pos].0;
+            self.set_error_end(at);
+            self.report_syntax_error(at, DeclarationError::MissingExpression);
+            self.pos += 1;
+            loop {
+                self.pos += 1;
+                while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                    self.pos += 2;
+                }
+                if self.take("=") {
+                    self.located_expr()?;
+                }
+                if !(self.peek() == "," && identifier(self.words[self.pos + 1].1)) {
+                    break;
+                }
+                self.pos += 1;
+            }
+            self.end_statement();
+            return Ok(Stmt::Eval(Expr::erroneous(at)));
+        }
         if let Some((tree, end)) = self.generic_type_statement() {
             self.pos = end;
             self.declaration_errors
@@ -9461,7 +9484,11 @@ impl<'a> Parser<'a> {
                 || matches!(self.peek(), "" | "[" | "." | "::")
             {
                 illegal = true;
-                self.illegal_expression()
+                let void = self.peek() == "void";
+                let expr = self.illegal_expression();
+                // javac's `term3` consumes `void` before rejecting it.
+                self.pos += usize::from(void);
+                expr
             } else {
                 self.report_syntax_error(start, DeclarationError::MissingExpression);
                 Expr::erroneous(start)
