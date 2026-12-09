@@ -1990,6 +1990,9 @@ impl<'a> Context<'a, '_> {
         methods.push(selected);
         Ok(())
     }
+    fn erroneous_argument(&self, arg: &Expr) -> bool {
+        matches!(arg, Expr::Name(name, _) if self.erroneous_local(name))
+    }
     fn ambiguous_call(
         &mut self,
         offset: Option<usize>,
@@ -3345,7 +3348,10 @@ impl<'a> Context<'a, '_> {
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
             let first = self.diagnostic_count();
-            if let Some((previous, last)) = ambiguous {
+            // javac's `methodLogResolveHelper` reports nothing for erroneous arguments.
+            if let Some((previous, last)) = ambiguous
+                && !args.iter().any(|arg| self.erroneous_argument(arg))
+            {
                 if infer::debug() {
                     eprintln!(
                         "overload {}: ambiguous (probe {})",
@@ -3733,7 +3739,7 @@ impl<'a> Context<'a, '_> {
                     && !args
                         .iter()
                         .zip(&actual)
-                        .any(|(arg, ty)| erroneous_value(arg, ty))
+                        .any(|(arg, ty)| erroneous_value(arg, ty) || self.erroneous_argument(arg))
                 {
                     ambiguous = true;
                     self.ambiguous_call(
