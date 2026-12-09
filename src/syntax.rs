@@ -5946,6 +5946,7 @@ impl<'a> Parser<'a> {
             let mut parameter_names = Vec::new();
             let parameter_validations = self.raw_validations.len();
             let parameter_deferrals = self.warnings.deferred_type_uses.len();
+            let parameters_open = self.words[self.pos - 1].0;
             if !compact && !self.take(")") {
                 loop {
                     let parameter_start = self.words[self.pos].0;
@@ -6222,6 +6223,24 @@ impl<'a> Parser<'a> {
                 self.raw_validations[return_validations..].rotate_right(parameter_count);
                 self.order_raw_validations(return_validations);
             }
+            let mut depth = 0usize;
+            let formals_end = (formals_start..return_start)
+                .find(|&i| {
+                    match self.words[i].1 {
+                        "<" => depth += 1,
+                        ">" => depth = depth.saturating_sub(1),
+                        ">>" => depth = depth.saturating_sub(2),
+                        ">>>" => depth = depth.saturating_sub(3),
+                        _ => return false,
+                    }
+                    depth == 0
+                })
+                .map_or(self.words[formals_start].0, |i| self.words[i].0);
+            self.queue_method_annotations(
+                declaration_start,
+                self.words[formals_start].0..formals_end,
+                parameters_open..self.words[self.pos - 1].0,
+            );
             let mut parameters_end = None;
             if compact && self.peek() == "throws" {
                 self.report_syntax_error(

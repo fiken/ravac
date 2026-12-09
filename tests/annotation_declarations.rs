@@ -440,3 +440,24 @@ record Data(@Outer.A(old=1) int number) {
     fs::copy(work.0.join("Data.class"), work.0.join("Outer$A.class")).unwrap();
     check("21", &["-Werror", "-Xlint:classfile", "-XDrawDiagnostics"]);
 }
+
+#[test]
+fn missing_method_annotations_follow_javacs_annotate_queue() {
+    let diagnostics = compare_diagnostics(
+        "method_annotation_queue",
+        &[(
+            "X.java",
+            r#"class X {
+  @A void m(@B String s, Zork z) {}
+  @C Zork2 f;
+  @D <@E T> @F String g(@G int x) throws @H Exception { return null; }
+  @I X(@J int a) {}
+  @K <@L T> X(@M T t, @N int b) {}
+  @O abstract static class Y { @P abstract void q(@Q int i); }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("compiler.err.cant.resolve").count(), 19);
+}

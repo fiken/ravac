@@ -60,6 +60,8 @@ pub struct UseSite {
     pub depth: usize,
     /// Class that queues the annotation in javac's `Annotate`, in completion order.
     pub class: usize,
+    /// Position in javac's `Annotate` queue within the class: a member's start and its part.
+    pub queue: (usize, u8),
     /// For type annotations in bodies, the point where javac finishes attributing their class.
     pub validated: Option<usize>,
     pub name: std::rc::Rc<str>,
@@ -144,13 +146,14 @@ pub fn attribute(
             .iter()
             .enumerate()
             .filter(|(_, site)| !site.nested && !site.in_body)
-            .map(|(index, site)| ((site.class, site.offset), Ok(index)))
-            .chain(
-                checks
-                    .annotation_defaults
-                    .iter()
-                    .map(|d| ((d.class, d.offset(uses)), Err(d))),
-            )
+            .map(|(index, site)| {
+                let (member, part) = site.queue;
+                ((site.class, member, part, site.offset), Ok(index))
+            })
+            .chain(checks.annotation_defaults.iter().map(|d| {
+                let offset = d.offset(uses);
+                ((d.class, offset, 0, offset), Err(d))
+            }))
             .collect();
         queue.sort_by_key(|(key, _)| *key);
         for (_, item) in queue {

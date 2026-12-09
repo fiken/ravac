@@ -59,6 +59,32 @@ pub(super) fn after_modifiers(words: &[(usize, &str)], mut pos: usize) -> usize 
 }
 
 impl Parser<'_> {
+    /// javac's `MemberEnter` queues parameter annotations before the method's own, and
+    /// `TypeAnnotate` reaches type parameter annotations last.
+    pub(super) fn queue_method_annotations(
+        &mut self,
+        start: usize,
+        formals: std::ops::Range<usize>,
+        parameters: std::ops::Range<usize>,
+    ) {
+        for site in self.checks.annotations.iter_mut().rev() {
+            if site.offset < start {
+                break;
+            }
+            if site.nested || site.in_body || site.offset > parameters.end {
+                continue;
+            }
+            let part = if parameters.contains(&site.offset) {
+                0
+            } else if formals.contains(&site.offset) {
+                2
+            } else {
+                1
+            };
+            site.queue = (start, part);
+        }
+    }
+
     pub(super) fn discard_index_annotations(&mut self) -> Result<()> {
         let mut parser = self.source.parser(self.lookup, &|_, _| Ok(()));
         parser.pos = self.pos;
@@ -234,6 +260,7 @@ impl Parser<'_> {
             type_variable,
             depth: self.attribution_depth(),
             class: self.class_order.last().copied().unwrap_or(0),
+            queue: (offset, 0),
             validated: None,
             repeated,
             name: super::shared_name(&name),
