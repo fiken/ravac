@@ -416,6 +416,7 @@ impl DeclarationError {
                 | Self::ConflictingModifiers(..)
                 | Self::VoidParameter(_)
                 | Self::StaticReceiver
+                | Self::StaticMemberOfParameterizedType
         ) || self.annotation_member_check()
     }
 
