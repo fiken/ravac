@@ -7497,6 +7497,7 @@ impl<'a> Parser<'a> {
                             resources.push((Some(decl), init, offset));
                         } else if matches!(init, Expr::Name(..) | Expr::Field(..))
                             && identifier(self.words[self.pos - 1].1)
+                            || matches!(init, Expr::This(_) | Expr::EnclosingThis(..))
                         {
                             self.require_feature("var.in.try.with.resources", self.pos, 9);
                             resources.push((None, init, offset));

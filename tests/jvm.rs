@@ -13774,3 +13774,25 @@ class Bad extends Base {
         assert_eq!(diagnostics[0], diagnostics[1]);
     }
 }
+
+#[test]
+fn this_can_be_a_try_resource() {
+    let source = r#"package demo;
+        public class Main implements AutoCloseable {
+            class In implements AutoCloseable {
+                public void close() { System.out.println("in"); }
+                void f() throws Exception { try (Main.this; this) { System.out.println("body"); } }
+            }
+            public void close() { System.out.println("outer"); }
+            void g() { try (this) { System.out.println("g"); } }
+            public static void main(String[] args) throws Exception {
+                Main m = new Main();
+                m.g();
+                m.new In().f();
+            }
+        }"#;
+    assert_eq!(
+        compare_program("this-resource", source),
+        b"g\nouter\nbody\nin\nouter\n"
+    );
+}

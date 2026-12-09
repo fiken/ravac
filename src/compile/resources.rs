@@ -414,6 +414,10 @@ impl Context<'_, '_> {
             }
             Expr::Name(name, _) => (None, name),
             Expr::Field(base, name, _) => (Some(base.as_ref()), name),
+            Expr::This(_) | Expr::EnclosingThis(..) => {
+                let ty = self.expr(init)?;
+                return Ok((!self.discard_failed_value(init, &ty)).then_some(ty));
+            }
             _ => return Err("expected a resource variable".into()),
         };
         let field = self.field_access(receiver, name, init.member_offset(), FieldUse::Read)?;
