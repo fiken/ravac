@@ -1806,6 +1806,8 @@ struct Context<'a, 'p> {
     outermost_lambda: Option<usize>,
     lambda_argument: bool,
     unchecked_argument: bool,
+    /// Selector offset of a call typed as an argument of an enclosing call.
+    argument_call: Option<usize>,
     loose_applicability: bool,
     thrown: Option<Vec<Thrown>>,
     uncaught: Option<&'p mut Vec<BodyDiagnostic>>,
@@ -1961,6 +1963,7 @@ impl<'a, 'p> Context<'a, 'p> {
             outermost_lambda: None,
             lambda_argument: false,
             unchecked_argument: false,
+            argument_call: None,
             loose_applicability: false,
             thrown: None,
             uncaught: None,
@@ -3469,6 +3472,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 ConditionalContext::Argument(target),
                 Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..),
             ) => self.target_expr_uncached(expr, target, FunctionalUse::NestedArgument),
+            (ConditionalContext::Argument(target), Expr::Call(.., Some(site))) => {
+                let outer = self.argument_call.replace(site.selector);
+                let actual = self.target_expr(expr, target);
+                self.argument_call = outer;
+                actual
+            }
             (ConditionalContext::Argument(target) | ConditionalContext::Assignment(target), _) => {
                 self.target_expr(expr, target)
             }

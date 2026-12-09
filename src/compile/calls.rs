@@ -3613,7 +3613,7 @@ impl<'a> Context<'a, '_> {
             let inferred = if method.fixed_parameters {
                 None
             } else {
-                infer::from_arguments(
+                infer::from_arguments_in(
                     self.classes,
                     method.owner,
                     receiver_type,
@@ -3630,6 +3630,7 @@ impl<'a> Context<'a, '_> {
                     } else {
                         context
                     },
+                    offset.is_some() && offset == self.argument_call,
                 )
             };
             if inferred.is_none()

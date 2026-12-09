@@ -294,6 +294,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     jls: bool,
     /// The nested calls lifted into this bound set, with the methods they invoke.
     lifted_calls: Option<std::rc::Rc<LiftedCall>>,
+    /// Reducing a type argument containment, where javac allows no unchecked conversion.
+    containment: bool,
 }
 
 struct LiftedCall {
@@ -410,6 +412,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             fresh_prefix: None,
             jls: false,
             lifted_calls: None,
+            containment: false,
         }
     }
 
@@ -582,19 +585,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if self.known(b, Bound::Lower, s) {
                 return Ok(());
             }
-            return self.add_lower(b, s.clone());
+            return self.incorporating(|s_| s_.add_lower(b, s.clone()));
         }
         if let Some(a) = ivar(s) {
             if self.known(a, Bound::Upper, t) {
                 return Ok(());
             }
-            return self.add_upper(a, t.clone());
+            return self.incorporating(|s_| s_.add_upper(a, t.clone()));
         }
         if let Some(a) = ivar(t) {
             if self.known(a, Bound::Lower, s) {
                 return Ok(());
             }
-            return self.add_lower(a, s.clone());
+            return self.incorporating(|s_| s_.add_lower(a, s.clone()));
         }
         match t {
             Type::Intersection(bounds) => {
@@ -615,7 +618,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         Ok(())
                     }
                     // javac's incorporation checks with `isSubtypeUnchecked`.
-                    Type::Object(_) => {
+                    Type::Object(_) if !self.containment => {
                         self.unchecked = true;
                         Ok(())
                     }
@@ -630,7 +633,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         self.subtype(&parent, outer)?;
                         self.subtype(&member, inner)
                     }
-                    Some(Type::Object(_)) => {
+                    Some(Type::Object(_)) if !self.containment => {
                         self.unchecked = true;
                         Ok(())
                     }
@@ -719,6 +722,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹S <= T›: type argument containment (JLS 18.2.3).
     fn contained(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
+        let outer = std::mem::replace(&mut self.containment, true);
+        let outcome = self.contained_in(s, t);
+        self.containment = outer;
+        outcome
+    }
+
+    /// javac's incorporation checks bounds against each other with `isSubtypeUnchecked`.
+    fn incorporating(&mut self, f: impl FnOnce(&mut Self) -> Outcome) -> Outcome {
+        let outer = std::mem::replace(&mut self.containment, false);
+        let outcome = f(self);
+        self.containment = outer;
+        outcome
+    }
+
+    fn contained_in(&mut self, s: &Type, t: &Type) -> Outcome {
         match t {
             Type::Wildcard => Ok(()),
             Type::Extends(tb) => match s {
@@ -752,10 +770,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Ok(());
         }
         if let Some(a) = ivar(s) {
-            return self.add_eq(a, t.clone());
+            return self.incorporating(|s_| s_.add_eq(a, t.clone()));
         }
         if let Some(a) = ivar(t) {
-            return self.add_eq(a, s.clone());
+            return self.incorporating(|s_| s_.add_eq(a, s.clone()));
         }
         if proper(s) && proper(t) {
             if self.classes.recover_missing && super::equal_with_missing(self.classes, s, t) {
@@ -2139,6 +2157,7 @@ fn invocation(
     method: &Method,
     actual: &[Type],
     context: CallContext,
+    argument: bool,
 ) -> Option<generics::InferredCall> {
     let mut solver = Solver::new(classes);
     // JLS 18.4: a variable whose bounds mention it resolves to a fresh type variable.
@@ -2236,7 +2255,11 @@ fn invocation(
         } else if let Err(error) = attempt.return_compatible(&result_type, target) {
             target_error = Some(attempt.result_mismatch(error, &result_type, target, false));
         } else if let Some(values) = attempt.solve() {
-            unchecked_bounds |= attempt.unchecked_bounds;
+            // javac solves a poly argument with `noWarnings`: unchecked bounds from its return
+            // constraints do not erase it.
+            if !argument {
+                unchecked_bounds |= attempt.unchecked_bounds;
+            }
             target_values = Some(values);
         } else {
             let mut retry = solver.clone();
@@ -3390,7 +3413,20 @@ pub(super) fn from_arguments(
     actual: &[Type],
     context: CallContext,
 ) -> Option<generics::InferredCall> {
-    invocation(classes, owner, receiver, method, actual, context)
+    invocation(classes, owner, receiver, method, actual, context, false)
+}
+
+/// `from_arguments` for a call that is an argument of an enclosing invocation.
+pub(super) fn from_arguments_in(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: Option<&Type>,
+    method: &Method,
+    actual: &[Type],
+    context: CallContext,
+    argument: bool,
+) -> Option<generics::InferredCall> {
+    invocation(classes, owner, receiver, method, actual, context, argument)
 }
 
 /// javac's `isBooleanOrNumeric` types a conditional as standalone when both operands are boolean,

@@ -1417,3 +1417,26 @@ class Test {
         &[],
     );
 }
+
+#[test]
+fn raw_types_need_unchecked_conversion_only_at_the_top_level() {
+    let source = r#"import java.util.*;
+class T {
+    class Y<Z> {}
+    static <A, B> void func(Class<? extends Y<A>> c, List<? extends Map<A, B>> m) {}
+    static <V> List<V> one(V v) { return null; }
+    static <V> List<V> all(V[] v) { return null; }
+    void check(Class<Y> raw, List<HashMap> maps, Y y, Y[] ys) {
+        func(raw, null);
+        func(null, maps);
+        List<? extends Y<String>> top = one(y);
+        Collection<? extends Y<String>> assigned = all(ys);
+        new ArrayList<Y<String>>().addAll(Arrays.asList(ys));
+        new ArrayList<Y<String>>().addAll(one(y));
+    }
+}
+"#;
+    let diagnostics =
+        compare_diagnostics("raw-unchecked-top-level", &[("T.java", source)], &[]);
+    assert_eq!(diagnostics.matches("compiler.err").count(), 4);
+}
