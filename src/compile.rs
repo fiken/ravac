@@ -1774,6 +1774,8 @@ struct Context<'a, 'p> {
     catches: Vec<String>,
     lambda_throws: Option<&'p [Type]>,
     lambda_site: Option<usize>,
+    /// Source offset of the outermost lambda being compiled.
+    outermost_lambda: Option<usize>,
     lambda_argument: bool,
     unchecked_argument: bool,
     loose_applicability: bool,
@@ -1928,6 +1930,7 @@ impl<'a, 'p> Context<'a, 'p> {
             catches: vec![],
             lambda_throws: None,
             lambda_site: None,
+            outermost_lambda: None,
             lambda_argument: false,
             unchecked_argument: false,
             loose_applicability: false,

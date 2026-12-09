@@ -1573,6 +1573,7 @@ impl<'a> Context<'a, '_> {
         inner.uncaught = Some(&mut uncaught);
         inner.lambda_throws = lambda_throws.as_deref();
         inner.lambda_site = Some(lambda.offset);
+        inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
         inner.lambda_argument = argument;
         if self.classes.lint_try {
             for (name, _) in &method.params[..capture_count] {

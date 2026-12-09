@@ -108,6 +108,8 @@ pub struct DeserializeCase {
     pub factory: u16,
     /// Source offset of the lambda or method reference.
     pub site: usize,
+    /// Source offset of the outermost enclosing lambda, or `site`.
+    pub order: usize,
 }
 
 pub struct PoolCheckpoint {

@@ -353,6 +353,7 @@ impl<'a> Context<'a, '_> {
             captured: captured.iter().map(Type::erased).collect(),
             factory,
             site,
+            order: self.outermost_lambda.unwrap_or(site),
         };
         // Code compiled more than once, such as `finally` blocks, has a case once per expression.
         if !self.pool.deserialize_cases.contains(&case) {
@@ -378,7 +379,10 @@ fn hash_map_order(keys: &[&str]) -> Vec<usize> {
 
 /// `$deserializeLambda$` for the class's serializable lambdas, or `None` if there are none.
 pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code)>> {
-    let cases = std::mem::take(&mut pool.deserialize_cases);
+    let mut cases = std::mem::take(&mut pool.deserialize_cases);
+    // LambdaToMethod adds the cases in source order of the members, while initializers compile
+    // with the constructors and `<clinit>`.
+    cases.sort_by_key(|case| case.order);
     if cases.is_empty() {
         return Ok(None);
     }
