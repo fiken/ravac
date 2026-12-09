@@ -48,10 +48,31 @@ impl Parser<'_> {
     }
 
     fn record_component(&mut self) -> Result<(usize, RecordComponent)> {
+        let modifiers_start = self.words[self.pos].0;
         let mut annotations = self.annotations()?;
+        // javac's `formalParameter` takes any modifiers of a record component and rejects them.
+        let mut modified = false;
+        while matches!(
+            self.peek(),
+            "abstract" | "strictfp" | "public" | "final" | "private" | "protected" | "static"
+                | "synchronized" | "volatile" | "transient" | "native" | "default"
+        ) {
+            modified = true;
+            self.pos += 1;
+            self.extend_annotations(&mut annotations)?;
+        }
+        if modified {
+            self.declaration_errors
+                .push((modifiers_start, DeclarationError::RecordComponentModifiers));
+        }
         let mut positioned = vec![];
         let start = self.pos;
-        let leaf = self.declared_prefix(&mut positioned)?;
+        let void_offset = self.words[self.pos].0;
+        let leaf = if self.take_void_parameter(void_offset) {
+            Type::Void
+        } else {
+            self.declared_prefix(&mut positioned)?
+        };
         self.scoping_annotations(start, &leaf, &annotations, true)?;
         let (dims, varargs) = self.declared_dimensions(&mut positioned, DimensionMode::Varargs)?;
         self.record_identity_type(&leaf, start);
@@ -221,6 +242,10 @@ pub(super) fn lower(class: &mut Class, static_init: &mut [Statement]) -> Result<
         ..
     } in components
     {
+        // A `void` component is an error with javac's erroneous type.
+        if *ty == Type::Void {
+            continue;
+        }
         if let Some(accessor) = add_method(
             &mut class.methods,
             name,

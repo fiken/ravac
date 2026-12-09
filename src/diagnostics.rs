@@ -182,6 +182,7 @@ pub enum DeclarationError {
     VarargsOldArray,
     RecordOldArray,
     RecordInstanceField,
+    RecordComponentModifiers,
     RecordInstanceInitializer,
     NotStatement(usize),
     ParenthesizedQualifier,
@@ -315,6 +316,7 @@ impl DeclarationError {
                 | Self::ParameterDelimiter
                 | Self::MissingType
                 | Self::RecordInstanceField
+                | Self::RecordComponentModifiers
                 | Self::RecordInstanceInitializer
                 | Self::NotStatement(_)
                 | Self::InvalidYield
@@ -356,6 +358,7 @@ impl DeclarationError {
                 | Self::MissingAnnotationElementValue
                 | Self::MissingExpression
                 | Self::RecordInstanceField
+                | Self::RecordComponentModifiers
                 | Self::RecordInstanceInitializer
                 | Self::ErroneousExpression
                 | Self::NotStatement(_)
@@ -493,6 +496,8 @@ impl DeclarationError {
             (Self::VarargsOldArray, false) => "array brackets after varargs parameter".into(),
             (Self::RecordInstanceInitializer, true) => "compiler.err.instance.initializer.not.allowed.in.records".into(),
             (Self::RecordInstanceInitializer, false) => "instance initializers not allowed in records".into(),
+            (Self::RecordComponentModifiers, true) => "compiler.err.record.cant.declare.field.modifiers".into(),
+            (Self::RecordComponentModifiers, false) => "record components cannot have modifiers".into(),
             (Self::RecordInstanceField, true) => "compiler.err.record.cannot.declare.instance.fields".into(),
             (Self::RecordInstanceField, false) => "field declaration must be static\n  (consider replacing field with record component)".into(),
             (Self::RecordOldArray, true) => {

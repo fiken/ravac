@@ -5945,8 +5945,12 @@ impl<'a> Parser<'a> {
                 annotations.extend(self.annotations()?);
             }
             let compact = class.components.is_some()
-                && self.peek() == simple
-                && matches!(self.words[self.pos + 1].1, "{" | "throws");
+                && identifier(self.peek())
+                && match self.words[self.pos + 1].1 {
+                    "{" => true,
+                    "throws" => self.peek() == simple,
+                    _ => false,
+                };
             let constructor = compact
                 || !is_interface && identifier(self.peek()) && self.words[self.pos + 1].1 == "(";
             let mut return_offset = self.words[self.pos].0;
