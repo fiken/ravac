@@ -717,6 +717,17 @@ impl Context<'_, '_> {
         self.add_terms(left, right, site, &mut std::iter::empty(), compound)
     }
 
+    /// Concatenates `right` to a `String` variable read on the stack as `first`, its erased type.
+    pub(super) fn compound_concat(
+        &mut self,
+        first: Type,
+        right: &Expr,
+        site: OperatorSite,
+    ) -> Result<Type> {
+        let compound = Some((Type::Object(STRING.into()), site.operator));
+        self.concat_from_value(first, site.left, std::iter::once((right, site)), &compound)
+    }
+
     /// Adds `right` to the value on the stack. If this starts string concatenation, include the
     /// rest of the chain as javac does. For compound assignment, `left` is the variable.
     fn add_terms<'e>(

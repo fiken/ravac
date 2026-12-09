@@ -884,6 +884,8 @@ pub struct Code {
     outer_this_store: Option<OuterStore>,
     /// The constant pushed by the code's final bytes, which a conversion may replace.
     constant_push: Option<(usize, crate::constant::Constant)>,
+    /// Position of the last instruction emitted by `op`.
+    last_op: Option<usize>,
 }
 
 impl Code {
@@ -989,6 +991,11 @@ impl Code {
         {
             self.constant_push = Some((base + start, value));
         }
+        if let Some(at) = expression.last_op
+            && at + 1 == expression.bytes.len()
+        {
+            self.last_op = Some(base + at);
+        }
         self.bytes.extend(expression.bytes);
         Ok(())
     }
@@ -997,6 +1004,7 @@ impl Code {
         if matches!(opcode, 0xa7 | 0xa9..=0xb1 | 0xbf | 0xc8) {
             self.dead = true;
         }
+        self.last_op = Some(self.bytes.len());
         self.bytes.push(opcode);
         self.depth += delta;
         debug_assert!(self.depth >= 0);
@@ -1005,10 +1013,10 @@ impl Code {
     /// Removes a trailing one-byte push of `opcode` that ends the code, if there is one.
     pub fn retract_push(&mut self, opcode: u8) -> bool {
         let end = self.bytes.len();
-        if self.bytes.last() != Some(&opcode) || self.frames.contains_key(&end) {
-            return false;
-        }
-        if end >= 2 && matches!(self.bytes[end - 2], 0x10 | 0x12 | 0x15..=0x19 | 0xbc) {
+        if self.bytes.last() != Some(&opcode)
+            || self.last_op != Some(end - 1)
+            || self.frames.contains_key(&end)
+        {
             return false;
         }
         self.bytes.pop();

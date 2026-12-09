@@ -4213,6 +4213,11 @@ impl<'a> Context<'a, '_> {
             && method.owner.name == "java/lang/Object"
         {
             let array = &method.result;
+            if self.classes.compiler_level >= 24 && !qualified {
+                let slot = self.scratch_slot();
+                self.code.store(slot, &captures[0])?;
+                self.code.load(slot, &captures[0])?;
+            }
             let receiver = if self.classes.compiler_level >= 24 {
                 array.clone()
             } else {
@@ -4238,9 +4243,13 @@ impl<'a> Context<'a, '_> {
                 code.op(0x57, -1);
                 code.op(0xb1, 0);
             } else {
-                if let Some(name) = result.erased().class_name()
-                    && name != "java/lang/Object"
-                {
+                // javac 21's `MemberReferenceToLambda` coerces the call to the array type.
+                let cast = if self.classes.compiler_level < 24 {
+                    Some(array)
+                } else {
+                    Some(&result).filter(|r| r.erased() != Type::Object("java/lang/Object".into()))
+                };
+                if let Some(name) = cast.and_then(|t| t.erased().class_name().map(Cow::into_owned)) {
                     code.indexed(0xc0, self.pool.class(&name), 0);
                 }
                 code.op(0xb0, -1);

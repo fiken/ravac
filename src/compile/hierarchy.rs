@@ -807,7 +807,7 @@ pub(super) fn check_implementations<'a>(
                 .copied()
                 .take_while(|p| declared.is_none_or(|(declaring, _)| declaring.name != p.name));
             if declared.is_none_or(|(c, m)| c.name != class.name && m.flags & ABSTRACT != 0)
-                && inherited_bridge(owner, required, before_declaration, classes)?
+                && inherited_bridge(class, owner, required, before_declaration, classes)?
             {
                 continue;
             }
@@ -840,7 +840,8 @@ pub(super) fn check_implementations<'a>(
                     || inherits_package_member(class, owner, supers);
                 if inherited
                     && !bridged
-                    && (!classes.is_subtype(&parent.name, &owner.name)?
+                    && (pending_bridge(class, declaring, target, required)
+                        || !classes.is_subtype(&parent.name, &owner.name)?
                         || !clashes::adapted_return(
                             classes,
                             &generics::instance_type(classes, parent)?,
@@ -1017,7 +1018,17 @@ fn inherited_implementation<'a>(
     None
 }
 
+/// javac's `TransTypes` translates a class nested in its superclass before it adds the
+/// superclass's bridges, so the class bridges an implementation the superclass declares itself.
+fn pending_bridge(class: &Class, declaring: &Class, target: &Method, required: &Method) -> bool {
+    class.parent.as_deref() == Some(declaring.name.as_str())
+        && declaring.hierarchy_sites.is_some()
+        && class.lexically_within(declaring)
+        && target.descriptor() != required.descriptor()
+}
+
 fn inherited_bridge<'a>(
+    class: &Class,
     owner: &Class,
     required: &Method,
     supers: impl Iterator<Item = &'a Class>,
@@ -1044,6 +1055,7 @@ fn inherited_bridge<'a>(
                 && m.params.iter().map(|(_, t)| t).eq(&params)
             {
                 return Ok(m.flags & ABSTRACT == 0
+                    && !pending_bridge(class, parent, m, required)
                     && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
                     && return_substitutable(classes, &m.ret, &ret)?);
             }
@@ -1082,6 +1094,8 @@ pub(super) fn overrides<'a>(
                 && m.name == method.name
                 && m.params.len() == method.params.len()
                 && m.flags & (PRIVATE | STATIC | 0x0040) == 0
+                // A generic method's signature is never the erasure of a non-generic one's.
+                && (m.generic() || !method.generic())
         }) {
             if prior.flags & (PUBLIC | PROTECTED) == 0
                 && owner.name.rsplit_once('/').map(|x| x.0)
@@ -1170,6 +1184,7 @@ pub(super) fn bridge_search_order<'a>(class: &Class, classes: &'a Classes<'_>) -
     let mut out = vec![];
     let mut parent = class.parent.as_deref();
     while let Some(name) = parent
+        && !out.iter().any(|c: &&Class| c.name == name)
         && let Ok(Some(superclass)) = classes.find(name)
     {
         visit(superclass, classes, &mut out);

@@ -22,6 +22,16 @@ impl UpdateTarget<'_> {
     }
 
     fn read(&self, ctx: &mut Context<'_, '_>, ty: &Type, keep_address: bool) -> Result<()> {
+        self.read_cast(ctx, ty, keep_address, true)
+    }
+
+    fn read_cast(
+        &self,
+        ctx: &mut Context<'_, '_>,
+        ty: &Type,
+        keep_address: bool,
+        cast: bool,
+    ) -> Result<()> {
         if keep_address {
             match self.address_width() {
                 1 => ctx.code.op(0x59, 1),
@@ -35,7 +45,7 @@ impl UpdateTarget<'_> {
             Self::Field { index, field, .. } => {
                 ctx.emit_field(*index, field, false);
                 let read = ty.clone().read_type();
-                if read.descriptor() != field.ty.descriptor() {
+                if cast && read.descriptor() != field.ty.descriptor() {
                     ctx.checkcast(&read)?;
                 }
             }
@@ -336,8 +346,19 @@ impl<'a> Context<'a, '_> {
         site: OperatorSite,
         duplicate: bool,
     ) -> Result<()> {
-        target.read(self, ty, duplicate)?;
         let left = ty.clone().read_type();
+        // Like javac's `Lower`, concatenation reads a generic field as its erased type and
+        // converts it with `String.valueOf`.
+        if op == BinaryOp::Add
+            && left == Type::Object("java/lang/String".into())
+            && let UpdateTarget::Field { field, .. } = target
+            && field.ty.descriptor() != left.descriptor()
+        {
+            target.read_cast(self, ty, duplicate, false)?;
+            let result = self.compound_concat(field.ty.erased(), rhs, site)?;
+            return self.convert_at(&result, ty, Some(site.right), None);
+        }
+        target.read(self, ty, duplicate)?;
         let result = self.binary_value(left, op, rhs, site, true)?;
         if result.numeric() && ty.numeric() {
             self.convert_numeric(&result, ty);
