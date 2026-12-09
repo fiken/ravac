@@ -118,7 +118,10 @@ pub fn check_containers(
         let cn = || classes.qualified_name(name);
         let rn = || classes.qualified_name(&repeated.name);
         let Some(cd) = &container.definition else {
-            report(unit, offset, format!("{} is not an annotation type", cn()));
+            // javac's Annotate rejects the value unless it is an Annotation.
+            if classes.is_subtype(name, "java/lang/annotation/Annotation")? {
+                report(unit, offset, format!("{} is not an annotation type", cn()));
+            }
             continue;
         };
         let error = if let Some(error) = value_error(classes, repeated, container, raw) {

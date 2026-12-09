@@ -429,13 +429,18 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             .as_ref()
             .ok_or("expected annotation type")?;
         if def.elements.contains_key(key) {
-            let ret = class
+            let method = class
                 .methods
                 .iter()
-                .find(|m| m.name == key && m.params.is_empty())
-                .map(|m| &m.ret);
+                .find(|m| m.name == key && m.params.is_empty());
+            // A class file element keeps its generic type in the signature.
+            let generic = method
+                .and_then(|m| m.binary_signature.as_deref())
+                .and_then(|s| s.strip_prefix("()"))
+                .and_then(|mut s| crate::signature::ty(&mut s, &Default::default()));
+            let ret = generic.or_else(|| method.map(|m| m.ret.clone()));
             return Ok(match ret {
-                Some(ty) if self.resolved(ty)? => Some(ty.clone()),
+                Some(ty) if self.resolved(&ty)? => Some(ty),
                 _ => None,
             });
         }
