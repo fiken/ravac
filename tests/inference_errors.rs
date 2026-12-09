@@ -1481,3 +1481,26 @@ fn captured_arguments_bound_by_their_upper_bound_in_errors() {
     );
     assert!(diagnostics.contains("(compiler.misc.lower.bounds: java.lang.Object)"));
 }
+
+#[test]
+fn non_boolean_conditions_are_reported_at_their_value() {
+    let diagnostics = compare_diagnostics(
+        "non-boolean-conditions",
+        &[(
+            "X.java",
+            r#"import java.util.*;
+            public class X {
+                int x;
+                void t(Iterator<String> i, String s, X c) {
+                    for (; i.next(); ) {}
+                    while (i.next()) {}
+                    if (s) {}
+                    for (; c.x; ) {}
+                    do {} while (c.x + 1);
+                }
+            }"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+    assert_eq!(diagnostics.matches("compiler.err.prob.found.req").count(), 5);
+}

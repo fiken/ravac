@@ -518,6 +518,33 @@ fn reference_cast_in(
 }
 
 /// An unresolved name or call gets the `null` type in place of javac's error type.
+/// javac's preferred diagnostic position of a value expression, where known.
+fn value_site(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
+        Expr::Binary(.., site)
+        | Expr::Compound(.., site)
+        | Expr::Compare(.., site)
+        | Expr::And(.., site)
+        | Expr::Or(.., site)
+        | Expr::Unary(_, _, site) => Some(site.operator),
+        Expr::Increment(.., offset) | Expr::Erroneous(offset, _) => Some(*offset),
+        Expr::InvalidWrite(.., site) => Some(site.operator),
+        Expr::Assign(_, _, offset) => Some(*offset),
+        Expr::Lambda(lambda) => Some(lambda.offset),
+        Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
+        Expr::Switch(switch) => Some(switch.offset),
+        Expr::Index(_, _, site) => Some(*site),
+        Expr::ReferenceCast(.., site, _) => Some(site.cast),
+        Expr::New(_, args, _, _) | Expr::Anonymous(_, args) => Some(args.offset),
+        Expr::MemberNew(_, new) => Some(new.type_site),
+        Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, ..) => {
+            Some(*offset)
+        }
+        _ => expr.member_offset(),
+    }
+}
+
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
     *ty == Type::Null
         && (matches!(
@@ -4166,35 +4193,10 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(failed) = self.failed_value_site else {
             return false;
         };
-        let offset = match expr {
-            Expr::Binary(left, BinaryOp::Add, right, op) => {
-                return failed == op.operator
-                    || self.failed_value(left)
-                    || self.failed_value(right);
-            }
-            Expr::Call(_, _, _, _, Some(site)) => Some(site.arguments),
-            Expr::Binary(.., site)
-            | Expr::Compound(.., site)
-            | Expr::Compare(.., site)
-            | Expr::And(.., site)
-            | Expr::Or(.., site)
-            | Expr::Unary(_, _, site) => Some(site.operator),
-            Expr::Increment(.., offset) | Expr::Erroneous(offset, _) => Some(*offset),
-            Expr::InvalidWrite(.., site) => Some(site.operator),
-            Expr::Assign(_, _, offset) => Some(*offset),
-            Expr::Lambda(lambda) => Some(lambda.offset),
-            Expr::Conditional(_, _, _, offsets) => Some(offsets.question),
-            Expr::Switch(switch) => Some(switch.offset),
-            Expr::Index(_, _, site) => Some(*site),
-            Expr::ReferenceCast(.., site, _) => Some(site.cast),
-            Expr::New(_, args, _, _) | Expr::Anonymous(_, args) => Some(args.offset),
-            Expr::MemberNew(_, new) => Some(new.type_site),
-            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, ..) => {
-                Some(*offset)
-            }
-            _ => expr.member_offset(),
-        };
-        offset == Some(failed)
+        if let Expr::Binary(left, BinaryOp::Add, right, op) = expr {
+            return failed == op.operator || self.failed_value(left) || self.failed_value(right);
+        }
+        value_site(expr) == Some(failed)
     }
 
     fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
@@ -9946,15 +9948,8 @@ impl<'a, 'p> Context<'a, 'p> {
                             .plain_message(self.classes));
                     }
                     self.failed_value_site = Some(site.arguments);
-                } else if let Expr::Assign(_, _, offset) = value {
-                    self.convert_at(&ty, &Type::Boolean, Some(*offset), None)?;
                 } else {
-                    let site = erasure::read_site(value).or(match value {
-                        Expr::Binary(_, _, _, site) | Expr::Unary(_, _, site) => {
-                            Some(site.operator)
-                        }
-                        _ => None,
-                    });
+                    let site = erasure::read_site(value).or(value_site(value));
                     self.convert_at(&ty, &Type::Boolean, site, None)?;
                 }
                 value_jump = true;
