@@ -2092,15 +2092,20 @@ impl<'a> TypePrinter<'a> {
             Type::Extends(bound) => format!("? extends {}", self.print(bound)),
             Type::Super(bound) => format!("? super {}", self.print(bound)),
             Type::Capture(c) => {
-                let index = self
-                    .classes
-                    .simple_names
-                    .as_ref()
-                    .and_then(|names| names.borrow().capture_index(c))
-                    .or_else(|| self.captures.iter().position(|other| *other == c.as_ref()))
+                let names = self.classes.simple_names.as_ref().map(|n| n.borrow());
+                // Captures not collected beforehand are numbered after the collected ones.
+                let collected = names.as_ref().map_or(0, |n| n.capture_count());
+                let index = names
+                    .and_then(|names| names.capture_index(c))
+                    .or_else(|| {
+                        self.captures
+                            .iter()
+                            .position(|other| *other == c.as_ref())
+                            .map(|i| collected + i)
+                    })
                     .unwrap_or_else(|| {
                         self.captures.push(c);
-                        self.captures.len() - 1
+                        collected + self.captures.len() - 1
                     });
                 if self.plain {
                     return format!("CAP#{}", index + 1);

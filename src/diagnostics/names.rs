@@ -50,9 +50,10 @@ impl SimpleNames {
                     }
                 }
             }
+            // javac's RichDiagnosticFormatter visits a type's arguments before its enclosing type.
             Type::Member(outer, inner) => {
-                self.add(classes, outer);
                 self.add(classes, inner);
+                self.add(classes, outer);
             }
             Type::Variable(name, bound) => {
                 if self.simplify {
@@ -71,7 +72,36 @@ impl SimpleNames {
                     self.captures.push(c.as_ref().clone());
                 }
                 self.add(classes, &c.wildcard);
-                self.add(classes, &c.upper);
+                if self.simplify {
+                    self.add(classes, &c.upper);
+                } else {
+                    // javac's capture bounds hold only captures from the same conversion.
+                    self.add_sibling_captures(classes, &c.upper, c.site);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_sibling_captures(&mut self, classes: &Classes<'_>, ty: &Type, site: usize) {
+        match ty {
+            Type::Capture(c) if c.site == site => self.add(classes, ty),
+            Type::Parameterized(_, arguments) => {
+                for argument in arguments {
+                    self.add_sibling_captures(classes, argument, site);
+                }
+            }
+            Type::Member(outer, inner) => {
+                self.add_sibling_captures(classes, outer, site);
+                self.add_sibling_captures(classes, inner, site);
+            }
+            Type::Array(t) | Type::Extends(t) | Type::Super(t) => {
+                self.add_sibling_captures(classes, t, site);
+            }
+            Type::Intersection(bounds) => {
+                for t in bounds {
+                    self.add_sibling_captures(classes, t, site);
+                }
             }
             _ => {}
         }
