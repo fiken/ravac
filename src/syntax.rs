@@ -7063,6 +7063,9 @@ impl<'a> Parser<'a> {
         }
     }
     pub(super) fn block_statement(&mut self, statements: &mut Vec<Statement>) -> Result<()> {
+        if self.release >= 17 {
+            self.skip_local_sealing();
+        }
         let offset = self.words[self.pos].0;
         let mut annotations = annotations::ModifierAnnotations::default();
         self.declaration_annotations(&mut annotations)?;

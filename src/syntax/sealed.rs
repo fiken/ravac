@@ -48,6 +48,25 @@ impl Parser<'_> {
         )
     }
 
+    /// javac reports `sealed` or `non-sealed` before a local class and parses the class.
+    pub(super) fn skip_local_sealing(&mut self) {
+        let non_sealed = self.non_sealed_at(self.pos);
+        if !non_sealed && self.peek() != "sealed" {
+            return;
+        }
+        let next = self.pos + if non_sealed { 3 } else { 1 };
+        let allowed = match self.words.get(next).map_or("", |w| w.1) {
+            "@" => non_sealed || self.words.get(self.pos + 2).is_none_or(|w| w.1 != "interface"),
+            "abstract" | "final" | "strictfp" | "class" | "interface" | "enum" => true,
+            _ => false,
+        };
+        if allowed {
+            let offset = self.words[self.pos].0;
+            self.report_syntax_error(offset, DeclarationError::SealedLocalClass);
+            self.pos = next;
+        }
+    }
+
     /// javac's `allowedAfterSealedOrNonSealed` for a member or top-level declaration.
     fn allowed_after_sealing(&self, next: usize, non_sealed: bool) -> bool {
         match self.words.get(next).map_or("", |w| w.1) {

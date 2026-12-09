@@ -530,3 +530,21 @@ fn class_modifiers_follow_javac() {
     );
     compare("local_final_interface", "C.java", "class C { void f() { final interface I {} } }\n", &[]);
 }
+
+#[test]
+fn sealed_local_classes_are_reported_and_parsed() {
+    compare(
+        "sealed-local-classes",
+        "X.java",
+        r#"public class X {
+    void foo() {
+        sealed class Y {}
+        non-sealed class Z {}
+        non-sealed sealed class W {}
+        sealed @Deprecated final class V {}
+    }
+}
+"#,
+        &[],
+    );
+}

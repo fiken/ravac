@@ -237,6 +237,7 @@ pub enum DeclarationError {
     LocalEnum,
     LocalInterface,
     LocalAnnotation,
+    SealedLocalClass,
     Feature(&'static str, u8, u8),
     CyclicBound(String),
     /// `throws` after a compact constructor's name, rejected by javac's parser.
@@ -689,6 +690,10 @@ impl DeclarationError {
             (Self::RecordPatternAnnotation, false) => {
                 "annotations not allowed on record patterns".into()
             }
+            (Self::SealedLocalClass, true) => {
+                "compiler.err.sealed.or.non.sealed.local.classes.not.allowed".into()
+            }
+            (Self::SealedLocalClass, false) => "sealed or non-sealed local classes not allowed".into(),
             (Self::LocalAnnotation, true) => "compiler.err.annotation.decl.not.allowed.here".into(),
             (Self::LocalAnnotation, false) => "annotation interface declaration not allowed here".into(),
             (Self::LocalEnum, true) => "compiler.err.local.enum".into(),
