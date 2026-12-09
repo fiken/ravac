@@ -294,6 +294,9 @@ impl<'a> Context<'a, '_> {
             field.ty.signature()
         } else if let Some(class) = self.local_field_owner() {
             format!("L{};", class.name)
+        } else if enclosing == "<init>" && in_initializer && self.classes.compiler_level >= 24 {
+            // Attr gives an initializer lambda a fake `()V` owner.
+            "()V".into()
         } else {
             method_type_signature(owner)
         };
