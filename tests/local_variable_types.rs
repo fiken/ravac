@@ -278,3 +278,28 @@ public class Api<S extends Enum<S>, U extends Enum<U>> {
     }
     assert_eq!(tables[0], tables[1]);
 }
+
+#[test]
+fn var_of_capture_with_class_and_interface_bounds_erases_to_the_class() {
+    let out = compare_program(
+        "var-capture-glb-order",
+        r#"package demo;
+        public class Main {
+            interface I { void act(); }
+            static class C extends Main { public String toString() { return "C"; } }
+            static class Z<T extends I> { T t; }
+            static class Y<T extends Main> { T t; T get() { return t; } }
+            static class W extends Y<C> implements I { { t = new C(); } public void act() {} }
+            public static void main(String[] args) {
+                Z<W> w = new Z<>();
+                w.t = new W();
+                Z<? extends Y<? extends C>> z = w;
+                var v = z.t;
+                C c = v.t;
+                v.act();
+                System.out.println("" + c + v.get());
+            }
+        }"#,
+    );
+    assert_eq!(out, b"CC\n");
+}

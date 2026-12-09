@@ -228,7 +228,14 @@ fn capture_upper(
         if assignable(classes, explicit, &upper).unwrap_or(false) {
             upper = (**explicit).clone();
         } else if !assignable(classes, &upper, explicit).unwrap_or(false) {
-            upper = Type::Intersection(vec![upper, (**explicit).clone()]);
+            // javac's glb orders the bounds as its closures (classes before interfaces).
+            let mut bounds = match upper {
+                Type::Intersection(bounds) => bounds,
+                other => vec![other],
+            };
+            bounds.push((**explicit).clone());
+            order_intersection(classes, &mut bounds);
+            upper = Type::Intersection(bounds);
         }
     }
     upper
