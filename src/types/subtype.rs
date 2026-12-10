@@ -193,7 +193,8 @@ pub(crate) fn subtype_check(
                             _ => subtype(t, arg)?,
                         },
                         Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
-                            subtype(arg, bound)? && subtype(bound, arg)?
+                            same_instantiation(classes, arg, bound)?
+                                || subtype(arg, bound)? && subtype(bound, arg)?
                         }
                         t => {
                             same_type_reference(arg, t)

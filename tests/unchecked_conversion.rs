@@ -798,3 +798,23 @@ fn wildcard_array_elements_are_captured_as_arguments() {
     );
     assert_eq!(output, b"String\n");
 }
+
+#[test]
+fn nested_super_wildcards_equal_to_their_bounds_are_the_same_argument() {
+    compare_diagnostics(
+        "nested-super-wildcard-sameness",
+        &[(
+            "A.java",
+            r#"import java.util.*;
+interface Agg<K, V, R> { R apply(K k, V v); }
+class A<K> {
+    void m(Map<String, Agg<? super K, ? super Object, String>> map, Set<Map.Entry<String, Agg<K, ? super String, String>>> other) {
+        for (Map.Entry<String, Agg<? super K, Object, String>> e : map.entrySet()) { }
+        for (Map.Entry<String, Agg<K, Object, String>> e : other) { }
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
