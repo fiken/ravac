@@ -3749,6 +3749,8 @@ GenericsRegressionTest.test339478p
 GenericsRegressionTest.test339478q
 GenericsRegressionTest.test347145
 GenericsRegressionTest.test347426
+GenericsRegressionTest.test347426b
+GenericsRegressionTest.test347426c
 GenericsRegressionTest.test347600
 GenericsRegressionTest.test347746
 GenericsRegressionTest.test366131
