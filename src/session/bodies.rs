@@ -498,7 +498,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         .unwrap_or(diagnostics::layout::Layout::parse("OLD")?)
                         .format(
                             Some((path, &texts[file], offset)),
-                            &format!("Note: deduplicating lambda implementation method {symbol}"),
+                            &format!("Note: {}", crate::messages::msg!(KEY, symbol)),
                         )
                         .into()
                 };

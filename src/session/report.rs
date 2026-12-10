@@ -244,7 +244,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     *file,
                     end.saturating_add(1),
                     diagnostics::keys::Message::from(
-                        lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                        lint.unpositioned(
+                            &lint::warnings_error(draw_diagnostics),
+                            draw_diagnostics,
+                        ),
                     )
                     .with_raw(&lint::warnings_error(true)),
                 ));
@@ -407,11 +410,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             lint.expected.report(Some("compiler.note.compressed.diags"));
             diagnosticln!(
                 "{}",
-                if draw_diagnostics {
-                    "- compiler.note.compressed.diags"
-                } else {
-                    "Note: Some messages have been simplified; recompile with -Xdiags:verbose to get full output"
-                }
+                crate::lint::note(draw_diagnostics, "compiler.note.compressed.diags", &[])
             );
         }
         if error_count > 0 {

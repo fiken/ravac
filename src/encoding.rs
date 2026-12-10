@@ -156,10 +156,11 @@ impl<'a> Encoding<'a> {
                     .encode_utf16()
                     .map(|c| if c == 9 { '\t' } else { ' ' })
                     .collect();
+                let key = "compiler.err.illegal.char.for.encoding";
                 diagnosticln!(
-                    "{}:{line}: error: unmappable character (0x{hex}) for encoding {}\n{source}\n{caret}^",
+                    "{}:{line}: error: {}\n{source}\n{caret}^",
                     path.display(),
-                    self.name
+                    crate::messages::msg!(key, hex, self.name)
                 );
             }
         }

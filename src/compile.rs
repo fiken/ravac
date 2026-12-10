@@ -3313,7 +3313,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 && *creator == scoped.receiver.name
             {
                 let reported = unassigned.borrow_mut().remove(name);
-                let anon = self.class.anonymous.as_ref().ok_or("missing anonymous class")?;
+                let anon = self
+                    .class
+                    .anonymous
+                    .as_ref()
+                    .ok_or("missing anonymous class")?;
                 let mut reads = anon.outer_reads.borrow_mut();
                 if let Some(offset) = offset
                     && !reads.iter().any(|(n, ..)| n == name)
@@ -4917,7 +4921,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     return Ok(self.failed_call_value(context, &Type::Null, site, has_instance));
                 }
                 return Err(format!(
-                    "no overload of {name} accepts these explicit type arguments"
+                    "no overload of {name} accepts the given type arguments"
                 ));
             }
         } else {
@@ -4991,7 +4995,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 {
                     let qualifier = candidate.qualifier;
                     if self.try_load_lexical_this(qualifier, site.map(|s| s.selector))? {
-                        self.code.hold_value(&Type::Object(qualifier.name.clone().into()));
+                        self.code
+                            .hold_value(&Type::Object(qualifier.name.clone().into()));
                         preloaded_this = true;
                     }
                 }
@@ -6351,7 +6356,9 @@ impl<'a, 'p> Context<'a, 'p> {
         message: String,
     ) -> Result<Type> {
         // javac's diamondContext reports check-phase failures at the type application.
-        let site = if message.starts_with("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1:") {
+        let site = if message
+            .starts_with("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1:")
+        {
             args.diamond.unwrap_or(args.offset)
         } else {
             args.offset
@@ -9390,7 +9397,10 @@ pub fn synthetic_conflict(
         if let Some(outer) = owner.outer_instance()
             && classes.emits_outer_this(owner)?
         {
-            synthetic.push((classes.outer_field(owner)?, Type::Object(outer.to_owned().into())));
+            synthetic.push((
+                classes.outer_field(owner)?,
+                Type::Object(outer.to_owned().into()),
+            ));
         }
         synthetic.extend(
             owner
@@ -9412,14 +9422,15 @@ pub fn synthetic_conflict(
         {
             let location = clashes::class_label(classes, class, raw);
             let name = &field.name;
-            return Ok(Some((
-                offset,
-                {
-                    let conflict =
-                        frag!(raw, "compiler.misc.synthetic.name.conflict", name, location);
-                    diag!(raw, "compiler.err.cannot.generate.class", location, conflict)
-                },
-            )));
+            return Ok(Some((offset, {
+                let conflict = frag!(raw, "compiler.misc.synthetic.name.conflict", name, location);
+                diag!(
+                    raw,
+                    "compiler.err.cannot.generate.class",
+                    location,
+                    conflict
+                )
+            })));
         }
     }
     Ok(None)

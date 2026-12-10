@@ -133,10 +133,18 @@ fn candidate_note(raw: bool, index: usize, symbol: &str, signature: Option<Strin
             "(compiler.misc.applicable.method.found.1: {index}, {symbol}, (compiler.misc.partial.inst.sig: {sig}))"
         ),
         (true, None) => format!("(compiler.misc.applicable.method.found: {index}, {symbol}, null)"),
-        (false, Some(sig)) => format!(
-            "      #{index} applicable method found: {symbol}\n        (partially instantiated to: {sig})"
-        ),
-        (false, None) => format!("      #{index} applicable method found: {symbol}"),
+        (false, Some(sig)) => {
+            let sig = crate::messages::msg!("compiler.misc.partial.inst.sig", sig);
+            crate::messages::msg!(
+                "compiler.misc.applicable.method.found.1",
+                index,
+                symbol,
+                sig
+            )
+        }
+        (false, None) => {
+            crate::messages::msg!("compiler.misc.applicable.method.found", index, symbol)
+        }
     }
 }
 
@@ -268,8 +276,7 @@ impl Notes {
                         return printer().print(&clauses.plain_type(ty, scope));
                     }
                     if ctx.deferred_result(arg) {
-                        (crate::messages::diag!(raw, "compiler.misc.type.none"))
-                        .to_owned()
+                        (crate::messages::diag!(raw, "compiler.misc.type.none")).to_owned()
                     } else {
                         if *ty == Type::Null && !raw {
                             "<null>".into()
@@ -431,17 +438,22 @@ impl Notes {
         clauses: String,
     ) {
         let raw = self.raw;
-        let tail = match (raw, candidates.is_empty()) {
-            (_, true) => String::new(),
-            (true, false) => format!(",{{{}}}", candidates.join(",")),
-            (false, false) => format!("\n  candidates:\n{}", candidates.join("\n")),
-        };
         let message = if raw {
+            let tail = if candidates.is_empty() {
+                String::new()
+            } else {
+                format!(",{{{}}}", candidates.join(","))
+            };
             format!("{KEY}: {name}, {site}, {selected_index}, {phase}, {args}, {explicit}{tail}")
         } else {
-            format!(
-                "Note: resolving method {name} in type {site} to candidate {selected_index}\n  phase: {phase}\n  with actuals: {args}\n  with type-args: {explicit}{tail}"
-            )
+            let args: [&dyn std::fmt::Display; 6] =
+                [&name, &site, &selected_index, &phase, &args, &explicit];
+            let mut text = crate::messages::multiline(KEY, &args, &candidates);
+            if candidates.is_empty() {
+                // Without candidates, the template's closing `candidates:` line is dropped.
+                text.truncate(text.rfind('\n').unwrap_or(text.len()));
+            }
+            format!("Note: {text}")
         };
         let mut path = self.arguments.borrow().clone();
         path.push((position.0, 1, 0));

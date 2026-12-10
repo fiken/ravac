@@ -1,6 +1,7 @@
 use super::names::NameScope;
 use super::{TypePrinter, method_symbol, print_types};
 use crate::classpath::Classes;
+use crate::messages;
 use crate::signature::{formals, scoped_parameters};
 use crate::syntax::{CapturedType, Class, Method, Type};
 use std::fmt::Write;
@@ -194,7 +195,9 @@ impl<'a> WhereClauses<'a> {
                 self.visit_in(classes, outer, scope);
                 self.visit_in(classes, inner, scope);
             }
-            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => self.visit_in(classes, t, scope),
+            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => {
+                self.visit_in(classes, t, scope)
+            }
             Type::Capture(c) if !self.captures.contains(c) => {
                 self.captures.push(c.as_ref().clone());
                 self.visit_in(classes, &c.wildcard, scope);
@@ -321,9 +324,11 @@ impl<'a> WhereClauses<'a> {
         let mut clauses = Self::default();
         for (name, ty) in formals {
             if let Type::Variable(_, bound) = ty {
-                clauses
-                    .variables
-                    .push(((*name).into(), (**bound).clone(), Origin::Declared(scope)));
+                clauses.variables.push((
+                    (*name).into(),
+                    (**bound).clone(),
+                    Origin::Declared(scope),
+                ));
             }
         }
         if let Some((_, params)) = method
@@ -374,16 +379,16 @@ impl<'a> WhereClauses<'a> {
                 .any(|(_, _, origin)| matches!(origin, Origin::Fresh(other) if *other == id))
             {
                 let shown = name.rsplit('.').next().unwrap().to_owned();
-                self.variables.push((shown, bound.clone(), Origin::Fresh(id)));
+                self.variables
+                    .push((shown, bound.clone(), Origin::Fresh(id)));
                 self.visit(classes, &bound, scope);
             }
         }
         crate::syntax::map_variables(ty, &|name, bound| {
             let id = format!("{candidate}:{name}");
-            let index = self
-                .variables
-                .iter()
-                .position(|(_, _, origin)| matches!(origin, Origin::Fresh(other) if *other == id))?;
+            let index = self.variables.iter().position(
+                |(_, _, origin)| matches!(origin, Origin::Fresh(other) if *other == id),
+            )?;
             let label = self
                 .plain_label(index)
                 .unwrap_or_else(|| self.variables[index].0.clone());
@@ -486,12 +491,9 @@ impl<'a> WhereClauses<'a> {
                 .map(name)
                 .collect::<Vec<_>>()
                 .join(",");
-            let label = if self.variables.len() == 1 {
-                "is a type-variable"
-            } else {
-                "are type-variables"
-            };
-            write!(text, "\n  where {names} {label}:").unwrap();
+            let plural = if self.variables.len() == 1 { "" } else { ".1" };
+            let key = format!("compiler.misc.where.description.typevar{plural}");
+            write!(text, "\n  {}", messages::text(&key, &[&names])).unwrap();
             let mut printer = self.plain_printer(classes);
             for (index, (_, bound, origin)) in self.variables.iter().enumerate() {
                 let name = name(index);
@@ -505,16 +507,12 @@ impl<'a> WhereClauses<'a> {
                             Some(method) => {
                                 ("method", self.plain_symbol(classes, *scope, &method.name))
                             }
-                            None => (
-                                scope.0.diagnostic_kind(),
-                                printer.class_name(&scope.0.name),
-                            ),
+                            None => (scope.0.diagnostic_kind(), printer.class_name(&scope.0.name)),
                         };
-                        write!(
-                            text,
-                            "\n    {name} extends {bounds} declared in {kind} {location}"
-                        )
-                        .unwrap();
+                        let kind = messages::kind(false, kind);
+                        let args: [&dyn std::fmt::Display; 4] = [&name, &bounds, &kind, &location];
+                        let clause = messages::text("compiler.misc.where.typevar", &args);
+                        write!(text, "\n    {clause}").unwrap();
                     }
                     Origin::Fresh(_) => {
                         let bounds = match bound {
@@ -525,7 +523,9 @@ impl<'a> WhereClauses<'a> {
                                 .join(","),
                             ty => self.plain_printed(classes, ty),
                         };
-                        write!(text, "\n    {name} extends {bounds}").unwrap();
+                        let clause =
+                            messages::text("compiler.misc.where.fresh.typevar", &[&name, &bounds]);
+                        write!(text, "\n    {clause}").unwrap();
                     }
                 }
             }
@@ -535,27 +535,22 @@ impl<'a> WhereClauses<'a> {
                 .map(|i| format!("CAP#{i}"))
                 .collect::<Vec<_>>()
                 .join(",");
-            let label = if self.captures.len() == 1 {
-                "is a fresh type-variable"
-            } else {
-                "are fresh type-variables"
-            };
-            write!(text, "\n  where {names} {label}:").unwrap();
+            let plural = if self.captures.len() == 1 { "" } else { ".1" };
+            let key = format!("compiler.misc.where.description.captured{plural}");
+            write!(text, "\n  {}", messages::text(&key, &[&names])).unwrap();
             for (i, capture) in self.captures.iter().enumerate() {
                 let upper = self.plain_printed(classes, &capture.upper);
-                let lower = match &capture.wildcard {
-                    Type::Super(lower) => {
-                        format!(" super: {}", self.plain_printed(classes, lower))
-                    }
-                    _ => String::new(),
+                let (key, lower) = match &capture.wildcard {
+                    Type::Super(lower) => (
+                        "compiler.misc.where.captured",
+                        self.plain_printed(classes, lower),
+                    ),
+                    _ => ("compiler.misc.where.captured.1", String::new()),
                 };
                 let wildcard = self.plain_printed(classes, &capture.wildcard);
-                write!(
-                    text,
-                    "\n    CAP#{} extends {upper}{lower} from capture of {wildcard}",
-                    i + 1
-                )
-                .unwrap();
+                let name = format!("CAP#{}", i + 1);
+                let args: [&dyn std::fmt::Display; 4] = [&name, &upper, &lower, &wildcard];
+                write!(text, "\n    {}", messages::text(key, &args)).unwrap();
             }
         }
         text

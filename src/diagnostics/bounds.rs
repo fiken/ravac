@@ -1,5 +1,5 @@
-use crate::messages::diag;
 use super::{Classes, DeclarationError, Type, TypePrinter};
+use crate::messages::diag;
 
 pub(crate) enum SupertypeKind {
     Interface,
@@ -56,8 +56,9 @@ impl TypeArity {
                 let name = TypePrinter::new(classes).qualified(raw).class_name(name);
                 crate::messages::diag!(raw, "compiler.err.type.doesnt.take.params", name)
             }
-            Self::Expected(n) if raw => format!("compiler.err.wrong.number.type.args: {n}"),
-            Self::Expected(n) => format!("wrong number of type arguments; required {n}"),
+            Self::Expected(n) => {
+                crate::messages::diag!(raw, "compiler.err.wrong.number.type.args", n)
+            }
         }
     }
 }

@@ -756,7 +756,10 @@ pub fn compile_shared<'a>(
             && crate::syntax::records::object_method_name(&component.name)
         {
             let Some(errors) = diagnostics.as_deref_mut() else {
-                return Err(msg!("compiler.err.illegal.record.component.name", component.name));
+                return Err(msg!(
+                    "compiler.err.illegal.record.component.name",
+                    component.name
+                ));
             };
             errors.push(BodyDiagnostic {
                 offset,
@@ -1061,7 +1064,7 @@ pub fn compile_shared<'a>(
             && code.exceeds_size_limit()?
         {
             let Some(errors) = diagnostics.as_deref_mut() else {
-                return Err(format!("{}: code too large", method.name));
+                return Err(format!("{}: method code exceeds 64 KiB", method.name));
             };
             let offset = method
                 .source_span

@@ -96,9 +96,9 @@ impl<'a> Output<'a> {
                     );
                 } else {
                     diagnosticln!(
-                        "{}:{line}: error: error writing source; cannot overwrite input file {}",
+                        "{}:{line}: error: {}",
                         input.display(),
-                        path.display()
+                        crate::messages::msg!(key, path.display())
                     );
                     let (original, offset) = self.texts[file].original_position(sites.declaration);
                     if let Some(source) = original.lines().nth(line - 1) {

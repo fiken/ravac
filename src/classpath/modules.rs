@@ -43,7 +43,7 @@ impl ModuleOptions {
         for option in &self.patches {
             let (module, path) = patch(option);
             if module.is_empty() || path.is_empty() {
-                return Err(format!("bad value for --patch-module option: '{option}'"));
+                return Err(format!("invalid --patch-module value: '{option}'"));
             }
             paths.extend(std::env::split_paths(path));
         }
@@ -569,14 +569,26 @@ impl SystemModules {
                 frag!(raw, &key("not.exported.to.module"), package, owner, reader)
             }
             (Some(_), Hidden::NotExported) => frag!(raw, &key("not.exported"), package, owner),
-            (None, Hidden::NotRead) => frag!(raw, &key("does.not.read.from.unnamed"), package, owner),
+            (None, Hidden::NotRead) => {
+                frag!(raw, &key("does.not.read.from.unnamed"), package, owner)
+            }
             (None, Hidden::NotExportedTo) => {
-                frag!(raw, &key("not.exported.to.module.from.unnamed"), package, owner)
+                frag!(
+                    raw,
+                    &key("not.exported.to.module.from.unnamed"),
+                    package,
+                    owner
+                )
             }
             (None, Hidden::NotExported) => {
                 frag!(raw, &key("not.exported.from.unnamed"), package, owner)
             }
         };
-        Some(diag!(raw, "compiler.err.package.not.visible", package, detail))
+        Some(diag!(
+            raw,
+            "compiler.err.package.not.visible",
+            package,
+            detail
+        ))
     }
 }

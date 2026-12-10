@@ -628,7 +628,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 )?;
                 self.code.default_value(ty);
             }
-            (_, None) => return Err("missing return value".into()),
+            (_, None) => return Err(crate::messages::msg!("compiler.misc.missing.ret.val")),
             (_, Some(expr)) if self.inferred_returns.is_some() => {
                 let actual = self.probe_return(&expr.expr)?;
                 // A void result bounds the return type like an expression body's.

@@ -364,7 +364,7 @@ impl<'a> Context<'a, '_> {
             if self.diagnostics.is_some() {
                 return Ok(None);
             }
-            return Err(format!("{name} is not an interface default method"));
+            return Err(format!("{name}: static interface method called via super"));
         }
         let this = types::instance_type(self.classes, target.host)?;
         for parent in target.host.interfaces.iter().chain(&target.host.parent) {

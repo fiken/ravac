@@ -42,12 +42,11 @@ impl AccessScope {
             Self::Element => ("element", ""),
             Self::Lambda => ("lambda", "[serial] "),
         };
+        let key = format!("compiler.warn.access.to.member.from.serializable.{scope}");
         if raw {
-            format!("compiler.warn.access.to.member.from.serializable.{scope}: {member}")
+            format!("{key}: {member}")
         } else {
-            format!(
-                "warning: {label}access to member {member} from serializable {scope} can be publicly accessible to untrusted code"
-            )
+            format!("warning: {label}{}", crate::messages::msg!(&key, member))
         }
     }
 
@@ -211,11 +210,7 @@ pub(crate) fn check(
         check.constructor()?;
         if !class.fields.iter().any(|f| f.name == "serialVersionUID") {
             let name = check.class_name();
-            check.warn(
-                "missing.SVUID",
-                &[&name],
-                format!("{name} has no serialVersionUID"),
-            );
+            check.warn("missing.SVUID", &[&name]);
         }
     }
     let check_fields = ordinary
@@ -250,13 +245,9 @@ impl Checker<'_> {
             .unwrap_or_else(|| self.classes.qualified_name(&self.class.name))
     }
 
-    fn warn_at(
-        &mut self,
-        offset: usize,
-        key: &'static str,
-        arguments: &[&str],
-        description: String,
-    ) {
+    fn warn_at(&mut self, offset: usize, key: &'static str, arguments: &[&str]) {
+        let args: Vec<&dyn std::fmt::Display> = arguments.iter().map(|a| a as _).collect();
+        let description = crate::messages::message(&format!("compiler.warn.{key}"), &args);
         self.events.push(Warning {
             offset,
             kind: WarningKind::Serial(Diagnostic {
@@ -269,8 +260,8 @@ impl Checker<'_> {
         });
     }
 
-    fn warn(&mut self, key: &'static str, arguments: &[&str], description: String) {
-        self.warn_at(self.member, key, arguments, description);
+    fn warn(&mut self, key: &'static str, arguments: &[&str]) {
+        self.warn_at(self.member, key, arguments);
     }
 
     fn constructor(&mut self) -> Result<()> {
@@ -282,11 +273,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|m| no_args(m) && m.flags & PUBLIC != 0)
             {
-                self.warn(
-                    "externalizable.missing.public.no.arg.ctor",
-                    &[],
-                    "an Externalizable class needs a public no-argument constructor".into(),
-                );
+                self.warn("externalizable.missing.public.no.arg.ctor", &[]);
             }
         } else {
             let mut parent = self.class.parent.as_deref();
@@ -297,11 +284,7 @@ impl Checker<'_> {
                         no_args(m) && (m.flags & PRIVATE != 0 || class.outer_instance().is_some())
                     }) {
                         let name = self.classes.qualified_name(name);
-                        self.warn(
-                            "serializable.missing.access.no.arg.ctor",
-                            &[&name],
-                            format!("no accessible no-argument constructor in {name}"),
-                        );
+                        self.warn("serializable.missing.access.no.arg.ctor", &[&name]);
                     }
                     break;
                 }
@@ -320,18 +303,10 @@ impl Checker<'_> {
             && !crate::types::assignable(self.classes, element, &Type::Object(SERIALIZABLE.into()))?
         {
             if element == ty {
-                self.warn(
-                    "non.serializable.instance.field",
-                    &[],
-                    "instance field has a non-serializable type".into(),
-                );
+                self.warn("non.serializable.instance.field", &[]);
             } else {
                 let name = TypePrinter::new(self.classes).print(element);
-                self.warn(
-                    "non.serializable.instance.field.array",
-                    &[&name],
-                    format!("array element type {name} is not serializable"),
-                );
+                self.warn("non.serializable.instance.field.array", &[&name]);
             }
         }
         Ok(())
@@ -375,75 +350,34 @@ impl Checker<'_> {
             return;
         }
         if self.class.flags & ENUM != 0 {
-            self.warn(
-                "ineffectual.serial.field.enum",
-                &[name],
-                format!("enum serialization ignores {name}"),
-            );
+            self.warn("ineffectual.serial.field.enum", &[name]);
         } else if name == "serialVersionUID" {
             let owner = self.class_name();
             if field.flags & (STATIC | FINAL) != STATIC | FINAL {
-                self.warn(
-                    "improper.SVUID",
-                    &[&owner],
-                    format!("{owner}.serialVersionUID must be static and final"),
-                );
+                self.warn("improper.SVUID", &[&owner]);
             }
             if field.ty != Type::Long {
-                self.warn(
-                    "long.SVUID",
-                    &[&owner],
-                    format!("{owner}.serialVersionUID must have type long"),
-                );
+                self.warn("long.SVUID", &[&owner]);
             }
             if field.constant.get().is_none() && !self.literal_constant(field) {
-                self.warn(
-                    "constant.SVUID",
-                    &[&owner],
-                    format!("{owner}.serialVersionUID must be a compile-time constant"),
-                );
+                self.warn("constant.SVUID", &[&owner]);
             }
         } else if self.class.flags & INTERFACE != 0 {
-            self.warn(
-                "ineffectual.serial.field.interface",
-                &[],
-                format!("serialization ignores interface field {name}"),
-            );
+            self.warn("ineffectual.serial.field.interface", &[]);
         } else if self.class.components.is_some() {
-            self.warn(
-                "ineffectual.serial.field.record",
-                &[],
-                format!("record serialization ignores {name}"),
-            );
+            self.warn("ineffectual.serial.field.record", &[]);
         } else {
             if field.flags & (PRIVATE | STATIC | FINAL) != PRIVATE | STATIC | FINAL {
-                self.warn(
-                    "improper.SPF",
-                    &[],
-                    format!("{name} must be private, static and final"),
-                );
+                self.warn("improper.SPF", &[]);
             }
             if field.ty != Type::Object("java/io/ObjectStreamField".into()).array_of(1) {
-                self.warn(
-                    "OSF.array.SPF",
-                    &[],
-                    format!("{name} must have type java.io.ObjectStreamField[]"),
-                );
+                self.warn("OSF.array.SPF", &[]);
             }
             if self.external {
-                self.warn(
-                    "ineffectual.serial.field.externalizable",
-                    &[],
-                    format!("externalization ignores {name}"),
-                );
+                self.warn("ineffectual.serial.field.externalizable", &[]);
             }
             if let Some(site) = self.null_fields.iter().find(|s| s.field == self.member) {
-                self.warn_at(
-                    site.null,
-                    "SPF.null.init",
-                    &[],
-                    format!("{name} is initialized to null"),
-                );
+                self.warn_at(site.null, "SPF.null.init", &[]);
             }
         }
     }
@@ -461,17 +395,9 @@ impl Checker<'_> {
                 && matches!(m.params.as_slice(), [(_, ty)] if ty.declared_name() == Some(external_param))
             {
                 if self.class.flags & ENUM != 0 {
-                    self.warn(
-                        "ineffectual.extern.method.enum",
-                        &[name],
-                        format!("enum serialization ignores {name}"),
-                    );
+                    self.warn("ineffectual.extern.method.enum", &[name]);
                 } else if self.class.components.is_some() {
-                    self.warn(
-                        "ineffectual.externalizable.method.record",
-                        &[name],
-                        format!("record serialization ignores {name}"),
-                    );
+                    self.warn("ineffectual.externalizable.method.record", &[name]);
                 }
             }
         }
@@ -491,59 +417,31 @@ impl Checker<'_> {
             _ => return Ok(()),
         };
         if self.class.flags & ENUM != 0 {
-            self.warn(
-                "ineffectual.serial.method.enum",
-                &[name],
-                format!("enum serialization ignores {name}"),
-            );
+            self.warn("ineffectual.serial.method.enum", &[name]);
             return Ok(());
         }
         if self.class.flags & INTERFACE != 0 {
             if !returns_object && m.flags & PRIVATE == 0 {
-                self.warn(
-                    "non.private.method.weaker.access",
-                    &[],
-                    format!("implementing {name} precludes a private serialization method"),
-                );
+                self.warn("non.private.method.weaker.access", &[]);
             } else if returns_object && m.flags & (STATIC | ABSTRACT | PRIVATE) == 0 {
-                self.warn(
-                    "default.ineffective",
-                    &[],
-                    format!("serialization ignores the default method {name}"),
-                );
+                self.warn("default.ineffective", &[]);
             }
             return Ok(());
         }
         if self.class.components.is_some() && !returns_object {
-            self.warn(
-                "ineffectual.serial.method.record",
-                &[name],
-                format!("record serialization ignores {name}"),
-            );
+            self.warn("ineffectual.serial.method.record", &[name]);
             return Ok(());
         }
         if returns_object {
             if m.flags & (STATIC | ABSTRACT) != 0 {
-                self.warn(
-                    "serial.concrete.instance.method",
-                    &[name],
-                    format!("{name} must be a concrete instance method"),
-                );
+                self.warn("serial.concrete.instance.method", &[name]);
             }
         } else {
             if m.flags & PRIVATE == 0 {
-                self.warn(
-                    "serial.method.not.private",
-                    &[name],
-                    format!("{name} must be private"),
-                );
+                self.warn("serial.method.not.private", &[name]);
             }
             if m.flags & STATIC != 0 {
-                self.warn(
-                    "serial.method.static",
-                    &[name],
-                    format!("{name} must be an instance method"),
-                );
+                self.warn("serial.method.static", &[name]);
             }
         }
         let ret = if returns_object {
@@ -557,7 +455,6 @@ impl Checker<'_> {
             self.warn(
                 "serial.method.unexpected.return.type",
                 &[name, &actual, &expected],
-                format!("{name} returns {actual}, expected {expected}"),
             );
         }
         if let Some(expected) = stream {
@@ -566,25 +463,12 @@ impl Checker<'_> {
                 [(_, ty)] => {
                     let actual = TypePrinter::new(self.classes).print(ty);
                     let expected = self.classes.qualified_name(expected);
-                    self.warn(
-                        "serial.method.parameter.type",
-                        &[name, &expected, &actual],
-                        format!("{name} takes a {expected} parameter"),
-                    );
+                    self.warn("serial.method.parameter.type", &[name, &expected, &actual]);
                 }
-                args => self.warn(
-                    "serial.method.one.arg",
-                    &[name, &args.len().to_string()],
-                    format!("{name} requires one parameter"),
-                ),
+                args => self.warn("serial.method.one.arg", &[name, &args.len().to_string()]),
             }
         } else if let Some(offset) = span.first_parameter {
-            self.warn_at(
-                offset,
-                "serial.method.no.args",
-                &[name],
-                format!("{name} takes no parameters"),
-            );
+            self.warn_at(offset, "serial.method.no.args", &[name]);
         }
         let mut signatures = m
             .binary_signature
@@ -609,19 +493,11 @@ impl Checker<'_> {
                 let exception = signature
                     .and_then(|s| s.strip_prefix('T')?.strip_suffix(';'))
                     .map_or_else(|| self.classes.qualified_name(ty), str::to_owned);
-                self.warn(
-                    "serial.method.unexpected.exception",
-                    &[name, &exception],
-                    format!("{name} declares unexpected exception {exception}"),
-                );
+                self.warn("serial.method.unexpected.exception", &[name, &exception]);
             }
         }
         if self.external && !returns_object {
-            self.warn(
-                "ineffectual.serial.method.externalizable",
-                &[name],
-                format!("externalization ignores {name}"),
-            );
+            self.warn("ineffectual.serial.method.externalizable", &[name]);
         }
         Ok(())
     }

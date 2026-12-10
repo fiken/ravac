@@ -110,7 +110,7 @@ class ProcessorHost {
                     if (names.remove(name)) {
                         errors.write((raw ? "" : "error: ") + "ravac: cannot run javac plug-in " + name + ": JavacTask is required");
                     } else {
-                        errors.write((raw ? "- compiler.err.plugin.not.found: " : "error: plug-in not found: ") + name);
+                        errors.write("\u0001" + name);
                     }
                     errors.write(0);
                 }

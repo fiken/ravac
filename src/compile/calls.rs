@@ -673,9 +673,7 @@ impl<'a> Candidate<'a> {
                 .unwrap_or_else(|| self.owner.declaration_type());
             (self.params, self.result) =
                 generics::member_signature(classes, self.owner, &site, self.method)?
-                    .unwrap_or_else(|| {
-                        generics::declared_member_types(classes, self.method)
-                    });
+                    .unwrap_or_else(|| generics::declared_member_types(classes, self.method));
             self.inferred_exceptions =
                 generics::receiver_throws(classes, self.owner, receiver, self.method);
         }
@@ -1189,7 +1187,7 @@ impl<'a> Context<'a, '_> {
                     return Ok(None);
                 }
                 return Err(format!(
-                    "no constructor of {} accepts these explicit type arguments",
+                    "no constructor of {} accepts the given type arguments",
                     owner.name
                 ));
             }
@@ -1201,9 +1199,10 @@ impl<'a> Context<'a, '_> {
         {
             for method in &mut methods {
                 for param in &mut method.params {
-                    for arg in args.iter().filter(|arg| {
-                        matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..))
-                    }) {
+                    for arg in args
+                        .iter()
+                        .filter(|arg| matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..)))
+                    {
                         *param = infer::uncapture(param, arg);
                     }
                 }
@@ -1687,8 +1686,9 @@ impl<'a> Context<'a, '_> {
         let spill = spill && !stacked;
         let held = self.code.held_count();
         if stacked {
-            self.code
-                .hold_below(vec![Held::Value(Type::Object(method.owner.name.clone().into()))])?;
+            self.code.hold_below(vec![Held::Value(Type::Object(
+                method.owner.name.clone().into(),
+            ))])?;
         }
         let mut saved = vec![];
         if spill {
@@ -1855,7 +1855,8 @@ impl<'a> Context<'a, '_> {
             return Ok(true);
         }
         // The invoked method decides, when overload resolution settles it without a target.
-        let Some((receiver, methods)) = infer::invoked_methods(self, receiver.as_deref(), name, args)
+        let Some((receiver, methods)) =
+            infer::invoked_methods(self, receiver.as_deref(), name, args)
         else {
             return Ok(false);
         };
@@ -1937,12 +1938,17 @@ impl<'a> Context<'a, '_> {
                 if let Some(&(_, arg)) = diamonds.iter().find(|(site, _)| *site == error.offset)
                     && let BodyError::Invocation(message) = &error.kind
                     && let Some(inner) = message
-                        .strip_prefix("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: ")
+                        .strip_prefix(
+                            "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: ",
+                        )
                         .and_then(|rest| rest.split_once("), "))
                         .map(|(_, inner)| &inner[..inner.len() - 1])
                 {
                     let Some(paren) = paren else {
-                        failed.get_or_insert((arg, message["compiler.err.prob.found.req: ".len()..].to_string()));
+                        failed.get_or_insert((
+                            arg,
+                            message["compiler.err.prob.found.req: ".len()..].to_string(),
+                        ));
                         continue;
                     };
                     error.kind =
@@ -1954,8 +1960,9 @@ impl<'a> Context<'a, '_> {
                 let BodyError::TargetMismatch { site, reason, .. } = &error.kind else {
                     continue;
                 };
-                let Some(&(_, _, arg)) =
-                    sites.iter().find(|&&(at, inner, _)| (at, inner) == (*site, error.offset))
+                let Some(&(_, _, arg)) = sites
+                    .iter()
+                    .find(|&&(at, inner, _)| (at, inner) == (*site, error.offset))
                 else {
                     continue;
                 };
@@ -3671,11 +3678,17 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         // Only an applicable nested call is typed before its own check fails.
-        let phases = [infer::Phase::Strict, infer::Phase::Loose, infer::Phase::Varargs];
+        let phases = [
+            infer::Phase::Strict,
+            infer::Phase::Loose,
+            infer::Phase::Varargs,
+        ];
         let receiver_type = receiver.ty();
         let applicable =
             |ctx: &Self, phase| infer::applicable(ctx, method, receiver_type, args, phase);
-        if phases.iter().any(|&phase| applicable(self, phase) != Some(false))
+        if phases
+            .iter()
+            .any(|&phase| applicable(self, phase) != Some(false))
             || !phases
                 .iter()
                 .any(|&phase| infer::applicable(self, nested, None, inner, phase) == Some(true))

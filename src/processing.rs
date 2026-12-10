@@ -120,7 +120,13 @@ impl<'a> Processing<'a> {
             fs::read_to_string(scratch.0.join("plugin-errors")).map_err(|e| e.to_string())?;
         for error in errors.split_terminator('\0') {
             if lint.error_count < lint.error_limit.0 {
-                diagnosticln!("{error}");
+                match error.strip_prefix('\u{1}') {
+                    Some(name) => {
+                        let key = "compiler.err.plugin.not.found";
+                        diagnosticln!("{}", crate::messages::error_line(raw, key, &[&name]));
+                    }
+                    None => diagnosticln!("{error}"),
+                }
             }
             lint.error_count += 1;
         }

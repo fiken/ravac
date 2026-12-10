@@ -1885,7 +1885,7 @@ impl Parser<'_> {
                 self.set_error_end(offset);
                 self.report_syntax_error(offset, DeclarationError::IllegalStartOfType);
                 self.resume_expression = Some(self.pos);
-                return Err("illegal start of type".into());
+                return Err(crate::messages::msg!("compiler.err.illegal.start.of.type"));
             }
             let start = self.words[self.pos].0;
             let ty = self.positioned_type_at(&mut annotations, kind, true, Some(&mut site))?;

@@ -89,14 +89,12 @@ impl Deprecation {
             )
         } else {
             let (category, suffix) = if self.removal {
-                ("removal", " and marked for removal")
+                ("removal", ".for.removal")
             } else {
                 ("deprecation", "")
             };
-            format!(
-                "warning: [{category}] {} in {owner} has been deprecated{suffix}",
-                self.symbol
-            )
+            let key = format!("compiler.warn.has.been.deprecated{suffix}");
+            crate::lint::warn(false, Some(category), &key, &[&self.symbol, &owner])
         }
     }
 }
@@ -541,7 +539,12 @@ pub(super) fn restricted_message(
 
     let name = classes.display_name(&owner.name, raw);
     let symbol = crate::diagnostics::display_method_symbol(classes, method, &method.name, raw);
-    let mut message = crate::lint::warn(raw, Some("restricted"), "compiler.warn.restricted.method", &[&name, &symbol]);
+    let mut message = crate::lint::warn(
+        raw,
+        Some("restricted"),
+        "compiler.warn.restricted.method",
+        &[&name, &symbol],
+    );
     if (!raw || classes.where_clauses)
         && let Some((_, params)) = method
             .binary_signature

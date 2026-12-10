@@ -309,7 +309,8 @@ impl Classes<'_> {
                         let file = self.diagnostic_classfile(&file)?;
                         format!("- {key}: {file}, java.lang.annotation.ElementType, {target}")
                     } else {
-                        format!("warning: unknown enum constant ElementType.{target}")
+                        let args: [&dyn std::fmt::Display; 3] = [&"", &"ElementType", &target];
+                        crate::lint::warn(false, None, key, &args)
                     };
                     lint.preview.warnings.push(lint.unpositioned(&message, raw));
                 }

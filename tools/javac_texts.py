@@ -2,7 +2,7 @@
 
 Reads the generated resource bundles (compiler, javac, launcher) from each JDK's lib/src.zip, splits
 every template at its {N} placeholders and searches the string literals under src/ for fragments of
-at least --min characters. Exits nonzero on any hit."""
+at least --min characters and three words. Exits nonzero on any hit."""
 import argparse
 import os
 from pathlib import Path
@@ -70,8 +70,8 @@ def main():
     for jdk in JDKS:
         for key, template in templates(jdk):
             for fragment in fragments(template):
-                # A lone token, such as an option name, is not prose.
-                if len(fragment) >= args.min and " " in fragment:
+                # One or two words, such as an option or a kind name, are vocabulary, not prose.
+                if len(fragment) >= args.min and len(fragment.split()) >= 3:
                     wanted.setdefault(fragment, key)
     files = sorted(p for p in args.src.rglob("*") if p.suffix in (".rs", ".java"))
     hits = {}

@@ -70,25 +70,17 @@ pub(crate) fn check_search_path(
         if path.as_os_str().is_empty() {
             return false;
         }
-        let mut report = |key: &str, message: String| {
+        let mut report = |key: &str| {
+            let key = format!("compiler.warn.{key}");
             if expected.active() {
-                expected.report(Some(&format!("compiler.warn.{key}")));
+                expected.report(Some(&key));
             }
-            warnings.push(if raw {
-                format!("- compiler.warn.{key}: {}", path.display())
-            } else {
-                format!("warning: [path] {message}")
-            });
+            let line = crate::messages::warning_line(raw, Some("path"), &key, &[&path.display()]);
+            warnings.push(line);
         };
         let Ok(metadata) = path.metadata() else {
             if warn && missing.insert(path.clone()) {
-                report(
-                    "path.element.not.found",
-                    format!(
-                        "bad path element \"{}\": no such file or directory",
-                        path.display()
-                    ),
-                );
+                report("path.element.not.found");
             }
             return false;
         };
@@ -111,15 +103,11 @@ pub(crate) fn check_search_path(
             if valid {
                 archives.extend(canonical);
             }
-            let (key, message) = if valid {
-                (
-                    "unexpected.archive.file",
-                    "Unexpected extension for archive file",
-                )
+            report(if valid {
+                "unexpected.archive.file"
             } else {
-                ("invalid.archive.file", "Unexpected file on path")
-            };
-            report(key, format!("{message}: {}", path.display()));
+                "invalid.archive.file"
+            });
         }
         valid
     });
@@ -2408,7 +2396,10 @@ impl<'a> Classes<'a> {
         depth: usize,
     ) -> Result<FieldSearch<'b>> {
         if depth > 1000 {
-            return Err(format!("cyclic inheritance involving {}", class.name));
+            return Err(crate::messages::msg!(
+                "compiler.err.cyclic.inheritance",
+                class.name
+            ));
         }
         if let Some(field) = self.entered_field(class, name, None)? {
             let visible = match field.flags & (PUBLIC | PROTECTED | PRIVATE) {

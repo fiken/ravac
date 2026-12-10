@@ -48,7 +48,11 @@ impl<'a> Parser<'a> {
             starts.into(),
         ))
     }
-    pub(super) fn explicit_constructor_args(&mut self, own: bool, selector: usize) -> Result<InvocationArgs> {
+    pub(super) fn explicit_constructor_args(
+        &mut self,
+        own: bool,
+        selector: usize,
+    ) -> Result<InvocationArgs> {
         if let Some(record) = &mut self.record_constructor
             && record.class_depth == self.class_order.len()
             && record.lambda_depth == self.lambda_names.len()
@@ -532,7 +536,10 @@ impl<'a> Parser<'a> {
         self.located_expr_in(ExpressionMode::Assignment)
     }
 
-    pub(in crate::syntax) fn located_expr_in(&mut self, mode: ExpressionMode) -> Result<LocatedExpr> {
+    pub(in crate::syntax) fn located_expr_in(
+        &mut self,
+        mode: ExpressionMode,
+    ) -> Result<LocatedExpr> {
         let mut offset = 0;
         let expr = self.expression(0, &mut offset, mode)?;
         Ok(LocatedExpr {
@@ -553,7 +560,11 @@ impl<'a> Parser<'a> {
         Some(op)
     }
 
-    pub(in crate::syntax) fn operand(&mut self, min: u8, mode: ExpressionMode) -> Result<(Expr, usize)> {
+    pub(in crate::syntax) fn operand(
+        &mut self,
+        min: u8,
+        mode: ExpressionMode,
+    ) -> Result<(Expr, usize)> {
         let start = self.words[self.pos].0;
         let mut offset = start;
         let expr = self.expression(min, &mut offset, mode)?;
@@ -566,7 +577,12 @@ impl<'a> Parser<'a> {
         self.expression(min, offset, ExpressionMode::Assignment)
     }
 
-    pub(in crate::syntax) fn expression(&mut self, min: u8, offset: &mut usize, mode: ExpressionMode) -> Result<Expr> {
+    pub(in crate::syntax) fn expression(
+        &mut self,
+        min: u8,
+        offset: &mut usize,
+        mode: ExpressionMode,
+    ) -> Result<Expr> {
         let first = self.pos;
         let start = self.words[first].0;
         *offset = start;
@@ -815,7 +831,7 @@ impl<'a> Parser<'a> {
                 let ch = value
                     .encode_utf16()
                     .next()
-                    .ok_or("empty character literal")?;
+                    .ok_or_else(|| crate::messages::msg!("compiler.err.empty.char.lit"))?;
                 let raw = self.words[self.pos - 1].0 + 1;
                 Expr::Char(self.source.surrogates.get(&raw).copied().unwrap_or(ch))
             } else {
@@ -1209,7 +1225,11 @@ impl<'a> Parser<'a> {
                         == Some(&local.binary)
                 {
                     let binary = local.binary.clone();
-                    Expr::ScopedName(name, Type::Object(binary.into()), self.words[self.pos - 1].0)
+                    Expr::ScopedName(
+                        name,
+                        Type::Object(binary.into()),
+                        self.words[self.pos - 1].0,
+                    )
                 } else {
                     Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }

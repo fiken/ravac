@@ -134,7 +134,7 @@ pub(super) fn check_string_constant(
             });
             Ok(())
         }
-        _ => Err("constant string too long".into()),
+        _ => Err(crate::messages::msg!("compiler.err.limit.string")),
     }
 }
 

@@ -18,11 +18,17 @@ fn canonical(path: &Path) -> PathBuf {
 impl ModuleSourcePath {
     pub fn add(&mut self, value: &str) -> Result<()> {
         if value.is_empty() {
-            return Err(msg!("compiler.err.no.value.for.option", "--module-source-path"));
+            return Err(msg!(
+                "compiler.err.no.value.for.option",
+                "--module-source-path"
+            ));
         }
         if let Some((name, paths)) = value.split_once('=') {
             if self.modules.iter().any(|(m, _)| m == name) {
-                return Err(msg!("compiler.err.repeated.value.for.module.source.path", name));
+                return Err(msg!(
+                    "compiler.err.repeated.value.for.module.source.path",
+                    name
+                ));
             }
             if name.is_empty() || paths.is_empty() || paths.contains('*') {
                 return Err(format!("invalid module-specific source path: {value}"));
@@ -46,7 +52,7 @@ impl ModuleSourcePath {
                         star = true;
                     } else if word.to_string_lossy().contains(['*', '{', '}']) {
                         return Err(format!(
-                            "unsupported module source path pattern: {}",
+                            "unsupported --module-source-path pattern: {}",
                             path.display()
                         ));
                     } else if star {
@@ -212,7 +218,8 @@ impl Selection {
             return Report::default();
         }
         let actual = unit.name();
-        let message = crate::messages::diag!(raw, "compiler.err.module.name.mismatch", actual, name);
+        let message =
+            crate::messages::diag!(raw, "compiler.err.module.name.mismatch", actual, name);
         self.descriptor_error(
             unit.located(
                 if self.explicit {
