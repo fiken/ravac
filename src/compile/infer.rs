@@ -3676,7 +3676,10 @@ impl<'e> Solver<'_, '_, 'e> {
                 // class with class-dependent constructor bounds, has its standalone type.
                 let returned = scopes.with_scope(&probe, e, |p| ReturnedDiamond::from_expr(p, e));
                 let lifted = match returned {
-                    Some(diamond) => diamond.lift(self)?,
+                    Some(diamond) => match diamond.lift(self)? {
+                        Some(lifted) => lifted,
+                        None => continue,
+                    },
                     None => {
                         match scopes.with_scope(&probe, e, |p| self.lift_returned_diamond(p, e)) {
                             Some(lifted) => lifted,
@@ -3896,7 +3899,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     Some(returns) => {
                         let mut types = returns.types;
                         for diamond in returns.diamonds {
-                            types.push(diamond.lift(self)?);
+                            types.extend(diamond.lift(self)?);
                         }
                         types
                     }
@@ -4106,7 +4109,9 @@ impl ReturnedDiamond {
         })
     }
 
-    fn lift(self, solver: &mut Solver<'_, '_, '_>) -> Option<Type> {
+    /// The lifted result, or `None` inside when the arguments alone reject the constructor: javac
+    /// gives that diamond an erroneous type, which bounds nothing.
+    fn lift(self, solver: &mut Solver<'_, '_, '_>) -> Option<Option<Type>> {
         let owner = solver.classes.get(&self.owner).ok()?;
         let first = solver.vars.len();
         let mut signature = solver.constructor_type(
@@ -4122,7 +4127,7 @@ impl ReturnedDiamond {
             signature.params.truncate(self.arguments.len());
         }
         if self.arguments.len() != signature.params.len() {
-            return None;
+            return Some(None);
         }
         let unchecked = std::mem::take(&mut solver.unchecked);
         let compatible =
@@ -4134,11 +4139,16 @@ impl ReturnedDiamond {
                     solver.argument_compatible(&arg, param).ok()
                 });
         let raw = std::mem::replace(&mut solver.unchecked, unchecked);
-        compatible?;
-        if raw {
-            return Some(signature.result.erased());
+        if compatible.is_none() {
+            return Some(None);
         }
-        Some(qualify_diamond(self.enclosing.as_ref(), signature.result))
+        if raw {
+            return Some(Some(signature.result.erased()));
+        }
+        Some(Some(qualify_diamond(
+            self.enclosing.as_ref(),
+            signature.result,
+        )))
     }
 }
 

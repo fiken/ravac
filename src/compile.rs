@@ -3616,7 +3616,14 @@ impl<'a, 'p> Context<'a, 'p> {
             ),
             Expr::MemberNew(base, new) => self.member_new(base, new, Some(ty)),
             Expr::New(owner, args, true, annotations) => {
-                self.new_object(owner, args, Some(ty), annotations)
+                let actual = self.new_object(owner, args, Some(ty), annotations)?;
+                // javac gives a failed diamond an erroneous type.
+                if self.failed_value_site.is_some() && self.discard_failed_value(expr, &actual) {
+                    self.code.default_value(ty);
+                    Ok(ty.clone())
+                } else {
+                    Ok(actual)
+                }
             }
             _ => {
                 if let Expr::ReferenceCast(Type::Intersection(_), ..) = expr {
