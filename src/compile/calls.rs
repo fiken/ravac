@@ -352,6 +352,10 @@ impl SelectedCall<'_, '_> {
             },
         );
         self.report_unchecked(classes, offset, end, positions);
+        self.warn_varargs_creation(classes, offset, end);
+    }
+
+    pub(super) fn warn_varargs_creation(&self, classes: &Classes<'_>, offset: usize, end: usize) {
         let method = self.method;
         if self.expand
             && method.target_error.is_none()

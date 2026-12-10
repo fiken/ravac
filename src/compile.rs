@@ -6805,6 +6805,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 positions,
             );
+            call.warn_varargs_creation(self.classes, allocation_args.offset, allocation_args.end);
         } else if self.pool.emitting
             && binary != owner.name
             && !raw_outer
@@ -6826,6 +6827,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 allocation_args.end,
                 &allocation_args.positions,
             );
+            call.warn_varargs_creation(self.classes, allocation_args.offset, allocation_args.end);
             for warning in &mut self.classes.warnings.borrow_mut()[start..] {
                 if let crate::lint::WarningKind::UncheckedCall { owner, kind, .. } =
                     &mut warning.kind
