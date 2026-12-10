@@ -4376,6 +4376,7 @@ GenericsRegressionTest_9.testGH4937
 GenericsRegressionTest_9.testGH4984
 GenericsRegressionTest_9.testGH5028
 GenericsRegressionTest_9.testGH5052
+GenericsRegressionTest_9.testGH5193
 GenericsRegressionTest_9.testGH5219
 GenericsRegressionTest_9.testIssue3907
 GenericsRegressionTest_9.testIssue3907_since
@@ -7040,6 +7041,7 @@ NegativeLambdaExpressionsTest.test037
 NegativeLambdaExpressionsTest.test038
 NegativeLambdaExpressionsTest.test040
 NegativeLambdaExpressionsTest.test041
+NegativeLambdaExpressionsTest.test042
 NegativeLambdaExpressionsTest.test043
 NegativeLambdaExpressionsTest.test044
 NegativeLambdaExpressionsTest.test045
