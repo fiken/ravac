@@ -6191,7 +6191,9 @@ LocalEnumTest.test177
 LocalEnumTest.test177#2
 LocalEnumTest.test179
 LocalEnumTest.test180
+LocalEnumTest.test180#2
 LocalEnumTest.test180a
+LocalEnumTest.test180a#2
 LocalEnumTest.test181
 LocalEnumTest.test182
 LocalEnumTest.test183
@@ -7581,8 +7583,10 @@ NullAnnotationTest.testBug530970_field_bin
 NullAnnotationTest.testBug530970_field_bin#2
 NullAnnotationTest.testBug530970_field_bin#3
 NullAnnotationTest.testBug530970_on_field_and_local
+NullAnnotationTest.testBug530970_on_field_and_local#2
 NullAnnotationTest.testBug530970_on_field_bin
 NullAnnotationTest.testBug530970_on_field_bin#2
+NullAnnotationTest.testBug530970_on_field_bin#3
 NullAnnotationTest.testBug530970_param
 NullAnnotationTest.testBug530970_param#2
 NullAnnotationTest.testBug530970_param_bin
@@ -8577,6 +8581,7 @@ NullTypeAnnotationTest.testBug448709_allocationExpression1
 NullTypeAnnotationTest.testBug448709_allocationExpression2
 NullTypeAnnotationTest.testBug448709_allocationExpression3
 NullTypeAnnotationTest.testBug448709b
+NullTypeAnnotationTest.testBug448777
 NullTypeAnnotationTest.testBug453475
 NullTypeAnnotationTest.testBug453475#2
 NullTypeAnnotationTest.testBug453475a
@@ -8680,6 +8685,7 @@ NullTypeAnnotationTest.testBug484926fields
 NullTypeAnnotationTest.testBug484926localDeclarationInForLoop
 NullTypeAnnotationTest.testBug484926locals
 NullTypeAnnotationTest.testBug484926nesting
+NullTypeAnnotationTest.testBug484926redundantNNBD
 NullTypeAnnotationTest.testBug484981
 NullTypeAnnotationTest.testBug484981#2
 NullTypeAnnotationTest.testBug484981b
@@ -8763,6 +8769,8 @@ NullTypeAnnotationTest.testBug501031btb#2
 NullTypeAnnotationTest.testBug501031return
 NullTypeAnnotationTest.testBug501449
 NullTypeAnnotationTest.testBug501464
+NullTypeAnnotationTest.testBug501564
+NullTypeAnnotationTest.testBug501564interface
 NullTypeAnnotationTest.testBug501598
 NullTypeAnnotationTest.testBug502112
 NullTypeAnnotationTest.testBug502112#2
@@ -8814,6 +8822,7 @@ NullTypeAnnotationTest.testBug530971#2
 NullTypeAnnotationTest.testBug530971_BTB
 NullTypeAnnotationTest.testBug530971_BTB#2
 NullTypeAnnotationTest.testBug530971_locally_redundant
+NullTypeAnnotationTest.testBug530971_locally_redundant#2
 NullTypeAnnotationTest.testBug530971_redundant
 NullTypeAnnotationTest.testBug530971_redundant#2
 NullTypeAnnotationTest.testBug531040
@@ -8892,6 +8901,7 @@ NullTypeAnnotationTest.testGH476
 NullTypeAnnotationTest.testGH5042
 NullTypeAnnotationTest.testGH5042b
 NullTypeAnnotationTest.testGH5070
+NullTypeAnnotationTest.testGH5070_returnType
 NullTypeAnnotationTest.testGH5249
 NullTypeAnnotationTest.testGH5249_inheritedBuilders
 NullTypeAnnotationTest.testGH5249_inheritedBuilders#2
