@@ -8,7 +8,7 @@ pub(super) enum AbstractArity {
     Variable,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MethodGroups<'a> {
     pub(super) methods: Vec<Candidate<'a>>,
     pub(super) peers: BTreeMap<usize, Vec<Candidate<'a>>>,

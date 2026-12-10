@@ -17,7 +17,11 @@ pub struct ClassLookups<'a> {
     pub(super) qualifiers: HashMap<String, Option<&'a Class>>,
     /// Classes in `new` expressions.
     pub(super) constructed: HashMap<String, &'a Class>,
+    /// `class_method_groups` by scope, super host, owner, receiver, name, arity and access.
+    groups: HashMap<GroupKey, MethodGroups<'a>>,
 }
+
+type GroupKey = (usize, usize, usize, Option<Type>, String, Option<usize>, u8);
 
 impl ClassLookups<'_> {
     /// Prepares the type name tables for the class at address `scope`.
@@ -38,6 +42,7 @@ pub(super) enum ConstructorUse {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 pub(super) enum MethodAccess {
     Invocation,
     Reference,
@@ -1350,6 +1355,37 @@ impl<'a> Context<'a, '_> {
     }
 
     fn class_method_groups(
+        &self,
+        super_host: Option<&'a Class>,
+        owner: &'a Class,
+        receiver: Option<&Type>,
+        name: &str,
+        arity: Option<usize>,
+        access: MethodAccess,
+    ) -> crate::classpath::HierarchyResult<MethodGroups<'a>> {
+        let key = (
+            std::ptr::from_ref(self.class) as usize,
+            super_host.map_or(0, |c| std::ptr::from_ref(c) as usize),
+            std::ptr::from_ref(owner) as usize,
+            receiver.cloned(),
+            name.to_owned(),
+            arity,
+            access as u8,
+        );
+        if let Some(groups) = self.method_owners.borrow().groups.get(&key) {
+            return Ok(groups.clone());
+        }
+        let groups =
+            self.class_method_groups_uncached(super_host, owner, receiver, name, arity, access)?;
+        let mut lookups = self.method_owners.borrow_mut();
+        if lookups.groups.len() >= 4096 {
+            lookups.groups.clear();
+        }
+        lookups.groups.insert(key, groups.clone());
+        Ok(groups)
+    }
+
+    fn class_method_groups_uncached(
         &self,
         super_host: Option<&'a Class>,
         owner: &'a Class,
