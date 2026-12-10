@@ -3677,9 +3677,26 @@ impl<'a> Context<'a, '_> {
             offset,
             polymorphic,
         } = shape;
-        let owner = &target.binary_owner().name;
         let constructor = target.name == "<init>";
         let instance = !constructor && target.flags & STATIC == 0;
+        // javac 25's lambda calls the method on its receiver parameter, so `Gen` qualifies the
+        // call with that parameter's type.
+        let mut binary_owner = target.binary_owner();
+        if self.classes.compiler_level >= 24
+            && instance
+            && !from_this
+            && super_target.is_none()
+            && bridge.is_none()
+            && polymorphic.is_none()
+            && target.owner.name != "java/lang/Object"
+            && let Some(Type::Object(site)) = inputs.first()
+            && *site != binary_owner.name
+            && self.classes.is_subtype(site, &binary_owner.name)?
+            && let Some(class) = self.classes.find(site)?
+        {
+            binary_owner = class;
+        }
+        let owner = &binary_owner.name;
         let outer = constructor && target.qualifier.outer_instance().is_some();
         let via_this = constructor && from_this && self.captures_via_this(target.owner)?;
         let mut adapter = lambda_method("lambda$".into(), !from_this, result.clone(), sam);
@@ -3763,7 +3780,7 @@ impl<'a> Context<'a, '_> {
                 slot += arg.width() as usize;
             }
         }
-        let interface = target.binary_owner().flags & INTERFACE != 0;
+        let interface = binary_owner.flags & INTERFACE != 0;
         let mut capture_slot = base
             + inputs[..start]
                 .iter()
