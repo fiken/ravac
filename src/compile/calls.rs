@@ -880,7 +880,23 @@ impl<'a> Candidate<'a> {
     pub(super) fn erase(&mut self) {
         self.raw_receiver = true;
         self.params = self.declared_params();
-        self.result = self.method.ret.erased();
+        // The erasure of a class type parameter with a missing bound is javac's error type.
+        let erroneous = matches!(&self.method.ret, Type::Variable(name, _) if {
+            let erroneous = self.owner.erroneous_formals(None);
+            !erroneous.is_empty()
+                && self
+                    .owner
+                    .signature
+                    .as_deref()
+                    .and_then(crate::signature::formals)
+                    .and_then(|(formals, _)| formals.iter().position(|(n, _)| n == name))
+                    .is_some_and(|i| erroneous.contains(&(i as u8)))
+        });
+        self.result = if erroneous {
+            self.method.ret.clone()
+        } else {
+            self.method.ret.erased()
+        };
         self.inferred_exceptions = None;
         self.fixed_parameters = true;
     }
