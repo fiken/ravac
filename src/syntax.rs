@@ -7962,7 +7962,8 @@ impl<'a> Parser<'a> {
         if self.release < 16 {
             let error = match self.peek() {
                 "interface" => Some(DeclarationError::LocalInterface),
-                "enum" => Some(DeclarationError::LocalEnum),
+                // javac's `blockStatement` checks only an `enum` without modifiers.
+                "enum" if self.words[self.pos].0 == start => Some(DeclarationError::LocalEnum),
                 _ => None,
             };
             if let Some(error) = error {
