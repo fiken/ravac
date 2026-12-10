@@ -3410,6 +3410,14 @@ impl<'a> Context<'a, '_> {
                             };
                             return Ok(None);
                         }
+                        if let Some(method) = selected
+                            && self.reject_by_nested_result(
+                                owner, receiver, methods, method, args, index, before, offset,
+                                check,
+                            )?
+                        {
+                            return Ok(None);
+                        }
                         if self.diagnostics.is_some()
                             && (result_failure.is_some()
                                 || typed.is_err()
@@ -3438,6 +3446,13 @@ impl<'a> Context<'a, '_> {
                     };
                     let before = self.diagnostic_count();
                     let typed = self.invocation_expr(arg, arg_context);
+                    if let Some(method) = selected
+                        && self.reject_by_nested_result(
+                            owner, receiver, methods, method, args, index, before, offset, check,
+                        )?
+                    {
+                        return Ok(None);
+                    }
                     if let Some(method) = selected
                         && let Some(param) = method.params.get(index)
                         && (self.diagnostics.as_deref().is_some_and(|errors| {
@@ -3513,6 +3528,91 @@ impl<'a> Context<'a, '_> {
             errors,
             captured,
         }))
+    }
+
+    /// javac's `generateReturnConstraints` rejects the enclosing call when the nested call's
+    /// result class cannot convert, before the nested call reports its own failure in
+    /// recovery, where its uninferred variables are `Object`.
+    #[allow(clippy::too_many_arguments)]
+    fn reject_by_nested_result(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &[Candidate<'a>],
+        method: &Candidate<'a>,
+        args: &[Expr],
+        index: usize,
+        before: usize,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+    ) -> Result<bool> {
+        let Expr::Call(nested_receiver, name, inner, None, _) = &args[index] else {
+            return Ok(false);
+        };
+        let Some(to) = method.params.get(index).and_then(Type::class_name) else {
+            return Ok(false);
+        };
+        if self.diagnostics.is_none() || self.diagnostic_count() <= before {
+            return Ok(false);
+        }
+        let Some(nested) = self.argument_methods(nested_receiver.as_deref(), name, inner)? else {
+            return Ok(false);
+        };
+        let [nested] = &nested[..] else {
+            return Ok(false);
+        };
+        if nested.flags & crate::syntax::STATIC == 0 {
+            return Ok(false);
+        }
+        let Some(recovered) = infer::recovered_result(self, nested, None) else {
+            return Ok(false);
+        };
+        if recovered.class_name().is_none_or(|from| {
+            self.classes.is_subtype(&from, &to).unwrap_or(true)
+        }) {
+            return Ok(false);
+        }
+        // Only an applicable nested call is typed before its own check fails.
+        let phases = [infer::Phase::Strict, infer::Phase::Loose, infer::Phase::Varargs];
+        let receiver_type = receiver.ty();
+        let applicable =
+            |ctx: &Self, phase| infer::applicable(ctx, method, receiver_type, args, phase);
+        if phases.iter().any(|&phase| applicable(self, phase) != Some(false))
+            || !phases
+                .iter()
+                .any(|&phase| infer::applicable(self, nested, None, inner, phase) == Some(true))
+        {
+            return Ok(false);
+        }
+        let mut known = vec![];
+        for (i, arg) in args.iter().enumerate() {
+            let ty = if i == index {
+                Some(recovered.clone())
+            } else {
+                self.evidence(arg)
+            };
+            let Some(ty) = ty else {
+                return Ok(false);
+            };
+            known.push(ty);
+        }
+        let end = self.diagnostic_count();
+        let errors = ArgumentErrors::default();
+        if !self.report_inapplicable(
+            owner,
+            receiver,
+            check.rejected(methods),
+            args,
+            Some((&known, &errors)),
+            offset,
+        )? {
+            return Ok(false);
+        }
+        if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+            let added = diagnostics.len() - end;
+            diagnostics[before..].rotate_right(added);
+        }
+        Ok(true)
     }
 
     pub(super) fn reject_cyclic_arguments(

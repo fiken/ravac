@@ -3148,6 +3148,20 @@ pub(super) fn check_phase_mismatch(
     None
 }
 
+/// A nested call's declared class result with its variables uninferred, as `Object`.
+pub(super) fn recovered_result(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+) -> Option<Type> {
+    let mut solver = Solver::new(ctx.classes);
+    let result = solver.method_type(method.owner, receiver, method)?.result;
+    if ivar(&result).is_some() {
+        return None;
+    }
+    Some(substitute(&result, &vec![Some(object()); solver.vars.len()]))
+}
+
 /// The reason javac's resolution of a sole candidate fails on a nested generic call: a
 /// dependency cycle whose variables `instantiateAsUninferredVars` cannot equate, or a
 /// result equal to a capture that does not fit the formal.
