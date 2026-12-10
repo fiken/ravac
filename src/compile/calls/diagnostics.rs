@@ -3128,6 +3128,19 @@ impl<'a> Context<'a, '_> {
             };
             let declared = if raw.is_some() {
                 Some(declaration.declared_params())
+            } else if matches!(receiver_type, ReceiverType::Lexical(_))
+                && declaration.flags & PRIVATE != 0
+                && !declaration.generic()
+                && !std::ptr::eq(self.class, declaration.owner)
+            {
+                // javac's logResolveError shows the method as a member of the enclosing class.
+                generics::member_signature(
+                    self.classes,
+                    declaration.owner,
+                    &self.class.declaration_type(),
+                    declaration.method,
+                )?
+                .map(|(params, _)| params)
             } else if declaration.generic() && !declaration.raw_receiver {
                 declaration.declared_parameters(self.classes, receiver)?
             } else {
