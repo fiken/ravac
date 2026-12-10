@@ -185,7 +185,12 @@ impl<'a> Context<'a, '_> {
             host,
             member,
             if instance { 0xb5 } else { 0xb3 },
-            (field.ty.descriptor(), args, field.ty.erased(), Default::default()),
+            (
+                field.ty.descriptor(),
+                args,
+                field.ty.erased(),
+                Default::default(),
+            ),
             access,
             Some(update),
         )
@@ -282,6 +287,17 @@ impl<'a> Context<'a, '_> {
                 });
                 index
             });
+        if self.classes.target_level < 11 {
+            let earlier = self
+                .classes
+                .sequence_paths
+                .borrow()
+                .get(bridges[index].sequence)
+                .is_some_and(|p| *self.classes.lower_path.borrow() < *p);
+            if earlier {
+                bridges[index].sequence = next_sequence(self.classes);
+            }
+        }
         let bridge = &bridges[index].bridge;
         if host.flags & INTERFACE != 0 {
             self.pool
@@ -303,10 +319,140 @@ fn access_number(classes: &Classes<'_>, host: &Class, key: String) -> usize {
     }
     let mut numbers = classes.access_numbers.borrow_mut();
     let accessed = numbers.entry(top.name.clone()).or_default();
-    accessed.iter().position(|k| *k == key).unwrap_or_else(|| {
+    let number = accessed.iter().position(|k| *k == key).unwrap_or_else(|| {
         accessed.push(key);
         accessed.len() - 1
-    })
+    });
+    // The access that `Lower` reaches first.
+    let place = (classes.lower_path.borrow().clone(), next_sequence(classes));
+    let mut positions = classes.access_positions.borrow_mut();
+    let positions = positions.entry(top.name.clone()).or_default();
+    if number == positions.len() {
+        positions.push(place);
+    } else if place < positions[number] {
+        positions[number] = place;
+    }
+    number
+}
+
+fn top_level<'c>(classes: &'c Classes<'_>, class: &'c Class) -> &'c Class {
+    let mut top = class;
+    while let Some(outer) = top.enclosing.as_deref()
+        && let Ok(class) = classes.get(outer)
+    {
+        top = class;
+    }
+    top
+}
+
+/// The `lower_path` of a member of `class`, unless `Lower` reaches it inside a method, as for a
+/// local or anonymous class.
+pub(super) fn lower_member_path(
+    classes: &Classes<'_>,
+    class: &Class,
+    offset: usize,
+) -> Option<Vec<usize>> {
+    let mut path = vec![offset];
+    let mut current = class;
+    loop {
+        if current.local.is_some() || current.anonymous.is_some() {
+            return None;
+        }
+        let Some(outer) = current.enclosing.as_deref() else {
+            break;
+        };
+        path.push(current.hierarchy_sites.as_ref()?.declaration);
+        current = classes.get(outer).ok()?;
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// Sets where `Lower` translates a member of `class` at `offset` until the scope ends.
+pub(super) fn enter_lower_member<'c, 'a>(
+    classes: &'c Classes<'a>,
+    class: &Class,
+    offset: usize,
+) -> LowerScope<'c, 'a> {
+    let previous = (classes.target_level < 11)
+        .then(|| lower_member_path(classes, class, offset))
+        .flatten()
+        .map(|path| classes.lower_path.replace(path));
+    LowerScope(classes, previous)
+}
+
+pub(super) struct LowerScope<'c, 'a>(&'c Classes<'a>, Option<Vec<usize>>);
+
+impl Drop for LowerScope<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(previous) = self.1.take() {
+            self.0.lower_path.replace(previous);
+        }
+    }
+}
+
+/// Before javac 24 `LambdaToMethod` runs before `Lower` and appends lambda bodies to their class.
+pub(super) fn enter_lambda<'c, 'a>(classes: &'c Classes<'a>, class: &Class) -> LowerScope<'c, 'a> {
+    let offset = if classes.compiler_level < 24 {
+        usize::MAX
+    } else {
+        return LowerScope(classes, None);
+    };
+    enter_lower_member(classes, class, offset)
+}
+
+/// Before nestmates javac numbers access methods as `Lower` translates the top-level class, outer
+/// members in source order around nested classes. ravac compiles nested classes first, so rename
+/// the access methods of a class's nest in that order once all are compiled.
+pub(crate) fn renumber_accesses(class: &Class, classes: &Classes<'_>, pool: &mut Pool) {
+    if classes.target_level >= 11 {
+        return;
+    }
+    let top = top_level(classes, class).name.clone();
+    let mut renumbering = classes.access_renumbering.borrow_mut();
+    let numbers = renumbering.entry(top.clone()).or_insert_with(|| {
+        let positions = classes.access_positions.borrow();
+        let positions = positions.get(&top).map_or(&[][..], Vec::as_slice);
+        let mut order: Vec<usize> = (0..positions.len()).collect();
+        order.sort_by(|&a, &b| positions[a].cmp(&positions[b]));
+        let mut numbers = vec![0; order.len()];
+        for (new, old) in order.into_iter().enumerate() {
+            numbers[old] = new;
+        }
+        numbers
+    });
+    let mut renames = HashMap::default();
+    for (old, &new) in numbers.iter().enumerate() {
+        if old != new {
+            for code in 0..100 {
+                renames.insert(
+                    format!("access${old}{code:02}"),
+                    format!("access${new}{code:02}"),
+                );
+            }
+        }
+    }
+    if !renames.is_empty() {
+        pool.rename_utf8(&renames);
+    }
+    let mut bridges = class.protected_calls.borrow_mut();
+    for bridge in bridges.iter_mut() {
+        if let Some(&new) = numbers.get(bridge.order.0) {
+            bridge.order.0 = new;
+            if let Some(name) = renames.get(&bridge.bridge.name) {
+                bridge.bridge.name = name.clone();
+            }
+        }
+    }
+    // Access methods follow the class's members in the order `Lower` creates them.
+    let paths = classes.sequence_paths.borrow();
+    let path = |sequence: usize| paths.get(sequence).map_or(&[][..], Vec::as_slice);
+    bridges.sort_by(|a, b| (path(a.sequence), a.sequence).cmp(&(path(b.sequence), b.sequence)));
+    let mut sequences: Vec<usize> = bridges.iter().map(|b| b.sequence).collect();
+    sequences.sort_unstable();
+    for (bridge, sequence) in bridges.iter_mut().zip(sequences) {
+        bridge.sequence = sequence;
+    }
 }
 
 pub(super) fn constructor_bridge(
@@ -333,6 +479,7 @@ pub(super) fn constructor_bridge(
         .iter()
         .position(|b| b.name == "<init>" && b.descriptor == descriptor)
     {
+        access_number(classes, owner, format!("{}|<init>{descriptor}", owner.name));
         return Ok(Some((
             owner.binary_descriptor(&bridges[index].bridge),
             index,
@@ -429,8 +576,8 @@ impl<'a> Context<'a, '_> {
         let Some(depth) = self.access_frames.iter().rposition(|f| !f.paused) else {
             return access_number(self.classes, host, key);
         };
-        if let Some(number) = known_access_number(self.classes, host, &key) {
-            return number;
+        if known_access_number(self.classes, host, &key).is_some() {
+            return access_number(self.classes, host, key);
         }
         for frame in &self.access_frames {
             if let Some((.., number)) = frame.entries.iter().find(|(k, ..)| *k == key) {
@@ -438,7 +585,9 @@ impl<'a> Context<'a, '_> {
             }
         }
         let number = PLACEHOLDER + self.classes.access_placeholders.get();
-        self.classes.access_placeholders.set(number - PLACEHOLDER + 1);
+        self.classes
+            .access_placeholders
+            .set(number - PLACEHOLDER + 1);
         self.access_frames[depth]
             .entries
             .push((key, host.name.clone(), number));
@@ -539,6 +688,11 @@ fn locally_nested(class: &Class, classes: &Classes<'_>) -> Result<bool> {
 fn next_sequence(classes: &Classes<'_>) -> usize {
     let sequence = classes.access_sequence.get();
     classes.access_sequence.set(sequence + 1);
+    if classes.target_level < 11 {
+        let mut paths = classes.sequence_paths.borrow_mut();
+        paths.resize(sequence, vec![]);
+        paths.push(classes.lower_path.borrow().clone());
+    }
     sequence
 }
 
@@ -628,8 +782,11 @@ impl Context<'_, '_> {
             self.code.load(0, &call.bridge.params[0].1)?;
             self.code.op(if inline { 0x5a } else { 0x59 }, 1);
         }
-        self.code
-            .indexed(if instance { 0xb4 } else { 0xb2 }, index, width - i32::from(instance));
+        self.code.indexed(
+            if instance { 0xb4 } else { 0xb2 },
+            index,
+            width - i32::from(instance),
+        );
         let stash = |ctx: &mut Self| {
             let op = match (instance, width) {
                 (true, 1) => 0x5a,
@@ -685,8 +842,10 @@ impl Context<'_, '_> {
                 stash(self);
             }
             FieldUpdate::Concat => {
-                self.code
-                    .load(usize::from(instance), &Type::Object("java/lang/Object".into()))?;
+                self.code.load(
+                    usize::from(instance),
+                    &Type::Object("java/lang/Object".into()),
+                )?;
                 let string = Type::Object("java/lang/String".into());
                 self.concat_strings(&[string.clone(), string])?;
                 stash(self);

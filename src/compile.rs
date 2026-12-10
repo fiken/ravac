@@ -665,6 +665,7 @@ impl ClassOutput {
                         code.remove_outer_this_store(classes.null_check_outer_this)?;
                     }
                 }
+                protected::renumber_accesses(class, classes, &mut pool);
                 protected::emit(class, classes, &mut pool)?;
                 encode(class, *pool, methods, classes, None)?.ok_or("class file limit exceeded")?
             }
@@ -1478,16 +1479,16 @@ pub fn compile_shared<'a>(
             }
         }
         let mut uncaught = vec![];
+        let offset = method.source_span.as_deref().map_or(0, |s| s.start);
+        let lower = protected::enter_lower_member(classes, class, offset);
         let mut context = Context::new(class, classes, method, &mut pool);
         context.method_owners = method_owners.clone();
         context.serial_access = serial_access;
         context.uncaught = Some(&mut uncaught);
         context.diagnostics = diagnostics.as_deref_mut();
-        methods.push(
-            context
-                .compile_method(&mut delegates)
-                .map_err(|err| format!("{}: {err}", method.name))?,
-        );
+        let compiled = context.compile_method(&mut delegates);
+        drop(lower);
+        methods.push(compiled.map_err(|err| format!("{}: {err}", method.name))?);
         if class.anonymous.is_some() && method.source_span.as_deref().is_some() {
             anonymous_method_uncaught.append(&mut uncaught);
         } else if let Some(errors) = diagnostics.as_deref_mut() {
@@ -1640,7 +1641,9 @@ pub fn compile_shared<'a>(
     let owners = hierarchy::bridge_search_order(class, classes);
     pool.sort_bridges(|bridge| hierarchy::bridge_rank(&owners, bridge));
     if classes.compiler_level < 24 {
+        let lower = protected::enter_lower_member(classes, class, usize::MAX);
         protected::number_lambda_accesses(class, classes, &mut pool);
+        drop(lower);
         pool.order_lambdas();
     } else {
         // javac 23+ runs LambdaToMethod after Lower, over the members in source order.
@@ -3541,7 +3544,11 @@ impl<'a, 'p> Context<'a, 'p> {
         self.initializing_field = Some(field);
         // javac's TransPatterns wraps no record accessors of field initializers in MatchException.
         let accessors = self.code.record_accessors.replace(Vec::new());
+        let lower = field
+            .offset
+            .map(|offset| protected::enter_lower_member(self.classes, self.class, offset));
         let result = self.located_assignment(value, &field.ty);
+        drop(lower);
         self.code.record_accessors = accessors;
         result?;
         self.initializing_field = None;
@@ -9111,7 +9118,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn initializer(&mut self, body: &[Statement], offset: usize) -> Result<bool> {
         self.in_initializer_block = true;
+        let lower = protected::enter_lower_member(self.classes, self.class, offset);
         let normal = self.handler_block(body)?;
+        drop(lower);
         self.in_initializer_block = false;
         if !normal {
             self.flow_issue(Some(offset), BodyError::InitializerCompletion, || {

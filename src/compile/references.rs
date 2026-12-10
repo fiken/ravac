@@ -1740,6 +1740,7 @@ impl<'a> Context<'a, '_> {
         // javac's TransPatterns wraps a lambda body with record accessors in one handler.
         let record_scope = inner.locals.len();
         inner.code.record_accessors = Some(Vec::new());
+        let _lower = protected::enter_lambda(self.classes, self.class);
         match &lambda.body {
             LambdaBody::Value(value) => {
                 let expr = &value.expr;
@@ -2053,8 +2054,7 @@ impl<'a> Context<'a, '_> {
                     if assignable(self.classes, first, owner_type)?
                         || conversions::unchecked_conversion(self.classes, first, owner_type)? =>
                 {
-                    self
-                    .reference_search(
+                    self.reference_search(
                         base,
                         (owner, owner_type),
                         first,
@@ -3887,9 +3887,9 @@ impl<'a> Context<'a, '_> {
         let mut described = params.iter();
         // javac 25's `MemberReferenceToLambda` takes the descriptor's parameter types.
         if self.classes.compiler_level >= 24 {
-            let fixed = params.len().min(
-                usize::from(unbound) + method.params.len() - usize::from(expand),
-            );
+            let fixed = params
+                .len()
+                .min(usize::from(unbound) + method.params.len() - usize::from(expand));
             inputs.extend(params[..fixed].iter().map(Type::erased));
             if expand && let Some(Type::Array(element)) = method.params.last().map(Type::erased) {
                 inputs.extend(params[fixed..].iter().map(|_| (*element).clone()));

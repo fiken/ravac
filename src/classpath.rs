@@ -1134,6 +1134,15 @@ pub struct Classes<'a> {
     pub access_numbers: RefCell<HashMap<String, Vec<String>>>,
     pub access_placeholders: std::cell::Cell<usize>,
     pub access_sequence: std::cell::Cell<usize>,
+    /// Where javac's `Lower` translates the code being compiled: the source offsets of the
+    /// enclosing members from the top-level class down.
+    pub lower_path: RefCell<Vec<usize>>,
+    /// The `lower_path` and order of each entry of `access_numbers`.
+    pub access_positions: RefCell<HashMap<String, Vec<(Vec<usize>, usize)>>>,
+    /// The number each access method gets in `Lower` order, by top-level class.
+    pub access_renumbering: RefCell<HashMap<String, Vec<usize>>>,
+    /// The `lower_path` at each `access_sequence`.
+    pub sequence_paths: RefCell<Vec<Vec<usize>>>,
     /// Private constructors of local classes that javac makes package-private when another
     /// class calls them.
     pub relaxed_constructors: RefCell<crate::hash::HashSet<(String, String)>>,
@@ -1301,6 +1310,10 @@ impl<'a> Classes<'a> {
             access_numbers: Default::default(),
             access_placeholders: Default::default(),
             access_sequence: Default::default(),
+            lower_path: Default::default(),
+            access_positions: Default::default(),
+            access_renumbering: Default::default(),
+            sequence_paths: Default::default(),
             relaxed_constructors: Default::default(),
             lambda_accesses: Default::default(),
             local_groups: Default::default(),

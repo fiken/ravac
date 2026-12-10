@@ -1156,6 +1156,53 @@ public class T extends p1.X {
 }
 
 #[test]
+fn access_methods_follow_lower_order_across_nested_classes() {
+    let workspace = Workspace::new("access-order");
+    let file = workspace.0.join("X.java");
+    fs::write(
+        &file,
+        r#"import java.util.function.Supplier;
+public class X {
+    private int a = 1;
+    private static int s = 2;
+    private int m() { return a; }
+    private X() {}
+    private X(int k) { a = k; }
+    Inner first = new Inner();
+    class Inner {
+        private int i = a + s;
+        private Inner() {}
+        int go() {
+            Runnable r = new Runnable() { public void run() { a++; s += i; } };
+            r.run();
+            Supplier<Integer> f = () -> m() + i;
+            return f.get() + new X(3).a;
+        }
+        class Deep { int d() { return i + a + m(); } }
+    }
+    static class Nested {
+        private int n;
+        int q(X x) { return x.a + new X().m() + s; }
+    }
+    int after() { return new Nested().n + first.i + first.new Deep().d(); }
+    static { s = new Nested().q(new X()); }
+    public static void main(String[] args) {
+        X x = new X();
+        System.out.println(x.first.go() + x.after());
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    success(jdk("javac").args(["--release", "8", "-d"]).arg(&reference).arg(&file));
+    success(ravac().args(["--release", "8", "-d"]).arg(&ours).arg(&file));
+    for class in ["X", "X$Inner", "X$Inner$1", "X$Inner$Deep", "X$Nested"] {
+        assert_eq!(methods(&ours, class), methods(&reference, class), "{class}");
+    }
+}
+
+#[test]
 fn constant_conditions_and_pending_jumps_match_javac() {
     compare_methods(
         "constant-conditions",
