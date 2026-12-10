@@ -443,7 +443,7 @@ impl<'a> Parser<'a> {
             }
             flags |= FINAL;
         } else if is_enum {
-            let invalid = flags & !(PUBLIC | PRIVATE | PROTECTED | STATIC);
+            let invalid = flags & !(PUBLIC | PRIVATE | PROTECTED | STATIC | ENUM);
             if invalid & !(ABSTRACT | FINAL) != 0 {
                 return Err("invalid enum modifiers".into());
             }

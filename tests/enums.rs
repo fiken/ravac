@@ -97,3 +97,25 @@ public class Main {
     );
     assert_eq!(output, b"A int\nB String\nC generic null\nD generic o\n");
 }
+
+#[test]
+fn static_imports_find_member_types_inherited_by_source_enums() {
+    compare_diagnostics(
+        "enum-inherited-member-import",
+        &[
+            (
+                "p/Base.java",
+                "package p;\npublic interface Base { interface Listener { void on(); } class Nested {} }\n",
+            ),
+            (
+                "p/Holder.java",
+                "package p;\npublic class Holder { public enum Violation implements Base { A } }\n",
+            ),
+            (
+                "p/Use.java",
+                "package p;\nimport static p.Holder.Violation.Listener;\nimport static p.Holder.Violation.*;\npublic class Use { static void m(Listener l, Nested n) { l.on(); } }\n",
+            ),
+        ],
+        &[],
+    );
+}
