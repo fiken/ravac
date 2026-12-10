@@ -2266,11 +2266,18 @@ fn invocation(
             target_values = Some(values);
         } else if let Err(error) = attempt.return_compatible(&result_type, target) {
             target_error = Some(attempt.result_mismatch(error, &result_type, target, false));
-        } else if let Some(values) = attempt.solve() {
+        } else if let (Some(values), solved_unchecked) = {
+            // javac checks the instantiations against their bounds with the call's warner.
+            let returned = std::mem::take(&mut attempt.unchecked);
+            let values = attempt.solve();
+            let solved = attempt.unchecked;
+            attempt.unchecked |= returned;
+            (values, solved)
+        } {
             // javac solves a poly argument with `noWarnings`: unchecked bounds from its return
             // constraints do not erase it.
             if !argument {
-                unchecked_bounds |= attempt.unchecked_bounds;
+                unchecked_bounds |= attempt.unchecked_bounds || solved_unchecked;
             }
             target_values = Some(values);
         } else {
