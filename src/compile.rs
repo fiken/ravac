@@ -725,6 +725,47 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
         }));
     }
     starts.sort_unstable();
+    // javac's Flow visits the static initializers, checks the static finals, then visits the
+    // instance initializers and finally the methods.
+    let mut flow_groups: Vec<(usize, u8)> = class
+        .fields
+        .iter()
+        .filter_map(|f| Some((f.offset?, u8::from(f.flags & STATIC == 0))))
+        .chain(
+            class
+                .methods
+                .iter()
+                .filter_map(|m| Some((m.source_span.as_deref()?.start, 2))),
+        )
+        .chain(class.initializer_blocks.iter().map(|b| (b.offset, 1)))
+        .collect();
+    if let Some(method) = class.methods.iter().find(|m| m.name == "<clinit>") {
+        flow_groups.extend(method.body.iter().filter_map(|s| match s.kind {
+            Stmt::StaticBlock(start, ..) => Some((start, 0)),
+            _ => None,
+        }));
+    }
+    flow_groups.sort_unstable();
+    let static_finals: HashSet<usize> = class
+        .fields
+        .iter()
+        .filter(|f| f.flags & (STATIC | FINAL) == STATIC | FINAL)
+        .filter_map(|f| f.offset)
+        .collect();
+    let flow_group = |error: &BodyDiagnostic, member: usize| -> u8 {
+        if !error.requires_flow_analysis() {
+            return 0;
+        }
+        if matches!(error.kind, BodyError::Assignment(AssignmentError::Uninitialized, _))
+            && static_finals.contains(&error.offset)
+        {
+            return 0;
+        }
+        member
+            .checked_sub(1)
+            .and_then(|i| flow_groups.get(i))
+            .map_or(2, |&(_, group)| if group == 0 { 0 } else { group + 1 })
+    };
     // Flow checks the default constructor after the initializers.
     let initializers_end = class
         .fields
@@ -740,8 +781,20 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
             }
             _ => error.offset,
         };
+        let member = starts.partition_point(|&start| start <= order);
+        let group = flow_group(error, member);
+        let member = if group == 0
+            && error.requires_flow_analysis()
+            && matches!(error.kind, BodyError::Assignment(AssignmentError::Uninitialized, _))
+            && static_finals.contains(&error.offset)
+        {
+            usize::MAX
+        } else {
+            member
+        };
         (
-            starts.partition_point(|&start| start <= order),
+            group,
+            member,
             match error.kind {
                 BodyError::ConstructorPlacement(ConstructorPlacement::First(_), _) => (0, 0),
                 BodyError::ConstructorPlacement(ConstructorPlacement::Return(method_end), _) => {
