@@ -1902,7 +1902,8 @@ impl<'a> Context<'a, '_> {
             return;
         };
         for range in deferred {
-            for error in &mut diagnostics[range.clone()] {
+            let mut lifted = vec![];
+            for (index, error) in diagnostics[range.clone()].iter_mut().enumerate() {
                 if diamonds.contains(&error.offset)
                     && let BodyError::Invocation(message) = &error.kind
                     && let Some(inner) = message
@@ -1913,6 +1914,7 @@ impl<'a> Context<'a, '_> {
                     error.kind =
                         BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
                     error.offset = paren;
+                    lifted.push(index);
                     continue;
                 }
                 let BodyError::TargetMismatch { site, reason, .. } = &error.kind else {
@@ -1941,6 +1943,12 @@ impl<'a> Context<'a, '_> {
                 }
                 error.kind = BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
                 error.offset = paren;
+                lifted.push(index);
+            }
+            // javac reports the enclosing call after attributing the lambda bodies.
+            let errors = &mut diagnostics[range.clone()];
+            for (moved, index) in lifted.into_iter().enumerate() {
+                errors[index - moved..].rotate_left(1);
             }
         }
     }

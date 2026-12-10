@@ -1171,3 +1171,24 @@ fn failed_returned_calls_fail_generic_enclosing_calls() {
         &[],
     );
 }
+
+#[test]
+fn lifted_returned_diamond_failures_follow_lambda_body_errors() {
+    compare_diagnostics(
+        "returned-diamond-after-body-errors",
+        &[(
+            "X.java",
+            r#"import java.nio.file.Path;
+            import java.time.Instant;
+            import java.util.AbstractMap.SimpleEntry;
+            import java.util.HashMap;
+            import java.util.stream.Stream;
+            public class X {
+                static void w(Stream<Path> s, HashMap<Path, SimpleEntry<byte[], Instant>> files, HashMap<Path, Path> map) {
+                    s.map(p -> new SimpleEntry<>(map.get(p), p -> files.get(p)));
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

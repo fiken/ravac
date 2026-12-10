@@ -10473,6 +10473,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn type_probe<'b>(&'b self, pool: &'b mut Pool) -> Context<'a, 'b> {
         let mut probe = Context::new(self.class, self.classes, self.method, pool);
+        probe.lexical_method = self.lexical_method;
         probe.method_owners = self.method_owners.clone();
         probe.probing_types = true;
         probe.recover_ambiguous_calls = self.recover_ambiguous_calls;
