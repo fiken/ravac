@@ -1597,11 +1597,17 @@ impl<'a> Context<'a, '_> {
         let key = std::ptr::from_ref(lambda) as usize;
         let sam_owner = functional.descriptor.owner;
         let mut serial = functional.serializable().then(|| {
-            self.serial_lambda_prefix(
-                LambdaOrigin::Expression,
-                sam_owner,
-                &method.params[..captured_locals],
-            )
+            // javac 25's LambdaToMethod runs after Lower, which reads such a local from `val$x`.
+            let captured: Vec<_> = method.params[..captured_locals]
+                .iter()
+                .map(|(name, ty)| match field_captures.get(name) {
+                    Some(capture) if self.classes.compiler_level >= 24 => {
+                        (capture.field.name.clone(), ty.clone())
+                    }
+                    _ => (name.clone(), ty.clone()),
+                })
+                .collect();
+            self.serial_lambda_prefix(LambdaOrigin::Expression, sam_owner, &captured)
         });
         // javac 24 assigns the name before translating the nested lambda body.
         let early_body = (self.classes.compiler_level >= 24).then(|| {
