@@ -2146,6 +2146,7 @@ GenericTypeTest.test0015
 GenericTypeTest.test0016
 GenericTypeTest.test0017
 GenericTypeTest.test0018
+GenericTypeTest.test0019
 GenericTypeTest.test0020
 GenericTypeTest.test0021
 GenericTypeTest.test0022
@@ -3532,6 +3533,7 @@ GenericTypeTest.test1349
 GenericTypeTest.test1350
 GenericTypeTest.test1351
 GenericTypeTest.test1352
+GenericTypeTest.test1353
 GenericTypeTest.test1354
 GenericTypeTest.test1355
 GenericTypeTest.test1356
@@ -3972,6 +3974,7 @@ GenericsRegressionTest_1_7.test429733a
 GenericsRegressionTest_1_7.test442929
 GenericsRegressionTest_1_7.test448028
 GenericsRegressionTest_1_7.test449619
+GenericsRegressionTest_1_7.testBug456508
 GenericsRegressionTest_1_7.testBug462083
 GenericsRegressionTest_1_7.testBug469653
 GenericsRegressionTest_1_7.testBug488649_JDK6791481_ex1
@@ -8821,6 +8824,7 @@ NullTypeAnnotationTest.testBug530971
 NullTypeAnnotationTest.testBug530971#2
 NullTypeAnnotationTest.testBug530971_BTB
 NullTypeAnnotationTest.testBug530971_BTB#2
+NullTypeAnnotationTest.testBug530971_BTB#3
 NullTypeAnnotationTest.testBug530971_locally_redundant
 NullTypeAnnotationTest.testBug530971_locally_redundant#2
 NullTypeAnnotationTest.testBug530971_redundant
@@ -9016,6 +9020,7 @@ OverloadResolutionTest8.test001
 OverloadResolutionTest8.test002
 OverloadResolutionTest8.test003
 OverloadResolutionTest8.test004
+OverloadResolutionTest8.test005
 OverloadResolutionTest8.test006
 OverloadResolutionTest8.test007
 OverloadResolutionTest8.test008
