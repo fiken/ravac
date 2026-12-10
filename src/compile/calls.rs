@@ -3626,7 +3626,7 @@ impl<'a> Context<'a, '_> {
         let EvaluatedArguments {
             actual,
             code,
-            errors,
+            mut errors,
             captured,
         } = match evaluated {
             Ok(Some(values)) => values,
@@ -4226,6 +4226,16 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .position(|m| std::ptr::eq(m, *selected))
                 .ok_or("selected method outside the candidates")?;
+            // javac reports the deferred arguments when it checks them against the selected method.
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                errors.finish(diagnostics, ArgumentOrder::Source);
+                let mut end = diagnostics.len();
+                for range in errors.deferred.iter_mut().rev() {
+                    let len = range.len();
+                    *range = end - len..end;
+                    end -= len;
+                }
+            }
             return Ok(Some(SelectedAt {
                 captured,
                 recovered_actual,
@@ -4266,8 +4276,15 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(None);
         }
-        if errors.erroneous
-            || self.report_inapplicable(
+        if errors.erroneous {
+            // javac skips resolving a call with an erroneous argument and attributes the deferred
+            // arguments afterwards.
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                errors.finish(diagnostics, ArgumentOrder::Source);
+            }
+            return Ok(None);
+        }
+        if self.report_inapplicable(
                 owner,
                 receiver,
                 check.rejected(methods),

@@ -59,6 +59,24 @@ pub use strings::{ConcatMode, resolve_constants};
 use crate::classfile::{self, AnnotationScope, Code, Held, Pool};
 use crate::syntax::*;
 
+fn late_argument(arg: &Expr) -> bool {
+    match arg {
+        Expr::Call(.., types, _) => types
+            .as_deref()
+            .and_then(InvocationTypes::explicit)
+            .is_none_or(<[Type]>::is_empty),
+        _ => arg.uses_diamond(),
+    }
+}
+
+fn standalone_argument(arg: &Expr) -> bool {
+    !late_argument(arg)
+        && !matches!(
+            arg,
+            Expr::Lambda(_) | Expr::MethodReference(..) | Expr::Conditional(..) | Expr::Switch(_)
+        )
+}
+
 fn check_type(ty: &Type, classes: &Classes<'_>) -> Result<()> {
     validate_type(ty, classes, &mut [].iter().peekable(), &mut None)
 }
@@ -7695,6 +7713,41 @@ impl<'a, 'p> Context<'a, 'p> {
             .unwrap_or_else(|| Type::Object(owner.name.clone())))
     }
 
+    /// javac's ArgumentAttr attributes method invocations and diamond allocations speculatively
+    /// and reports their errors when it checks or recovers the call, after the other arguments.
+    /// `starts` holds where each argument's diagnostics begin.
+    fn defer_argument_diagnostics(&mut self, args: &[Expr], starts: &[usize]) {
+        let Some(errors) = self.diagnostics.as_deref_mut() else {
+            return;
+        };
+        let (Some(&first), true) = (starts.first(), starts.len() == args.len()) else {
+            return;
+        };
+        let end = |i: usize| starts.get(i + 1).copied().unwrap_or(errors.len());
+        if (0..args.len()).any(|i| starts[i] > end(i)) {
+            return;
+        }
+        let moves = (0..args.len()).any(|i| {
+            late_argument(&args[i])
+                && starts[i] < end(i)
+                && (i + 1..args.len()).any(|j| standalone_argument(&args[j]) && starts[j] < end(j))
+        });
+        if !moves {
+            return;
+        }
+        let ends: Vec<_> = (0..args.len()).map(end).collect();
+        let mut tail: Vec<_> = errors.drain(first..).map(Some).collect();
+        for pass in [false, true] {
+            for i in (0..args.len()).filter(|&i| late_argument(&args[i]) == pass) {
+                errors.extend(
+                    tail[starts[i] - first..ends[i] - first]
+                        .iter_mut()
+                        .filter_map(Option::take),
+                );
+            }
+        }
+    }
+
     fn diagnose_argument_expressions(&mut self, args: &[Expr], probing_types: bool) -> bool {
         let raw = self.diagnostics.is_some();
         if !raw && (self.probing_types || !self.pool.emitting) {
@@ -7705,7 +7758,9 @@ impl<'a, 'p> Context<'a, 'p> {
             .as_ref()
             .map_or_else(|| self.classes.plain_attr.borrow().len(), |d| d.len());
         let mut diagnostics = vec![];
+        let mut starts = vec![];
         for arg in args {
+            starts.push(diagnostics.len());
             let mut pool = Pool::default();
             pool.emitting = !raw;
             let mut probe = self.type_probe(&mut pool);
@@ -7732,11 +7787,20 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals = probe.finals;
         }
         if let Some(errors) = &mut self.diagnostics {
-            errors.extend(
-                diagnostics
-                    .into_iter()
-                    .filter(|e| !matches!(e.kind, BodyError::UnexpectedFunctional(_))),
-            );
+            let start = errors.len();
+            let mut kept = vec![];
+            for (i, error) in diagnostics.into_iter().enumerate() {
+                let arg = starts.iter().rposition(|&s| s <= i).unwrap_or_default();
+                if !matches!(error.kind, BodyError::UnexpectedFunctional(_)) {
+                    kept.push(arg);
+                    errors.push(error);
+                }
+            }
+            let starts: Vec<_> = (0..args.len())
+                .map(|a| start + kept.partition_point(|&k| k < a))
+                .collect();
+            self.defer_argument_diagnostics(args, &starts);
+            let errors = self.diagnostics.as_deref().unwrap();
             errors.len() != before
         } else {
             self.classes.plain_attr.borrow().len() != before
