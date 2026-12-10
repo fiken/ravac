@@ -5627,6 +5627,7 @@ LambdaExpressionsTest.test406744q
 LambdaExpressionsTest.test406744r
 LambdaExpressionsTest.test406744s
 LambdaExpressionsTest.test406744t
+LambdaExpressionsTest.test406744u
 LambdaExpressionsTest.test406744v
 LambdaExpressionsTest.test406744w
 LambdaExpressionsTest.test406744x
