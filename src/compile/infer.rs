@@ -1858,14 +1858,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     let mut attempt = self.clone();
                     if attempt.add_eq(a, value).is_ok() {
                         *self = attempt;
-                    } else {
+                    } else if let Some(fresh) = self.fresh_variables(&self.cycle(a, &remaining)) {
                         // JLS 18.4 second attempt for the variables `a` depends on.
-                        let fresh = self.fresh_variables(&self.cycle(a, &remaining))?;
                         for (b, t) in fresh {
                             values[b] = Some(t.clone());
                             self.vars[b].eq.push(t);
                             remaining.retain(|r| *r != b);
                         }
+                    } else {
+                        let set = self.cycle(a, &remaining);
+                        let (solver, saved) = self.clone().uninferred_cycle(&set, values, false)?;
+                        *self = solver;
+                        values = saved;
+                        remaining.retain(|r| !set.contains(r));
                     }
                 }
                 remaining.retain(|r| *r != a);
@@ -1877,7 +1882,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // with `instantiateAsUninferredVars`.
                 if let Some((solver, saved, mut rest)) = before
                     && let set = solver.cycle(batch[0], &rest)
-                    && let Some((solver, saved)) = solver.uninferred_cycle(&set, saved)
+                    && let Some((solver, saved)) = solver.uninferred_cycle(&set, saved, true)
                 {
                     *self = solver;
                     values = saved;
@@ -1951,6 +1956,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         mut self,
         set: &[usize],
         mut values: Vec<Option<Type>>,
+        fresh: bool,
     ) -> Option<(Self, Vec<Option<Type>>)> {
         if set.iter().any(|&a| self.vars[a].capture.is_some()) {
             return None;
@@ -1980,6 +1986,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             self.vars[a].eq.push(value);
         }
         if !mentioning.is_empty() {
+            if !fresh {
+                return None;
+            }
             let saved_lower: Vec<_> = mentioning
                 .iter()
                 .map(|&a| std::mem::take(&mut self.vars[a].lower))
@@ -2003,6 +2012,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let lower: Vec<Type> = self.vars[a].lower.iter().cloned().collect();
             for l in lower {
                 if self.subtype(&substitute(&l, &values), &value).is_err() {
+                    return None;
+                }
+            }
+            let eq: Vec<Type> = self.vars[a].eq.iter().cloned().collect();
+            for e in eq {
+                let e = substitute(&e, &values);
+                if e != value && self.equal(&e, &value).is_err() {
                     return None;
                 }
             }
