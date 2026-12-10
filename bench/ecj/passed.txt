@@ -3866,6 +3866,7 @@ GenericsRegressionTest.testBug456459b
 GenericsRegressionTest.testBug456459c
 GenericsRegressionTest.testBug456924
 GenericsRegressionTest.testBug460491_comment23
+GenericsRegressionTest.testBug469297
 GenericsRegressionTest.testBug498057
 GenericsRegressionTest.testBug498057#2
 GenericsRegressionTest.testBug498486
