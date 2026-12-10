@@ -983,3 +983,23 @@ fn anonymous_class_implementation_problems_precede_its_bodies() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn implicit_record_accessors_warn_about_unchecked_overrides() {
+    let source = r#"public class X {
+    interface Foo {}
+    interface A { <T extends Foo> Class<T> clazz(); }
+    record AA<T extends Foo>(Class<T> clazz) implements A {}
+}"#;
+    let diagnostics = compare_diagnostics(
+        "record-accessor-unchecked-override",
+        &[("X.java", source)],
+        &["-XDrawDiagnostics", "-Xlint:unchecked"],
+    );
+    assert!(diagnostics.contains("compiler.warn.override.unchecked.ret"));
+    compare_diagnostics(
+        "record-accessor-unchecked-note",
+        &[("X.java", source)],
+        &["-XDrawDiagnostics"],
+    );
+}

@@ -1031,6 +1031,38 @@ pub(super) fn check(
             groups.insert(owner, method, declared || compare_inherited);
         }
     }
+    // javac checks the overrides of implicit record accessors with the class's lint.
+    if let (Some(components), Some(sites)) = (&class.components, &class.hierarchy_sites) {
+        for method in class.methods.iter().filter(|m| {
+            m.source_span.is_none()
+                && m.params.is_empty()
+                && matches!(m.body, crate::syntax::Body::Record(_))
+                && components.iter().any(|c| c.name == m.name)
+        }) {
+            let Some(index) = groups.indices.get(&(method.name.as_str(), 0)) else {
+                continue;
+            };
+            let m = Member::new(class, method);
+            for p in groups.members[*index]
+                .iter()
+                .filter(|p| p.owner.name != class.name)
+            {
+                let mut warnings = vec![];
+                if overrides::override_problem(classes, &receiver, &m, p, &mut warnings).is_none() {
+                    overrides::record_warnings(
+                        classes,
+                        &receiver,
+                        &m,
+                        p,
+                        sites.declaration,
+                        sites.declaration,
+                        warnings,
+                    );
+                }
+                break;
+            }
+        }
+    }
     let inheritance = Inheritance {
         classes,
         receiver: &receiver,
