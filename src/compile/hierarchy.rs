@@ -106,6 +106,43 @@ pub(crate) fn check_inheritance(
     let mut cyclic = HashSet::default();
     let mut pending = Vec::new();
     let mut completed_headers = HashSet::default();
+    let mut kinds_checked = HashSet::default();
+    let mut check_kinds = |root: &Class, file: usize, sites: &HierarchySites| -> Result<()> {
+        // Attr checks local and anonymous classes with their bodies.
+        if root.local.is_none() && root.anonymous.is_none() {
+            let mut found = vec![];
+            check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
+                found.push((offset, msg))
+            })?;
+            // javac's Attr goes on after TypeEnter's supertype errors.
+            for (offset, msg) in found {
+                let fatal =
+                    msg.contains("invalid.supertype.record") || msg.starts_with("only records");
+                ordered.borrow_mut().push((file, offset, msg, fatal));
+            }
+        } else {
+            check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
+                local.push((file, offset, msg))
+            })?;
+        }
+        Ok(())
+    };
+    // javac completes the classes whose member types a file imports before the file's classes.
+    let by_name: HashMap<_, _> = roots
+        .iter()
+        .map(|&(c, file, sites)| (c.name.as_str(), (c, file, sites)))
+        .collect();
+    if !incomplete {
+        for unit in units.iter().filter(|u| u.enclosing.is_none()) {
+            for owner in unit.imports.type_import_owners() {
+                if let Some(&(class, file, sites)) = by_name.get(owner)
+                    && kinds_checked.insert(class.name.as_str())
+                {
+                    check_kinds(class, file, sites)?;
+                }
+            }
+        }
+    }
     for (root, file, sites) in roots {
         if root
             .enclosing
@@ -147,26 +184,6 @@ pub(crate) fn check_inheritance(
                     .borrow_mut()
                     .push((file, site.offset, error.message(classes, raw), false));
             }
-        } else {
-            // Attr checks local and anonymous classes with their bodies.
-            if root.local.is_none() && root.anonymous.is_none() {
-                let mut found = vec![];
-                check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
-                    found.push((offset, msg))
-                })?;
-                // javac's Attr goes on after TypeEnter's supertype errors.
-                for (offset, msg) in found {
-                    if msg.contains("invalid.supertype.record") || msg.starts_with("only records") {
-                        report(file, offset, msg);
-                    } else {
-                        ordered.borrow_mut().push((file, offset, msg, false));
-                    }
-                }
-            } else {
-                check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
-                    local.push((file, offset, msg))
-                })?;
-            }
         }
         let mut cycles = Vec::new();
         pending.push((root, false, root));
@@ -175,6 +192,13 @@ pub(crate) fn check_inheritance(
             if leaving {
                 active.remove(name);
                 finished.insert(name);
+                // javac completes the supertypes of a class before checking its own.
+                if !incomplete
+                    && let Some(&(member, file, sites)) = by_name.get(name)
+                    && kinds_checked.insert(name)
+                {
+                    check_kinds(member, file, sites)?;
+                }
                 continue;
             }
             if finished.contains(name) {

@@ -11,6 +11,14 @@ pub(super) struct Single {
     is_static: bool,
 }
 
+impl Single {
+    /// The class of an imported member type, with the import's offset.
+    pub(super) fn member_owner(&self) -> Option<(usize, &str)> {
+        let (owner, _) = self.binary.rsplit_once('$')?;
+        (!self.is_static).then_some((self.offset, owner))
+    }
+}
+
 fn key(name: &str) -> u32 {
     (std::hash::BuildHasher::hash_one(&crate::hash::BuildFx::default(), name) >> 32) as u32
 }

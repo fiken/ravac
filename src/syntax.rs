@@ -1390,6 +1390,27 @@ impl Imports {
         self.local_types.iter().any(|local| local.binary == binary)
     }
 
+    /// Classes whose member types the file imports, which javac completes with the imports.
+    pub fn type_import_owners(&self) -> Vec<&str> {
+        let mut owners: Vec<_> = self
+            .file
+            .on_demand
+            .iter()
+            .filter_map(|d| match d {
+                OnDemand::Type(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut singles: Vec<_> = self.file.singles.iter().filter_map(|s| s.member_owner()).collect();
+        singles.sort_unstable();
+        for (_, owner) in singles {
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+        owners
+    }
+
     /// Classes whose members the file imports statically, in a stable order.
     pub fn static_owners(&self) -> Vec<&str> {
         let mut members: Vec<_> = self
