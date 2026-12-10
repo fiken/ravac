@@ -2175,9 +2175,12 @@ impl<'e> Solver<'_, '_, 'e> {
                 } else {
                     "varargs.argument.mismatch"
                 };
+                // javac's argument types are captured.
+                let a =
+                    generics::capture_at(self.classes, a.clone(), std::ptr::from_ref(a) as usize);
                 return Some(format!(
                     "(compiler.misc.infer.{key}: {vars}, (compiler.misc.inconvertible.types: {}, {}))",
-                    self.show(a),
+                    self.show(&a),
                     self.show(&p)
                 ));
             }
