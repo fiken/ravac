@@ -10,6 +10,8 @@ pub(crate) struct AnnotationScope<'a> {
     caller: &'a Class,
     has_instance: bool,
     package_only: bool,
+    /// The constant variables in scope of a local class's header.
+    locals: Option<(&'a Class, &'a [Field])>,
 }
 
 impl<'a> AnnotationScope<'a> {
@@ -18,13 +20,30 @@ impl<'a> AnnotationScope<'a> {
             caller,
             has_instance: flags & STATIC == 0,
             package_only: false,
+            locals: None,
         }
+    }
+    /// The scope of a class's header: its enclosing class, and the enclosing method's constant
+    /// variables for a local class.
+    pub(crate) fn header(class: &'a Class, classes: &'a Classes<'_>) -> Result<Self> {
+        Ok(match class.enclosing.as_deref() {
+            Some(outer) => Self {
+                locals: class
+                    .local
+                    .as_ref()
+                    .and_then(|l| l.constants.get())
+                    .map(|c| (class, c.as_slice())),
+                ..Self::new(classes.get(outer)?, 0)
+            },
+            None => Self::package(class),
+        })
     }
     pub(crate) fn package(caller: &'a Class) -> Self {
         Self {
             caller,
             has_instance: false,
             package_only: true,
+            locals: None,
         }
     }
 }
@@ -691,6 +710,12 @@ fn annotation_field<'a>(
     name: &str,
 ) -> Result<(&'a Class, &'a crate::syntax::Field)> {
     let caller = context.caller;
+    if qualifier.is_none()
+        && let Some((class, locals)) = context.locals
+        && let Some(field) = locals.iter().rev().find(|f| f.name == name)
+    {
+        return Ok((class, field));
+    }
     let mut instance = context.has_instance && qualifier.is_none();
     let mut scope = match qualifier {
         Some(class) => classes.get(class)?,
@@ -709,6 +734,16 @@ fn annotation_field<'a>(
         };
         if let Some(found) = search.unique(name)? {
             break found;
+        }
+        // A local class sees the constant variables of its enclosing method.
+        if qualifier.is_none()
+            && let Some(field) = scope
+                .local
+                .as_ref()
+                .and_then(|l| l.constants.get())
+                .and_then(|c| c.iter().rev().find(|f| f.name == name))
+        {
+            break (scope, field);
         }
         if qualifier.is_none()
             && let Some(outer) = &scope.enclosing

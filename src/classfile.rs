@@ -2708,10 +2708,7 @@ pub fn encode(
     }
     let mut deprecated = vec![];
     n += deprecated_attribute(&mut deprecated, pool, class.deprecated)?;
-    let header_scope = match class.enclosing.as_deref() {
-        Some(outer) => AnnotationScope::new(classes.get(outer)?, 0),
-        None => AnnotationScope::package(class),
-    };
+    let header_scope = AnnotationScope::header(class, classes)?;
     let (annotation_count, annotation_data) = annotations::encode(
         &class.annotations,
         annotations::Site::Class,

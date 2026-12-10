@@ -48,6 +48,18 @@ impl<'a> Context<'a, '_> {
                 .bindings
                 .set(bindings)
                 .map_err(|_| "duplicate local class declaration")?;
+            let constants = self
+                .locals
+                .iter()
+                .filter(|(n, _)| self.local_constants.contains_key(n))
+                .map(|(n, ty)| {
+                    let mut field = self.capture_binding(n, ty, n.clone()).field;
+                    field.flags = FINAL | STATIC;
+                    field
+                })
+                .filter(|f| f.constant.get().is_some())
+                .collect();
+            let _ = local.constants.set(constants);
             self.check_capture_field_names(class);
             if let Some(scope) = self.serial_access {
                 self.classes

@@ -759,6 +759,8 @@ pub struct LocalClass {
     pub name_conflict: Option<LocalNameConflict>,
     pub initializer: Option<LocalInitializer>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,
+    /// Constant variables of the enclosing method in scope, which annotations may name.
+    pub constants: std::cell::OnceCell<Vec<Field>>,
     pub has_outer: std::cell::Cell<bool>,
     pub name: String,
     pub enclosing_method: Option<(String, String)>,
@@ -7947,6 +7949,7 @@ impl<'a> Parser<'a> {
                 }
             }),
             bindings: Default::default(),
+            constants: Default::default(),
             has_outer: Default::default(),
             name: simple.clone(),
             enclosing_method: enclosing_member,
