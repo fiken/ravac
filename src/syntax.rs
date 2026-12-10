@@ -1403,7 +1403,12 @@ impl Imports {
                 _ => None,
             })
             .collect();
-        let mut singles: Vec<_> = self.file.singles.iter().filter_map(|s| s.member_owner()).collect();
+        let mut singles: Vec<_> = self
+            .file
+            .singles
+            .iter()
+            .filter_map(|s| s.member_owner())
+            .collect();
         singles.sort_unstable();
         for (_, owner) in singles {
             if !owners.contains(&owner) {
@@ -5592,8 +5597,8 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let missing_bounds = self.checks.enter_issues.len() - missing_start;
         let supertypes_start = self.checks.enter_issues.len();
+        let supertype_words = self.pos;
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
@@ -5668,8 +5673,41 @@ impl<'a> Parser<'a> {
             .iter()
             .any(|i| i.erroneous_type());
         self.header_errors[header_start..].rotate_left(bound_errors);
-        self.checks.enter_issues[annotation_start..]
-            .rotate_left(missing_start - annotation_start + missing_bounds);
+        // javac's HierarchyPhase resolves supertypes without their type arguments, then the
+        // class's annotations, then HeaderPhase the type arguments and the bounds.
+        let mut arguments = vec![];
+        let mut depth = 0usize;
+        for &(offset, word) in &self.words[supertype_words..self.pos] {
+            match word {
+                "<" => {
+                    if depth == 0 {
+                        arguments.push(offset..offset);
+                    }
+                    depth += 1;
+                }
+                ">" | ">>" | ">>>" => {
+                    depth = depth.saturating_sub(word.len());
+                    if depth == 0
+                        && let Some(range) = arguments.last_mut()
+                    {
+                        range.end = offset;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let issues = &mut self.checks.enter_issues;
+        let supertypes: Vec<_> = issues.drain(supertypes_start..).collect();
+        let (in_arguments, bases): (Vec<_>, Vec<_>) = supertypes
+            .into_iter()
+            .partition(|issue| arguments.iter().any(|r| r.contains(&issue.offset)));
+        let annotations_end = missing_start;
+        let after: Vec<_> = issues.drain(annotations_end..).collect();
+        issues.extend(in_arguments);
+        issues.extend(after);
+        let tail: Vec<_> = issues.drain(annotation_start..).collect();
+        issues.extend(bases);
+        issues.extend(tail);
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
             binary_throws_parameters: vec![],
