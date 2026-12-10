@@ -2230,6 +2230,7 @@ GenericTypeTest.test0097
 GenericTypeTest.test0098
 GenericTypeTest.test0099
 GenericTypeTest.test0100
+GenericTypeTest.test0101
 GenericTypeTest.test0102
 GenericTypeTest.test0103
 GenericTypeTest.test0104
@@ -2909,6 +2910,7 @@ GenericTypeTest.test0725
 GenericTypeTest.test0726
 GenericTypeTest.test0727
 GenericTypeTest.test0729
+GenericTypeTest.test0729#2
 GenericTypeTest.test0730
 GenericTypeTest.test0731
 GenericTypeTest.test0732
@@ -3310,6 +3312,7 @@ GenericTypeTest.test1123
 GenericTypeTest.test1124
 GenericTypeTest.test1125
 GenericTypeTest.test1126
+GenericTypeTest.test1127
 GenericTypeTest.test1128
 GenericTypeTest.test1129
 GenericTypeTest.test1130
