@@ -575,3 +575,47 @@ pub(super) fn declares_no_class(statements: &[Statement]) -> bool {
     let mut found = vec![];
     nested_classes(statements, &mut found).is_some() && found.is_empty()
 }
+
+/// Like [`declares_no_class`] for javac 24+, whose `Lower` still sees lambda bodies.
+pub(super) fn declares_no_class_with_lambdas(statements: &[Statement]) -> bool {
+    if !declares_no_class(statements) {
+        return false;
+    }
+    let mut lambdas = vec![];
+    collect_lambdas(statements, &mut lambdas);
+    lambdas.into_iter().all(|lambda| match lambda.body {
+        LambdaBody::Value(value) => declares_no_class_with_lambdas(&[Statement {
+            offset: None,
+            kind: Stmt::Eval(value.expr),
+        }]),
+        LambdaBody::Block(body) => declares_no_class_with_lambdas(&body),
+    })
+}
+
+fn collect_lambdas(statements: &[Statement], found: &mut Vec<Lambda>) {
+    for stmt in statements {
+        let mut stmt = stmt.clone();
+        statement_exprs(&mut stmt, &mut |e| {
+            if let Expr::Lambda(lambda) = e {
+                found.push((**lambda).clone());
+            }
+        });
+        match &stmt.kind {
+            Stmt::Synchronized(_, b)
+            | Stmt::Resource(_, _, b, _)
+            | Stmt::ForEach(_, _, b)
+            | Stmt::Labeled(_, _, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::Locals(b)
+            | Stmt::Block(b)
+            | Stmt::For(b)
+            | Stmt::StaticBlock(_, _, b)
+            | Stmt::Try(b, _) => collect_lambdas(b, found),
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
+                collect_lambdas(a, found);
+                collect_lambdas(b, found);
+            }
+            _ => {}
+        }
+    }
+}

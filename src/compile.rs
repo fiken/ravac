@@ -3828,10 +3828,19 @@ impl<'a, 'p> Context<'a, 'p> {
         self.lower_conditional = true;
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
-        // `Lower` keeps only the arm a constant condition takes.
-        let pruned = match self.constant(condition)? {
-            Some(crate::constant::Constant::Bool(value)) => Some(!value),
-            _ => None,
+        // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
+        let pruned = if self.classes.compiler_level >= 24 {
+            self.lowered_condition(condition)?
+                .filter(|&value| {
+                    let arm = if value { no } else { yes };
+                    analyzers::declares_no_class_with_lambdas(&[Statement {
+                        offset: None,
+                        kind: Stmt::Eval(arm.clone()),
+                    }])
+                })
+                .map(|value| !value)
+        } else {
+            None
         };
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
@@ -11599,7 +11608,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.lowered_condition(condition)?
                 }
-                .filter(|&value| analyzers::declares_no_class(if value { no } else { yes }));
+                .filter(|&value| {
+                    let other = if value { no } else { yes };
+                    if self.classes.compiler_level >= 24 {
+                        analyzers::declares_no_class_with_lambdas(other)
+                    } else {
+                        analyzers::declares_no_class(other)
+                    }
+                });
                 let start = self.code.position();
                 self.lower_condition = lowered.is_some();
                 let otherwise = self.condition_jumps(condition, reverse)?;
