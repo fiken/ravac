@@ -3968,6 +3968,7 @@ pub(super) fn applicability_error(
     {
         return None;
     }
+    let fresh = solver.clone();
     let mut failed = false;
     for (i, (&(a, expr), p)) in actual.iter().zip(&params).enumerate() {
         // A poly invocation supplies a parameterized lower bound before the inner variables are
@@ -4034,12 +4035,110 @@ pub(super) fn applicability_error(
         }
     }
     if failed {
+        if site != InferenceSite::Diamond
+            && let Some(reason) = fresh.declared_bound_error(&params, actual)
+        {
+            return Some(ApplicabilityError::Reason(reason));
+        }
         solver
             .captured_bound_error()
             .or_else(|| solver.failure_message())
             .map(ApplicabilityError::Reason)
     } else {
         None
+    }
+}
+
+impl Solver<'_, '_, '_> {
+    /// javac incorporates the argument bounds of a sole variable `T extends C<T>` or
+    /// `T extends C<? super T>` only after all of them: the declared bound derives a bound
+    /// from each lower bound, newest first, before the first lower bound is checked against
+    /// them.
+    fn declared_bound_error(
+        &self,
+        params: &[Type],
+        actual: &[(&Type, Option<&Expr>)],
+    ) -> Option<String> {
+        let [var] = &self.vars[..] else {
+            return None;
+        };
+        let [declared] = &var.upper[..] else {
+            return None;
+        };
+        if var.declared_upper_count != 1 {
+            return None;
+        }
+        let Type::Parameterized(class, args) = declared else {
+            return None;
+        };
+        let eq = match &args[..] {
+            [t] if ivar(t) == Some(0) => true,
+            [Type::Super(t)] if ivar(t) == Some(0) => false,
+            _ => return None,
+        };
+        let mut lowers: Vec<Type> = vec![];
+        for (&(a, _), p) in actual.iter().zip(params) {
+            if ivar(p) != Some(0) || !proper(a) || *a == Type::Null {
+                return None;
+            }
+            let lower = boxed(a).unwrap_or_else(|| a.clone());
+            if !lowers.contains(&lower) {
+                lowers.push(lower);
+            }
+        }
+        let mut derived: Vec<Type> = vec![];
+        for lower in lowers.iter().rev() {
+            let Ok(Some(Type::Parameterized(_, args))) =
+                generics::as_super(self.classes, lower, class)
+            else {
+                return None;
+            };
+            let [t] = &args[..] else {
+                return None;
+            };
+            if wildcard(t) {
+                return None;
+            }
+            if !derived.contains(t) {
+                derived.insert(0, t.clone());
+            }
+        }
+        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+        // The declared bound's check goes on to the equality bounds it derived.
+        if eq
+            && derived.iter().any(|bound| {
+                !matches!(generics::as_super(self.classes, bound, class), Ok(Some(_)))
+            })
+        {
+            let derived = printer.print_types(&derived).to_string();
+            return Some(format!(
+                "(compiler.misc.incompatible.bounds: {}, (compiler.misc.eq.bounds: {derived}), (compiler.misc.upper.bounds: {}))",
+                var.name,
+                printer.print(&self.named(declared))
+            ));
+        }
+        let conflict = lowers.iter().any(|lower| {
+            derived
+                .iter()
+                .any(|bound| self.clone().subtype(lower, bound).is_err())
+        });
+        if !conflict {
+            return None;
+        }
+        let lower_list: Vec<Type> = lowers.iter().rev().cloned().collect();
+        let (kind, first) = if eq {
+            ("eq", derived)
+        } else {
+            let mut upper = derived;
+            upper.push(self.named(declared));
+            ("upper", upper)
+        };
+        let first = printer.print_types(&first).to_string();
+        Some(format!(
+            "(compiler.misc.incompatible.bounds: {}, (compiler.misc.{kind}.bounds: {first}), (compiler.misc.lower.bounds: {}))",
+            var.name,
+            printer.print_types(&lower_list)
+        ))
     }
 }
 
