@@ -11464,6 +11464,7 @@ StaticImportTest.test011
 StaticImportTest.test012
 StaticImportTest.test012#2
 StaticImportTest.test012#3
+StaticImportTest.test013
 StaticImportTest.test014
 StaticImportTest.test015
 StaticImportTest.test015#2
