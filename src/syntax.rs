@@ -892,6 +892,9 @@ pub struct HierarchySites {
     pub permits: Vec<usize>,
     /// Repeated interfaces of a class in a body, which javac reports in Attr.
     pub repeated_interfaces: Vec<usize>,
+    /// Interfaces with wildcard arguments and their index among the interfaces. javac's header
+    /// check drops them after its hierarchy phase cached them in parameterized references.
+    pub wildcard_interfaces: Vec<(usize, Type)>,
 }
 
 pub struct InitializerBlock {
@@ -3633,6 +3636,8 @@ struct Parser<'a> {
     raw_validations: Vec<usize>,
     locate_bounds: bool,
     header_context: Option<(String, HeaderPart)>,
+    /// Supertype with wildcard arguments that `supertype` rejected.
+    wildcard_supertype: Option<Type>,
     supertype_anchor: usize,
     /// Validator errors of one type share its first error's position, so they keep their order.
     validator_anchors: HashMap<usize, usize>,
@@ -4011,6 +4016,7 @@ impl<'a> Source<'a> {
             raw_validations: Vec::new(),
             locate_bounds: false,
             header_context: None,
+            wildcard_supertype: None,
             supertype_anchor: 0,
             validator_anchors: HashMap::default(),
             allow_restricted_type: false,
@@ -5785,6 +5791,9 @@ impl<'a> Parser<'a> {
             loop {
                 let index = u16::try_from(interfaces.len()).map_err(|_| "too many interfaces")?;
                 let Some((ty, site)) = self.supertype(&name, &mut annotations, index)? else {
+                    if let Some(ty) = self.wildcard_supertype.take() {
+                        sites.wildcard_interfaces.push((interfaces.len(), ty));
+                    }
                     if !self.take(",") {
                         break;
                     }

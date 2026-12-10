@@ -823,7 +823,7 @@ fn as_super_uncached(
     Ok(None)
 }
 
-fn has_erased_supertypes(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<bool> {
+pub(super) fn has_erased_supertypes(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<bool> {
     Ok(matches!(actual, Type::Object(_))
         && (class
             .signature

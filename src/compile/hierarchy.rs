@@ -336,6 +336,18 @@ pub(crate) fn check_interface_bounds(
         if class.parent.is_some() && !parents.is_empty() {
             parents.rotate_left(1);
         }
+        if let Type::Parameterized(..) = &ty
+            && let Some(sites) = &class.hierarchy_sites
+            && !sites.wildcard_interfaces.is_empty()
+            && !generics::has_erased_supertypes(classes, class, &ty)?
+        {
+            let vars = generics::bindings(classes, class, &ty)?;
+            for (index, interface) in sites.wildcard_interfaces.iter().rev() {
+                let interface =
+                    crate::syntax::map_variables(interface, &|name, _| vars.get(name).cloned());
+                parents.insert((*index).min(parents.len()), interface);
+            }
+        }
         seen.insert(name.into_owned(), ty);
         pending.extend(parents.into_iter().rev());
     }
