@@ -5653,11 +5653,31 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             call.warn_inexact(self.classes, last)?;
         }
-        let params = call
+        let mut params = call
             .method
             .parameters_for(args.len(), call.expand)?
             .ok_or("inconsistent invocation arity")?
             .into_owned();
+        // A nested generic call is typed against the target its result is inferred for,
+        // which keeps the captures of its result.
+        if call.method.generic() && !call.method.fixed_parameters {
+            for (index, arg) in args.iter().enumerate() {
+                if matches!(arg, Expr::Call(..))
+                    && call.method.inferred_parameter(index)
+                    && let Some(prefix) = call.actual.get(..index)
+                    && let Some(own) = infer::argument_target(
+                        self,
+                        call.method,
+                        receiver_type.ty(),
+                        prefix,
+                        &args[index..],
+                        target,
+                    )
+                {
+                    params[index] = own;
+                }
+            }
+        }
         let selected = Some(
             (std::ptr::from_ref(call.method).addr() - base.addr())
                 / std::mem::size_of::<calls::Candidate>(),

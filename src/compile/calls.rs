@@ -275,7 +275,7 @@ pub(super) struct SelectedCall<'m, 'a> {
     /// Return type and thrown types after an unchecked argument conversion: javac erases the
     /// types instantiated without the target type.
     pub(super) unchecked: Option<(Type, Option<Vec<Type>>)>,
-    actual: Vec<Type>,
+    pub(super) actual: Vec<Type>,
     recovered_actual: Option<Vec<Type>>,
     code: Vec<ArgumentCode>,
     pub(super) captured: Vec<infer::CapturedCall>,
