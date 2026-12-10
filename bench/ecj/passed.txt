@@ -3338,6 +3338,7 @@ GenericTypeTest.test1138#2
 GenericTypeTest.test1139
 GenericTypeTest.test1140
 GenericTypeTest.test1141
+GenericTypeTest.test1142
 GenericTypeTest.test1143
 GenericTypeTest.test1144
 GenericTypeTest.test1145
@@ -3898,6 +3899,7 @@ GenericsRegressionTest.testGH4314
 GenericsRegressionTest.testGH4314b
 GenericsRegressionTest.testGH4314c
 GenericsRegressionTest.testGH4557
+GenericsRegressionTest.testGHIssue5394
 GenericsRegressionTest.testIssue1802
 GenericsRegressionTest.testIssue2523
 GenericsRegressionTest.testIssue3624
@@ -4392,6 +4394,7 @@ GenericsRegressionTest_9.testGH4699_1
 GenericsRegressionTest_9.testGH4699_full
 GenericsRegressionTest_9.testGH4715
 GenericsRegressionTest_9.testGH4731
+GenericsRegressionTest_9.testGH4774b
 GenericsRegressionTest_9.testGH4810
 GenericsRegressionTest_9.testGH4893
 GenericsRegressionTest_9.testGH4937
