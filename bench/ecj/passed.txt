@@ -3369,6 +3369,7 @@ GenericTypeTest.test1180
 GenericTypeTest.test1181
 GenericTypeTest.test1182
 GenericTypeTest.test1183
+GenericTypeTest.test1184
 GenericTypeTest.test1185
 GenericTypeTest.test1186
 GenericTypeTest.test1187
