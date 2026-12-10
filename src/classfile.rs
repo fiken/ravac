@@ -1341,6 +1341,11 @@ impl Code {
     /// javac's `Lower.abstractRval`, which evaluates literals, `this` and final locals again
     /// instead of storing them.
     pub fn cut_pure(&mut self, start: usize) -> Option<Vec<u8>> {
+        self.cut_pure_values(start, 1)
+    }
+
+    /// Like [`Self::cut_pure`] for `values` operands.
+    pub fn cut_pure_values(&mut self, start: usize, values: i32) -> Option<Vec<u8>> {
         let mut pc = start;
         while pc < self.bytes.len() {
             pc += match self.bytes[pc] {
@@ -1351,23 +1356,27 @@ impl Code {
             };
         }
         if start == self.bytes.len()
-            || self.depth < 1
+            || self.depth < values
             || self.frames.range(start + 1..).next().is_some()
             || self.helper_uses.iter().any(|(at, _)| *at >= start)
             || self.debug.has_line_after(start)
         {
             return None;
         }
-        self.depth -= 1;
+        self.depth -= values;
         self.constant_push = None;
         self.last_op = self.last_op.filter(|&at| at < start);
         Some(self.bytes.split_off(start))
     }
 
     pub fn emit_pure(&mut self, bytes: &[u8]) {
+        self.emit_pure_values(bytes, 1);
+    }
+
+    pub fn emit_pure_values(&mut self, bytes: &[u8], values: i32) {
         self.unreachable |= self.dead;
         self.bytes.extend_from_slice(bytes);
-        self.depth += 1;
+        self.depth += values;
         self.max_stack = self.max_stack.max(self.depth + self.held_width);
     }
 

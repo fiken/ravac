@@ -465,6 +465,7 @@ impl<'a> Context<'a, '_> {
         site: OperatorSite,
         discard: bool,
     ) -> Result<Type> {
+        let start = self.code.position();
         let Some((target, ty)) = self.update_target(place, true, Some(rhs))? else {
             let result = self.expr(rhs)?;
             if discard {
@@ -475,6 +476,14 @@ impl<'a> Context<'a, '_> {
             return Ok(result);
         };
         self.warn_lossy_compound(&ty, rhs, site.right)?;
+        if let Some(result) = self.inline_compound_concat(&target, &ty, op, rhs, site, start)? {
+            if discard {
+                target.store(self, &ty)?;
+                return Ok(Type::Void);
+            }
+            target.store_kept(self, &ty)?;
+            return Ok(result);
+        }
         // javac's `Lower.visitAssignop` passes the operand to the access method that updates
         // the field: converted to the operator's type, or for a concatenation as is or as a
         // string from `String.valueOf`.
@@ -585,6 +594,61 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Void);
         }
         Ok(ty.read_type())
+    }
+
+    /// javac's `Inline` concatenation for `x += y`: the `StringBuilder` comes before the
+    /// variable's address, which `dup_x1` copies below it.
+    fn inline_compound_concat(
+        &mut self,
+        target: &UpdateTarget<'_>,
+        ty: &Type,
+        op: BinaryOp,
+        rhs: &Expr,
+        site: OperatorSite,
+        start: usize,
+    ) -> Result<Option<Type>> {
+        let string = Type::Object("java/lang/String".into());
+        if self.classes.concat_mode != strings::ConcatMode::Inline
+            || op != BinaryOp::Add
+            || !ty.reference()
+            || rhs.branches()
+            || target.parts().is_some()
+        {
+            return Ok(None);
+        }
+        let eligible = match target {
+            UpdateTarget::Local(_) | UpdateTarget::Array(_) => true,
+            UpdateTarget::Field { index, field, .. } => {
+                !matches!(index, FieldRef::Bridged(..))
+                    && field.ty.descriptor() == ty.clone().read_type().descriptor()
+            }
+            UpdateTarget::ClassLiteral => false,
+        };
+        if !eligible
+            || *ty != string
+                && self.type_probe(&mut Pool::default()).expr(rhs).ok() != Some(string.clone())
+        {
+            return Ok(None);
+        }
+        let width = i32::from(target.address_width());
+        let address = if width == 0 {
+            vec![]
+        } else {
+            match self.code.cut_pure_values(start, width) {
+                Some(bytes) => bytes,
+                None => return Ok(None),
+            }
+        };
+        self.start_builder();
+        if width > 0 {
+            self.code.emit_pure_values(&address, width);
+            self.code.op(if width == 1 { 0x5a } else { 0x5d }, width);
+        }
+        target.read(self, ty, false)?;
+        self.append_string(&ty.clone().read_type())?;
+        self.append_compound_operand(ty, rhs, site)?;
+        self.builder_string();
+        Ok(Some(ty.clone().read_type()))
     }
 
     fn compound_value(

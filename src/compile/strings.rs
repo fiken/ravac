@@ -459,6 +459,15 @@ impl Context<'_, '_> {
                 return Ok(ty);
             }
         }
+        if self.classes.concat_mode == ConcatMode::Inline
+            && (self.concatenates(left)? || self.concatenates(right)?)
+        {
+            let mut operands = vec![];
+            self.collect_inline(left, (site.operator, site.left), &mut operands)?;
+            self.collect_inline(right, (site.operator, site.right), &mut operands)?;
+            self.start_builder();
+            return self.append_terms(operands.into_iter(), site.operator, &None);
+        }
         let mut first = left;
         let mut terms = Vec::new();
         // javac's `StringConcat.collect` keeps a constant operand whole.
@@ -546,6 +555,63 @@ impl Context<'_, '_> {
             ty = self.add_terms(ty, rhs, site, &mut terms, false)?;
         }
         Ok(ty)
+    }
+
+    /// Appends the operands of `x += rhs` to the `StringBuilder` of javac's `Inline`
+    /// concatenation.
+    pub(super) fn append_compound_operand(
+        &mut self,
+        left: &Type,
+        rhs: &Expr,
+        site: OperatorSite,
+    ) -> Result<()> {
+        let mut operands = vec![];
+        self.collect_inline(rhs, (site.operator, site.right), &mut operands)?;
+        let compound = Some((left.clone(), site.operator));
+        for (expr, at) in operands {
+            let ty = self.string_operand(expr, at.right, &compound)?;
+            self.append_string(&ty)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `expr` has type `String`, probing only the right operands of a chain of `+`.
+    fn concatenates(&self, expr: &Expr) -> Result<bool> {
+        let string = Type::Object(STRING.into());
+        Ok(match expr {
+            Expr::String(_) => true,
+            Expr::Binary(left, BinaryOp::Add, right, _) if self.constant(expr)?.is_none() => {
+                self.concatenates(left)?
+                    || self.type_probe(&mut Pool::default()).expr(right).ok() == Some(string)
+            }
+            _ => self.type_probe(&mut Pool::default()).expr(expr).ok() == Some(string),
+        })
+    }
+
+    /// The operands of javac's `Inline` concatenation, which appends each to a `StringBuilder`
+    /// made first.
+    fn collect_inline<'e>(
+        &self,
+        expr: &'e Expr,
+        (operator, offset): (usize, usize),
+        out: &mut Vec<(&'e Expr, OperatorSite)>,
+    ) -> Result<()> {
+        if let Expr::Binary(left, BinaryOp::Add, right, inner) = expr
+            && self.constant(expr)?.is_none()
+            && self.concatenates(expr)?
+        {
+            self.collect_inline(left, (inner.operator, inner.left), out)?;
+            return self.collect_inline(right, (inner.operator, inner.right), out);
+        }
+        out.push((
+            expr,
+            OperatorSite {
+                operator,
+                left: offset,
+                right: offset,
+            },
+        ));
+        Ok(())
     }
 
     /// javac's `StringConcat.collect` also flattens a non-constant concatenation operand.
@@ -794,7 +860,8 @@ impl Context<'_, '_> {
         {
             self.case_error(operator, BodyError::CompletionFailure(selected.clone()))?;
         }
-        Ok(self.finish_string())
+        self.builder_string();
+        Ok(Type::Object(STRING.into()))
     }
 
     pub(super) fn add_value(
@@ -896,17 +963,6 @@ impl Context<'_, '_> {
             return Ok(recovery);
         }
         self.arithmetic(&lhs, &unboxed, 0x60)
-    }
-
-    fn finish_string(&mut self) -> Type {
-        self.code.indexed(0xbb, self.pool.class(STRING), 1);
-        self.code.op(0x5a, 1);
-        self.code.op(0x5f, 0);
-        let init = self
-            .pool
-            .method(STRING, "<init>", "(Ljava/lang/StringBuilder;)V");
-        self.code.indexed(0xb7, init, -2);
-        Type::Object(STRING.into())
     }
 
     pub(super) fn start_builder(&mut self) {
