@@ -2730,7 +2730,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         {
                             call.report_warnings(self.classes, at, end, positions);
                         }
-                        let offset = constructor_site
+                        // javac's Flow reports at the explicit call's parenthesis.
+                        let offset = call_paren
+                            .or(constructor_site)
                             .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
                         if self.pool.emitting {
                             crate::lint::api::method(

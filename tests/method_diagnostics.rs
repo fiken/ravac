@@ -950,3 +950,25 @@ fn void_conditions_and_assertion_details_are_reported() {
         &[],
     );
 }
+
+#[test]
+fn explicit_constructor_calls_report_exceptions_at_the_parenthesis() {
+    compare_diagnostics(
+        "explicit-constructor-throws",
+        &[(
+            "Z.java",
+            r#"import java.util.*;
+            public class Z {
+                Z() throws Exception {}
+                <T extends Throwable> Z(T t) throws T {}
+                <U extends List<?>, T extends Throwable> Z(List<U> lu, T t) throws T {}
+                Z(int i) { this(); }
+                Z(long i) { this(new Exception()); }
+                <U extends List<?>, T extends Throwable> Z(List<U> lu, T t, int i) {
+                    this((List) lu, t);
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
