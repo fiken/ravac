@@ -289,6 +289,8 @@ pub struct Class {
     pub member_name: Option<String>,
     pub nested: Vec<String>,
     pub signature: Option<String>,
+    /// `declaration_type` for the signature it was computed from.
+    pub declaration_type_cache: std::cell::RefCell<Option<(Option<String>, Type)>>,
     pub annotations: Vec<Annotation>,
     pub definition: Option<Box<Definition>>,
     pub parent: Option<String>,
@@ -410,6 +412,17 @@ impl Class {
     }
 
     pub fn declaration_type(&self) -> Type {
+        if let Some((signature, ty)) = &*self.declaration_type_cache.borrow()
+            && *signature == self.signature
+        {
+            return ty.clone();
+        }
+        let ty = self.declaration_type_uncached();
+        *self.declaration_type_cache.borrow_mut() = Some((self.signature.clone(), ty.clone()));
+        ty
+    }
+
+    fn declaration_type_uncached(&self) -> Type {
         let Some(params) = self
             .signature
             .as_deref()
@@ -558,6 +571,7 @@ impl Class {
         imports: Imports,
     ) -> Self {
         Class {
+            declaration_type_cache: Default::default(),
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),

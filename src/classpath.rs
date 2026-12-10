@@ -3122,6 +3122,7 @@ fn decode(
         .map(|_| class_name(r.u2()?))
         .collect::<Result<_>>()?;
     let mut class = Class {
+        declaration_type_cache: Default::default(),
         binary_throws_parameters: vec![],
         source: None,
         outer_this: Default::default(),

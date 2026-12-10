@@ -703,6 +703,7 @@ impl<'a> Parser<'a> {
         issues.extend(tail);
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
+            declaration_type_cache: Default::default(),
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
@@ -842,6 +843,7 @@ impl<'a> Parser<'a> {
             sites.parent = Some(site);
         }
         let class = Class {
+            declaration_type_cache: Default::default(),
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
