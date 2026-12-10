@@ -3,10 +3,122 @@
 pub mod headers;
 pub mod write;
 
-use crate::classpath::Classes;
+use crate::classpath::{Classes, Libraries};
+use crate::diagnostics::{self, layout::Layout};
 use crate::hash::HashMap;
-use crate::syntax::{self, Declaration, PackageLookup, Result};
+use crate::lint::{Lint, Located};
+use crate::syntax::{self, Declaration, PackageLookup, Result, unicode::Translated};
+use crate::{class_names, module};
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
+
+/// Inputs fixed for one compilation round.
+#[derive(Clone, Copy)]
+pub struct Session<'a> {
+    pub inputs: &'a [PathBuf],
+    pub texts: &'a [Translated],
+    pub binary: &'a Libraries,
+    pub dest: &'a Path,
+    pub emit_count: usize,
+    pub draw_diagnostics: bool,
+    /// Declarations Enter skips because an earlier one has the name.
+    pub duplicates: &'a [class_names::Duplicate],
+    pub module: Option<&'a module::Compilation<'a>>,
+    pub defer_allowed: bool,
+}
+
+impl<'a> Session<'a> {
+    /// The class table with this round's lint settings.
+    pub fn classes(&self, lint: &Lint) -> Classes<'a> {
+        let Self {
+            binary,
+            draw_diagnostics,
+            ..
+        } = *self;
+        let mut libraries = Classes::new(binary);
+        libraries.track_keys = lint.expected.active();
+        libraries.this_escape = lint
+            .enabled(crate::lint::Category::ThisEscape, false)
+            .then(Default::default);
+        libraries.lint_divzero = lint.enabled(crate::lint::Category::DivZero, false);
+        libraries.lint_lossy_conversions =
+            lint.enabled(crate::lint::Category::LossyConversions, false);
+        libraries.lint_auxiliary_class = lint.enabled(crate::lint::Category::AuxiliaryClass, false);
+        libraries.rawtypes = lint.enabled(crate::lint::Category::Rawtypes, false);
+        libraries.overrides = lint.enabled(crate::lint::Category::Overrides, false);
+        libraries.lint_try = lint.enabled(crate::lint::Category::Try, false);
+        libraries.warn_serial_access = lint.warn_serial_access;
+        libraries.lint_identity = binary.compiler_level >= 25
+            && lint.enabled(crate::lint::Category::Synchronization, true);
+        libraries.lint_serial = lint.enabled(crate::lint::Category::Serial, false);
+        libraries.lint_cast = lint.enabled(crate::lint::Category::Cast, false);
+        libraries.analyzers = lint.analyzers;
+        // Like javac's `compactMethodDiags`, enabled by default outside raw diagnostics.
+        if draw_diagnostics || lint.formatter.is_some() {
+            let default = diagnostics::names::FormatterOptions::default();
+            let formatter = lint.formatter.as_ref().unwrap_or(&default);
+            libraries.where_clauses = formatter.where_clauses && draw_diagnostics;
+            libraries.disambiguate_tvars = formatter.disambiguate_tvars && draw_diagnostics;
+            libraries.simple_names = Some(Box::new(
+                diagnostics::names::SimpleNames::new(formatter.simple_names).into(),
+            ));
+        }
+        libraries.compact_method_diagnostics =
+            lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
+        libraries.warn_forward_reference = lint.warn_forward_reference;
+        libraries
+    }
+}
+
+/// Places diagnostics at file positions.
+pub struct Locate<'a> {
+    inputs: &'a [PathBuf],
+    texts: &'a [Translated],
+    pub layout: Option<Layout>,
+    pub track_keys: bool,
+    draw_diagnostics: bool,
+}
+
+impl<'a> Locate<'a> {
+    pub fn new(session: &Session<'a>, lint: &Lint) -> Self {
+        Self {
+            inputs: session.inputs,
+            texts: session.texts,
+            layout: lint.layout.clone().filter(|_| !session.draw_diagnostics),
+            track_keys: lint.expected.active(),
+            draw_diagnostics: session.draw_diagnostics,
+        }
+    }
+
+    pub fn at(&self, file: usize, offset: usize, msg: String) -> Located {
+        let key = (self.track_keys && self.draw_diagnostics)
+            .then(|| diagnostics::keys::Message::raw_key(&msg))
+            .flatten()
+            .map(Into::into);
+        let text = if let Some(layout) = &self.layout {
+            layout.format(Some((&self.inputs[file], &self.texts[file], offset)), &msg)
+        } else {
+            let path = &self.inputs[file];
+            let (line, column) = self.texts[file].position(offset);
+            let path = if self.draw_diagnostics {
+                Path::new(path.file_name().unwrap_or_default())
+            } else {
+                path
+            };
+            format!("{}:{line}:{column}: {msg}", path.display())
+        };
+        (
+            file,
+            offset,
+            diagnostics::keys::Message {
+                text,
+                key,
+                source_feature: None,
+                attribution_order: None,
+            },
+        )
+    }
+}
 
 /// Classes the source files declare, for lookups before the class table is bound.
 pub struct Declared<'d> {

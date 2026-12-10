@@ -706,19 +706,18 @@ fn run() -> Result<ExitCode> {
         lint.expected = expected.fresh();
         let resolved = qualified_parents.len();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            compile_sources(
-                &inputs,
-                &texts,
-                &libraries,
-                &dest,
+            let session = session::Session {
+                inputs: &inputs,
+                texts: &texts,
+                binary: &libraries,
+                dest: &dest,
                 emit_count,
                 draw_diagnostics,
-                &mut lint,
-                &mut qualified_parents,
-                &[],
-                module.as_ref(),
+                duplicates: &[],
+                module: module.as_ref(),
                 defer_allowed,
-            )
+            };
+            compile_sources(&session, &mut lint, &mut qualified_parents)
         }))
         .unwrap_or_else(|payload| {
             if !payload.is::<syntax::UnfilledBody>() || !restart::deferring() {
@@ -915,202 +914,48 @@ impl Reparse<'_> {
 }
 
 fn compile_sources(
-    inputs: &[PathBuf],
-    texts: &[syntax::unicode::Translated],
-    binary: &classpath::Libraries,
-    dest: &Path,
-    emit_count: usize,
-    draw_diagnostics: bool,
+    session: &session::Session,
     lint: &mut lint::Lint,
     qualified_parents: &mut crate::hash::HashMap<String, Option<syntax::Type>>,
-    duplicates: &[class_names::Duplicate],
-    module: Option<&module::Compilation<'_>>,
-    defer_allowed: bool,
 ) -> Result<Outcome> {
-    let mut libraries = classpath::Classes::new(binary);
-    libraries.track_keys = lint.expected.active();
-    libraries.this_escape = lint
-        .enabled(lint::Category::ThisEscape, false)
-        .then(Default::default);
-    libraries.lint_divzero = lint.enabled(lint::Category::DivZero, false);
-    libraries.lint_lossy_conversions = lint.enabled(lint::Category::LossyConversions, false);
-    libraries.lint_auxiliary_class = lint.enabled(lint::Category::AuxiliaryClass, false);
-    libraries.rawtypes = lint.enabled(lint::Category::Rawtypes, false);
-    libraries.overrides = lint.enabled(lint::Category::Overrides, false);
-    libraries.lint_try = lint.enabled(lint::Category::Try, false);
-    libraries.warn_serial_access = lint.warn_serial_access;
-    libraries.lint_identity =
-        binary.compiler_level >= 25 && lint.enabled(lint::Category::Synchronization, true);
-    libraries.lint_serial = lint.enabled(lint::Category::Serial, false);
-    libraries.lint_cast = lint.enabled(lint::Category::Cast, false);
-    libraries.analyzers = lint.analyzers;
-    // Like javac's `compactMethodDiags`, enabled by default outside raw diagnostics.
-    if draw_diagnostics || lint.formatter.is_some() {
-        let default = diagnostics::names::FormatterOptions::default();
-        let formatter = lint.formatter.as_ref().unwrap_or(&default);
-        libraries.where_clauses = formatter.where_clauses && draw_diagnostics;
-        libraries.disambiguate_tvars = formatter.disambiguate_tvars && draw_diagnostics;
-        libraries.simple_names = Some(Box::new(
-            diagnostics::names::SimpleNames::new(formatter.simple_names).into(),
-        ));
-    }
-    libraries.compact_method_diagnostics = lint.compact_diagnostics.unwrap_or(!draw_diagnostics);
-    libraries.warn_forward_reference = lint.warn_forward_reference;
+    let session::Session {
+        inputs,
+        texts,
+        binary,
+        dest,
+        emit_count,
+        draw_diagnostics,
+        duplicates,
+        module,
+        ..
+    } = *session;
+    let mut libraries = session.classes(lint);
     let release = binary.source_level;
     let compiler_release = binary.compiler_level;
-    let preview = binary.preview;
-    let implicit_str = binary.preview && matches!(release, 21 | 22);
-    let doc_comments = (compiler_release >= 23
-        && lint.enabled(lint::Category::DanglingDocComments, false))
-    .then_some(!lint.disable_line_doc_comments);
     let names = elsa::sync::FrozenVec::new();
-    let debug_lines = binary.debug.lines;
-    let mut declarations = Vec::with_capacity(inputs.len());
-    let mut line_starts = Vec::with_capacity(inputs.len());
-    let prefetch = inputs.len() >= 16;
-    // Defer bodies only when a fork is expected. Otherwise restart compilation.
-    let defer = splittable(
-        binary,
-        duplicates,
-        draw_diagnostics,
-        lint.expected.active(),
-        libraries.this_escape.is_some(),
-    ) && module.is_none()
-        && lint.formatter.is_none()
-        && lint.default_categories()
-        && doc_comments.is_none()
-        && binary.source_level >= 14
-        && binary.policy.is_none()
-        && !binary.debug.coverage
-        && parallel::defers(inputs.len().min(emit_count))
-        && defer_allowed
-        && options::env().defer;
-    let imported = std::sync::Mutex::new(crate::hash::HashSet::default());
-    let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
-        let mut source = syntax::Source::with_doc_comments(
-            &texts[i],
-            release,
-            compiler_release,
-            &names,
-            doc_comments,
-        )
-        .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
-        source.implicit_str = implicit_str;
-        source.preview = preview;
-        source.defer_bodies = defer;
-        if !duplicates.is_empty() {
-            let spans: Vec<_> = duplicates
-                .iter()
-                .filter(|d| d.file == i)
-                .map(|d| &d.span)
-                .collect();
-            source.omit_types(&spans);
-        }
-        let declarations = source.declarations(&inputs[i])?;
-        if !source.unnamed_sites.is_empty() || !source.lexical_errors.is_empty() {
-            source.defer_bodies = false;
-        }
-        let starts = if debug_lines {
-            texts[i].line_starts()
-        } else {
-            vec![]
-        };
-        if prefetch {
-            let mut imports = vec![];
-            source.import_names(&mut imports);
-            imported.lock().unwrap().extend(imports);
-        }
-        source.seal();
-        Ok((source, declarations, starts))
-    })?
-    .into_iter()
-    .map(|(source, decls, starts)| {
-        declarations.push(decls);
-        line_starts.push(starts);
-        source
-    })
-    .collect();
-    console::phase("tokenize");
-    if prefetch {
-        let imported: Vec<_> = imported.into_inner().unwrap().into_iter().collect();
-        libraries.prefetch(&imported);
-    }
-    console::phase("prefetch");
-    for source in &mut sources {
-        if release >= 25 && !source.unnamed_sites.is_empty() {
-            source.base_imports = binary.system_modules()?.base_exports.clone();
-        }
-        for name in source.module_import_names() {
-            let found = binary.system_modules()?.module_import(&name);
-            source.module_imports.insert(name, found);
-        }
-    }
-    let layout = lint.layout.clone().filter(|_| !draw_diagnostics);
-    let track_keys = lint.expected.active();
-    let located = |file: usize, offset, msg: String| {
-        let key = (track_keys && draw_diagnostics)
-            .then(|| diagnostics::keys::Message::raw_key(&msg))
-            .flatten()
-            .map(Into::into);
-        let text = if let Some(layout) = &layout {
-            layout.format(Some((&inputs[file], &texts[file], offset)), &msg)
-        } else {
-            let path = &inputs[file];
-            let (line, column) = texts[file].position(offset);
-            let path = if draw_diagnostics {
-                Path::new(path.file_name().unwrap_or_default())
-            } else {
-                path
-            };
-            format!("{}:{line}:{column}: {msg}", path.display())
-        };
-        (
-            file,
-            offset,
-            diagnostics::keys::Message {
-                text,
-                key,
-                source_feature: None,
-                attribution_order: None,
-            },
-        )
-    };
-    // javac enters classes of a package in another module in the unnamed module, where lookups
-    // never find them.
-    let mut hidden = crate::hash::HashSet::default();
-    if release >= 9 {
-        for (source, decls) in sources.iter().zip(&mut declarations) {
-            if let Some((name, _)) = source.package_name()
-                && source.package_offset().is_some()
-                && binary
-                    .system_modules()?
-                    .package_in_other_module(&name.replace('.', "/"))
-                    .is_some()
-            {
-                hidden.extend(decls.drain(..).map(|d| d.name));
-            }
-        }
-    }
-    let declared = session::Declared::new(&declarations);
+    let mut headers = session::headers::Headers::read(session, &names, &mut libraries, lint)?;
+    let defer = headers.defer;
+    let locate = session::Locate::new(session, lint);
+    let track_keys = locate.track_keys;
+    let located = |file: usize, offset: usize, msg: String| locate.at(file, offset, msg);
+    let declared = session::Declared::new(&headers.declarations);
     libraries.check_requested_sources(|name| {
-        hidden.contains(name)
+        headers.hidden.contains(name)
             || declared
                 .flags
                 .get(name)
                 .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
     });
     let mut duplicate_names =
-        declared.flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
+        declared.flags.len() != headers.declarations.iter().map(Vec::len).sum::<usize>();
     let initial_lint = (lint.preview.clone(), lint.warning_count);
     // Lives until `bind`. The process exits shortly afterward, and releasing it takes measurable
     // time.
     let import_roots = std::mem::ManuallyDrop::new(syntax::ImportRoots::default());
-    let class_count = declarations.iter().map(Vec::len).sum();
-    let mut preludes = session::headers::resolve(
+    let class_count = headers.declarations.iter().map(Vec::len).sum();
+    let mut preludes = headers.resolve(
         &mut libraries,
         binary,
-        &sources,
-        &declarations,
         &declared,
         &import_roots,
         duplicate_names,
@@ -1157,11 +1002,11 @@ fn compile_sources(
     // Report javac Enter errors only when all files are free of syntax errors.
     let mut enter_errors = vec![];
     let mut hidden_classes = false;
-    let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
+    let has_lexical_errors = headers.sources.iter().any(|s| !s.lexical_errors.is_empty());
     let mut recover_lexical = recoverable;
 
     let index_local = |class: &Class, members| libraries.index_local_parents(class, members);
-    let mut source_checks = Vec::with_capacity(sources.len());
+    let mut source_checks = Vec::with_capacity(headers.sources.len());
     let mut syntax_failed = false;
     let mut syntax_positions = crate::hash::HashSet::default();
     let mut grouped_names = vec![];
@@ -1173,13 +1018,13 @@ fn compile_sources(
     let mut deferred_bodies: Vec<Vec<syntax::DeferredBody>> = Vec::new();
     let mut file_units = Vec::new();
     if defer {
-        deferred_bodies.resize_with(sources.len(), Vec::new);
-        file_units.resize(sources.len(), 0..0);
+        deferred_bodies.resize_with(headers.sources.len(), Vec::new);
+        file_units.resize(headers.sources.len(), 0..0);
         restart::defer();
     }
     console::phase("hierarchy");
     let parse_start = std::time::Instant::now();
-    for (i, source) in sources.into_iter().enumerate() {
+    for (i, source) in headers.sources.into_iter().enumerate() {
         declared.parsing.set(i);
         source_checks.push(syntax::SourceChecks {
             coverage_sites: binary.debug.coverage.then(Default::default),
@@ -1474,7 +1319,7 @@ fn compile_sources(
                                 .to_string_lossy()
                                 .into_owned()
                         }),
-                        starts: std::mem::take(&mut line_starts[i]),
+                        starts: std::mem::take(&mut headers.line_starts[i]),
                         bodies: Default::default(),
                     });
                     if !source.name_parens.is_empty() {
@@ -1720,19 +1565,11 @@ fn compile_sources(
         // Parsing errors have already been reported. Enter sees only the first declaration of each
         // name.
         (lint.preview, lint.warning_count) = initial_lint;
-        return compile_sources(
-            inputs,
-            texts,
-            binary,
-            dest,
-            emit_count,
-            draw_diagnostics,
-            lint,
-            qualified_parents,
-            &rejected,
-            module,
-            defer_allowed,
-        );
+        let session = session::Session {
+            duplicates: &rejected,
+            ..*session
+        };
+        return compile_sources(&session, lint, qualified_parents);
     }
     libraries.free_headers = parallel::jobs(inputs.len().min(emit_count)) <= 1;
     let mut classes = libraries.bind(&units)?;
@@ -2511,7 +2348,7 @@ fn compile_sources(
             }
             unpositioned_files.insert(file).then(|| {
                 let mut diagnostic =
-                    diagnostics::keys::Message::from(if let Some(layout) = &layout {
+                    diagnostics::keys::Message::from(if let Some(layout) = &locate.layout {
                         layout.format(None, &message)
                     } else if draw_diagnostics {
                         format!("- {message}")
@@ -3636,7 +3473,7 @@ fn compile_sources(
     std::mem::forget(warnings);
     std::mem::forget(plain_types);
     std::mem::forget(declared);
-    std::mem::forget(declarations);
+    std::mem::forget(headers.declarations);
     Ok(Outcome::Done(ExitCode::SUCCESS))
 }
 
