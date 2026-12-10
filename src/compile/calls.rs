@@ -2454,7 +2454,7 @@ impl<'a> Context<'a, '_> {
                 .map_or((None, false), |(target, nested)| (Some(target), nested));
         // A sibling diamond can widen a captured constructor argument. Its
         // standalone instantiation would incorrectly make that capture exact.
-        if lifted_capture || nested_variance {
+        if lifted_capture || nested_variance || matches!(context, CallContext::Target(_)) {
             solve().or(target)
         } else {
             target
