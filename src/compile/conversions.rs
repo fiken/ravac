@@ -388,6 +388,15 @@ impl Context<'_, '_> {
         if assignable(self.classes, from, to)? || unchecked_conversion(self.classes, from, to)? {
             return Ok(true);
         }
+        // javac compares the captured type, where `? super T` with bound T is T itself.
+        if let Type::Parameterized(_, args) = from
+            && generics::has_wildcard(args)
+        {
+            let captured = generics::capture_at(self.classes, from.clone(), 0);
+            if captured != *from && assignable(self.classes, &captured, to)? {
+                return Ok(true);
+            }
+        }
         if loose {
             if to.reference()
                 && let Some((class, _)) = wrapper(from)
