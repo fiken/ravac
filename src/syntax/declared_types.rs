@@ -1787,6 +1787,12 @@ impl Parser<'_> {
         levels.extend(annotations);
         self.expression_annotations(&levels, offset, lengths.len().max(1));
         let ty = self.array_type(element, dimensions, offset);
+        // javac attributes the rest of the body with an erroneous element type.
+        for issue in &mut self.checks.enter_issues[element_issues..] {
+            if issue.phase == missing::Phase::Body {
+                issue.recover_missing_type();
+            }
+        }
         if self.peek() == "{" {
             let brace = self.words[self.pos].0;
             let init = self.array_initializer(ty, levels, offset, true)?;
