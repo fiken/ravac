@@ -4333,6 +4333,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err("inconsistent invocation arity".into());
         }
         let mut saved = SavedCallArguments::default();
+        let mut declared = Vec::with_capacity(args.len());
         for (index, (arg, ty)) in args.iter().zip(parameter_types).enumerate() {
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
@@ -4353,6 +4354,14 @@ impl<'a, 'p> Context<'a, 'p> {
             let actual = actual?;
             saved.unchecked |= unchecked;
             saved.errors.record(self, index, arg, &actual, first_error);
+            // A target with the wildcards of the argument's own captures names the saved value by
+            // those captures, as the enclosing inference saw them.
+            let captured = types::capture_conversion(self.classes, actual.clone(), arg);
+            let own = if captured != *ty && infer::uncapture(&captured, arg) == *ty {
+                captured
+            } else {
+                ty.clone()
+            };
             if self.diagnostics.is_some() {
                 saved.types.push(actual);
             }
@@ -4362,15 +4371,16 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.hold_value(ty);
             } else {
                 let name = format!("<call-arg:{}>", self.locals.len());
-                let slot = self.declare(&name, ty)?;
+                let slot = self.declare(&name, &own)?;
                 self.code.store(slot, ty)?;
                 saved.names.push(Expr::Name(name, None));
             }
+            declared.push(own);
         }
         if storage != ArgumentStorage::Locals {
             // Names for operands on the stack, without slots.
             let max_locals = self.code.max_locals;
-            for ty in &parameter_types[..args.len()] {
+            for ty in &declared {
                 let name = format!("{STACKED_ARGUMENT}{}>", self.locals.len());
                 self.declare(&name, ty)?;
                 self.virtual_locals

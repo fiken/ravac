@@ -3178,3 +3178,52 @@ class B {
         &[],
     );
 }
+
+#[test]
+fn saved_branching_arguments_keep_the_captures_the_enclosing_inference_saw() {
+    // Frames for saved branching arguments still differ from javac's; compare behavior.
+    compare_program(
+        "saved-branching-argument-captures",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+interface H<T> {}
+public class Main {
+    record Box<T>(T value) implements H<T> {}
+    static <T> H<T> un(H<T> v) { return v; }
+    static H<?> cast(H<?> f) { return f; }
+    static <X> X id(X x) { return x; }
+    static Object nested(H<?> f, boolean agg) { return id(un(cast(agg ? f : f))); }
+    static Object lambda(H<?> h, boolean agg) { return Optional.of(h).map(f -> un(cast(agg ? f : f))).get(); }
+    public static void main(String[] args) {
+        H<?> b = new Box<>("x");
+        System.out.println(nested(b, true) + " " + lambda(b, false));
+    }
+}
+"#,
+    );
+    compare_diagnostics(
+        "saved-branching-argument-captures-in-lambdas",
+        &[(
+            "B.java",
+            r#"import java.util.*;
+import java.util.function.*;
+interface F<T> {}
+interface TOI<T, U, E extends Exception> { U apply(T t, int i) throws E; }
+interface TF<T, U, E extends Exception> { U apply(T t) throws E; }
+class B {
+    static <T, U, E extends Exception> List<U> map(T[] array, TOI<? super T, ? extends U, E> f) throws E { return null; }
+    static <T, U, E extends Exception> List<U> map(T[] array, TF<? super T, ? extends U, E> f) throws E { return null; }
+    static <T> F<T> unescape(Object ctx, F<T> v) { return v; }
+    static F<?> cast(Object ctx, F<?> f) { return f; }
+    static <U> U run(Function<F<?>, U> f) { return null; }
+    static Object m(F<?>[] fields, Object ctx, boolean agg) {
+        return map(fields, (f, i) -> unescape(ctx, cast(ctx, agg ? f : fields[i])));
+    }
+    static Object r(Object ctx, boolean agg) { return run(f -> unescape(ctx, cast(ctx, agg ? f : f))); }
+}
+"#,
+        )],
+        &[],
+    );
+}
