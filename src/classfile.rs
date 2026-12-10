@@ -112,7 +112,8 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) ->
             table.push(7);
             u2(table, pool.class(name));
         }
-        Type::Error => {
+        Type::Error(Some(original)) => verification_type(table, original, pool)?,
+        Type::Error(None) | Type::None => {
             table.push(7);
             u2(table, pool.class("java/lang/Object"));
         }
@@ -854,7 +855,7 @@ impl Code {
         Some(value)
     }
     pub fn default_value(&mut self, ty: &Type) {
-        match ty {
+        match ty.original() {
             Type::Float => self.op(0x0b, 1),
             Type::Double => self.op(0x0e, 2),
             Type::Long => self.op(0x09, 2),
@@ -863,7 +864,7 @@ impl Code {
         }
     }
     pub fn load(&mut self, slot: usize, ty: &Type) -> Result<()> {
-        let op = match ty {
+        let op = match ty.original() {
             Type::Float => 0x17,
             Type::Double => 0x18,
             Type::Long => 0x16,
@@ -873,7 +874,7 @@ impl Code {
         self.local(op, slot, ty.width())
     }
     pub fn store(&mut self, slot: usize, ty: &Type) -> Result<()> {
-        let op = match ty {
+        let op = match ty.original() {
             Type::Float => 0x38,
             Type::Double => 0x39,
             Type::Long => 0x37,

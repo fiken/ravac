@@ -387,7 +387,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     // Gen declares the variable before its initializer, like a blank one.
                     self.store_declared_local(local, ty, false, slot, self.locals.len())?;
                     if erroneous {
-                        self.erroneous_locals.insert(self.locals.len() - 1);
+                        self.mark_erroneous_local(self.locals.len() - 1);
                     }
                     reserved = Some(slot);
                 }
@@ -492,7 +492,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         if erroneous {
-            self.erroneous_locals.insert(self.locals.len() - 1);
+            self.mark_erroneous_local(self.locals.len() - 1);
         }
         if let Some(value) = constant {
             self.local_constants.insert(local.name.clone(), value);

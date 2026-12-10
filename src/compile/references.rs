@@ -1366,7 +1366,7 @@ impl<'a> Context<'a, '_> {
                 break;
             }
             if i >= inputs.len() || lambda.erroneous_parameters.contains(&i) {
-                probe.erroneous_locals.insert(index);
+                probe.mark_erroneous_local(index);
             }
         }
         match &lambda.body {
@@ -1730,12 +1730,12 @@ impl<'a> Context<'a, '_> {
             let offset = parameter.and_then(|i| lambda.parameter_offsets.get(i).copied());
             inner.declare_validated_at(n, t, offset)?;
             if parameter.is_some_and(|i| lambda.erroneous_parameters.contains(&i)) {
-                inner.erroneous_locals.insert(inner.locals.len() - 1);
+                inner.mark_erroneous_local(inner.locals.len() - 1);
             }
         }
         for name in &erroneous_captures {
             if let Some(index) = inner.locals.iter().rposition(|(n, _)| n == name) {
-                inner.erroneous_locals.insert(index);
+                inner.mark_erroneous_local(index);
             }
         }
         inner.probing_types = self.probing_types;

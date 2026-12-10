@@ -145,7 +145,6 @@ struct Arm {
 }
 
 struct CaseBinding {
-    erroneous: bool,
     name: String,
     ty: Type,
     readonly: bool,
@@ -1047,9 +1046,7 @@ impl Context<'_, '_> {
                     groups[index].bindings = self
                         .locals
                         .drain(scope..)
-                        .enumerate()
-                        .map(|(i, (name, ty))| CaseBinding {
-                            erroneous: self.erroneous_locals.remove(&(scope + i)),
+                        .map(|(name, ty)| CaseBinding {
                             readonly: self.final_locals.contains_key(&name),
                             guard_reads: self.capture_uses.remove(&name).unwrap_or_default(),
                             name,
@@ -1916,7 +1913,6 @@ impl Context<'_, '_> {
         }
         let shared = self.locals.len();
         for CaseBinding {
-            erroneous,
             name,
             ty,
             readonly,
@@ -1929,9 +1925,6 @@ impl Context<'_, '_> {
                 return Err(format!("duplicate local '{name}'"));
             }
             let slot = self.push_local(&name, &ty);
-            if erroneous {
-                self.erroneous_locals.insert(self.locals.len() - 1);
-            }
             self.match_bindings.insert(self.locals.len() - 1);
             if !guard_reads.is_empty() {
                 self.capture_uses.insert(name.clone(), guard_reads);
@@ -2164,7 +2157,6 @@ impl Context<'_, '_> {
             }
         }
         for CaseBinding {
-            erroneous,
             name,
             ty,
             readonly,
@@ -2174,7 +2166,8 @@ impl Context<'_, '_> {
             if self.locals[base..shared].iter().any(|(n, _)| *n == name) {
                 return Err(format!("duplicate local '{name}'"));
             }
-            if !selector.reference() || !ty.reference() {
+            let erroneous = matches!(ty, Type::Error(_) | Type::None);
+            if !selector.reference() || !ty.original().reference() {
                 let (converted, code) =
                     self.nested_code(|s| s.primitive_binding_value(slot, selector, &ty));
                 match converted {
@@ -2201,9 +2194,6 @@ impl Context<'_, '_> {
             self.pending_alias = key.and_then(|key| self.hoisted_slot(key));
             let binding = self.push_local(&name, &ty);
             self.code.store(binding, &ty)?;
-            if erroneous {
-                self.erroneous_locals.insert(self.locals.len() - 1);
-            }
             self.match_bindings.insert(self.locals.len() - 1);
             if !guard_reads.is_empty() {
                 self.capture_uses.insert(name.clone(), guard_reads);

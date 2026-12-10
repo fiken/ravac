@@ -599,7 +599,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.forget_aliases_from(start);
         self.match_bindings.retain(|&i| i < start);
-        self.erroneous_locals.retain(|&i| i < start);
         self.locals.extend(kept);
     }
 

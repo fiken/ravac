@@ -24,8 +24,12 @@ pub enum Type {
     Extends(Box<Type>),
     Super(Box<Type>),
     Null,
-    /// javac's error type: related to every reference type, without members.
-    Error,
+    /// javac's error type: related to every reference type. It stands for the original type
+    /// where there is one, which code and messages use.
+    Error(Option<Box<Type>>),
+    /// javac's `noType`, given to some bindings of erroneous patterns. Related like the error
+    /// type.
+    None,
 }
 
 pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
@@ -217,14 +221,30 @@ impl PartialEq for CapturedType {
 }
 
 impl Type {
-    /// javac's error type, or a variable or capture bounded by it.
+    /// javac's error type for `original`.
+    pub fn erroneous_type(original: Type) -> Self {
+        match original {
+            Self::Error(_) | Self::None => original,
+            other => Self::Error(Some(Box::new(other))),
+        }
+    }
+
+    /// javac's error type or `noType`, or a variable or capture bounded by one.
     pub fn is_error(&self) -> bool {
-        *self.member_lookup_bound() == Self::Error
+        matches!(self.member_lookup_bound(), Self::Error(_) | Self::None)
+    }
+
+    /// The type an error type stands for.
+    pub fn original(&self) -> &Self {
+        match self {
+            Self::Error(Some(original)) => original,
+            other => other,
+        }
     }
 
     /// `None` for the error type.
     pub fn non_error(self) -> Option<Self> {
-        (self != Self::Error).then_some(self)
+        (!matches!(self, Self::Error(_))).then_some(self)
     }
 
     pub fn from_bounds(mut bounds: Vec<Type>) -> Self {
@@ -246,6 +266,7 @@ impl Type {
 
     pub fn width(&self) -> i32 {
         match self {
+            Self::Error(Some(original)) => original.width(),
             Self::Long | Self::Double => 2,
             Self::Void => 0,
             _ => 1,
@@ -326,6 +347,7 @@ impl Type {
             Self::Capture(c) => c.upper.class_name(),
             Self::Intersection(bounds) => bounds[0].class_name(),
             Self::Array(_) => Some(self.descriptor().into()),
+            Self::Error(Some(original)) => original.class_name(),
             _ => self.declared_name().map(Into::into),
         }
     }
@@ -543,7 +565,8 @@ impl Type {
                 out.push(';');
             }
             Self::Null => out.push_str("null"),
-            Self::Error => out.push_str("Ljava/lang/Object;"),
+            Self::Error(Some(original)) => original.push_descriptor(out),
+            Self::Error(None) | Self::None => out.push_str("Ljava/lang/Object;"),
             Self::Member(_, t) | Self::Extends(t) => t.push_descriptor(out),
             Self::Variable(_, bound) => bound.push_descriptor(out),
             Self::Capture(c) => c.upper.push_descriptor(out),
@@ -568,6 +591,7 @@ impl Type {
             Self::Member(_, inner) => inner.erased(),
             Self::Parameterized(name, _) => Self::Object(name.clone()),
             Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
+            Self::Error(Some(original)) => original.erased(),
             other => other.clone(),
         }
     }
@@ -642,7 +666,8 @@ impl Type {
                 | Self::Parameterized(..)
                 | Self::Array(_)
                 | Self::Null
-                | Self::Error
+                | Self::Error(_)
+                | Self::None
                 | Self::Extends(_)
                 | Self::Super(_)
                 | Self::Wildcard

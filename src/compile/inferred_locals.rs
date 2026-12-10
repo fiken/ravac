@@ -90,7 +90,7 @@ impl Context<'_, '_> {
         self.locals
             .iter()
             .rposition(|(n, _)| n == name)
-            .is_some_and(|index| self.erroneous_locals.contains(&index))
+            .is_some_and(|index| self.locals[index].1.is_error())
     }
 
     /// Whether `name` is the `var` local currently being inferred. The first reference produces

@@ -85,8 +85,10 @@ pub(crate) fn subtype_check(
         }
         (Type::Null, target) => Ok(target.reference()),
         // javac's error type is related to every reference type.
-        (Type::Error, other) | (other, Type::Error) => Ok(other.reference()),
-        (Type::Capture(c), target) if target.reference() && c.upper == Type::Error => Ok(true),
+        (Type::Error(_) | Type::None, other) | (other, Type::Error(_) | Type::None) => {
+            Ok(other.reference())
+        }
+        (Type::Capture(c), target) if target.reference() && c.upper.is_error() => Ok(true),
         (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
         (_, Type::Capture(c)) => {
             if let Type::Intersection(bounds) = actual {

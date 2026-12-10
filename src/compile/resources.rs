@@ -793,7 +793,7 @@ impl Context<'_, '_> {
         let slot = self.declare_validated_at(name, &ty, local.map(|decl| decl.name_offset))?;
         self.code.store(slot, &ty)?;
         if erroneous {
-            self.erroneous_locals.insert(self.locals.len() - 1);
+            self.mark_erroneous_local(self.locals.len() - 1);
             let normal = self.handler_block(body)?;
             self.truncate_locals(scope);
             return Ok(normal);

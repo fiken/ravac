@@ -749,7 +749,6 @@ pub(in crate::compile) struct BranchScope {
     constants: HashMap<String, Literal>,
     bindings: HashSet<usize>,
     binding_scope: usize,
-    erroneous_locals: HashSet<usize>,
     finals: FinalAssignments,
     catches: Vec<String>,
 }
@@ -768,7 +767,6 @@ impl BranchScopes {
                 constants: ctx.local_constants.clone(),
                 bindings: ctx.match_bindings.clone(),
                 binding_scope: ctx.binding_scope,
-                erroneous_locals: ctx.erroneous_locals.clone(),
                 finals: ctx.finals.clone(),
                 catches: ctx.catches.clone(),
             }),
@@ -832,7 +830,6 @@ impl BranchScopes {
         probe.local_constants.clone_from(&at.constants);
         probe.match_bindings.clone_from(&at.bindings);
         probe.binding_scope = at.binding_scope;
-        probe.erroneous_locals.clone_from(&at.erroneous_locals);
         probe.finals.clone_from(&at.finals);
         probe.catches.clone_from(&at.catches);
         reduce(&probe)

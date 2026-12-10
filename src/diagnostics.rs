@@ -2108,7 +2108,9 @@ impl<'a> TypePrinter<'a> {
                 }
                 self.class_name(name)
             }
-            Type::Error => "<any>".into(),
+            Type::Error(Some(original)) => self.print(original),
+            Type::Error(None) => "<any>".into(),
+            Type::None => "compiler.misc.type.none".into(),
             // javac's erroneous type for a missing generic class prints as `<any>`.
             Type::Parameterized(name, _)
                 if self.classes.recover_missing && matches!(self.classes.find(name), Ok(None)) =>

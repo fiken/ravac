@@ -112,7 +112,7 @@ pub(crate) fn glb(classes: &Classes, types: Vec<Type>) -> Type {
                 return if lowered != minimal {
                     glb(classes, lowered)
                 } else {
-                    Type::Error
+                    Type::Error(None)
                 };
             }
             Type::Intersection(minimal)

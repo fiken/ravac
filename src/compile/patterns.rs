@@ -225,7 +225,7 @@ impl<'a> Context<'a, '_> {
             {
                 self.push_local(&local.name, &ty);
                 if local.erroneous_type {
-                    self.erroneous_locals.insert(self.locals.len() - 1);
+                    self.mark_erroneous_local(self.locals.len() - 1);
                 }
                 if match_binding {
                     self.match_bindings.insert(self.locals.len() - 1);
@@ -554,8 +554,7 @@ impl<'a> Context<'a, '_> {
                     self.code.default_value(&ty);
                     self.store_binding(local, &ty)?;
                     if local.ty.is_none() {
-                        self.erroneous_locals.insert(self.locals.len() - 1);
-                        self.none_locals.insert(self.locals.len() - 1);
+                        self.mark_none_local(self.locals.len() - 1);
                     }
                 }
                 Pattern::Bind(..) => {}

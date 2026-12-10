@@ -525,7 +525,6 @@ enum BranchTarget {
 
 struct HiddenBinding {
     alias: Option<usize>,
-    erroneous: bool,
     name: String,
     ty: Type,
     readonly: Option<(usize, AssignmentError)>,
@@ -742,12 +741,8 @@ struct Context<'a, 'p> {
     /// Start of javac's innermost scope in `locals` (block, binding environment, `for`, `case` or
     /// record pattern).
     binding_scope: usize,
-    /// Indices in `locals` of `var` locals with javac's error type.
-    erroneous_locals: HashSet<usize>,
     /// Errors of javac's AssignAnalyzer so far.
     flow_errors: usize,
-    /// `var` bindings of an erroneous record pattern, which javac types as none.
-    none_locals: HashSet<usize>,
     /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
     clashed_bindings: HashSet<usize>,
     conditional: bool,
@@ -878,9 +873,7 @@ impl<'a, 'p> Context<'a, 'p> {
             merged_prefix: None,
             hoist_disabled: false,
             binding_scope: 0,
-            erroneous_locals: HashSet::default(),
             flow_errors: 0,
-            none_locals: HashSet::default(),
             clashed_bindings: HashSet::default(),
             dead_code: false,
             lower_condition: false,
@@ -927,7 +920,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && !method.name.starts_with("lambda$")
                 && self.inaccessible_receiver_class(ty)?.is_some()
             {
-                self.erroneous_locals.insert(self.locals.len() - 1);
+                self.mark_erroneous_local(self.locals.len() - 1);
             }
         }
         // Like javac's `Gen.genMethod`, the limit leaves out captured variables.
@@ -1656,7 +1649,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // directly.
             if !crate::console::raw()
                 || self.classes.entered_with_errors
-                || !self.erroneous_locals.is_empty()
+                || self.locals.iter().any(|(_, ty)| ty.is_error())
                 || self.classes.stop.defer_flow()
             {
                 self.classes.plain_flow.borrow_mut().push((offset, plain()));
@@ -1852,7 +1845,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // duplicate error.
         let erroneous = match existing {
             Some(index) => {
-                self.erroneous_locals.contains(&index)
+                self.locals[index].1.is_error()
                     || !self.classes.resolved_type(&self.locals[index].1)?
             }
             None => false,
@@ -1876,6 +1869,15 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.duplicate_local(name, offset)
     }
+    /// Gives a local javac's error type, standing for its declared type.
+    fn mark_erroneous_local(&mut self, index: usize) {
+        let ty = &mut self.locals[index].1;
+        *ty = Type::erroneous_type(std::mem::replace(ty, Type::Null));
+    }
+    /// Gives a binding of an erroneous pattern javac's `noType`.
+    fn mark_none_local(&mut self, index: usize) {
+        self.locals[index].1 = Type::None;
+    }
     fn push_local(&mut self, name: &str, ty: &Type) -> usize {
         let mut element = ty;
         while let Type::Array(component) = element {
@@ -1885,8 +1887,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.pool.invalid_parameters = true;
         }
         self.match_bindings.remove(&self.locals.len());
-        self.erroneous_locals.remove(&self.locals.len());
-        self.none_locals.remove(&self.locals.len());
         self.forget_aliases_from(self.locals.len());
         self.reassigned.remove(name);
         self.capture_uses.remove(name);
@@ -3197,7 +3197,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .locals
             .iter()
             .rposition(|(n, _)| n == name)
-            .is_some_and(|index| self.none_locals.contains(&index)))
+            .is_some_and(|index| self.locals[index].1 == Type::None))
     }
 
     fn discard_missing_receiver(&mut self, expr: &Expr, ty: &Type) -> Result<bool> {
@@ -4107,7 +4107,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if !self.probing_types
             && (rejected != 0
                 || self.diagnostics.is_some()
-                || !self.erroneous_locals.is_empty()
+                || self.locals.iter().any(|(_, ty)| ty.is_error())
                 || self.class.local_captures().any(|capture| capture.erroneous))
         {
             let fails = result.as_ref().map_or(true, |params| {
@@ -4729,7 +4729,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && !inaccessible_array
             && let Some(Expr::Name(name, _)) = receiver
             && match self.locals.iter().rposition(|(n, _)| n == name) {
-                Some(index) => self.erroneous_locals.contains(&index),
+                Some(index) => self.locals[index].1.is_error(),
                 None => self
                     .class
                     .fields
@@ -5402,7 +5402,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
         // Code with javac's error type is never written.
-        if ty.erased() == Type::Error {
+        if matches!(ty.erased(), Type::Error(_) | Type::None) {
             return Ok(());
         }
         let name = ty.class_name().ok_or("expected reference cast")?;
@@ -7016,7 +7016,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn push_declared_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> usize {
         let slot = self.push_local(&local.name, ty);
         if local.erroneous_type {
-            self.erroneous_locals.insert(self.locals.len() - 1);
+            self.mark_erroneous_local(self.locals.len() - 1);
         }
         if !initialized {
             self.finals.unassigned.insert(local.name.clone());
@@ -7054,7 +7054,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(name) = ty.class_name()
             && self.classes.find(&name)?.is_none()
         {
-            self.none_locals.insert(self.locals.len() - 1);
+            self.mark_none_local(self.locals.len() - 1);
         }
         self.store_declared_local(local, ty, true, slot, self.locals.len())
     }
@@ -7913,9 +7913,6 @@ impl<'a, 'p> Context<'a, 'p> {
         for (i, binding) in bindings.into_iter().enumerate() {
             self.pending_alias = binding.alias;
             let slot = self.push_local(&binding.name, &binding.ty);
-            if binding.erroneous {
-                self.erroneous_locals.insert(scope + i);
-            }
             if self.classes.debug.vars {
                 self.code
                     .start_local(scope + i + 1, slot, &binding.name, &binding.ty);
@@ -7976,7 +7973,6 @@ impl<'a, 'p> Context<'a, 'p> {
             .enumerate()
             .map(|(i, (name, ty))| HiddenBinding {
                 alias: aliases[i],
-                erroneous: self.erroneous_locals.remove(&(scope + i)),
                 readonly: self.final_locals.remove(&name),
                 captures: self.capture_uses.remove(&name),
                 reassigned: self.reassigned.remove(&name),
@@ -8192,7 +8188,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.store_local(local, ty, true)?;
         if erroneous && local.ty.is_none() {
-            self.erroneous_locals.insert(self.locals.len() - 1);
+            self.mark_erroneous_local(self.locals.len() - 1);
         }
         let initial = self.finals.clone();
         let writes = self.begin_loop_writes();
@@ -8398,7 +8394,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let value_type = local.binding_type().ok_or("expected a type pattern")?;
                 self.code.default_value(&value_type);
                 self.store_binding(local, &value_type)?;
-                self.erroneous_locals.insert(self.locals.len() - 1);
+                self.mark_erroneous_local(self.locals.len() - 1);
             }
             self.code.op(0x03, 1);
             return Ok(vec![self.code.jump(0x99, -1)]);
@@ -8944,7 +8940,6 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.locals.clone_from(&self.locals);
         probe.match_bindings.clone_from(&self.match_bindings);
         probe.binding_scope = self.binding_scope;
-        probe.erroneous_locals.clone_from(&self.erroneous_locals);
         probe.local_constants.clone_from(&self.local_constants);
         probe.catches.clone_from(&self.catches);
         probe.finals.clone_from(&self.finals);
