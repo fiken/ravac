@@ -1021,6 +1021,7 @@ pub(super) fn check_implementations<'a>(
                                     && m.params.len() == required.params.len()
                                     && m.flags & STATIC == 0
                                     && (direct || m.flags & ABSTRACT == 0)
+                                    && m.flags & (0x0040 | 0x1000) == 0
                                     && overrides(c, m)
                         });
                         let first = found.next()?;
