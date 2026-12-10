@@ -786,15 +786,13 @@ impl Parser<'_> {
                 .any(|i| i.erroneous_type())
             {
                 let found = (self.lookup.print_type)(&ty);
-                self.header_errors
-                    .push((site.offset, DeclarationError::InvalidSupertype(found)));
+                self.invalid_type_use(site.offset, DeclarationError::InvalidSupertype(found));
             }
             return Ok(None);
         }
         if let Some(wildcard) = ty.direct_wildcard() {
             let found = (self.lookup.print_type)(wildcard);
-            self.header_errors
-                .push((site.offset, DeclarationError::WildcardSupertype(found)));
+            self.invalid_type_use(site.offset, DeclarationError::WildcardSupertype(found));
             return Ok(None);
         }
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
