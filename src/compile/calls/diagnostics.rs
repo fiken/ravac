@@ -1,6 +1,7 @@
 use super::*;
 use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::diagnostics::{TypePrinter, print_types};
+use crate::messages::{self, msg};
 
 pub(super) const IMPLICIT_VOID_LAMBDA: &str =
     "(compiler.misc.incompatible.ret.type.in.lambda: (compiler.misc.missing.ret.val: void))";
@@ -1049,7 +1050,8 @@ impl Context<'_, '_> {
         }
         let print = |ty: &Type| clauses.plain_print(classes, ty, caller);
         let arguments = actual.iter().map(|ty| print(ty)).collect::<Vec<_>>();
-        let mut text = format!("no suitable {kind} found for {name}({})", arguments.join(","));
+        let kind = messages::kind(false, kind);
+        let mut subdiagnostics = Vec::new();
         for ((declared, failure), (variables, formal)) in candidates.iter().zip(&shown) {
             let owner = TypePrinter::new(classes).simple().class_name(&declared.0.name);
             let symbol = clauses.plain_symbol(classes, *declared, name);
@@ -1062,13 +1064,29 @@ impl Context<'_, '_> {
                 })
                 .collect::<Vec<_>>()
                 .join(",");
-            let mismatch = if failure.varargs { "varargs" } else { "argument" };
-            text.push_str(&format!(
-                "\n    {kind} {owner}.{symbol} is not applicable\n      (cannot infer type-variable(s) {variables}\n        ({mismatch} mismatch; {} cannot be converted to {}))",
+            let mismatch = if failure.varargs {
+                "compiler.misc.infer.varargs.argument.mismatch"
+            } else {
+                "compiler.misc.infer.no.conforming.assignment.exists"
+            };
+            let types = msg!(
+                "compiler.misc.inconvertible.types",
                 arguments[failure.index],
-                clauses.plain_print(classes, formal, *declared),
+                clauses.plain_print(classes, formal, *declared)
+            );
+            subdiagnostics.push(msg!(
+                "compiler.misc.inapplicable.method",
+                kind,
+                owner,
+                symbol,
+                msg!(mismatch, variables, types)
             ));
         }
+        let mut text = messages::multiline(
+            "compiler.err.cant.apply.symbols",
+            &[&kind, &name, &arguments.join(",")],
+            &subdiagnostics,
+        );
         text.push_str(&clauses.render_plain(classes));
         Some(text)
     }
@@ -1581,7 +1599,10 @@ impl<'a> Context<'a, '_> {
                 format!("compiler.err.{}", error.text),
                 error
                     .plain
-                    .unwrap_or_else(|| "no suitable method found for close()".into()),
+                    .unwrap_or_else(|| {
+                        let method = messages::kind(false, "method");
+                        msg!("compiler.err.cant.apply.symbols", method, "close", "")
+                    }),
             )
         } else {
             self.unresolved_call_messages(
@@ -1732,22 +1753,28 @@ impl<'a> Context<'a, '_> {
         }
         let mut printer = TypePrinter::new(self.classes).plain();
         let params = printer.print_types(explicit);
-        let params = if params.is_empty() {
-            params
-        } else {
-            format!("<{params}>")
-        };
         let args = argument_types(&mut printer, actual);
-        let pad = if location_type.is_some() { "   " } else { " " };
-        let mut text = format!("cannot find symbol\n  symbol:{pad}method {params}{name}({args})");
-        if let Some(ty) = location_type {
+        let location = location_type.map(|ty| {
             let ty = printer.print(ty);
-            let location = match variable {
-                Some(var) => format!("variable {var} of type {ty}"),
-                None => format!("{} {ty}", owner.location_kind()),
-            };
-            text.push_str(&format!("\n  location: {location}"));
-        }
+            match variable {
+                Some(var) => {
+                    let kind = messages::kind(false, "variable");
+                    msg!("compiler.misc.location.1", kind, var, ty)
+                }
+                None => {
+                    let kind = messages::kind(false, owner.location_kind());
+                    msg!("compiler.misc.location", kind, ty)
+                }
+            }
+        });
+        let text = msg!(
+            &format!("compiler.err.{key}{suffix}"),
+            messages::kind(false, "method"),
+            name,
+            params,
+            args,
+            location.unwrap_or_default()
+        );
         (message, text)
     }
 
@@ -2077,11 +2104,9 @@ impl<'a> Context<'a, '_> {
         };
         let compact = self.classes.compact_method_diagnostics;
         let mut printer = TypePrinter::new(self.classes).plain();
+        let reason = reason.replace('\n', "\n  ");
         let (at, message) = if compact {
-            (
-                site.arguments,
-                format!("incompatible types: {}", reason.replace('\n', "\n    ")),
-            )
+            (site.arguments, msg!("compiler.err.prob.found.req", reason))
         } else {
             let formals = printer.print_types(&method.params);
             let owner = printer.class_name(&method.owner.name);
@@ -2104,10 +2129,10 @@ impl<'a> Context<'a, '_> {
                 })
                 .collect::<Vec<_>>()
                 .join(",");
-            let kind = if method.is_varargs_element(index, target) {
-                "varargs"
+            let mismatch = if method.is_varargs_element(index, target) {
+                "compiler.misc.varargs.argument.mismatch"
             } else {
-                "argument"
+                "compiler.misc.no.conforming.assignment.exists"
             };
             (
                 self.call_parens
@@ -2115,11 +2140,15 @@ impl<'a> Context<'a, '_> {
                     .copied()
                     .flatten()
                     .unwrap_or(site.arguments),
-                format!(
-                    "method {} in {} {owner} cannot be applied to given types;\n  required: {formals}\n  found:    {found}\n  reason: {kind} mismatch; {}",
+                msg!(
+                    "compiler.err.cant.apply.symbol",
+                    messages::kind(false, "method"),
                     method.name,
-                    method.owner.diagnostic_kind(),
-                    reason.replace('\n', "\n      ")
+                    formals,
+                    found,
+                    messages::kind(false, method.owner.diagnostic_kind()),
+                    owner,
+                    msg!(mismatch, reason)
                 ),
             )
         };
@@ -2824,7 +2853,7 @@ impl<'a> Context<'a, '_> {
         Some(match error {
             generics::ExplicitArgumentError::Count(arity) => (
                 format!("(compiler.misc.wrong.number.type.args: {arity})"),
-                plain.then(|| format!("wrong number of type arguments; required {arity}")),
+                plain.then(|| msg!("compiler.misc.wrong.number.type.args", arity)),
             ),
             generics::ExplicitArgumentError::Bounds(i) => {
                 let bounds = generics::explicit_bounds(self.classes, receiver, method, types, i)?;
@@ -2837,8 +2866,8 @@ impl<'a> Context<'a, '_> {
                     ),
                     plain.then(|| {
                         let mut p = TypePrinter::new(self.classes).qualified(false);
-                        format!(
-                            "explicit type argument {} does not conform to declared bound(s) {}",
+                        msg!(
+                            "compiler.misc.explicit.param.do.not.conform.to.bounds",
                             p.print(&types[i]),
                             p.print_types(&bounds)
                         )
@@ -3317,11 +3346,15 @@ impl<'a> Context<'a, '_> {
                 && let Some(failure) = &m.capture_mismatch
             {
                 let mut p = TypePrinter::new(self.classes).plain();
-                plain_reason = Some(format!(
-                    "cannot infer type-variable(s) {}\n    (argument mismatch; {} cannot be converted to {})",
-                    p.print_types(&failure.variables),
+                let types = msg!(
+                    "compiler.misc.inconvertible.types",
                     p.print(&failure.actual),
                     p.print(&failure.formal)
+                );
+                plain_reason = Some(msg!(
+                    "compiler.misc.infer.no.conforming.assignment.exists",
+                    p.print_types(&failure.variables),
+                    types
                 ));
             }
             let noargs = explicit_reason.is_some();
@@ -3468,12 +3501,19 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                     let owner_type = printer.print(&owner_type);
                     let required = printer.print_types(params);
                     let found = if arguments.is_empty() {
-                        "no arguments".into()
+                        messages::text("compiler.misc.no.args", &[])
                     } else {
                         argument_types(&mut printer, arguments)
                     };
-                    message.plain = Some(format!(
-                        "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  required: {required}\n  found:    {found}\n  reason: actual and formal argument lists differ in length"
+                    message.plain = Some(msg!(
+                        "compiler.err.cant.apply.symbol",
+                        messages::kind(false, kind),
+                        name,
+                        required,
+                        found,
+                        messages::kind(false, owner_kind),
+                        owner_type,
+                        msg!("compiler.misc.arg.length.mismatch")
                     ));
                 } else if let Some(failure) = m
                     .capture_mismatch
@@ -3481,16 +3521,22 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                     .filter(|_| compact && self.diagnostics.is_none())
                 {
                     let mut printer = TypePrinter::new(self.classes).plain();
-                    message.plain = Some(format!(
-                        "incompatible types: {} cannot be converted to {}",
+                    let types = msg!(
+                        "compiler.misc.inconvertible.types",
                         printer.print(&failure.actual),
                         printer.print(&failure.formal)
-                    ));
+                    );
+                    message.plain = Some(msg!("compiler.err.prob.found.req", types));
                 } else if let Some(why) = plain_reason {
                     let mut printer = TypePrinter::new(self.classes).qualified(false);
                     let owner_type = printer.print(&types::instance_type(self.classes, m.owner)?);
-                    message.plain = Some(format!(
-                        "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  reason: {why}"
+                    message.plain = Some(msg!(
+                        "compiler.err.cant.apply.symbol.noargs",
+                        messages::kind(false, kind),
+                        name,
+                        messages::kind(false, owner_kind),
+                        owner_type,
+                        why
                     ));
                 }
                 if with_where && !matches!(message.argument, Some(MismatchSite::Argument(_))) {
@@ -3514,25 +3560,27 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                 && plain_reason.is_none()
             {
                 if reason.arity {
-                    plain_reason = Some("actual and formal argument lists differ in length".into());
+                    plain_reason = Some(msg!("compiler.misc.arg.length.mismatch"));
                 } else if let Some((MismatchSite::Argument(index), _)) = &reason.mismatch
                     && let Some(found) = arguments[*index].ty.as_ref()
                     && let Some(required) = m.params.get(*index)
                 {
                     let mut p = TypePrinter::new(self.classes).qualified(false);
-                    plain_reason = Some(format!(
-                        "argument mismatch; {} cannot be converted to {}",
-                        p.print(found),
-                        p.print(required)
-                    ));
+                    let types =
+                        msg!("compiler.misc.inconvertible.types", p.print(found), p.print(required));
+                    plain_reason = Some(msg!("compiler.misc.no.conforming.assignment.exists", types));
                 }
             }
             if let Some(why) = plain_reason {
                 let owner = TypePrinter::new(self.classes)
                     .qualified(false)
                     .class_name(&m.symbol_owner().name);
-                plain_details.push(format!(
-                    "    {kind} {owner}.{symbol} is not applicable\n      ({why})"
+                plain_details.push(msg!(
+                    "compiler.misc.inapplicable.method",
+                    messages::kind(false, kind),
+                    owner,
+                    symbol,
+                    why
                 ));
             }
             details.push((detail, single, reason));
@@ -3570,16 +3618,17 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
             self.plain_uninferred(kind, name, arguments, &uninferred)
         } else if plain_details.len() == details.len() && !compressed {
             let actual = if arguments.is_empty() {
-                "no arguments".into()
+                messages::text("compiler.misc.no.args", &[])
             } else {
                 argument_types(
                     &mut TypePrinter::new(self.classes).qualified(false),
                     arguments,
                 )
             };
-            Some(format!(
-                "no suitable {kind} found for {name}({actual})\n{}",
-                plain_details.join("\n")
+            Some(messages::multiline(
+                "compiler.err.cant.apply.symbols",
+                &[&messages::kind(false, kind), &name, &actual],
+                &plain_details,
             ))
         } else {
             None

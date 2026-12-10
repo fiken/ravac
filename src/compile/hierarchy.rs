@@ -1,4 +1,5 @@
 use super::*;
+use crate::messages::{diag, msg};
 
 pub(crate) fn object_completion_site(
     units: &[Class],
@@ -162,11 +163,7 @@ pub(crate) fn check_inheritance(
                 .or_else(|| sites.interfaces.first().zip(root.interfaces.first()))
         {
             let label = classes.qualified_name(name);
-            let msg = if raw {
-                format!("compiler.err.cyclic.inheritance: {label}")
-            } else {
-                format!("cyclic inheritance involving {label}")
-            };
+            let msg = diag!(raw, "compiler.err.cyclic.inheritance", label);
             report(file, site.offset, msg);
             cyclic.insert(root.name.as_str());
             continue;
@@ -217,11 +214,7 @@ pub(crate) fn check_inheritance(
                         .as_ref()
                         .map(|l| l.name.clone())
                         .unwrap_or_else(|| classes.qualified_name(name));
-                    let msg = if raw {
-                        format!("compiler.err.cyclic.inheritance: {label}")
-                    } else {
-                        format!("cyclic inheritance involving {label}")
-                    };
+                    let msg = diag!(raw, "compiler.err.cyclic.inheritance", label);
                     cycles.push((name, file, offset, msg));
                 }
                 continue;
@@ -625,15 +618,7 @@ pub(super) fn check_supertype_kinds(
         }
     }
     for &offset in &sites.repeated_interfaces {
-        report(
-            offset,
-            if raw {
-                "compiler.err.repeated.interface"
-            } else {
-                "repeated interface"
-            }
-            .into(),
-        );
+        report(offset, diag!(raw, "compiler.err.repeated.interface"));
     }
     attributed.sort_by_key(|(order, ..)| *order);
     for (_, offset, message) in attributed {
@@ -1617,10 +1602,9 @@ pub(super) fn check_sealing(
     let invalid_permits = |detail: String, description: String| {
         (
             format!("compiler.err.invalid.permits.clause: (compiler.misc.{detail})"),
-            format!("invalid permits clause\n  ({description})"),
+            msg!("compiler.err.invalid.permits.clause", description),
         )
     };
-    let kind = class.diagnostic_kind();
     let simple = classes.qualified_name(&class.name);
     let simple = simple.rsplit('.').next().unwrap_or_default().to_string();
     if let Sealing::Sealed(names) = &class.sealing {
@@ -1628,7 +1612,7 @@ pub(super) fn check_sealing(
             report(
                 declaration,
                 "compiler.err.sealed.class.must.have.subclasses".into(),
-                "sealed class must have subclasses".into(),
+                msg!("compiler.err.sealed.class.must.have.subclasses"),
             )?;
         }
         let sites = class
@@ -1641,7 +1625,7 @@ pub(super) fn check_sealing(
             if names[..i].contains(name) {
                 let (raw, plain) = invalid_permits(
                     format!("is.duplicated: {display}"),
-                    format!("must not contain duplicates: {display}"),
+                    msg!("compiler.misc.is.duplicated", display),
                 );
                 report(site, raw, plain)?;
                 continue;
@@ -1653,7 +1637,7 @@ pub(super) fn check_sealing(
                     let simple = name.rsplit(['/', '$']).next().unwrap_or(name);
                     let (raw, plain) = invalid_permits(
                         format!("must.not.be.supertype: {simple}"),
-                        format!("illegal reference to supertype {simple}"),
+                        msg!("compiler.misc.must.not.be.supertype", simple),
                     );
                     report(sites.first().copied(), raw, plain)?;
                 }
@@ -1678,8 +1662,9 @@ pub(super) fn check_sealing(
                         "compiler.err.class.in.unnamed.module.cant.extend.sealed.in.diff.package: {}",
                         classes.qualified_name(&class.name)
                     ),
-                    format!(
-                        "{kind} {simple} in unnamed module cannot extend a sealed class in a different package"
+                    msg!(
+                        "compiler.err.class.in.unnamed.module.cant.extend.sealed.in.diff.package",
+                        simple
                     ),
                 )?;
             }
@@ -1687,12 +1672,12 @@ pub(super) fn check_sealing(
                 let (raw, plain) = if name == &class.name {
                     invalid_permits(
                         "must.not.be.same.class".into(),
-                        "illegal self-reference in permits clause".into(),
+                        msg!("compiler.misc.must.not.be.same.class"),
                     )
                 } else {
                     invalid_permits(
                         format!("must.not.be.supertype: {display}"),
-                        format!("illegal reference to supertype {display}"),
+                        msg!("compiler.misc.must.not.be.supertype", display),
                     )
                 };
                 report(sites.first().copied(), raw, plain)?;
@@ -1701,12 +1686,16 @@ pub(super) fn check_sealing(
                     let kind = child.diagnostic_kind();
                     invalid_permits(
                         format!("doesnt.implement.sealed: kindname.{kind}, {display}"),
-                        format!("{kind} {display} must implement sealed interface"),
+                        msg!(
+                            "compiler.misc.doesnt.implement.sealed",
+                            crate::messages::kind(false, kind),
+                            display
+                        ),
                     )
                 } else {
                     invalid_permits(
                         format!("doesnt.extend.sealed: {display}"),
-                        format!("subclass {display} must extend sealed class"),
+                        msg!("compiler.misc.doesnt.extend.sealed", display),
                     )
                 };
                 report(reference, raw, plain)?;
@@ -1735,9 +1724,7 @@ pub(super) fn check_sealing(
                     "compiler.err.non.sealed.with.no.sealed.supertype: {}",
                     classes.qualified_name(&class.name)
                 ),
-                format!(
-                    "non-sealed modifier not allowed here\n  ({kind} {simple} does not have any sealed supertypes)"
-                ),
+                msg!("compiler.err.non.sealed.with.no.sealed.supertype", simple),
             )?;
         }
         return Ok(errors);
@@ -1752,7 +1739,10 @@ pub(super) fn check_sealing(
         report(
             declaration,
             format!("compiler.err.local.classes.cant.extend.sealed: (compiler.misc.{kind})"),
-            format!("{kind} classes must not extend sealed classes"),
+            msg!(
+                "compiler.err.local.classes.cant.extend.sealed",
+                msg!(&format!("compiler.misc.{kind}"))
+            ),
         )?;
     }
     for (name, parent, permitted) in &sealed_supers {
@@ -1761,25 +1751,17 @@ pub(super) fn check_sealing(
             report(
                 declaration,
                 format!("compiler.err.cant.inherit.from.sealed: {display}"),
-                format!(
-                    "class is not allowed to extend sealed class: {display} (as it is not listed in its 'permits' clause)"
-                ),
+                msg!("compiler.err.cant.inherit.from.sealed", display),
             )?;
         }
     }
     if matches!(class.sealing, Sealing::Open) && class.flags & FINAL == 0 {
-        let (key, plain) = if class.flags & INTERFACE != 0 {
-            (
-                "non.sealed.or.sealed.expected",
-                "sealed or non-sealed modifiers expected",
-            )
+        let key = if class.flags & INTERFACE != 0 {
+            "compiler.err.non.sealed.or.sealed.expected"
         } else {
-            (
-                "non.sealed.sealed.or.final.expected",
-                "sealed, non-sealed or final modifiers expected",
-            )
+            "compiler.err.non.sealed.sealed.or.final.expected"
         };
-        report(declaration, format!("compiler.err.{key}"), plain.into())?;
+        report(declaration, key.into(), msg!(key))?;
     }
     Ok(errors)
 }

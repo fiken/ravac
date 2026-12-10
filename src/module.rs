@@ -5,6 +5,7 @@
 use crate::classpath::{Classes, SystemModules};
 use crate::hash::{HashMap, HashSet};
 use crate::lint::Category;
+use crate::messages::{self, diag, frag};
 use crate::syntax::module::{ModuleDeclaration, Named, PackageDirective};
 use crate::syntax::unicode::Translated;
 use crate::syntax::{self, ABSTRACT, ENUM, PUBLIC, STATIC};
@@ -72,147 +73,96 @@ enum Issue {
 }
 
 impl Issue {
-    fn message(&self, raw: bool) -> String {
-        let (key, arguments, text) = match self {
-            Self::ModuleNotFound(m) => ("module.not.found", m.clone(), "module not found"),
-            Self::DuplicateRequires(m) => ("duplicate.requires", m.clone(), "duplicate requires"),
-            Self::CyclicRequires(m) => {
-                ("cyclic.requires", m.clone(), "cyclic dependence involving")
-            }
-            Self::Conflicting(kind, package) => {
-                return if raw {
-                    format!("compiler.err.conflicting.{kind}: {package}")
-                } else {
-                    format!("duplicate or conflicting {kind}: {package}")
-                };
-            }
+    /// The key without its `compiler.err.` or `compiler.warn.` prefix, and the arguments.
+    fn parts(&self) -> (String, Vec<String>) {
+        let one = |key: &str, argument: &String| (key.to_owned(), vec![argument.clone()]);
+        let none = |key: &str| (key.to_owned(), vec![]);
+        match self {
+            Self::ModuleNotFound(m) => one("module.not.found", m),
+            Self::DuplicateRequires(m) => one("duplicate.requires", m),
+            Self::CyclicRequires(m) => one("cyclic.requires", m),
+            Self::Conflicting(kind, package) => one(&format!("conflicting.{kind}"), package),
             Self::ConflictingTarget(kind, module) => {
-                return if raw {
-                    format!("compiler.err.conflicting.{kind}.to.module: {module}")
-                } else {
-                    format!("duplicate or conflicting {kind} to module: {module}")
-                };
+                one(&format!("conflicting.{kind}.to.module"), module)
             }
-            Self::OpensInOpenModule => (
-                "no.opens.unless.strong",
-                String::new(),
-                "'opens' only allowed in strong modules",
+            Self::OpensInOpenModule => none("no.opens.unless.strong"),
+            Self::PackageNotFound(p) => one("package.empty.or.not.found", p),
+            Self::MissingType(..) | Self::InaccessiblePackage(_) => unreachable!(),
+            Self::MissingPackage(p) => one("doesnt.exist", p),
+            Self::DuplicateUses(s) => one("duplicate.uses", s),
+            Self::DuplicateProvides(service, implementation) => (
+                "duplicate.provides".into(),
+                vec![service.clone(), implementation.clone()],
             ),
-            Self::PackageNotFound(p) => (
-                "package.empty.or.not.found",
-                p.clone(),
-                "package is empty or does not exist",
-            ),
-            Self::MissingType(name, package) => {
-                return match (raw, package) {
-                    (true, Some(package)) => format!(
-                        "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.package, {package}, null)"
-                    ),
-                    (true, None) => {
-                        format!("compiler.err.cant.resolve: kindname.class, {name}, , ")
-                    }
-                    (false, Some(package)) => format!(
-                        "cannot find symbol\n  symbol:   class {name}\n  location: package {package}"
-                    ),
-                    (false, None) => format!("cannot find symbol\n  symbol: class {name}"),
-                };
+            Self::RepeatedProvides(s) => one("repeated.provides.for.service", s),
+            Self::ServiceIsEnum(s) => one("service.definition.is.enum", s),
+            Self::NotSubtype => none("service.implementation.must.be.subtype.of.service.interface"),
+            Self::ProviderNotSubtype => {
+                none("service.implementation.provider.return.must.be.subtype.of.service.interface")
             }
-            Self::InaccessiblePackage(message) => return message.clone(),
-            Self::MissingPackage(p) => ("doesnt.exist", p.clone(), "package does not exist"),
-            Self::DuplicateUses(s) => ("duplicate.uses", s.clone(), "duplicate uses"),
-            Self::DuplicateProvides(service, implementation) => {
-                return if raw {
-                    format!("compiler.err.duplicate.provides: {service}, {implementation}")
-                } else {
-                    format!(
-                        "duplicate provides: service {service}, implementation {implementation}"
-                    )
-                };
-            }
-            Self::RepeatedProvides(s) => {
-                return if raw {
-                    format!("compiler.err.repeated.provides.for.service: {s}")
-                } else {
-                    format!("multiple 'provides' for service {s}")
-                };
-            }
-            Self::ServiceIsEnum(s) => (
-                "service.definition.is.enum",
-                s.clone(),
-                "the service definition is an enum",
-            ),
-            Self::NotSubtype => (
-                "service.implementation.must.be.subtype.of.service.interface",
-                String::new(),
-                "the service implementation type must be a subtype of the service interface type, or have a public static no-args method named \"provider\" returning the service implementation",
-            ),
-            Self::ProviderNotSubtype => (
-                "service.implementation.provider.return.must.be.subtype.of.service.interface",
-                String::new(),
-                "the \"provider\" method return type must be a subtype of the service interface type",
-            ),
-            Self::Abstract(i) => (
-                "service.implementation.is.abstract",
-                i.clone(),
-                "the service implementation is an abstract class",
-            ),
-            Self::Inner(i) => (
-                "service.implementation.is.inner",
-                i.clone(),
-                "the service implementation is an inner class",
-            ),
-            Self::NoConstructor(i) => (
+            Self::Abstract(i) => one("service.implementation.is.abstract", i),
+            Self::Inner(i) => one("service.implementation.is.inner", i),
+            Self::NoConstructor(i) => one(
                 "service.implementation.doesnt.have.a.no.args.constructor",
-                i.clone(),
-                "the service implementation does not have a default constructor",
+                i,
             ),
-            Self::ConstructorNotPublic(i) => (
-                "service.implementation.no.args.constructor.not.public",
-                i.clone(),
-                "the no arguments constructor of the service implementation is not public",
-            ),
-            Self::WrongModule(module) => {
-                return if raw {
-                    format!("compiler.err.service.implementation.not.in.right.module: {module}")
-                } else {
-                    "service implementation must be defined in the same module as the provides directive".into()
-                };
+            Self::ConstructorNotPublic(i) => {
+                one("service.implementation.no.args.constructor.not.public", i)
             }
+            Self::WrongModule(module) => one("service.implementation.not.in.right.module", module),
             Self::NotPublic(name, owner) => {
-                return if raw {
-                    format!("compiler.err.not.def.public: {name}, {owner}")
-                } else {
-                    format!(
-                        "{name} is not public in {owner}; cannot be accessed from outside package"
-                    )
-                };
+                ("not.def.public".into(), vec![name.clone(), owner.clone()])
             }
-            Self::TransitiveAutomatic => (
-                "requires.transitive.automatic",
-                String::new(),
-                "requires transitive directive for an automatic module",
-            ),
-            Self::PoorName(name) => (
-                "poor.choice.for.module.name",
-                name.clone(),
-                "module name component should avoid terminal digits",
-            ),
-        };
-        match (raw, arguments.is_empty()) {
-            (true, true) => format!("compiler.err.{key}"),
-            (true, false) => format!("compiler.err.{key}: {arguments}"),
-            (false, true) => text.to_owned(),
-            (false, false) => format!("{text}: {arguments}"),
+            Self::TransitiveAutomatic => none("requires.transitive.automatic"),
+            Self::PoorName(name) => one("poor.choice.for.module.name", name),
+        }
+    }
+
+    fn message(&self, raw: bool) -> String {
+        match self {
+            Self::MissingType(name, package) => {
+                let class = messages::kind(raw, "class");
+                match package {
+                    Some(package) => {
+                        let location = frag!(
+                            raw,
+                            "compiler.misc.location",
+                            messages::kind(raw, "package"),
+                            package,
+                            "null"
+                        );
+                        diag!(
+                            raw,
+                            "compiler.err.cant.resolve.location",
+                            class,
+                            name,
+                            "",
+                            "",
+                            location
+                        )
+                    }
+                    None => diag!(raw, "compiler.err.cant.resolve", class, name, "", ""),
+                }
+            }
+            Self::InaccessiblePackage(message) => message.clone(),
+            _ => {
+                let (key, arguments) = self.parts();
+                let arguments: Vec<&dyn std::fmt::Display> =
+                    arguments.iter().map(|a| a as _).collect();
+                messages::diagnostic(raw, &format!("compiler.err.{key}"), &arguments)
+            }
         }
     }
 
     fn warning(&self, category: &str, raw: bool) -> String {
-        let message = self.message(raw);
-        if raw {
-            message.replacen("compiler.err.", "compiler.warn.", 1)
-        } else {
-            format!("warning: [{category}] {message}")
-        }
+        let (key, arguments) = self.parts();
+        let arguments: Vec<&dyn std::fmt::Display> = arguments.iter().map(|a| a as _).collect();
+        crate::lint::warn(
+            raw,
+            Some(category),
+            &format!("compiler.warn.{key}"),
+            &arguments,
+        )
     }
 }
 
@@ -553,10 +503,8 @@ impl ModuleUnit {
         if let Some(other) = units.next() {
             let name = &other.declaration.name;
             let message = match (name == &unit.declaration.name, raw) {
-                (true, true) => format!("compiler.err.duplicate.module: {name}"),
-                (true, false) => format!("duplicate module: {name}"),
-                (false, true) => "compiler.err.too.many.modules".into(),
-                (false, false) => "too many module declarations found".into(),
+                (true, _) => diag!(raw, "compiler.err.duplicate.module", name),
+                (false, _) => diag!(raw, "compiler.err.too.many.modules"),
             };
             return Ok(Err(other.located(0, &message, raw)));
         }
@@ -818,14 +766,12 @@ impl ModuleUnit {
                     continue;
                 };
                 if warn_unused && warned.insert((service.clone(), implementation.clone())) {
-                    let message = if raw {
-                        format!(
-                            "compiler.warn.service.provided.but.not.exported.or.used: {}",
-                            dotted(&service)
-                        )
-                    } else {
-                        "warning: service interface provided but not exported or used".to_owned()
-                    };
+                    let message = crate::lint::warn(
+                        raw,
+                        None,
+                        "compiler.warn.service.provided.but.not.exported.or.used",
+                        &[&dotted(&service)],
+                    );
                     service_warnings.push(self.located(provides.offset, &message, raw));
                 }
                 if !accessible {
