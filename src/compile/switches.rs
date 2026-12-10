@@ -176,6 +176,8 @@ struct Dispatch {
     enhanced: bool,
     /// `pattern.dominated` positions, reported by javac after bodies and structural errors.
     dominated: Vec<usize>,
+    /// Diagnostic count where each group's labels start.
+    label_marks: Vec<usize>,
 }
 
 impl YieldTarget {
@@ -758,6 +760,7 @@ impl Context<'_, '_> {
             exhaustive: names || default,
             enhanced: null,
             dominated: vec![],
+            label_marks: vec![],
         })
     }
 
@@ -846,7 +849,9 @@ impl Context<'_, '_> {
         } else {
             (slot, ty)
         };
+        let mut label_marks = vec![];
         for (index, group) in switch.groups.iter().enumerate() {
+            label_marks.push(self.diagnostic_len());
             groups.push(Arm::default());
             if let Some(info) = &mut info {
                 info.numbers.push(None);
@@ -1324,7 +1329,47 @@ impl Context<'_, '_> {
             exhaustive,
             enhanced,
             dominated: dominated_labels,
+            label_marks,
         })
+    }
+
+    fn diagnostic_len(&self) -> usize {
+        self.diagnostics.as_ref().map_or(0, |d| d.len())
+    }
+
+    /// javac's `handleSwitch` attributes each case's labels just before its body.
+    fn order_case_diagnostics(
+        &mut self,
+        start: usize,
+        label_end: usize,
+        label_marks: &[usize],
+        body_marks: &[usize],
+    ) {
+        let Some(errors) = self.diagnostics.as_deref_mut() else {
+            return;
+        };
+        let end = errors.len();
+        if label_marks.len() < 2 || body_marks.is_empty() || label_end <= start || end <= label_end
+        {
+            return;
+        }
+        let group =
+            |marks: &[usize], i: usize| marks.partition_point(|&m| m <= i).saturating_sub(1);
+        let mut keyed: Vec<_> = errors
+            .drain(start..)
+            .enumerate()
+            .map(|(i, e)| {
+                let i = start + i;
+                let key = if i < label_end {
+                    (group(label_marks, i), 0)
+                } else {
+                    (group(body_marks, i), 1)
+                };
+                (key, e)
+            })
+            .collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        errors.extend(keyed.into_iter().map(|(_, e)| e));
     }
 
     pub(super) fn emit_yield(
@@ -2717,6 +2762,7 @@ impl Context<'_, '_> {
         } else {
             None
         };
+        let label_start = self.diagnostic_len();
         let mut dispatch = if (erroneous || unresolved) && !patterns {
             self.erroneous_dispatch(switch)?
         } else if indy {
@@ -2885,7 +2931,11 @@ impl Context<'_, '_> {
         };
         let mut merge = merged_cases::MergeState::default();
         let mut merge_top = 0;
+        let label_end = self.diagnostic_len();
+        let label_marks = std::mem::take(&mut dispatch.label_marks);
+        let mut body_marks = vec![];
         for (index, (group, arm)) in switch.groups.iter().zip(dispatch.groups).enumerate() {
+            body_marks.push(self.diagnostic_len());
             if falls && previous_nonempty && self.pool.emitting {
                 self.classes
                     .warnings
@@ -3107,6 +3157,7 @@ impl Context<'_, '_> {
             }
         }
         restarted |= merge.top_restarted;
+        self.order_case_diagnostics(label_start, label_end, &label_marks, &body_marks);
         if indy && falls && !expression {
             // TransPatterns appends a `break` to a last case that completes normally.
             merge_state(&mut joined, &self.finals);
