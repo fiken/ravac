@@ -4553,6 +4553,23 @@ impl<'a> Parser<'a> {
 
     /// javac's `checkIntersection`: bounds after the first must be distinct interfaces.
     /// Returns whether the bound made the cast erroneous.
+    /// Position of a type tree without its last type arguments, like javac's `checkBase`.
+    pub(crate) fn type_clazz_position(&self, start: usize, end: usize) -> usize {
+        let mut depth = 0usize;
+        let mut position = self.words[start].0;
+        for &(offset, token) in &self.words[start..end] {
+            match token {
+                "<" => depth += 1,
+                ">" => depth = depth.saturating_sub(1),
+                ">>" => depth = depth.saturating_sub(2),
+                ">>>" => depth = depth.saturating_sub(3),
+                "." if depth == 0 => position = offset,
+                _ => {}
+            }
+        }
+        position
+    }
+
     fn interface_cast_bound(&mut self, start: usize, bound: &Type, prior: &[Type]) -> Result<bool> {
         let (Type::Object(name) | Type::Parameterized(name, _)) = bound else {
             return Ok(false);
@@ -4579,6 +4596,7 @@ impl<'a> Parser<'a> {
             }
         }
         if flags & INTERFACE == 0 {
+            let position = self.type_clazz_position(start, self.pos);
             self.invalid_type_use(position, DeclarationError::InterfaceExpected);
             return Ok(true);
         }
