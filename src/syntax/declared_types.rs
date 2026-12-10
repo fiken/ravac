@@ -178,7 +178,7 @@ impl Parser<'_> {
             let mut first_invalid = false;
             let mut error_bound = None;
             let bound = if self.take("extends") {
-                let (bound, _) = self.type_parameter_bound(
+                let (bound, _, _) = self.type_parameter_bound(
                     TypeTarget::Bound {
                         method,
                         index,
@@ -224,7 +224,7 @@ impl Parser<'_> {
                 let first_secondary = position == u8::from(interface);
                 position = position.checked_add(1).ok_or("too many bounds")?;
                 let first_variable = matches!(bounds[0], Type::Variable(..));
-                let (next, offset) = self.type_parameter_bound(
+                let (next, offset, class_offset) = self.type_parameter_bound(
                     TypeTarget::Bound {
                         method,
                         index,
@@ -289,6 +289,12 @@ impl Parser<'_> {
                     bounds.push(next);
                 }
                 if let Some(problem) = problem {
+                    // Check.checkBase reports at the class of a parameterized type.
+                    let offset = if matches!(problem, DeclarationError::InterfaceExpected) {
+                        class_offset
+                    } else {
+                        offset
+                    };
                     problems.push((usize::from(index), offset, problem));
                 }
                 annotations.append(&mut bound_annotations);
@@ -775,7 +781,7 @@ impl Parser<'_> {
         target: TypeTarget,
         annotations: &mut Vec<Annotation>,
         report: bool,
-    ) -> Result<(ParameterBound, usize)> {
+    ) -> Result<(ParameterBound, usize, usize)> {
         let issues = self.checks.enter_issues.len();
         let (ty, site) = self.header_type(annotations, target)?;
         let offset = site.application.unwrap_or(site.offset);
@@ -800,10 +806,10 @@ impl Parser<'_> {
                 }
                 _ => ParameterBound::Invalid,
             };
-            return Ok((recovered, offset));
+            return Ok((recovered, offset, site.offset));
         }
         if ty.declared_name().is_some() || matches!(ty, Type::Variable(..)) {
-            return Ok((ParameterBound::Valid(ty), offset));
+            return Ok((ParameterBound::Valid(ty), offset, site.offset));
         }
         if report {
             for annotation in annotations.iter_mut() {
@@ -827,7 +833,7 @@ impl Parser<'_> {
                 },
             ));
         }
-        Ok((ParameterBound::Invalid, offset))
+        Ok((ParameterBound::Invalid, offset, site.offset))
     }
 
     fn header_type(
