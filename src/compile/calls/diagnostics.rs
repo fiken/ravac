@@ -1468,11 +1468,13 @@ impl<'a> Context<'a, '_> {
         if matches!(ty, Some(Type::Variable(name, bound))
                 if bound.incomplete() || self.erroneous_class_bound(name, bound))
             || args.iter().any(|arg| self.erroneous_argument(arg))
-            || ty.is_some_and(|t| {
-                self.classes
-                    .erroneous_type(t.member_lookup_bound())
-                    .unwrap_or(false)
-            })
+            // javac looks up `super` members of an anonymous class in its erroneous supertype.
+            || !matches!(receiver, Some(Expr::Super(..)))
+                && ty.is_some_and(|t| {
+                    self.classes
+                        .erroneous_type(t.member_lookup_bound())
+                        .unwrap_or(false)
+                })
         {
             return Ok(true);
         }
