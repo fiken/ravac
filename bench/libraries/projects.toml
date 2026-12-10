@@ -62,10 +62,11 @@ modules = ["jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-htt
 # advertise the host name, so jetty's own argLine (defaults kept) resolves it to loopback where
 # connections to the LAN address are blocked.
 # Excluded: testResourceCopyToFile names a directory after its URL-encoded path, too long in deep
-# checkouts; SslConnectionTest and SocketChannelEndPointTest connect to the wildcard address.
+# checkouts; SslConnectionTest and SocketChannelEndPointTest connect to the wildcard address; the
+# InetAddressSetTest and UrlResourceFactoryTest cases resolve webtide.com, which the hosts file hides.
 maven_test_args = ["-Dmaven.build.cache.enabled=false", "-DargLine=-Dfile.encoding=UTF-8",
                    "-Djetty.surefire.argLine=-Dfile.encoding=UTF-8 -Duser.language=en -Duser.region=US -Djdk.net.hosts.file={loopback_hosts}",
-                   "-Dtest=!ResourceTest#testResourceCopyToFile,!SslConnectionTest,!SocketChannelEndPointTest",
+                   "-Dtest=!ResourceTest#testResourceCopyToFile,!SslConnectionTest,!SocketChannelEndPointTest,!InetAddressSetTest#testRemove+testSingleton,!UrlResourceFactoryTest#testHttps",
                    "-Dsurefire.failIfNoSpecifiedTests=false"]
 # build-resources and jetty-test-multipart are not published, so they come from the reactor.
 test_modules = ["build/build-resources", "tests/jetty-test-multipart", "jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-http", "jetty-core/jetty-server"]
