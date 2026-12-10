@@ -4190,9 +4190,14 @@ impl<'a> Source<'a> {
                             .max()
                     });
                     header.unwrap_or_else(|| {
-                        validator_anchors.get(&offset).copied().unwrap_or_else(|| {
-                            warnings.raw_order.get(&offset).copied().unwrap_or(offset)
-                        })
+                        // With raw type warnings, `raw_order` places both in the Validator's order.
+                        validator_anchors
+                            .get(&offset)
+                            .filter(|_| !warnings.rawtypes)
+                            .copied()
+                            .unwrap_or_else(|| {
+                                warnings.raw_order.get(&offset).copied().unwrap_or(offset)
+                            })
                     })
                 }
                 _ => self.diagnostic_anchor(offset, &error),
