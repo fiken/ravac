@@ -2803,7 +2803,24 @@ impl<'a> Context<'a, '_> {
             if inaccessible_receiver || matches!(candidates, RejectedCandidates::Selected(_)) {
                 attempted.to_vec()
             } else if constructor {
-                self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?
+                let mut methods =
+                    self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?;
+                // Like the resolved candidates, a raw allocation erases the constructors.
+                if !diamond
+                    && owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
+                    && match receiver {
+                        None => true,
+                        Some(ty) => matches!(
+                            generics::as_super(self.classes, ty, &owner.name)?,
+                            Some(Type::Object(_))
+                        ),
+                    }
+                {
+                    for method in &mut methods {
+                        method.erase();
+                    }
+                }
+                methods
             } else if inaccessible {
                 self.inaccessible_call_candidates(owner, receiver, method_name)?
             } else if imported {

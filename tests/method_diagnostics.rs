@@ -972,3 +972,33 @@ fn explicit_constructor_calls_report_exceptions_at_the_parenthesis() {
         &[],
     );
 }
+
+#[test]
+fn raw_allocations_list_erased_inaccessible_constructors() {
+    compare_diagnostics(
+        "raw-inaccessible-constructors",
+        &[
+            (
+                "p/A.java",
+                r#"package p;
+                public class A<P> {
+                    protected A(P p) {}
+                    public A(P p, int i) {}
+                }"#,
+            ),
+            (
+                "X.java",
+                r#"import p.A;
+                public class X {
+                    void m() {
+                        A a = new A((A) null);
+                        A b = new A((A) null, 1);
+                        A c = new A("s");
+                    }
+                }"#,
+            ),
+        ],
+        &[],
+    );
+}
+
