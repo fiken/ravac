@@ -1,5 +1,6 @@
 use super::{ClassGen, ConstantPool, attribute, count, u2};
 use crate::annotation::{Annotation, ElementDefault, Retention, TypeTarget, TypeUse, Value};
+use crate::classformat::{ElementVisitor, Reader, TargetSite, type_target, walk_annotation};
 use crate::classpath::Classes;
 use crate::syntax::Result;
 
@@ -561,23 +562,9 @@ pub(super) fn write_code_type_attributes(
         let mut body = vec![];
         super::count(&mut body, entries.len())?;
         for entry in entries {
-            let mut r = crate::classpath::Reader(&entry);
+            let mut r = Reader(&entry);
             let target = r.u1()?;
-            match target {
-                0x40 | 0x41 => {
-                    let n = usize::from(r.u2()?);
-                    r.bytes(6 * n)?;
-                }
-                0x42..=0x46 => {
-                    r.bytes(2)?;
-                }
-                0x47..=0x4b => {
-                    r.bytes(3)?;
-                }
-                _ => return Err(format!("invalid Code type annotation target {target}")),
-            }
-            let path = usize::from(r.u1()?);
-            r.bytes(2 * path)?;
+            type_target(&mut r, target, TargetSite::Code)?;
             body.extend_from_slice(&entry[..entry.len() - r.0.len()]);
             copy_annotation(&mut r, &mut body, &mut |i| {
                 let c = constants.items[usize::from(i) - 1].clone();
@@ -926,45 +913,32 @@ pub(super) fn encode_value(
     Ok(())
 }
 
+/// Copies an annotation, mapping each constant pool index with `index`.
 pub(super) fn copy_annotation(
-    r: &mut crate::classpath::Reader<'_>,
+    r: &mut Reader<'_>,
     out: &mut Vec<u8>,
     index: &mut impl FnMut(u16) -> Result<u16>,
 ) -> Result<()> {
-    u2(out, index(r.u2()?)?);
-    let n = r.u2()?;
-    u2(out, n);
-    for _ in 0..n {
-        u2(out, index(r.u2()?)?);
-        copy_value(r, out, index)?;
-    }
-    Ok(())
+    walk_annotation(r, &mut Copy { out, index })
 }
 
-fn copy_value(
-    r: &mut crate::classpath::Reader<'_>,
-    out: &mut Vec<u8>,
-    index: &mut impl FnMut(u16) -> Result<u16>,
-) -> Result<()> {
-    let tag = r.u1()?;
-    out.push(tag);
-    match tag {
-        b'@' => copy_annotation(r, out, index)?,
-        b'[' => {
-            let n = r.u2()?;
-            u2(out, n);
-            for _ in 0..n {
-                copy_value(r, out, index)?;
-            }
-        }
-        b'e' => {
-            u2(out, index(r.u2()?)?);
-            u2(out, index(r.u2()?)?);
-        }
-        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
-            u2(out, index(r.u2()?)?)
-        }
-        _ => return Err(format!("invalid annotation value tag {tag}")),
+struct Copy<'a, F> {
+    out: &'a mut Vec<u8>,
+    index: &'a mut F,
+}
+
+impl<F: FnMut(u16) -> Result<u16>> ElementVisitor for Copy<'_, F> {
+    fn index(&mut self, index: u16) -> Result<()> {
+        u2(self.out, (self.index)(index)?);
+        Ok(())
     }
-    Ok(())
+    fn count(&mut self, count: u16) {
+        u2(self.out, count);
+    }
+    fn tag(&mut self, tag: u8) {
+        self.out.push(tag);
+    }
+    fn unknown_tag(&self, tag: u8) -> String {
+        format!("invalid annotation value tag {tag}")
+    }
 }

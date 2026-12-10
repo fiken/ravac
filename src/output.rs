@@ -1,5 +1,6 @@
 pub(crate) mod source;
 
+use crate::classformat::{Reader, Slot, pool};
 use crate::hash::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -368,32 +369,11 @@ pub fn write_keyed(
 /// Like javac's `--debug=dumpmodifiers=cfim`, reports flags of classes, fields, methods and
 /// InnerClasses entries in the emitted class file.
 pub fn dump_modifiers(kinds: &str, name: &str, bytes: &[u8]) -> Result<String> {
-    let mut r = Reader { bytes, pos: 8 };
-    let mut utf = vec![None; usize::from(r.u2()?)];
-    let mut index = 1;
-    while index < utf.len() {
-        let tag = r.u1()?;
-        match tag {
-            1 => {
-                let len = usize::from(r.u2()?);
-                utf[index] = Some(String::from_utf8_lossy(r.take(len)?).into_owned());
-            }
-            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => r.pos += 4,
-            5 | 6 => {
-                r.pos += 8;
-                index += 1;
-            }
-            7 | 8 | 16 | 19 | 20 => r.pos += 2,
-            15 => r.pos += 3,
-            _ => return Err(format!("unknown constant pool tag {tag}")),
-        }
-        index += 1;
-    }
-    let text = |i: u16| {
-        utf.get(usize::from(i))
-            .cloned()
-            .flatten()
-            .unwrap_or_default()
+    let mut r = Reader(bytes.get(8..).ok_or("truncated class file")?);
+    let pool = pool(&mut r)?;
+    let text = |i: u16| match pool.get(usize::from(i)) {
+        Some(Slot::Utf(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => String::new(),
     };
     let mut out = String::new();
     let mut line = |kind: &str, name: &str, flags: u16| {
@@ -403,14 +383,14 @@ pub fn dump_modifiers(kinds: &str, name: &str, bytes: &[u8]) -> Result<String> {
     if kinds.contains('c') {
         line("\nCLASSFILE", name, access);
     }
-    r.pos += 4;
+    r.bytes(4)?;
     let interfaces = usize::from(r.u2()?);
-    r.pos += 2 * interfaces;
+    r.bytes(2 * interfaces)?;
     for (kind, label, mask) in [('f', "FIELD", 0xfff), ('m', "METHOD", 0xfff & !0xc0)] {
         for _ in 0..r.u2()? {
             let flags = r.u2()?;
             let member = r.u2()?;
-            r.pos += 2;
+            r.bytes(2)?;
             r.skip_attributes()?;
             if kinds.contains(kind) {
                 line(label, &text(member), flags & mask);
@@ -420,16 +400,15 @@ pub fn dump_modifiers(kinds: &str, name: &str, bytes: &[u8]) -> Result<String> {
     for _ in 0..r.u2()? {
         let attribute = text(r.u2()?);
         let len = r.u4()? as usize;
-        let end = r.pos + len;
+        let mut data = Reader(r.bytes(len)?);
         if attribute == "InnerClasses" && kinds.contains('i') {
-            for _ in 0..r.u2()? {
-                r.pos += 4;
-                let inner = r.u2()?;
-                let flags = r.u2()?;
+            for _ in 0..data.u2()? {
+                data.bytes(4)?;
+                let inner = data.u2()?;
+                let flags = data.u2()?;
                 line("INNERCLASS", &text(inner), flags);
             }
         }
-        r.pos = end;
     }
     Ok(out)
 }
@@ -455,39 +434,4 @@ fn flag_names(flags: u16) -> String {
         .filter(|(bit, _)| flags & (1 << bit) != 0)
         .map(|(_, name)| format!(" {name}"))
         .collect()
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl Reader<'_> {
-    fn take(&mut self, len: usize) -> Result<&[u8]> {
-        let slice = self
-            .bytes
-            .get(self.pos..self.pos + len)
-            .ok_or("truncated class file")?;
-        self.pos += len;
-        Ok(slice)
-    }
-    fn u1(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-    fn u2(&mut self) -> Result<u16> {
-        let b = self.take(2)?;
-        Ok(u16::from_be_bytes([b[0], b[1]]))
-    }
-    fn u4(&mut self) -> Result<u32> {
-        let b = self.take(4)?;
-        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-    }
-    fn skip_attributes(&mut self) -> Result<()> {
-        for _ in 0..self.u2()? {
-            self.pos += 2;
-            let len = self.u4()? as usize;
-            self.pos += len;
-        }
-        Ok(())
-    }
 }

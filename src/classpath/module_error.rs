@@ -1,5 +1,5 @@
 //! Class-file diagnostics when the output directory contains an unreadable module descriptor.
-use super::{Reader, read_pool};
+use crate::classformat::{Reader, read_pool};
 use std::path::Path;
 
 enum Cause {

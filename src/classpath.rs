@@ -11,6 +11,7 @@ mod modules;
 mod releases;
 mod source_path;
 mod unknown_targets;
+use crate::classformat::{Reader, Slot, pool, text};
 use crate::hash::{HashMap, HashSet};
 use archive::Archive;
 pub use modules::ModuleImport;
@@ -2837,94 +2838,6 @@ impl Layered<HashSet<String>> {
     }
 }
 
-pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
-
-impl<'a> Reader<'a> {
-    pub(crate) fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
-        let (head, tail) = self.0.split_at_checked(n).ok_or("truncated class file")?;
-        self.0 = tail;
-        Ok(head)
-    }
-    pub(crate) fn u1(&mut self) -> Result<u8> {
-        Ok(self.bytes(1)?[0])
-    }
-    pub(crate) fn u2(&mut self) -> Result<u16> {
-        Ok(u16::from_be_bytes(self.bytes(2)?.try_into().unwrap()))
-    }
-    pub(crate) fn u4(&mut self) -> Result<u32> {
-        Ok(u32::from_be_bytes(self.bytes(4)?.try_into().unwrap()))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Slot<'a> {
-    Other,
-    Float(u32),
-    Double(u64),
-    Utf(&'a [u8]),
-    Class(u16),
-    Package(u16),
-    Module(u16),
-    String(u16),
-    Int(i32),
-    Long(i64),
-}
-
-pub(crate) fn pool<'a>(r: &mut Reader<'a>) -> Result<Vec<Slot<'a>>> {
-    read_pool(r, Slot::Other, |slot, _| slot)
-}
-
-fn read_pool<'a, T: Copy>(
-    r: &mut Reader<'a>,
-    unused: T,
-    entry: impl Fn(Slot<'a>, &'a [u8]) -> T,
-) -> Result<Vec<T>> {
-    let count = usize::from(r.u2()?);
-    let mut slots = vec![unused];
-    while slots.len() < count {
-        let start = r.0;
-        let slot = match r.u1()? {
-            1 => {
-                let n = r.u2()?;
-                Slot::Utf(r.bytes(n.into())?)
-            }
-            3 => Slot::Int(r.u4()? as i32),
-            7 => Slot::Class(r.u2()?),
-            8 => Slot::String(r.u2()?),
-            4 => Slot::Float(r.u4()?),
-            9..=12 | 17 | 18 => {
-                r.bytes(4)?;
-                Slot::Other
-            }
-            5 => Slot::Long(i64::from_be_bytes(r.bytes(8)?.try_into().unwrap())),
-            6 => Slot::Double(u64::from_be_bytes(r.bytes(8)?.try_into().unwrap())),
-            15 => {
-                r.bytes(3)?;
-                Slot::Other
-            }
-            19 => Slot::Module(r.u2()?),
-            20 => Slot::Package(r.u2()?),
-            16 => {
-                r.bytes(2)?;
-                Slot::Other
-            }
-            tag => return Err(format!("unknown constant pool tag {tag}")),
-        };
-        slots.push(entry(slot, start));
-        if matches!(slot, Slot::Long(_) | Slot::Double(_)) {
-            slots.push(unused);
-        }
-    }
-    Ok(slots)
-}
-
-pub(crate) fn text<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
-    let Some(Slot::Utf(s)) = pool.get(usize::from(index)) else {
-        return Err("invalid UTF-8 constant index".into());
-    };
-    cesu8::from_java_cesu8(s).map_err(|e| e.to_string())
-}
-
 pub fn value_type(desc: &mut &str) -> Option<Type> {
     if let Some(rest) = desc.strip_prefix('Z') {
         *desc = rest;
@@ -3007,11 +2920,11 @@ fn method_types(desc: &str) -> Option<(Vec<(String, Type)>, Type)> {
 }
 
 fn skip_annotation_values(r: &mut Reader<'_>) -> Result<()> {
-    annotation_members::walk_values(r, 0, &mut |_, _| Ok(()))
+    crate::classformat::walk_pairs(r, 0, &mut crate::classformat::Skip)
 }
 
 fn skip_element(r: &mut Reader<'_>) -> Result<()> {
-    annotation_members::walk_element(r, &mut |_, _| Ok(()))
+    crate::classformat::walk_element(r, &mut crate::classformat::Skip)
 }
 
 fn value_based_annotation(data: &[u8], pool: &[Slot<'_>]) -> Result<bool> {

@@ -1,4 +1,7 @@
-use super::{Classes, Reader, Result, Slot, text};
+use super::{Classes, Result};
+use crate::classformat::{
+    ElementVisitor, Reader, Slot, TargetSite, text, type_target, walk_element, walk_pairs,
+};
 use crate::hash::{HashMap, HashSet};
 use crate::lint::Lint;
 
@@ -38,12 +41,14 @@ impl References {
     }
 }
 
-fn collect<'a>(
-    pool: &'a [Slot<'_>],
+struct Collect<'a, 'p> {
+    pool: &'a [Slot<'p>],
     members: &'a mut Vec<(String, String)>,
-) -> impl FnMut(u16, u16) -> Result<()> + 'a {
-    move |ty, name| {
-        let descriptor = text(pool, ty)?;
+}
+
+impl ElementVisitor for Collect<'_, '_> {
+    fn element(&mut self, ty: u16, name: u16) -> Result<()> {
+        let descriptor = text(self.pool, ty)?;
         let ty = descriptor
             .strip_prefix('L')
             .and_then(|v| v.strip_suffix(';'))
@@ -55,7 +60,8 @@ fn collect<'a>(
                 | crate::lint::preview::SIGNATURE_ANNOTATION
                 | "jdk/internal/ValueBased+Annotation"
         ) {
-            members.push((ty.into(), text(pool, name)?.into_owned()));
+            self.members
+                .push((ty.into(), text(self.pool, name)?.into_owned()));
         }
         Ok(())
     }
@@ -68,7 +74,7 @@ pub(super) fn read(
     members: &mut Vec<(String, String)>,
 ) -> Result<()> {
     let mut r = Reader(data);
-    let visit = &mut collect(pool, members);
+    let visit = &mut Collect { pool, members };
     match attribute {
         "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
             read_list(&mut r, false, visit)
@@ -92,7 +98,7 @@ pub(super) fn read_parameters(
             return Err("inconsistent parameter annotation count".into());
         }
     }
-    let visit = &mut collect(pool, members);
+    let visit = &mut Collect { pool, members };
     for _ in 0..params {
         for list in lists.iter_mut().rev() {
             read_list(list, false, visit)?;
@@ -101,33 +107,16 @@ pub(super) fn read_parameters(
     Ok(())
 }
 
-fn read_list(
-    r: &mut Reader<'_>,
-    typed: bool,
-    visit: &mut impl FnMut(u16, u16) -> Result<()>,
-) -> Result<()> {
+fn read_list(r: &mut Reader<'_>, typed: bool, visit: &mut impl ElementVisitor) -> Result<()> {
     for _ in 0..r.u2()? {
         if typed {
             let tag = r.u1()?;
-            skip_type_target(r, tag)?;
+            type_target(r, tag, TargetSite::Declaration)?;
         }
         let ty = r.u2()?;
-        walk_values(r, ty, visit)?;
+        walk_pairs(r, ty, visit)?;
     }
     Ok(())
-}
-
-fn skip_type_target<'a>(r: &mut Reader<'a>, tag: u8) -> Result<(&'a [u8], bool)> {
-    let size = match tag {
-        0x00 | 0x01 | 0x16 => 1,
-        0x10..=0x12 | 0x17 => 2,
-        0x13..=0x15 => 0,
-        tag => return Err(format!("invalid declaration type annotation target {tag}")),
-    };
-    let info = r.bytes(size)?;
-    let path = usize::from(r.u1()?);
-    r.bytes(2 * path)?;
-    Ok((info, path == 0))
 }
 
 pub(super) fn identity_descriptor(slot: &Slot<'_>, historical: bool) -> bool {
@@ -162,7 +151,8 @@ pub(super) fn identity_type_parameters(
     let mut r = Reader(data);
     for _ in 0..r.u2()? {
         let tag = r.u1()?;
-        let (info, root) = skip_type_target(&mut r, tag)?;
+        let target = type_target(&mut r, tag, TargetSite::Declaration)?;
+        let (info, root) = (target.info, target.path.is_empty());
         let ty = usize::from(r.u2()?);
         if tag == u8::from(method)
             && root
@@ -208,43 +198,6 @@ pub(super) fn identity_parameters(
     Ok(parameters)
 }
 
-pub(super) fn walk_values(
-    r: &mut Reader<'_>,
-    ty: u16,
-    visit: &mut impl FnMut(u16, u16) -> Result<()>,
-) -> Result<()> {
-    for _ in 0..r.u2()? {
-        visit(ty, r.u2()?)?;
-        walk_element(r, visit)?;
-    }
-    Ok(())
-}
-
-pub(super) fn walk_element(
-    r: &mut Reader<'_>,
-    visit: &mut impl FnMut(u16, u16) -> Result<()>,
-) -> Result<()> {
-    match r.u1()? {
-        b'e' => {
-            r.bytes(4)?;
-        }
-        b'@' => {
-            let ty = r.u2()?;
-            walk_values(r, ty, visit)?;
-        }
-        b'[' => {
-            for _ in 0..r.u2()? {
-                walk_element(r, visit)?;
-            }
-        }
-        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => {
-            r.bytes(2)?;
-        }
-        tag => return Err(format!("unknown annotation element tag {tag}")),
-    }
-    Ok(())
-}
-
 fn failure_cause(bytes: &[u8], ty: &str, error: &str, raw: bool) -> Result<String> {
     let mut r = Reader(bytes);
     if r.u4().ok() != Some(0xcafebabe) {
@@ -256,7 +209,7 @@ fn failure_cause(bytes: &[u8], ty: &str, error: &str, raw: bool) -> Result<Strin
         .into());
     }
     r.bytes(4)?;
-    let pool = super::pool(&mut r)?;
+    let pool = crate::classformat::pool(&mut r)?;
     r.u2()?;
     let actual = super::pool_class(&pool, r.u2()?)?;
     if actual == ty {

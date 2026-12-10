@@ -5,6 +5,7 @@ mod annotation;
 mod arguments;
 mod class_names;
 mod classfile;
+mod classformat;
 mod classpath;
 mod compile;
 mod constant;

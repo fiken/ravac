@@ -1,4 +1,5 @@
-use super::{Entry, Reader, Slot, pool, text};
+use super::Entry;
+use crate::classformat::{Reader, Slot, pool, text};
 use crate::hash::{HashMap, HashSet};
 use crate::syntax::Result;
 use std::collections::BTreeSet;

@@ -1,5 +1,6 @@
 use super::{AnnotationScope, ClassGen, Constant, ConstantPool, annotations, attribute, u2};
-use crate::classpath::{Classes, Reader, Slot, pool, text};
+use crate::classformat::{Reader, Slot, TargetSite, pool, text, type_target};
+use crate::classpath::Classes;
 use crate::syntax::{Class, FINAL, Method, Result};
 
 pub(super) enum BridgeAnnotations {
@@ -180,16 +181,10 @@ fn copy_list(
         if typed {
             let tag = r.u1()?;
             out.push(tag);
-            let size = match tag {
-                0x01 | 0x16 => 1,
-                0x12 | 0x17 => 2,
-                0x14 | 0x15 => 0,
-                _ => return Err(format!("invalid method type annotation target {tag}")),
-            };
-            out.extend(r.bytes(size)?);
-            let path = r.u1()?;
-            out.push(path);
-            out.extend(r.bytes(2 * usize::from(path))?);
+            let target = type_target(r, tag, TargetSite::Method)?;
+            out.extend(target.info);
+            out.push((target.path.len() / 2) as u8);
+            out.extend(target.path);
         }
         annotations::copy_annotation(r, out, &mut |i| dest.binary_annotation_index(cp, i))?;
     }
