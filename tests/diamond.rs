@@ -1132,6 +1132,14 @@ class D<R, E> implements RM<R, E> {
 interface Mappers<R> {
     default RM<R, ?> mapper(int i) { return new D<>(t -> t.mapper(i)); }
 }
+interface PS<A, B, C, X> {}
+interface Change<T> {}
+interface AggSupplier<K, V, T> extends PS<K, V, K, Change<T>> {}
+class Params<A, B, C, X> { Params(PS<A, B, C, X> p, String n) {} }
+class Node<K, V> { Node(String n, Params<?, ?, ?, ?> p) {} }
+class Nodes {
+    static <K> Node<K, ?> node(AggSupplier<K, ?, ?> a) { return new Node<>("x", new Params<>(a, "x")); }
+}
 public class Main implements Mappers<String> {
     static class Box<T, X> { final Function<T, List<X>> f; Box(Function<T, List<X>> f) { this.f = f; } }
     static List<?> list(String s) { return List.of(s, s); }
@@ -1139,10 +1147,11 @@ public class Main implements Mappers<String> {
     public static void main(String[] args) {
         System.out.println(implicit().f.apply("a"));
         System.out.println(Objects.nonNull(((D<String, ?>) new Main().mapper(1)).init));
+        System.out.println(Objects.nonNull(Nodes.node(null)));
     }
 }
 "#,
         )],
-        &["demo/Main", "demo/Main$Box", "demo/Mappers", "demo/D"],
+        &["demo/Main", "demo/Main$Box", "demo/Mappers", "demo/D", "demo/Nodes"],
     );
 }
