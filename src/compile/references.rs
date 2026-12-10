@@ -4616,16 +4616,40 @@ impl<'a> Context<'a, '_> {
             let capture = self
                 .cast_intersection_receiver(&owner_type, method.qualifier, Some(cast_site))?
                 .unwrap_or(owner_type);
+            // Whether javac 25's `TransTypes` makes the reference a lambda, before `Lower`.
+            let early_lambda = self.classes.compiler_level >= 24
+                && (expand
+                    || self.classes.target_level < 15
+                        && method.flags & PRIVATE != 0
+                        && self.class.name != method.owner.name
+                    || params.iter().any(|t| t.intersection_bounds().is_some())
+                    || method.flags & PROTECTED != 0
+                        && package(&method.owner.name) != package(&self.class.name)
+                    || !self.type_accessible(method.owner)?);
+            // Otherwise its `LambdaToMethod` sees an outer `X.this` after `Lower` made it a field
+            // read.
+            let lowered_outer = self.classes.compiler_level >= 24
+                && !early_lambda
+                && matches!(base, Expr::EnclosingThis(class, _) if *class != self.class.name);
+            // `TransTypes` casts the null-checked receiver of a type variable type to its erasure.
+            if early_lambda
+                && matches!(capture, Type::Variable(..))
+                && let Some(name) = capture.erased().class_name()
+            {
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
+            }
             // Like javac's `makeNullCheck`, treat `this`, `X.this` and `new` as non-null. Gen
             // loads only the value of a null check with a constant type.
-            if !matches!(
-                base,
-                Expr::This(_)
-                    | Expr::EnclosingThis(..)
-                    | Expr::New(..)
-                    | Expr::MemberNew(..)
-                    | Expr::Anonymous(..)
-            ) && self.constant(base)?.is_none()
+            if (lowered_outer
+                || !matches!(
+                    base,
+                    Expr::This(_)
+                        | Expr::EnclosingThis(..)
+                        | Expr::New(..)
+                        | Expr::MemberNew(..)
+                        | Expr::Anonymous(..)
+                ))
+                && self.constant(base)?.is_none()
             {
                 self.check_not_null(Some(offset));
             }
