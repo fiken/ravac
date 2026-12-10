@@ -5,16 +5,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
+import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
 from common import RESULTS, ROOT, WORK, argfile, java_home, load_record, manifest, module_dir, record_path
-
-SUMMARY = re.compile(r"^\[\w+\] Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)$")
-
 
 def compile_with(compiler, record, out, key=None):
     """Compiles into out; with a key, reuses out when an earlier compilation had the same key."""
@@ -68,19 +65,25 @@ def jvm_verify(record, out):
     return {"ok": result.returncode == 0, "output": (result.stdout + result.stderr).strip()[-2000:]}
 
 
-def maven_tests(project, defaults, log):
-    cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], "-Dmaven.main.skip=true", "test"]
+def loopback_hosts(name):
+    """A hosts file for `jdk.net.hosts.file` that maps this machine's name to the loopback address,
+    for test servers that advertise InetAddress.getLocalHost() where connections to it are blocked."""
+    path = WORK / name / "loopback-hosts"
+    path.write_text(f"127.0.0.1 {socket.gethostname()} localhost\n::1 localhost\n")
+    return str(path)
+
+
+def maven_tests(name, project, defaults):
+    args = [a.replace("{loopback_hosts}", loopback_hosts(name)) if "{loopback_hosts}" in a else a
+            for a in project.get("maven_test_args", [])]
+    cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], *args, "-Dmaven.main.skip=true", "test"]
     if project["test_modules"] != ["."]:
         cmd += ["-pl", ",".join(project["test_modules"])]
-    return cmd, lambda: maven_totals(log)
-
-
-def maven_totals(log):
-    totals = [0, 0, 0, 0]
-    for line in log.read_text().splitlines():
-        if m := SUMMARY.match(line):
-            totals = [t + int(v) for t, v in zip(totals, m.groups())]
-    return totals
+    # Surefire's reports, since projects may turn off its log summary.
+    reports = [WORK / name / "src" / m / "target/surefire-reports" for m in project["test_modules"]]
+    for report in reports:
+        shutil.rmtree(report, ignore_errors=True)
+    return cmd, lambda: report_totals(reports)
 
 
 def gradle_tests(name, project):
@@ -99,13 +102,13 @@ allprojects {{
 """)
     cmd = ["./gradlew", "--no-daemon", "--continue", "--init-script", str(init),
            *project.get("gradle_args", []), *(f"{m}:test" for m in project["test_modules"])]
-    return cmd, lambda: gradle_totals(reports)
+    return cmd, lambda: report_totals(reports)
 
 
-def gradle_totals(reports):
+def report_totals(reports):
     totals = [0, 0, 0, 0]
     for report in reports:
-        for path in report.glob("*.xml"):
+        for path in report.glob("TEST-*.xml"):
             suite = ET.parse(path).getroot()
             values = [int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")]
             totals = [t + v for t, v in zip(totals, values)]
@@ -120,10 +123,19 @@ def run_tests(name, project, defaults, records, outs):
             old.unlink()
         shutil.copytree(out, target, dirs_exist_ok=True)
     log = WORK / name / "tests.log"
+    # Build plugins from the same reactor resolve only from the local repository when the main
+    # compilation is skipped.
+    if install := project.get("maven_test_install"):
+        with log.open("w") as f:
+            cmd = ["mvn", "-B", "-ntp", *defaults["maven_skips"], "-DskipTests", "install",
+                   "-pl", ",".join(install)]
+            if subprocess.run(cmd, cwd=src, stdout=f, stderr=subprocess.STDOUT).returncode:
+                return {"build_ok": False, "log": str(log.relative_to(ROOT)),
+                        "run": 0, "failures": 0, "errors": 0, "skipped": 0}
     if project.get("build") == "gradle":
         cmd, totals = gradle_tests(name, project)
     else:
-        cmd, totals = maven_tests(project, defaults, log)
+        cmd, totals = maven_tests(name, project, defaults)
     with log.open("w") as f:
         code = subprocess.run(cmd, cwd=src, stdout=f, stderr=subprocess.STDOUT).returncode
     return {"build_ok": code == 0, "log": str(log.relative_to(ROOT)),

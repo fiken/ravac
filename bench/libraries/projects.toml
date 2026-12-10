@@ -58,7 +58,17 @@ pending = true
 repo = "https://github.com/jetty/jetty.project.git"
 ref = "jetty-12.1.16"
 modules = ["jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-http", "jetty-core/jetty-server"]
-test_modules = ["jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-http", "jetty-core/jetty-server"]
+# Tests: no build cache, and an argLine for surefire's `@{argLine}` while JaCoCo is off. Test servers
+# advertise the host name, so jetty's own argLine (defaults kept) resolves it to loopback where
+# connections to the LAN address are blocked.
+# Excluded: testResourceCopyToFile names a directory after its URL-encoded path, too long in deep
+# checkouts; SslConnectionTest and SocketChannelEndPointTest connect to the wildcard address.
+maven_test_args = ["-Dmaven.build.cache.enabled=false", "-DargLine=-Dfile.encoding=UTF-8",
+                   "-Djetty.surefire.argLine=-Dfile.encoding=UTF-8 -Duser.language=en -Duser.region=US -Djdk.net.hosts.file={loopback_hosts}",
+                   "-Dtest=!ResourceTest#testResourceCopyToFile,!SslConnectionTest,!SocketChannelEndPointTest",
+                   "-Dsurefire.failIfNoSpecifiedTests=false"]
+# build-resources and jetty-test-multipart are not published, so they come from the reactor.
+test_modules = ["build/build-resources", "tests/jetty-test-multipart", "jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-http", "jetty-core/jetty-server"]
 
 [projects.eclipse-collections]
 pending = true
@@ -67,6 +77,7 @@ ref = "13.0.0"
 # The code generator plugin is built in the same reactor; its descriptor is made in process-classes.
 maven_goals = ["clean", "process-classes"]
 modules = ["eclipse-collections-api", "eclipse-collections"]
+maven_test_install = ["eclipse-collections-code-generator", "eclipse-collections-code-generator-maven-plugin"]
 test_modules = ["eclipse-collections-api", "eclipse-collections", "eclipse-collections-testutils", "unit-tests"]
 
 [projects.jooq]
