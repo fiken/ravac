@@ -1,0 +1,476 @@
+//! Inference variables and their bounds, with incorporation (JLS 18.3).
+
+use super::*;
+
+#[derive(Clone, Default)]
+pub(super) struct Var {
+    pub(super) diamond_parameter: bool,
+    pub(super) name: String,
+    pub(super) eq: Bounds,
+    pub(super) upper: Bounds,
+    pub(super) declared_upper_count: usize,
+    pub(super) lower: Bounds,
+    pub(super) throws: bool,
+    /// The capture variable this variable stands for (JLS 18.5.2.1).
+    pub(super) capture: Option<Box<CapturedType>>,
+}
+
+/// The bounds of one kind on a variable, with the plain inference variables among them
+/// indexed: incorporation asks again and again whether it already has one.
+#[derive(Clone, Default)]
+pub(super) struct Bounds {
+    pub(super) list: Vec<Type>,
+    variables: Vec<u64>,
+    stale: bool,
+}
+
+fn plain_variable(t: &Type) -> Option<usize> {
+    let Type::Variable(_, bound) = t else {
+        return None;
+    };
+    let plain = bound.hidden_owner().is_none()
+        && matches!(&**bound, Type::Object(name) if name == "java/lang/Object");
+    ivar(t).filter(|_| plain)
+}
+
+impl Bounds {
+    fn push(&mut self, t: Type) {
+        if self.stale {
+            self.stale = false;
+            self.variables.clear();
+            let indexed: Vec<usize> = self.list.iter().filter_map(plain_variable).collect();
+            for i in indexed {
+                self.index(i);
+            }
+        }
+        if let Some(i) = plain_variable(&t) {
+            self.index(i);
+        }
+        self.list.push(t);
+    }
+
+    fn index(&mut self, i: usize) {
+        if self.variables.len() <= i / 64 {
+            self.variables.resize(i / 64 + 1, 0);
+        }
+        self.variables[i / 64] |= 1 << (i % 64);
+    }
+
+    fn contains(&self, t: &Type) -> bool {
+        match plain_variable(t) {
+            Some(i) if !self.stale => self
+                .variables
+                .get(i / 64)
+                .is_some_and(|w| w & (1 << (i % 64)) != 0),
+            _ => self.list.contains(t),
+        }
+    }
+}
+
+impl From<Vec<Type>> for Bounds {
+    fn from(list: Vec<Type>) -> Self {
+        list.into_iter().collect()
+    }
+}
+
+impl FromIterator<Type> for Bounds {
+    fn from_iter<I: IntoIterator<Item = Type>>(iter: I) -> Self {
+        let mut bounds = Self::default();
+        for t in iter {
+            bounds.push(t);
+        }
+        bounds
+    }
+}
+
+impl std::ops::Deref for Bounds {
+    type Target = Vec<Type>;
+    fn deref(&self) -> &Vec<Type> {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Bounds {
+    fn deref_mut(&mut self) -> &mut Vec<Type> {
+        self.stale = true;
+        &mut self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a Bounds {
+    type Item = &'a Type;
+    type IntoIter = std::slice::Iter<'a, Type>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+/// A variable shared between solver copies until one of them changes it, so trying a
+/// bound on a copy costs only the variables it touches.
+#[derive(Clone, Default)]
+pub(super) struct SharedVar(pub(super) std::rc::Rc<Var>);
+
+impl From<Var> for SharedVar {
+    fn from(var: Var) -> Self {
+        Self(std::rc::Rc::new(var))
+    }
+}
+
+impl std::ops::Deref for SharedVar {
+    type Target = Var;
+    fn deref(&self) -> &Var {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedVar {
+    fn deref_mut(&mut self) -> &mut Var {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+impl Var {
+    pub(super) fn bounds(&self, kind: Bound) -> &[Type] {
+        match kind {
+            Bound::Eq => &self.eq,
+            Bound::Upper => &self.upper,
+            Bound::Lower => &self.lower,
+        }
+    }
+
+    pub(super) fn diagnostic_bounds(&self, kind: Bound, declared_first: bool) -> impl Iterator<Item = &Type> {
+        let initial = if kind == Bound::Upper {
+            self.declared_upper_count
+        } else {
+            0
+        };
+        let (declared, inferred) = self.bounds(kind).split_at(initial);
+        let (before, after) = if declared_first {
+            (declared, &[][..])
+        } else {
+            (&[][..], declared)
+        };
+        before.iter().chain(inferred.iter().rev()).chain(after)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct BoundTrace<'a> {
+    pub(super) methods: Vec<(std::ops::Range<usize>, Declaration<'a>)>,
+}
+
+impl<'a> BoundTrace<'a> {
+    pub(super) fn declaration(&self, variable: usize) -> Option<Declaration<'a>> {
+        self.methods
+            .iter()
+            .find(|(vars, _)| vars.contains(&variable))
+            .map(|(_, scope)| *scope)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Bound {
+    Eq,
+    Upper,
+    Lower,
+}
+
+impl<'c, 'l> Solver<'c, 'l, '_> {
+    // Incorporation (JLS 18.3.1).
+
+    fn bound_subtype(&mut self, from: &Type, to: &Type) -> Outcome {
+        self.subtype(from, to).or_else(|()| {
+            if proper(from)
+                && proper(to)
+                && let Some(warn) = conversions::unchecked_bound(self.classes, from, to)
+            {
+                self.unchecked |= warn;
+                self.unchecked_bounds |= warn;
+                Ok(())
+            } else {
+                Err(())
+            }
+        })
+    }
+
+    // The wildcard fixes a capture's bounds. Propagate a relation to an ordinary variable on its other side.
+    fn capture_bound(&mut self, a: usize, kind: Bound, t: &Type) -> Option<Outcome> {
+        if !self.infer_captures {
+            return None;
+        }
+        self.vars[a].capture.as_ref()?;
+        let Some(b) = ivar(t).filter(|&b| self.vars[b].capture.is_none()) else {
+            return Some(Ok(()));
+        };
+        let captured = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+        Some(match kind {
+            Bound::Eq => self.add_eq(b, captured),
+            Bound::Upper => self.add_lower(b, captured),
+            Bound::Lower => self.add_upper(b, captured),
+        })
+    }
+
+    pub(super) fn add_eq(&mut self, a: usize, t: Type) -> Outcome {
+        if let Some(outcome) = self.capture_bound(a, Bound::Eq, &t) {
+            return outcome;
+        }
+        if ivar(&t) == Some(a) || self.vars[a].eq.contains(&t) {
+            return Ok(());
+        }
+        if !t.reference()
+            || matches!(
+                t,
+                Type::Null | Type::Wildcard | Type::Extends(_) | Type::Super(_)
+            )
+        {
+            return Err(());
+        }
+        if self.proper_first
+            && let Some(b) = ivar(&t)
+        {
+            self.seed(a, b)?;
+        }
+        self.vars[a].eq.push(t.clone());
+        let var = self.vars[a].clone();
+        // javac checks the new bound against the proper ones before the bounds it derives
+        // for other variables are incorporated.
+        let proper_first = proper(&t) && self.proper_first;
+        for pass in [true, false].into_iter().filter(|_| proper_first) {
+            let ordered = |bounds: &[Type]| -> Vec<Type> {
+                bounds
+                    .iter()
+                    .filter(|b| proper(b) == pass)
+                    .cloned()
+                    .collect()
+            };
+            for e in ordered(&var.eq) {
+                if e != t {
+                    self.equal(&e, &t)
+                        .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
+                }
+            }
+            for l in ordered(&var.lower) {
+                self.bound_subtype(&l, &t)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+            }
+            for u in ordered(&var.upper) {
+                self.bound_subtype(&t, &u)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
+            }
+        }
+        if !proper_first {
+            for e in &var.eq {
+                if *e != t {
+                    self.equal(e, &t)
+                        .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Eq))?;
+                }
+            }
+            for l in &var.lower {
+                self.bound_subtype(l, &t)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+            }
+            for u in &var.upper {
+                self.bound_subtype(&t, u)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
+            }
+        }
+        if let Some(b) = ivar(&t) {
+            self.add_eq(
+                b,
+                Type::Variable(format!("{INFERENCE}{a}"), object().into()),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// javac's breadth-first incorporation of `a == b`: `a` receives the proper bounds of
+    /// `b` before any of them is checked.
+    fn seed(&mut self, a: usize, b: usize) -> Outcome {
+        let other = self.vars[b].clone();
+        let mut added = vec![];
+        for (kind, bounds) in [
+            (Bound::Lower, &other.lower),
+            (Bound::Eq, &other.eq),
+            (Bound::Upper, &other.upper),
+        ] {
+            for t in bounds.iter().filter(|t| proper(t)) {
+                let list = match kind {
+                    Bound::Lower => &mut self.vars[a].lower,
+                    Bound::Eq => &mut self.vars[a].eq,
+                    Bound::Upper => &mut self.vars[a].upper,
+                };
+                if !list.contains(t) {
+                    list.push(t.clone());
+                    added.push((kind, t.clone()));
+                }
+            }
+        }
+        for (kind, t) in added {
+            let list = match kind {
+                Bound::Lower => &mut self.vars[a].lower,
+                Bound::Eq => &mut self.vars[a].eq,
+                Bound::Upper => &mut self.vars[a].upper,
+            };
+            let at = list.iter().position(|x| *x == t).expect("seeded");
+            let rest = list.split_off(at);
+            let outcome = match kind {
+                Bound::Lower => self.add_lower(a, t),
+                Bound::Eq => self.add_eq(a, t),
+                Bound::Upper => self.add_upper(a, t),
+            };
+            let list = match kind {
+                Bound::Lower => &mut self.vars[a].lower,
+                Bound::Eq => &mut self.vars[a].eq,
+                Bound::Upper => &mut self.vars[a].upper,
+            };
+            for x in rest.into_iter().skip(1) {
+                if !list.contains(&x) {
+                    list.push(x);
+                }
+            }
+            outcome?;
+        }
+        Ok(())
+    }
+
+    /// Whether `add_upper` or `add_lower` would find the bound already there.
+    pub(super) fn known(&self, a: usize, kind: Bound, t: &Type) -> bool {
+        (!self.infer_captures || self.vars[a].capture.is_none())
+            && (ivar(t) == Some(a)
+                || match kind {
+                    Bound::Upper => self.vars[a].upper.contains(t),
+                    Bound::Lower => self.vars[a].lower.contains(t),
+                    Bound::Eq => self.vars[a].eq.contains(t),
+                })
+    }
+
+    pub(super) fn add_upper(&mut self, a: usize, t: Type) -> Outcome {
+        if let Some(outcome) = self.capture_bound(a, Bound::Upper, &t) {
+            return outcome;
+        }
+        if ivar(&t) == Some(a) || self.vars[a].upper.contains(&t) {
+            return Ok(());
+        }
+        if self.trace.is_none()
+            && !self.keep_object
+            && is_object(&t)
+            && !self.vars[a].upper.is_empty()
+            && !self.vars[a]
+                .eq
+                .iter()
+                .filter_map(ivar)
+                .any(|i| self.vars[i].upper.contains(&t))
+        {
+            return Ok(());
+        }
+        self.vars[a].upper.push(t.clone());
+        let var = self.vars[a].clone();
+        for e in &var.eq {
+            self.bound_subtype(e, &t)
+                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
+        }
+        let lower: &mut dyn Iterator<Item = &Type> = if self.trace.is_some() {
+            &mut var.lower.iter().rev()
+        } else {
+            &mut var.lower.iter()
+        };
+        for l in lower {
+            self.bound_subtype(l, &t)
+                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
+        }
+        // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
+        // non-wildcard arguments.
+        let others: Vec<&Type> = var
+            .upper
+            .iter()
+            .filter(|u| **u != t && proper_class(u))
+            .collect();
+        if !others.is_empty() && proper_class(&t) {
+            for name in self.generic_supertypes(&t) {
+                let Some(Type::Parameterized(_, args)) = self.supertype(&t, &name) else {
+                    continue;
+                };
+                for u in &others {
+                    if let Some(Type::Parameterized(_, other)) = self.supertype(u, &name)
+                        && other.len() == args.len()
+                    {
+                        for (x, y) in other.iter().zip(&args) {
+                            if !wildcard(x) && !wildcard(y) {
+                                self.equal(x, y).or_else(|()| {
+                                    self.bound_error(a, Bound::Upper, Bound::Upper)
+                                })?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(b) = ivar(&t) {
+            let me = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            if !self.vars[b].lower.contains(&me) {
+                self.add_lower(b, me)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_lower(&mut self, a: usize, t: Type) -> Outcome {
+        if let Some(outcome) = self.capture_bound(a, Bound::Lower, &t) {
+            return outcome;
+        }
+        if t == Type::Null || ivar(&t) == Some(a) || self.vars[a].lower.contains(&t) {
+            return Ok(());
+        }
+        self.vars[a].lower.push(t.clone());
+        // javac incorporates each variable's bounds in turn: a variable lifted after `a`
+        // passes its proper bounds to `a` before its own new bounds are checked.
+        if self.proper_first
+            && let Some(b) = ivar(&t)
+            && b > a
+        {
+            let inherited: Vec<Type> = self.vars[b]
+                .eq
+                .iter()
+                .chain(&self.vars[b].lower)
+                .filter(|l| proper(l))
+                .cloned()
+                .collect();
+            for l in inherited {
+                self.add_lower(a, l)?;
+            }
+        }
+        let var = self.vars[a].clone();
+        // As for an equality bound, javac checks a proper bound against the proper ones
+        // first.
+        let passes: &[Option<bool>] = if proper(&t) && self.proper_first {
+            &[Some(true), Some(false)]
+        } else {
+            &[None]
+        };
+        for &pass in passes {
+            let included = |b: &Type| pass.is_none_or(|p| proper(b) == p);
+            for e in var.eq.iter().filter(|b| included(b)) {
+                self.bound_subtype(&t, e)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+            }
+            for u in var.upper.iter().filter(|b| included(b)) {
+                self.bound_subtype(&t, u)
+                    .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
+            }
+        }
+        if let Some(b) = ivar(&t) {
+            let me = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            if !self.vars[b].upper.contains(&me) {
+                self.add_upper(b, me)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Records that bounds of kinds `first` and `second` of `a` conflict. A failure found
+    /// while checking a bound derived from them is kept: javac reports that one.
+    pub(super) fn bound_error(&mut self, a: usize, first: Bound, second: Bound) -> Outcome {
+        self.failure.get_or_insert((a, first, second));
+        Err(())
+    }
+}
