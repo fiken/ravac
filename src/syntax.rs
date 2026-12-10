@@ -10872,7 +10872,7 @@ impl<'a> Parser<'a> {
                 };
                 let name = if self.take("new") {
                     if let Expr::TypeQualifier(ty, site) = &mut expr
-                        && ty.direct_wildcard().is_some()
+                        && !ty.direct_arguments().is_empty()
                     {
                         *site = self.type_position(first, qualifier_end);
                     }

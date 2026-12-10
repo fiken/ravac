@@ -1109,3 +1109,22 @@ class Main {
     );
     assert_eq!(output, b"[a]\n[b]\n");
 }
+
+#[test]
+fn parameterized_abstract_constructor_references_report_at_type_arguments() {
+    compare_diagnostics(
+        "abstract-constructor-reference-type-arguments",
+        &[(
+            "X.java",
+            r#"import java.util.*;
+            interface I { List<String> doit(); }
+            class X {
+               I i4 = List<String>::new;
+               I i5 = List::new;
+               I i6 = java.util.List<String>::new;
+               I i7 = AbstractList<String>::new;
+            }"#,
+        )],
+        &[],
+    );
+}
