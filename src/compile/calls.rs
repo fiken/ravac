@@ -1194,6 +1194,19 @@ impl<'a> Context<'a, '_> {
                 ));
             }
         }
+        // An inferred diamond can hold captures of its own arguments' results; the arguments
+        // are typed against the wildcards again, as for an inferred method's formals.
+        if matches!(usage, ConstructorUse::New { diamond: true })
+            && receiver.is_some_and(|ty| ty.contains_capture())
+        {
+            for method in &mut methods {
+                for param in &mut method.params {
+                    for arg in args {
+                        *param = infer::uncapture(param, arg);
+                    }
+                }
+            }
+        }
         Ok(Some(methods))
     }
     pub(super) fn lookup_candidates(

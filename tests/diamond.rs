@@ -1112,3 +1112,37 @@ class A {
         &[],
     );
 }
+
+#[test]
+fn diamond_lambda_arguments_returning_captures_type_against_the_wildcards() {
+    common::compare_class_files(
+        "diamond-lambda-capture-result",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.*;
+interface RM<R, E> { E map(R r); }
+interface Fields<R> { RM<R, ?> mapper(int i); <U> RM<R, U> mapper(int i, Class<? extends U> c); }
+class D<R, E> implements RM<R, E> {
+    final Function<Fields<R>, RM<R, E>> init;
+    D(Function<Fields<R>, RM<R, E>> init) { this.init = init; }
+    public E map(R r) { return null; }
+}
+interface Mappers<R> {
+    default RM<R, ?> mapper(int i) { return new D<>(t -> t.mapper(i)); }
+}
+public class Main implements Mappers<String> {
+    static class Box<T, X> { final Function<T, List<X>> f; Box(Function<T, List<X>> f) { this.f = f; } }
+    static List<?> list(String s) { return List.of(s, s); }
+    static Box<String, ?> implicit() { return new Box<>(t -> list(t)); }
+    public static void main(String[] args) {
+        System.out.println(implicit().f.apply("a"));
+        System.out.println(Objects.nonNull(((D<String, ?>) new Main().mapper(1)).init));
+    }
+}
+"#,
+        )],
+        &["demo/Main", "demo/Main$Box", "demo/Mappers", "demo/D"],
+    );
+}
