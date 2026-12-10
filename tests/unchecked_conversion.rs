@@ -219,9 +219,9 @@ fn unchecked_calls_erase_the_instantiated_return_type() {
             static Collection<Integer> raw(Class<String> c) { return new ArrayList<>(List.of(4)); }
             static <Z> Collection<Z> generic(Class<Z> c) { return new ArrayList<>(); }
             static int length(String s) { return s.length(); }
-            interface C<T> { List<T> getList(); }
-            interface F { ArrayList getList(); }
-            interface CF<T> extends C<T>, F { }
+            interface Typed<T> { List<T> items(); }
+            interface Raw { ArrayList items(); }
+            interface Both<T> extends Typed<T>, Raw { }
             interface Cmp<T> { }
             static class Rec implements Cmp { }
             static <T extends Object & Cmp<T>> int search(List<T> list, T key) { return list.size(); }
@@ -232,8 +232,8 @@ fn unchecked_calls_erase_the_instantiated_return_type() {
                 Collection<String> a = raw((Class) null);
                 Collection<String> b = generic((Class) null);
                 System.out.println(a.size() + " " + b.size());
-                CF<Integer> cf = () -> new ArrayList(List.of(1, 2));
-                ArrayList list = cf.getList();
+                Both<Integer> both = () -> new ArrayList(List.of(1, 2));
+                ArrayList list = both.items();
                 System.out.println(list + " " + search(new ArrayList(), new Rec()));
             }
         }"#,

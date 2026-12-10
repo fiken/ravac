@@ -235,27 +235,27 @@ fn method_references_in_arguments_follow_javac() {
             "demo/Main.java",
             r#"package demo;
             class Main {
-                interface SAM1 { void m(String s); }
-                interface SAM2 { void m(Main rec, String s); }
+                interface Sink { void put(String text); }
+                interface BoundSink { void put(Main target, String text); }
                 interface IntSam { void m(int i); }
                 interface LongSam { void m(long l); }
-                void m1(String s) { }
-                void m1(Main rec, String s) { }
-                void m4(String s) { }
-                static void m4(Main rec, String s) { }
+                void both(String text) { }
+                void both(Main target, String text) { }
+                void mixed(String text) { }
+                static void mixed(Main target, String text) { }
                 static <X extends Number> void gen(X x) { }
-                static void call1(SAM1 s) { }
-                static void call2(SAM2 s) { }
-                static void call3(SAM1 s) { }
-                static void call3(SAM2 s) { }
+                static void toSink(Sink s) { }
+                static void toBound(BoundSink s) { }
+                static void either(Sink s) { }
+                static void either(BoundSink s) { }
                 static void over(IntSam s) { }
                 static void over(LongSam s) { }
                 static void one(IntSam s) { }
                 void test() {
-                    call1(Main::m1);
-                    call2(Main::m4);
-                    call3(Main::m4);
-                    call1(Main::gen);
+                    toSink(Main::both);
+                    toBound(Main::mixed);
+                    either(Main::mixed);
+                    toSink(Main::gen);
                     over(this::unknown);
                     one(this::unknown);
                 }

@@ -53,7 +53,7 @@ The Maven Compiler Plugin can run ravac as an external compiler. No extra plugin
 mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable=/path/to/ravac
 ```
 
-You can also set `<fork>` and `<executable>` in the POM. The plugin checks the compiler version first. For that reason `ravac -version` prints `javac <JDK version> (ravac <version>)`.
+You can also set `<fork>` and `<executable>` in the POM. The plugin checks the compiler version first. For that reason `ravac -version` prints `javac <JDK version> (ravac <version>)`: build tools parse the javac version string. ravac is not javac and is not made by Oracle.
 
 ## Annotation processors
 
@@ -98,4 +98,4 @@ Licensed under either of
 
 at your option.
 
-Java and OpenJDK are trademarks or registered trademarks of Oracle and/or its affiliates. ravac is not affiliated with or endorsed by Oracle.
+Java and OpenJDK are trademarks or registered trademarks of Oracle and/or its affiliates. Other names may be trademarks of their respective owners. ravac is an independent project. It is not affiliated with, sponsored by or endorsed by Oracle, and it has not been tested with the Java SE Technology Compatibility Kit (TCK).

@@ -32,13 +32,14 @@ fn orphan_clauses_are_reported_after_their_bodies() {
         "orphans",
         "Orphans.java",
         r#"class Orphans {
-    void m() {
-        catch (Exception e) {}
-        else {}
-        finally {}
-        catch (Exception e) {catch (Exception e) {}}
-        else {else {}}
-        finally {finally {}}
+    int run(boolean flag) {
+        finally { flag = !flag; }
+        else { return 1; }
+        catch (RuntimeException ex) { }
+        else { else { return 2; } }
+        finally { finally { } }
+        catch (Error err) { catch (Error inner) { } }
+        return 0;
     }
 }
 "#,

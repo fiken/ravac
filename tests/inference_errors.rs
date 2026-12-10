@@ -412,13 +412,13 @@ import java.util.function.Function;
 import java.util.stream.Collector;
 import java.util.stream.Stream;
 abstract class C {
-    abstract static class T<K> { abstract String f(); }
-    abstract <E> Function<E, E> id();
-    abstract static class Table<K, V> implements Map<K, V> {}
-    abstract <T, K, V> Collector<T, ?, Table<K, V>> table(Function<? super T, ? extends K> k, Function<? super T, ? extends V> v);
-    Table<String, T<?>> bad(Stream<T> stream) { return stream.collect(table(T::f, id())); }
-    Table<String, T> raw(Stream<T> stream) { return stream.collect(table(T::f, id())); }
-    Table<String, T<?>> wild(Stream<T<?>> stream) { return stream.collect(table(T::f, id())); }
+    abstract static class Index<A, B> implements Map<A, B> {}
+    abstract static class Row<P> { abstract String key(); }
+    abstract <E, A, B> Collector<E, ?, Index<A, B>> indexBy(Function<? super E, ? extends A> keys, Function<? super E, ? extends B> values);
+    abstract <Z> Function<Z, Z> same();
+    Index<String, Row> plain(Stream<Row> rows) { return rows.collect(indexBy(Row::key, same())); }
+    Index<String, Row<?>> wildcard(Stream<Row<?>> rows) { return rows.collect(indexBy(Row::key, same())); }
+    Index<String, Row<?>> mismatch(Stream<Row> rows) { return rows.collect(indexBy(Row::key, same())); }
 }"#;
     for flags in [
         &[][..],
@@ -447,7 +447,7 @@ class T {
     interface S<X extends String> { X m(Integer x); }
     <Z extends String> void str(S<Z> s) {}
     void test(List<Integer> list) {
-        m(list, s -> s.intValue(), s -> s.nonExistentMethod());
+        m(list, n -> n.intValue(), n -> n.noSuchMember());
         m(list, s -> s.intValue(), s -> { missing(); return s; });
         num(s -> { missing(); return s; });
         str(i -> { toString(); return i; });
@@ -916,21 +916,20 @@ fn generic_functional_parameters_are_compared_by_their_inferred_instantiation() 
         r#"package demo;
 
 public class Main {
-    interface F1<T> { <X extends T> Object apply(T arg); }
-    interface F2 { <Y extends Number> String apply(Number arg); }
-    interface G1<T> { Object apply(T arg); }
-    interface G2 { String apply(Number arg); }
+    interface Shaper { String shape(Number n); }
+    interface AnyShaper<S> { Object shape(S s); }
+    interface GenShaper { <B extends Number> String shape(Number n); }
+    interface AnyGenShaper<S> { <A extends S> Object shape(S s); }
 
-    static <T> String m1(F1<T> f) { return "generic"; }
-    static String m1(F2 f) { return "specific"; }
-    static <T> String m2(G1<T> f) { return "generic"; }
-    static String m2(G2 f) { return "specific"; }
+    static String describe(Object o) { return "x"; }
 
-    static String foo(Object in) { return "a"; }
+    static String plain(Shaper s) { return "specific"; }
+    static <S> String plain(AnyShaper<S> s) { return "generic"; }
+    static String withVars(GenShaper s) { return "specific"; }
+    static <S> String withVars(AnyGenShaper<S> s) { return "generic"; }
 
     public static void main(String[] args) {
-        System.out.println(m1(Main::foo));
-        System.out.println(m2(Main::foo));
+        System.out.println(withVars(Main::describe) + " " + plain(Main::describe));
     }
 }"#,
     );
@@ -943,26 +942,26 @@ fn functional_descriptor_type_parameters_do_not_instantiate_method_ones() {
         &[(
             "T.java",
             r#"class T {
-    interface F1<T> { <X> Object apply(Class<T> arg); }
-    interface F2 { <Y> String apply(Class<Y> arg); }
-    interface G1<T> { <X extends T> Object apply(Integer arg); }
-    interface G2 { <Y extends Class<Y>> String apply(Integer arg); }
-    static <T> T m1(F1<T> f) { return null; }
-    static Object m1(F2 f) { return null; }
-    static <T> T m2(G1<T> f) { return null; }
-    static Object m2(G2 f) { return null; }
-    interface H1<T> { Object apply(T arg); }
-    interface H2 { String apply(Number arg); }
-    static <T extends CharSequence> String m3(H1<T> f) { return null; }
-    static String m3(H2 f) { return null; }
-    static <T> String m4(H1<T> f, T t) { return null; }
-    static String m4(H2 f, String t) { return null; }
-    static String foo(Object in) { return "a"; }
-    void test() {
-        m1(T::foo);
-        m2(T::foo);
-        m3(T::foo);
-        m4(T::foo, "s");
+    interface ClassFn<S> { <A> Object call(Class<S> c); }
+    interface ClassGen { <B> String call(Class<B> c); }
+    interface BoundFn<S> { <A extends S> Object call(Integer i); }
+    interface SelfBound { <B extends Class<B>> String call(Integer i); }
+    interface Fn<S> { Object call(S s); }
+    interface NumFn { String call(Number n); }
+    static String show(Object o) { return "s"; }
+    static Object byClass(ClassGen f) { return null; }
+    static <S> S byClass(ClassFn<S> f) { return null; }
+    static Object byBound(SelfBound f) { return null; }
+    static <S> S byBound(BoundFn<S> f) { return null; }
+    static String bounded(NumFn f) { return null; }
+    static <S extends CharSequence> String bounded(Fn<S> f) { return null; }
+    static String paired(NumFn f, String s) { return null; }
+    static <S> String paired(Fn<S> f, S s) { return null; }
+    void run() {
+        paired(T::show, "s");
+        byClass(T::show);
+        bounded(T::show);
+        byBound(T::show);
     }
 }"#,
         )],
@@ -1400,16 +1399,14 @@ fn nested_calls_without_potentially_applicable_candidates_report_themselves() {
             r#"import java.util.*;
 import java.util.stream.*;
 class Test {
-    interface SAM<T> { T m(T s); }
-    static <T> SAM<T> infmethod(SAM<T> t) { return t; }
-    void crash(Map<Object, String> map) {
-        new TreeMap<>(map.entrySet().stream()
-            .collect(Collectors.toMap((vid, prn) -> prn,
-                                      (vid, prn) -> Arrays.asList(vid),
-                                      (a, b) -> { a.addAll(b); return a; })));
+    interface Step<V> { V next(V v); }
+    static <V> Step<V> wrap(Step<V> step) { return step; }
+    void group(Map<Long, String> labels) {
+        Object grouped = new TreeMap<>(labels.entrySet().stream().collect(
+            Collectors.toMap((id, label) -> label, (id, label) -> List.of(id), (x, y) -> { x.addAll(y); return x; })));
     }
     void primitive() {
-        SAM<Object> s = infmethod(int::new);
+        Step<Object> step = wrap(long::new);
     }
 }
 "#,

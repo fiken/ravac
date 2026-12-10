@@ -45,20 +45,20 @@ abstract class Mid extends Base implements X { void f(Short x) {} }"#;
 #[test]
 fn illegal_interface_super_and_static_calls_report_like_javac() {
     for body in [
-        "interface I { default void m(Object x) {} }
-         interface J extends I { default void m(Object x) {} }
-         interface K extends I {}
-         static class C implements J, K {
-             void f() { K.super.m(this); K.super.m(missing()); }
+        "interface Top { default void run(Object x) {} }
+         interface Mid extends Top { default void run(Object x) {} }
+         interface Side extends Top {}
+         static class C implements Mid, Side {
+             void f() { Side.super.run(this); Side.super.run(missing()); }
          }",
-        "interface I { default void m() {} }
-         interface J extends I { default void m() {} }
-         static class C implements I, J { void f() { I.super.m(); } }",
-        "interface I { default void m() {} }
-         interface J extends I { default void m() {} }
-         interface K extends I {}
-         static abstract class A implements J {}
-         static class C extends A implements K { Runnable r() { return K.super::m; } }",
+        "interface Top { default void run() {} }
+         interface Mid extends Top { default void run() {} }
+         static class C implements Top, Mid { void f() { Top.super.run(); } }",
+        "interface Top { default void run() {} }
+         interface Mid extends Top { default void run() {} }
+         interface Side extends Top {}
+         static abstract class A implements Mid {}
+         static class C extends A implements Side { Runnable r() { return Side.super::run; } }",
         "interface I { boolean equals(Object o); }
          interface C extends I {
              default boolean eq(Object x) { return I.super.equals(x); }

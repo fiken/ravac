@@ -111,19 +111,19 @@ fn merged_abstract_methods_take_the_subsignature_and_specific_return() {
         r#"package demo;
         import java.util.*;
         public class Main {
-            interface A { Iterable m(List<String> ls); }
-            interface B { Iterable<String> m(List l); }
-            interface AB extends A, B {}
+            interface RawResult { Iterable convert(List<String> input); }
+            interface RawInput { Iterable<String> convert(List input); }
+            interface Merged extends RawResult, RawInput {}
             interface P<T> extends java.util.function.Predicate<T> {
                 boolean apply(T t);
                 default boolean test(T t) { return apply(t); }
             }
-            static Iterable<String> run(AB ab, List l) { return ab.m(l); }
+            static Iterable<String> run(Merged fn, List l) { return fn.convert(l); }
             static <T> boolean check(P<? super T> p, T t) { return p.apply(t); }
             public static void main(String[] args) {
-                AB ab = (List list) -> new ArrayList<String>(list);
+                Merged fn = (List list) -> new ArrayList<String>(list);
                 java.util.function.Predicate<String> q = s -> s.isEmpty();
-                System.out.println(ab.m(List.of("a")) + " " + run(l -> List.of("b"), null)
+                System.out.println(fn.convert(List.of("a")) + " " + run(l -> List.of("b"), null)
                     + " " + check(q::test, ""));
             }
         }"#,

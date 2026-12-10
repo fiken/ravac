@@ -128,12 +128,12 @@ fn restricted_class_qualifiers_from_older_releases() {
 fn mixed_lambda_parameters_match_javac() {
     let src = r#"import java.util.function.*;
         class Main {
-            IntBinaryOperator f1 = (x, var y) -> x + y;
-            IntBinaryOperator f2 = (var x, y) -> x + y;
-            IntBinaryOperator f3 = (int x, var y) -> x + y;
-            IntBinaryOperator f4 = (int x, y) -> x + y;
-            BiFunction<String[], String, String> f5 = (var s1[], var s2) -> s2;
-            IntBinaryOperator ok = (var x, var y) -> x + y;
+            ToIntBiFunction<String, String> fine = (var a, var b) -> a.length() * b.length();
+            LongBinaryOperator implicitThenVar = (lo, var hi) -> hi - lo;
+            BinaryOperator<String[]> withDims = (var left[], var right) -> right;
+            LongBinaryOperator explicitThenVar = (long lo, var hi) -> lo ^ hi;
+            LongBinaryOperator varThenImplicit = (var lo, hi) -> lo * hi;
+            LongBinaryOperator explicitThenImplicit = (long lo, hi) -> lo | hi;
         }
     "#;
     compare_diagnostics("lambda-var", &[("Main.java", src)], &[]);

@@ -281,12 +281,12 @@ fn conditional_with_generic_call_arm_is_a_reference_conditional() {
         &[(
             "T.java",
             r#"class T {
-            String f(Object o) { return null; }
-            Integer f(int i) { return null; }
-            <X extends Integer> X id() { return null; }
-            void m(boolean c) {
-                f(c ? id() : 0);
-                f(c ? 0 : id());
+            <N extends Long> N pick() { return null; }
+            Long g(long n) { return null; }
+            String g(Object o) { return null; }
+            void m(boolean flag) {
+                g(flag ? 0L : pick());
+                g(flag ? pick() : 0L);
             }
         }"#,
         )],
