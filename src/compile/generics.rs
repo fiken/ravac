@@ -435,6 +435,17 @@ pub(super) fn bindings<'a>(
 }
 
 // A classfile signature uses the same name for a hidden enclosing parameter and the visible one.
+/// Type arguments without wildcards or captures, as javac's descriptor lookup checks them.
+pub(super) fn plain_arguments(args: &[Type]) -> bool {
+    args.iter().all(|a| {
+        matches!(
+            a,
+            Type::Object(_) | Type::Variable(..) | Type::Parameterized(..) | Type::Array(_)
+        ) && !a.contains_capture()
+            && !a.signature().contains(['*', '+', '-'])
+    })
+}
+
 /// A class formal's bound as declared, when it names variables the class's own formals hide.
 pub(super) fn declared_class_bound(
     classes: &Classes<'_>,

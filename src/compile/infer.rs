@@ -3724,6 +3724,9 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Reduces ‹arg → F› for a lambda expression or method reference (JLS 18.2.1).
     fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
+        if self.ill_formed_target(ctx, f) {
+            return None;
+        }
         let resolved;
         let f = if let Some(index) = ivar(f) {
             resolved = self.clone().solve_set(vec![index], false)?;
@@ -3734,6 +3737,30 @@ impl<'e> Solver<'_, '_, 'e> {
         self.functional_value(ctx, arg, f)?;
         self.functional_throws(ctx, arg, f);
         Some(())
+    }
+
+    /// javac's descriptor lookup checks the target with the inference variables as their
+    /// declared type variables, before inference.
+    fn ill_formed_target(&self, ctx: &Context<'_, '_>, f: &Type) -> bool {
+        let Type::Parameterized(_, args) = f else {
+            return false;
+        };
+        if !args.iter().any(|a| ivar(a).is_some()) || !generics::plain_arguments(args) {
+            return false;
+        }
+        let mut grounded = true;
+        let declared = crate::syntax::map_variable_bounds(f, &mut |name, _| {
+            let var = &self.vars[name.strip_prefix(INFERENCE)?.parse::<usize>().ok()?];
+            let bounds = &var.upper.list[..var.declared_upper_count.min(var.upper.list.len())];
+            grounded &= bounds.iter().all(proper);
+            let bound = match bounds {
+                [] => Type::Object("java/lang/Object".into()),
+                [single] => single.clone(),
+                many => Type::Intersection(many.to_vec()),
+            };
+            Some(Type::Variable(var.name.clone(), bound.into()))
+        });
+        grounded && check_type(&declared, ctx.classes).is_err()
     }
 
     /// ‹arg →throws F›: checked exceptions thrown by the body bound the inference

@@ -687,6 +687,16 @@ impl Context<'_, '_> {
             }
             return Ok(reason);
         }
+        // javac's descriptor lookup rejects an ill-formed target before inference.
+        if let Type::Parameterized(_, args) = to
+            && generics::plain_arguments(args)
+            && check_type(to, self.classes).is_err()
+        {
+            let to = TypePrinter::new(self.classes).print(to);
+            return Ok(Some(format!(
+                "(compiler.misc.no.suitable.functional.intf.inst: {to})"
+            )));
+        }
         let Ok((sam, params, result)) = self.functional_signature(to) else {
             if let Err(ground) = self.ground_target(to) {
                 return Ok(Some(self.invalid_ground(&ground)));
