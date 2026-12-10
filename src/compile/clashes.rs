@@ -138,15 +138,9 @@ pub(super) fn descriptor_conflict(
                 method.name
             )
         } else {
-            let throws = if thrown.is_empty() {
-                String::new()
-            } else {
-                format!(" throws {thrown}")
-            };
-            format!(
-                "      descriptor: {result} {}({params}){throws}",
-                method.name
-            )
+            let suffix = if thrown.is_empty() { "" } else { ".throws" };
+            let key = format!("compiler.misc.descriptor{suffix}");
+            crate::messages::msg!(&key, method.name, params, result, thrown)
         };
         descriptors.push(sig.restore_names(desc));
     }
@@ -156,10 +150,12 @@ pub(super) fn descriptor_conflict(
             descriptors.join(",")
         )
     } else {
-        format!(
-            "incompatible types: incompatible function descriptors found in interface {symbol}\n{}",
-            descriptors.join("\n")
-        )
+        let descs = crate::messages::multiline(
+            "compiler.misc.incompatible.descs.in.functional.intf",
+            &[&crate::messages::kind(false, "interface"), &symbol],
+            &descriptors,
+        );
+        crate::messages::msg!("compiler.err.prob.found.req", descs)
     })
 }
 
