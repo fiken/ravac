@@ -1805,6 +1805,7 @@ ExpressionContextTests.test002
 ExpressionContextTests.test003
 ExpressionContextTests.test004
 ExpressionContextTests.test005
+ExpressionContextTests.test006
 ExpressionContextTests.test007
 ExpressionContextTests.test008
 ExpressionContextTests.test009
