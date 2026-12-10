@@ -70,6 +70,26 @@ pub(crate) fn class_bound(t: &Type) -> Type {
     }
 }
 
+/// `t` and the type variables it is bounded by, most specific first.
+fn variable_chain(t: &Type) -> Vec<&Type> {
+    let mut chain = Vec::new();
+    let mut current = t;
+    while chain.len() < 16 {
+        current = match current {
+            Type::Variable(_, bound) => {
+                chain.push(current);
+                &**bound
+            }
+            Type::Capture(c) => {
+                chain.push(current);
+                &c.upper
+            }
+            _ => break,
+        };
+    }
+    chain
+}
+
 /// javac's `Subst.visitWildcardType`: `? extends` a wildcard is bounded by its upper bound.
 pub(crate) fn collapse_wildcards(t: &Type) -> Type {
     match t {
@@ -106,6 +126,14 @@ pub(crate) fn common_type(
             Type::Variable(..) | Type::Inference(_) | Type::Capture(_)
         )
     }) {
+        // javac's `erasedSupertypes` keeps type variables, so a shared bound variable is the lub.
+        let chains: Vec<Vec<&Type>> = inputs.iter().map(variable_chain).collect();
+        if let Some(shared) = chains[0]
+            .iter()
+            .find(|v| chains[1..].iter().all(|c| c.contains(v)))
+        {
+            return Some((*shared).clone());
+        }
         let bounds: Vec<Type> = inputs.iter().map(class_bound).collect();
         return common_type(classes, &bounds, visiting);
     }

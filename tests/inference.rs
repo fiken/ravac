@@ -3129,3 +3129,29 @@ class Api {
         assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     }
 }
+
+#[test]
+fn lub_of_separate_captures_keeps_their_shared_bound_variable() {
+    common::compare_diagnostics(
+        "lub-separate-captures",
+        &[(
+            "A.java",
+            r#"import java.util.function.*;
+import java.util.stream.*;
+abstract class A<R> {
+    static <E> E[] arr(Class<? extends E> c, Supplier<? extends E> f) { return null; }
+    static <E, Q> Collector<Q, ?, E[]> intoArray(Class<? extends E> c, Function<? super Q, ? extends E> f) { return null; }
+    abstract <U> Supplier<U> sup(Class<? extends U> type);
+    abstract <U> Function<R, U> mapper(Class<? extends U> type);
+    abstract <X> X id(X c);
+    abstract <X, Y> X collect(Collector<? super R, Y, X> c);
+    <U> U[] direct(Class<? extends U> type) { return arr(type, sup(type)); }
+    <U> U[] nested(Class<? extends U> type) { return id(arr(type, sup(type))); }
+    <U> U[] collected(Class<? extends U> type) { return collect(intoArray(type, mapper(type))); }
+    <U extends Number> Number[] bounded(Class<? extends U> type) { return id(arr(type, sup(type))); }
+}
+"#,
+        )],
+        &[],
+    );
+}
