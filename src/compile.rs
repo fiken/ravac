@@ -180,6 +180,37 @@ fn validate_type(
     Ok(())
 }
 
+/// Positions for the parameterized types `validate_type` visits in `ty`, all at `site`.
+fn outer_applications(ty: &Type, site: usize, out: &mut Vec<TypeApplication>) {
+    match ty {
+        Type::Member(outer, inner) => {
+            outer_applications(outer, site, out);
+            if let Type::Parameterized(_, args) = &**inner {
+                for arg in args {
+                    outer_applications(arg, site, out);
+                }
+                out.push(TypeApplication {
+                    ty: ty.clone(),
+                    arguments: vec![site; args.len()],
+                });
+            }
+        }
+        Type::Array(element) | Type::Extends(element) | Type::Super(element) => {
+            outer_applications(element, site, out);
+        }
+        Type::Parameterized(_, args) => {
+            for arg in args {
+                outer_applications(arg, site, out);
+            }
+            out.push(TypeApplication {
+                ty: ty.clone(),
+                arguments: vec![site; args.len()],
+            });
+        }
+        _ => {}
+    }
+}
+
 fn invalid_type_bound(
     classes: &Classes<'_>,
     ty: &Type,
@@ -2273,14 +2304,17 @@ impl<'a, 'p> Context<'a, 'p> {
             self.declare("<outer>", &Type::Object(outer.into()))?;
         }
         let hidden = generics::hidden_parameters(self.class, method);
+        // javac does not validate the parameters of an anonymous class's synthetic constructor.
+        let synthetic = method.name == "<init>" && self.class.anonymous.is_some();
         for (index, (name, ty)) in method.params.iter().enumerate() {
-            self.check_declared_type(
-                ty,
-                method
-                    .source_span
-                    .as_deref()
-                    .and_then(|s| Some(TypeUseSite::Parameter(s.name, index.checked_sub(hidden)?))),
-            )?;
+            if !synthetic {
+                self.check_declared_type(
+                    ty,
+                    method.source_span.as_deref().and_then(|s| {
+                        Some(TypeUseSite::Parameter(s.name, index.checked_sub(hidden)?))
+                    }),
+                )?;
+            }
             self.push_local(name, ty);
         }
         // Like javac's `Gen.genMethod`, the limit leaves out captured variables.
@@ -7212,6 +7246,11 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
+        // javac's Validator checks the qualifier's arguments before the missing ones.
+        let (error, missing_arguments) = match error {
+            Some((offset, DeclarationError::MissingMemberArguments)) => (None, Some(offset)),
+            error => (error, None),
+        };
         if let Some((offset, error)) = error
             && !self.probing_types
         {
@@ -7264,7 +7303,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .as_ref()
             .filter(|ty| anonymous.is_some() && !self.probing_types && !ty.denotable())
             .cloned();
-        let qualified = match parent {
+        let qualified = match &parent {
             _ if variable_qualifier
                 || constructor
                     .as_ref()
@@ -7281,7 +7320,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 leaf
             }
             Some(t @ (Type::Parameterized(..) | Type::Member(..))) => {
-                Type::Member(Box::new(t), Box::new(leaf))
+                Type::Member(Box::new(t.clone()), Box::new(leaf))
             }
             _ if diamond && !anonymous_diamond && matches!(leaf, Type::Object(_)) => {
                 target.cloned().unwrap_or(Type::Wildcard)
@@ -7311,21 +7350,49 @@ impl<'a, 'p> Context<'a, 'p> {
             self.truncate_locals(scope);
             return Ok(qualified);
         }
-        let application = [TypeApplication {
-            ty: qualified.clone(),
-            arguments: type_positions.clone(),
-        }];
-        let sites = if type_positions.is_empty() {
-            &[][..]
-        } else {
-            &application[..]
-        };
+        // javac validates the qualified type at the created type, the qualifier's arguments too.
+        let mut application = vec![];
+        if let Type::Member(outer, _) = &qualified {
+            outer_applications(outer, *type_site, &mut application);
+        } else if let Some(outer @ (Type::Parameterized(..) | Type::Member(..))) = &parent
+            && missing_arguments.is_some()
+        {
+            // A raw member keeps the qualifier's arguments, which javac validates.
+            let mut outer_sites = vec![];
+            outer_applications(outer, *type_site, &mut outer_sites);
+            validate_type(
+                outer,
+                self.classes,
+                &mut outer_sites.iter().peekable(),
+                &mut self.diagnostics.as_deref_mut(),
+            )?;
+        }
+        if !type_positions.is_empty() {
+            application.push(TypeApplication {
+                ty: qualified.clone(),
+                arguments: type_positions.clone(),
+            });
+        }
+        let sites = &application[..];
         validate_type(
             &qualified,
             self.classes,
             &mut sites.iter().peekable(),
             &mut self.diagnostics.as_deref_mut(),
         )?;
+        if let Some(offset) = missing_arguments
+            && !self.probing_types
+        {
+            let error = DeclarationError::MissingMemberArguments;
+            if let Some(errors) = &mut self.diagnostics {
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::Invocation(error.message(true)),
+                });
+            } else {
+                return Err(error.message(false));
+            }
+        }
         let expected = (!matches!(qualified, Type::Object(_))).then_some(&qualified);
         if let Some(types) = &args.constructor_types {
             self.instruction_annotations(&types.annotations)?;

@@ -229,7 +229,32 @@ impl<'a> Context<'a, '_> {
         if !anon.diamond
             && let Some(ty) = anon.generic_parent.get()
         {
-            self.check_declared_type(ty, args.type_arguments.map(TypeUseSite::At))?;
+            if let Type::Member(outer, _) = ty
+                && let Some(sites) = &class.hierarchy_sites
+            {
+                // javac validates the qualifier's arguments of the superclass at the body.
+                let mut applications = vec![];
+                super::outer_applications(outer, sites.declaration, &mut applications);
+                if let Some(inner) = args.type_arguments.and_then(|k| {
+                    self.class
+                        .source
+                        .as_ref()?
+                        .type_application(&TypeUseSite::At(k))
+                }) {
+                    applications.extend(inner.iter().map(|a| TypeApplication {
+                        ty: a.ty.clone(),
+                        arguments: a.arguments.clone(),
+                    }));
+                }
+                super::validate_type(
+                    ty,
+                    self.classes,
+                    &mut applications.iter().peekable(),
+                    &mut self.diagnostics.as_deref_mut(),
+                )?;
+            } else {
+                self.check_declared_type(ty, args.type_arguments.map(TypeUseSite::At))?;
+            }
         }
         let parent = self.classes.get(class.anonymous_parent())?;
         if self.classes.compiler_level >= 24
