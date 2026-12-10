@@ -4790,6 +4790,7 @@ InterfaceMethodsTest_9.testBug518272
 InterfaceMethodsTest_9.testBug520795
 InterfaceMethodsTest_9.testBug520795a
 InterfaceMethodsTest_9.testBug520795b
+InterfaceMethodsTest_9.testBug520795c
 InterfaceMethodsTest_9.testBug521743
 InternalHexFloatTest.test003
 InternalHexFloatTest.test004
@@ -6353,6 +6354,7 @@ LookupTest.test092
 LookupTest.test093
 LookupTest.test094
 LookupTest.test095
+LookupTest.test096
 LookupTest.test098
 LookupTest.test099
 LookupTest.test100
@@ -9662,6 +9664,7 @@ ProblemTypeAndMethodTest.test068
 ProblemTypeAndMethodTest.test069
 ProblemTypeAndMethodTest.test070
 ProblemTypeAndMethodTest.test071
+ProblemTypeAndMethodTest.test074
 ProblemTypeAndMethodTest.test075
 ProblemTypeAndMethodTest.test076
 ProblemTypeAndMethodTest.test077
@@ -12623,6 +12626,7 @@ TryWithResourcesStatementTest.test002
 TryWithResourcesStatementTest.test003
 TryWithResourcesStatementTest.test003a
 TryWithResourcesStatementTest.test004
+TryWithResourcesStatementTest.test004a
 TryWithResourcesStatementTest.test005
 TryWithResourcesStatementTest.test006
 TryWithResourcesStatementTest.test007
