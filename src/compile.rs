@@ -276,6 +276,28 @@ fn equal_with_missing(classes: &Classes<'_>, a: &Type, b: &Type) -> bool {
     }
 }
 
+/// A class type parameter whose bound is missing has javac's error type as its bound.
+fn erroneous_class_formal(
+    classes: &Classes<'_>,
+    name: &str,
+    bound: &crate::syntax::VariableBound,
+) -> bool {
+    let Some(class) = bound
+        .lexical_owner()
+        .and_then(|owner| classes.find(owner).ok().flatten())
+    else {
+        return false;
+    };
+    let erroneous = class.erroneous_formals(None);
+    !erroneous.is_empty()
+        && class
+            .signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+            .and_then(|(formals, _)| formals.iter().position(|(n, _)| *n == name))
+            .is_some_and(|i| erroneous.contains(&(i as u8)))
+}
+
 fn subtype_check(
     classes: &Classes<'_>,
     actual: &Type,
@@ -293,7 +315,12 @@ fn subtype_check(
         return Ok(true);
     }
     match (actual, wanted) {
-        (Type::Variable(_, bound), _) if bound.incomplete() && wanted.reference() => Ok(true),
+        (Type::Variable(name, bound), _)
+            if wanted.reference()
+                && (bound.incomplete() || erroneous_class_formal(classes, name, bound)) =>
+        {
+            Ok(true)
+        }
         (Type::Null, target) => Ok(target.reference()),
         (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
         (_, Type::Capture(c)) => {
@@ -1036,9 +1063,12 @@ pub fn compile_shared<'a>(
     }
     if class.local.is_some() || class.anonymous.is_some() {
         let mut found = vec![];
-        let checked = check_duplicate_methods(classes, class, diagnostics.is_some(), |offset, _, message| {
-            found.push((offset, message))
-        });
+        let checked = check_duplicate_methods(
+            classes,
+            class,
+            diagnostics.is_some(),
+            |offset, _, message| found.push((offset, message)),
+        );
         if !classes.recover_missing {
             checked?;
         }
@@ -6265,13 +6295,12 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             Some(self.super_call_index(target, method))
         } else {
-            (method.access_from.name != self.class.name)
-                .then(|| {
-                    while self.access_frames.len() > access_frames {
-                        self.number_receiver_accesses();
-                    }
-                    self.protected_call_index(method, site.map(|s| s.selector))
-                })
+            (method.access_from.name != self.class.name).then(|| {
+                while self.access_frames.len() > access_frames {
+                    self.number_receiver_accesses();
+                }
+                self.protected_call_index(method, site.map(|s| s.selector))
+            })
         };
         let index = if let Some(index) = bridge {
             index
