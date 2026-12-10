@@ -296,7 +296,11 @@ fn check_uses(
                     Some(at) if site.depth > 0 => (true, 0, false, at),
                     _ => site.validation_order(),
                 };
-                scoping_offsets.insert(group.offset);
+                // javac's organizeTypeAnnotationsBodies checks declaration annotations before
+                // validation; Attr's validateAnnotatedType checks type positions with it.
+                if !site.type_position {
+                    scoping_offsets.insert(group.offset);
+                }
                 validation.push((order, false, group.offset, message));
             }
             if let Some(source) = host.and_then(|c| c.source.as_ref()) {
