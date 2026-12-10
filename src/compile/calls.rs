@@ -3773,7 +3773,10 @@ impl<'a> Context<'a, '_> {
                 self.applicable_overload(receiver_type, methods, args)?
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
-            if let ControlFlow::Break(selected) = self.select_preselected_overload(owner, receiver, methods, args, context, offset, check, index, applicable, ambiguous)? {
+            if let ControlFlow::Break(selected) = self.select_preselected_overload(
+                owner, receiver, methods, args, context, offset, check, index, applicable,
+                ambiguous,
+            )? {
                 return Ok(selected);
             }
         }
@@ -3792,7 +3795,16 @@ impl<'a> Context<'a, '_> {
                     && self.evidence(arg).is_some_and(|t| t.contains_capture())
             })
         {
-            if let ControlFlow::Break(selected) = self.select_captured_overload(owner, receiver, methods, args, context, offset, check, receiver_type)? {
+            if let ControlFlow::Break(selected) = self.select_captured_overload(
+                owner,
+                receiver,
+                methods,
+                args,
+                context,
+                offset,
+                check,
+                receiver_type,
+            )? {
                 return Ok(selected);
             }
         }
@@ -3824,13 +3836,43 @@ impl<'a> Context<'a, '_> {
                 return Err(error);
             }
         };
-        if let ControlFlow::Break(selected) = self.report_returned_failures(owner, receiver, methods, args, offset, receiver_type, &actual, &errors)? {
+        if let ControlFlow::Break(selected) = self.report_returned_failures(
+            owner,
+            receiver,
+            methods,
+            args,
+            offset,
+            receiver_type,
+            &actual,
+            &errors,
+        )? {
             return Ok(selected);
         }
-        if let ControlFlow::Break(selected) = self.report_deferred_body_errors(owner, receiver, methods, args, offset, check, receiver_type, &actual, &mut errors, first)? {
+        if let ControlFlow::Break(selected) = self.report_deferred_body_errors(
+            owner,
+            receiver,
+            methods,
+            args,
+            offset,
+            check,
+            receiver_type,
+            &actual,
+            &mut errors,
+            first,
+        )? {
             return Ok(selected);
         }
-        self.prepare_candidates(owner, methods, args, context, offset, check, receiver_type, &actual, &captured)?;
+        self.prepare_candidates(
+            owner,
+            methods,
+            args,
+            context,
+            offset,
+            check,
+            receiver_type,
+            &actual,
+            &captured,
+        )?;
         // Like javac's error type, an argument that already produced an error fits any parameter.
         let erroneous: Vec<bool> = args
             .iter()
@@ -3838,7 +3880,24 @@ impl<'a> Context<'a, '_> {
             .map(|(arg, ty)| erroneous_value(arg, ty))
             .collect();
         let mut driver_rejected = vec![false; methods.len()];
-        if let ControlFlow::Break(selected) = self.select_in_phases(owner, receiver, methods, args, context, offset, check, receiver_type, first, functional_unchecked, &erroneous, &mut driver_rejected, &mut actual, &mut code, &mut errors, &mut captured)? {
+        if let ControlFlow::Break(selected) = self.select_in_phases(
+            owner,
+            receiver,
+            methods,
+            args,
+            context,
+            offset,
+            check,
+            receiver_type,
+            first,
+            functional_unchecked,
+            &erroneous,
+            &mut driver_rejected,
+            &mut actual,
+            &mut code,
+            &mut errors,
+            &mut captured,
+        )? {
             return Ok(selected);
         }
         for (method, rejected) in methods.iter_mut().zip(driver_rejected) {
@@ -3846,11 +3905,36 @@ impl<'a> Context<'a, '_> {
                 method.driver_inapplicable = None;
             }
         }
-        self.report_no_selection(owner, receiver, methods, args, context, offset, check, receiver_type, first, &actual, &errors)
+        self.report_no_selection(
+            owner,
+            receiver,
+            methods,
+            args,
+            context,
+            offset,
+            check,
+            receiver_type,
+            first,
+            &actual,
+            &errors,
+        )
     }
 
     /// `select_at` step 7: no phase chose a candidate; reports why, or fails when nothing explains it.
-    fn report_no_selection(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &[Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, first: usize, actual: &[Type], errors: &ArgumentErrors) -> Result<Option<SelectedAt>> {
+    fn report_no_selection(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &[Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+        first: usize,
+        actual: &[Type],
+        errors: &ArgumentErrors,
+    ) -> Result<Option<SelectedAt>> {
         if errors.failed_value && actual.contains(&Type::Void) {
             for (i, (ty, arg)) in actual.iter().zip(args).enumerate() {
                 // A call javac fails to resolve has an erroneous type, not void.
@@ -3930,7 +4014,25 @@ impl<'a> Context<'a, '_> {
 
     /// `select_at` step 6: the phases of JLS 15.12.2.2–.4, strict, loose and variable arity, each choosing
     /// the most specific applicable candidate.
-    fn select_in_phases(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, first: usize, functional_unchecked: bool, erroneous: &[bool], driver_rejected: &mut [bool], actual: &mut Vec<Type>, code: &mut Vec<ArgumentCode>, errors: &mut ArgumentErrors, captured: &mut Vec<infer::CapturedCall>) -> Result<ControlFlow<Option<SelectedAt>>> {
+    fn select_in_phases(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+        first: usize,
+        functional_unchecked: bool,
+        erroneous: &[bool],
+        driver_rejected: &mut [bool],
+        actual: &mut Vec<Type>,
+        code: &mut Vec<ArgumentCode>,
+        errors: &mut ArgumentErrors,
+        captured: &mut Vec<infer::CapturedCall>,
+    ) -> Result<ControlFlow<Option<SelectedAt>>> {
         for (loose, expand) in [(false, false), (true, false), (true, true)] {
             let mut applicable = vec![];
             for (candidate, method) in methods.iter().enumerate() {
@@ -4257,7 +4359,18 @@ impl<'a> Context<'a, '_> {
 
     /// `select_at` step 5: instantiates each candidate against the typed arguments: diamonds, inference
     /// targets and target errors.
-    fn prepare_candidates(&mut self, owner: &'a Class, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, actual: &[Type], captured: &[infer::CapturedCall]) -> Result<()> {
+    fn prepare_candidates(
+        &mut self,
+        owner: &'a Class,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+        actual: &[Type],
+        captured: &[infer::CapturedCall],
+    ) -> Result<()> {
         for method in methods.iter_mut() {
             if method.name == "<init>"
                 && generics::needs_diamond(owner, receiver_type)
@@ -4394,7 +4507,17 @@ impl<'a> Context<'a, '_> {
     }
 
     /// `select_at` step 3: failures of returned and lifted nested calls for a sole variable-arity or generic candidate.
-    fn report_returned_failures(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], offset: Option<usize>, receiver_type: Option<&Type>, actual: &[Type], errors: &ArgumentErrors) -> Result<ControlFlow<Option<SelectedAt>>> {
+    fn report_returned_failures(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        offset: Option<usize>,
+        receiver_type: Option<&Type>,
+        actual: &[Type],
+        errors: &ArgumentErrors,
+    ) -> Result<ControlFlow<Option<SelectedAt>>> {
         if let [method] = &methods[..]
             && !method.fixed_parameters
         {
@@ -4407,7 +4530,9 @@ impl<'a> Context<'a, '_> {
                 && let Some(position) = self.call_parens.last().copied().flatten().or(offset)
             {
                 let end = self.diagnostic_count();
-                self.report_returned_failure(owner, receiver, method, args, index, &reason, position)?;
+                self.report_returned_failure(
+                    owner, receiver, method, args, index, &reason, position,
+                )?;
                 if self.diagnostic_count() > end {
                     return Ok(ControlFlow::Break(None));
                 }
@@ -4444,7 +4569,19 @@ impl<'a> Context<'a, '_> {
     }
 
     /// `select_at` step 4: lambda body errors that make every candidate inapplicable, as javac reports them.
-    fn report_deferred_body_errors(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, actual: &[Type], errors: &mut ArgumentErrors, first: usize) -> Result<ControlFlow<Option<SelectedAt>>> {
+    fn report_deferred_body_errors(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+        actual: &[Type],
+        errors: &mut ArgumentErrors,
+        first: usize,
+    ) -> Result<ControlFlow<Option<SelectedAt>>> {
         if !errors.deferred.is_empty()
             && let Some(diagnostics) = self.diagnostics.as_deref()
         {
@@ -4549,8 +4686,12 @@ impl<'a> Context<'a, '_> {
                     && let Some((head, tail)) = text.split_once(diagnostics::IMPLICIT_VOID_LAMBDA)
                     && head.starts_with("compiler.err.cant.apply.symbol: ")
                 {
-                    let text = match head.rfind("(compiler.misc.infer.no.conforming.assignment.exists: ") {
-                        Some(at) => format!("compiler.err.prob.found.req: {}{why}{tail}", &head[at..]),
+                    let text = match head
+                        .rfind("(compiler.misc.infer.no.conforming.assignment.exists: ")
+                    {
+                        Some(at) => {
+                            format!("compiler.err.prob.found.req: {}{why}{tail}", &head[at..])
+                        }
                         None => format!("{head}{why}{tail}"),
                     };
                     diagnostics.push(BodyDiagnostic {
@@ -4574,7 +4715,17 @@ impl<'a> Context<'a, '_> {
     }
 
     /// `select_at` step 2: the most specific target when a nested call's argument type has captures.
-    fn select_captured_overload(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>) -> Result<ControlFlow<Option<SelectedAt>>> {
+    fn select_captured_overload(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+    ) -> Result<ControlFlow<Option<SelectedAt>>> {
         let candidates = methods.iter().enumerate().map(|(i, m)| (m, i));
         if let Some((_, index)) = self.most_specific_target(
             owner,
@@ -4601,7 +4752,19 @@ impl<'a> Context<'a, '_> {
     }
 
     /// `select_at` step 1: the overload the JLS 15.12.2 driver picked before typing the arguments.
-    fn select_preselected_overload(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, mut index: usize, applicable: Vec<usize>, ambiguous: Option<(usize, usize)>) -> Result<ControlFlow<Option<SelectedAt>>> {
+    fn select_preselected_overload(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        mut index: usize,
+        applicable: Vec<usize>,
+        ambiguous: Option<(usize, usize)>,
+    ) -> Result<ControlFlow<Option<SelectedAt>>> {
         let first = self.diagnostic_count();
         let mut reported_ambiguity = false;
         // javac's `methodLogResolveHelper` reports nothing for erroneous arguments.
