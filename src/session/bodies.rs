@@ -395,16 +395,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 if let Some(outputs) = &mut child_outputs {
                     outputs.emit(file, &mut split, &classes);
                     // The child has finished the file and releases the bodies it filled.
-                    let group = &units[file_units[file].clone()];
-                    for method in group.iter().flat_map(|class| &class.methods) {
-                        // SAFETY: only class compilation borrows the statements and none is in
-                        // progress.
-                        unsafe { method.body.release() };
-                    }
-                    if let Some(info) = group.first().and_then(|c| c.source.as_ref()) {
-                        // SAFETY: as above, the positions belong to the bodies just released.
-                        unsafe { info.bodies.clear() };
-                    }
+                    release_bodies!(file);
                     trim_caches!();
                 }
             }

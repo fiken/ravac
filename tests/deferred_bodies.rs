@@ -70,12 +70,14 @@ fn compare(name: &str, sources: &[(&str, &str)]) -> (Build, String) {
         .lines()
         .partition(|line| line.starts_with("ravac-jobs:"));
     let stats = stats.join("\n");
+    assert_children_succeeded(&deferred, &stats);
     deferred.stderr = stderr.iter().map(|line| format!("{line}\n")).collect();
     for (env, out) in [
         (&[("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "0")][..], "eager"),
         (&[("RAVAC_JOBS", "1")][..], "serial"),
     ] {
         let mut other = build(&workspace, ravac_with(env), out, &files);
+        assert_children_succeeded(&other, &other.stderr);
         other.stderr = other
             .stderr
             .lines()
@@ -99,6 +101,17 @@ fn compare(name: &str, sources: &[(&str, &str)]) -> (Build, String) {
         );
     }
     (deferred, stats)
+}
+
+/// In a successful build, a crashed child leaves its files to the parent. The output stays the same
+/// and only time is lost.
+fn assert_children_succeeded(build: &Build, stats: &str) {
+    if build.code != Some(0) {
+        return;
+    }
+    if let Some(line) = stats.lines().find(|line| line.contains("abnormal exits")) {
+        assert!(line.ends_with("abnormal exits 0"), "{line}");
+    }
 }
 
 fn deferred_count(stats: &str) -> usize {
