@@ -984,7 +984,9 @@ pub(super) fn check(
             if method.flags & (0x0040 | 0x1000) != 0
                 || classes.duplicate_method(owner, method) == Some(DuplicateMethod::Hidden)
                 || if declared {
-                    method.source_span.as_deref().is_none() && !generated_enum_method(owner, method)
+                    method.source_span.as_deref().is_none()
+                        && !generated_enum_method(owner, method)
+                        && !generated_accessor(owner, method)
                 } else {
                     method.name.starts_with('<')
                         || class.flags & INTERFACE != 0
@@ -1319,6 +1321,17 @@ pub(super) fn check(
         class_issue_count,
         invalid_overrides,
     })
+}
+
+/// javac's `TypeEnter` adds trees for a record's implicit accessors.
+fn generated_accessor(owner: &Class, m: &Method) -> bool {
+    m.source_span.is_none()
+        && m.params.is_empty()
+        && m.flags & STATIC == 0
+        && owner
+            .components
+            .as_ref()
+            .is_some_and(|c| c.iter().any(|c| c.name == m.name))
 }
 
 /// javac's `TypeEnter` adds trees for an enum's `values` and `valueOf`.

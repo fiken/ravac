@@ -1375,10 +1375,16 @@ pub(super) fn overrides<'a>(
     invalid_overrides: &[usize],
 ) -> Result<bool> {
     let invalid = !invalid_overrides.is_empty()
-        && method
-            .source_span
-            .as_deref()
-            .is_some_and(|span| invalid_overrides.contains(&span.name));
+        && method.source_span.as_deref().map_or_else(
+            || {
+                class.components.is_some()
+                    && class
+                        .hierarchy_sites
+                        .as_ref()
+                        .is_some_and(|s| invalid_overrides.contains(&s.declaration))
+            },
+            |span| invalid_overrides.contains(&span.name),
+        );
     if method.flags & STATIC != 0
         || method.flags & PRIVATE != 0 && !invalid
         || method.name.starts_with('<')
