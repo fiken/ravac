@@ -2064,6 +2064,10 @@ impl<'a> TypePrinter<'a> {
                     };
                     return format!("compiler.misc.anonymous.class: {parent}");
                 }
+                // javac's erroneous type prints its simple name.
+                if self.classes.recover_missing && matches!(self.classes.find(name), Ok(None)) {
+                    return name.rsplit(['/', '$']).next().unwrap().to_owned();
+                }
                 self.class_name(name)
             }
             // javac's erroneous type for a missing generic class prints as `<any>`.
