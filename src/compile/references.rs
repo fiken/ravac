@@ -4391,7 +4391,19 @@ impl<'a> Context<'a, '_> {
         {
             method.warn_varargs_array(self.classes, offset, offset, element);
         }
-        if result != Type::Void && !self.convertible(&method.result, &result, true)? {
+        // An inferred target can hold the capture of this reference's return type (JLS 18.2.1).
+        if result != Type::Void
+            && !self.convertible(&method.result, &result, true)?
+            && !self.convertible(
+                &generics::capture_at(
+                    self.classes,
+                    method.result.clone(),
+                    infer::reference_result_site(base),
+                ),
+                &result,
+                true,
+            )?
+        {
             if !argument
                 && !self.probing_types
                 && self.diagnostics.is_some()

@@ -4033,10 +4033,16 @@ impl<'e> Solver<'_, '_, 'e> {
         };
         let mut compatible = true;
         for output in outputs {
-            // A lambda's result expression is captured like an argument (JLS 18.2.1).
-            let output = if matches!(arg, Expr::Lambda(_)) && wildcarded(&output) && proper(&output)
-            {
-                generics::capture_conversion(ctx.classes, output, arg)
+            // A lambda's result expression and a method reference's return type are captured
+            // (JLS 18.2.1).
+            let output = if wildcarded(&output) && proper(&output) {
+                match arg {
+                    Expr::Lambda(_) => generics::capture_conversion(ctx.classes, output, arg),
+                    Expr::MethodReference(base, ..) => {
+                        generics::capture_at(ctx.classes, output, reference_result_site(base))
+                    }
+                    _ => output,
+                }
             } else {
                 output
             };
@@ -6420,6 +6426,11 @@ fn captured_by(t: &Type, arg: &Expr) -> bool {
 
 /// Replaces the capture variables that capture conversion of `arg` introduced by
 /// the wildcards they capture, so that `arg` can be typed against the result again.
+/// The capture site of a method reference's return type, inside its qualifier's allocation.
+pub(super) fn reference_result_site(base: &Expr) -> usize {
+    std::ptr::from_ref(base) as usize + std::mem::size_of::<Expr>() - 1
+}
+
 pub(super) fn uncapture(t: &Type, arg: &Expr) -> Type {
     match t {
         Type::Parameterized(name, args) => Type::Parameterized(

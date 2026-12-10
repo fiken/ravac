@@ -3060,3 +3060,30 @@ class Main {
     );
     assert_eq!(output, b"mm2\n");
 }
+
+#[test]
+fn method_reference_return_types_are_captured_for_inference() {
+    compare_diagnostics(
+        "inference-captured-reference-result",
+        &[(
+            "Test.java",
+            r#"import java.util.List;
+interface I<U> { List<U> foo(int i); }
+class X<T> {
+    X(I<T> i) {}
+    static <T> X<T> make(I<T> i) { return null; }
+}
+class Z {
+    static List<?> method(int... i) { return null; }
+    static List<?> exact(int i) { return null; }
+}
+public class Test {
+    static X a = new X<>(Z::method);
+    static X b = X.make(Z::method);
+    static X c = new X<>(Z::exact);
+    static X d = X.make(Z::exact);
+}"#,
+        )],
+        &[],
+    );
+}
