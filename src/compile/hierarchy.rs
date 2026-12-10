@@ -1401,6 +1401,30 @@ fn bridge(
 
 /// javac's sealing checks in `Attr.attribClass`: raw and plain messages at their positions. Like
 /// `Log`, only the first error at a position is kept.
+/// TypeEnter adds a local class of the same outermost class to the inferred permits, so one
+/// attributed before the sealed class gives it a subclass.
+fn earlier_local_subclass(class: &Class, classes: &Classes<'_>) -> Result<bool> {
+    let outermost = |name: &str| name.split('$').next().unwrap_or(name).to_owned();
+    let Some(declaration) = class.hierarchy_sites.as_ref().map(|s| s.declaration) else {
+        return Ok(false);
+    };
+    for local in classes.local_hosts.keys() {
+        if outermost(local) != outermost(&class.name) {
+            continue;
+        }
+        if let Some(child) = classes.find(local)?
+            && child.directly_extends(&class.name)
+            && child
+                .hierarchy_sites
+                .as_ref()
+                .is_some_and(|s| s.declaration < declaration)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn check_sealing(
     class: &Class,
     classes: &Classes<'_>,
@@ -1426,7 +1450,7 @@ pub(super) fn check_sealing(
     let simple = classes.qualified_name(&class.name);
     let simple = simple.rsplit('.').next().unwrap_or_default().to_string();
     if let Sealing::Sealed(names) = &class.sealing {
-        if names.is_empty() && class.flags & ENUM == 0 {
+        if names.is_empty() && class.flags & ENUM == 0 && !earlier_local_subclass(class, classes)? {
             report(
                 declaration,
                 "compiler.err.sealed.class.must.have.subclasses".into(),
