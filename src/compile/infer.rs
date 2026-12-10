@@ -1357,6 +1357,30 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         None
     }
 
+    /// Names of the variables reachable from `ty` through their bounds.
+    fn reached_names(&self, ty: &Type) -> String {
+        let mut reached = vec![false; self.vars.len()];
+        let mut pending = vec![];
+        visit(ty, &mut |i| pending.push(i));
+        while let Some(a) = pending.pop() {
+            if a >= reached.len() || std::mem::replace(&mut reached[a], true) {
+                continue;
+            }
+            for kind in [Bound::Eq, Bound::Upper, Bound::Lower] {
+                for bound in self.vars[a].bounds(kind) {
+                    visit(bound, &mut |i| pending.push(i));
+                }
+            }
+        }
+        self.vars
+            .iter()
+            .zip(&reached)
+            .filter(|(_, reached)| **reached)
+            .map(|(v, _)| v.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     fn result_mismatch(
         &self,
         error: ReturnError,
@@ -3708,11 +3732,23 @@ pub(super) fn applicability_error(
                         proper: proper(p),
                     });
                 }
+                let formal = solver.show(p);
+                // javac's `generateReturnConstraints` rejects a nested call whose result
+                // class cannot convert, naming the variables it reaches.
+                if let Some(result) = &lower
+                    && let (Some(from), Some(to)) = (result.class_name(), p.class_name())
+                    && !ctx.classes.is_subtype(&from, &to).unwrap_or(true)
+                {
+                    let names = solver.reached_names(result);
+                    let result = solver.show(result);
+                    return Some(ApplicabilityError::Reason(format!(
+                        "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, (compiler.misc.infer.no.conforming.instance.exists: {names}, {result}, {formal}))"
+                    )));
+                }
                 let actual = solver.show(match a {
                     Type::Capture(c) => &c.upper,
                     ty => ty,
                 });
-                let formal = solver.show(p);
                 return Some(ApplicabilityError::Reason(format!(
                     "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, (compiler.misc.inconvertible.types: {actual}, {formal}))"
                 )));
