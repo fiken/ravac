@@ -1171,6 +1171,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Ok(());
         }
         self.vars[a].lower.push(t.clone());
+        // javac incorporates each variable's bounds in turn: a variable lifted after `a`
+        // passes its proper bounds to `a` before its own new bounds are checked.
+        if self.proper_first
+            && let Some(b) = ivar(&t)
+            && b > a
+        {
+            let inherited: Vec<Type> = self.vars[b]
+                .eq
+                .iter()
+                .chain(&self.vars[b].lower)
+                .filter(|l| proper(l))
+                .cloned()
+                .collect();
+            for l in inherited {
+                self.add_lower(a, l)?;
+            }
+        }
         let var = self.vars[a].clone();
         // As for an equality bound, javac checks a proper bound against the proper ones
         // first.
