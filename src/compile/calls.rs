@@ -108,6 +108,13 @@ enum ArgumentOrder {
     Reverse,
 }
 
+/// How typing one argument ends: with its type, already recorded, or ending the call.
+enum TypedArgument {
+    Type(Type),
+    Recorded,
+    Abort,
+}
+
 #[derive(Default)]
 pub(super) struct ArgumentErrors {
     // Candidates with an exact reference typed without a jointly inferred target.
@@ -2564,282 +2571,26 @@ impl<'a> Context<'a, '_> {
                 arg,
                 Expr::MethodReference(..) | Expr::ArrayConstructor(..) | Expr::Lambda(_)
             ) {
-                for (candidate, method) in methods.iter_mut().enumerate() {
-                    let param_index = index.min(method.params.len().saturating_sub(1));
-                    let declared = method
-                        .params
-                        .get(param_index)
-                        .is_some_and(|param| *param == method.method.params[param_index].1);
-                    // A parameter guessed from the target alone yields only to the solver.
-                    let guessed = !declared && method.inference_target.is_some();
-                    let infer_target = |target| {
-                        infer::argument_target(
-                            self,
-                            method,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            target,
-                        )
-                    };
-                    if !method.fixed_parameters
-                        && (declared || guessed)
-                        && let Some(target) = match context {
-                            CallContext::Target(target) if method.generic() => {
-                                infer_target(Some(target)).or_else(|| infer_target(None))
-                            }
-                            _ => infer_target(None),
-                        }
-                        .map(|target| {
-                            // A variable-arity argument's target is the element type.
-                            if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
-                                target.array_of(1)
-                            } else {
-                                target
-                            }
-                        })
-                        .or_else(|| {
-                            if let Expr::MethodReference(base, name, _, _) = arg
-                                && method.inferred_parameter(index)
-                                && self.exact_reference(base, name)
-                            {
-                                errors.reference_bound_checks.push(candidate);
-                            }
-                            if guessed {
-                                return None;
-                            }
-                            infer::recovery_argument_target(
-                                self,
-                                method,
-                                receiver_type,
-                                args,
-                                index,
-                            )
-                            .map(|target| {
-                                if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
-                                    target.array_of(1)
-                                } else {
-                                    target
-                                }
-                            })
-                            .or_else(|| {
-                                method
-                                    .generic_member_parameters(self.classes, receiver_type)
-                                    .ok()??
-                                    .into_iter()
-                                    .nth(param_index)
-                            })
-                        })
-                    {
-                        method.params[param_index] = target;
-                    }
-                }
-                let mut targets = Vec::new();
-                for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
-                    if self.classes.erroneous_type(param)? {
-                        if !targets.contains(&param) {
-                            targets.push(param);
-                        }
-                        continue;
-                    }
-                    let Ok(desc) = self.functional_descriptor(param, None) else {
-                        continue;
-                    };
-                    if matches!(arg, Expr::Lambda(lambda) if lambda.params.len() != desc.method.params.len())
-                    {
-                        continue;
-                    }
-                    if !targets.contains(&param) {
-                        targets.push(param);
-                    }
-                }
-                if targets.len() > 1
-                    && let Expr::Lambda(lambda) = arg
-                    && lambda.params.is_empty()
-                    && let LambdaBody::Value(body) = &lambda.body
-                    && let Some(output) = self.known_expression_type(&body.expr)?
-                    && output.reference()
-                {
-                    targets.retain(|target| {
-                        self.functional_signature(target)
-                            .is_ok_and(|(_, _, result)| {
-                                result == Type::Void
-                                    || self.convertible(&output, &result, true).unwrap_or(true)
-                            })
-                    });
-                }
-                // With an uncertain target, javac reports a reference to an unknown name without
-                // choosing a target or listing argument types. Constructor errors always use this
-                // form.
-                if (targets.len() > 1
-                    || methods.iter().any(|m| m.inferred_parameter(index))
-                    || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>")
-                    || matches!(arg, Expr::ArrayConstructor(..)))
-                    && !targets.is_empty()
-                    && (self.diagnostics.is_some() || self.pool.emitting)
-                    && !self.probing_types
-                    && self.report_reference_argument_errors(arg)
-                {
-                    self.code.op(0x01, 1);
-                    errors.record(self, index, arg, targets[0], first_error);
-                    // javac's erroneous qualifier makes the reference fit any target.
-                    errors.erroneous |= matches!(arg, Expr::MethodReference(base, ..)
-                        if matches!(&**base, Expr::TypeQualifier(ty, _) if !ty.reference()));
-                    // So does javac's `checkConstructorRefType` for a class it cannot instantiate.
-                    errors.erroneous |= matches!(arg, Expr::MethodReference(_, name, ..) if name == "<init>")
-                        && self.reference_argument_errors(arg).iter().any(|e| {
-                            matches!(&e.kind, BodyError::Invocation(m)
-                                if m.starts_with("compiler.err.abstract.cant.be.instantiated")
-                                    || m.starts_with("compiler.err.enum.cant.be.instantiated"))
-                        });
-                    actual.push(targets[0].clone());
-                    code.push(ArgumentCode {
-                        code: std::mem::take(&mut self.code),
-                        erased_read: self.take_erased_read(arg),
-                    });
-                    continue;
-                }
-                let deferred = (targets.len() > 1 || matches!(check, ArgumentCheck::Applicability))
-                    && self.deferred_result(arg);
-                if targets.len() > 1 && !deferred {
-                    if self.diagnostics.is_some() && matches!(arg, Expr::Lambda(_)) {
-                        let accepted: Vec<_> = targets
-                            .iter()
-                            .copied()
-                            .filter(|ty| self.accepts_target(arg, ty))
-                            .collect();
-                        if accepted.is_empty() {
-                            self.recover_lambda_targets(arg, &mut targets);
-                        } else {
-                            targets = accepted;
-                        }
-                    } else {
-                        targets.retain(|ty| self.accepts_target(arg, ty));
-                    }
-                }
-                let (param, selected) = match targets.as_slice() {
-                    [ty] => (*ty, None),
-                    [] => return Err("no applicable functional parameter".into()),
-                    _ => {
-                        let candidates = methods.iter().filter_map(|m| {
-                            let target = m
-                                .functional_parameter(index)
-                                .filter(|p| targets.contains(p))?;
-                            Some((m, target))
-                        });
-                        let (method, param) = self
-                            .most_specific_target(
-                                owner,
-                                receiver_type,
-                                candidates,
-                                args,
-                                context,
-                                OverloadTarget::Argument(offset),
-                            )?
-                            .ok_or("no applicable functional parameter")?;
-                        (param, Some(method))
-                    }
-                };
-                let recovered = selected
-                    .filter(|m| {
-                        deferred
-                            && m.generic()
-                            && !m.fixed_parameters
-                            && self.diagnostic_count() > first_error
-                    })
-                    .and_then(|method| {
-                        infer::argument_target(
-                            &self.recovery_probe(&mut Pool::default()),
-                            method,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            invocation_target,
-                        )
-                    });
-                let param = recovered.as_ref().unwrap_or(param);
-                if deferred && matches!(check, ArgumentCheck::Applicability) {
-                    let compatible = match arg {
-                        Expr::Lambda(lambda) => self.compatible_lambda_shape(lambda, param),
-                        Expr::MethodReference(base, name, _, _) => {
-                            self.potentially_compatible(base, name, param)
-                        }
-                        _ => unreachable!(),
-                    };
-                    if !compatible {
-                        return Err("incompatible functional argument".into());
-                    }
-                    param.clone()
-                } else if matches!(check, ArgumentCheck::Invocation { .. })
-                    && self.invalid_raw_functional_target(param)?
-                {
-                    let before = self.diagnostic_count();
-                    if matches!(arg, Expr::Lambda(_)) {
-                        self.code.default_value(param);
-                    } else {
-                        self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?;
-                    }
-                    if self.diagnostic_count() == before {
-                        errors.invalid_raw_target.get_or_insert(index);
-                    } else {
-                        errors.erroneous = true;
-                    }
-                    param.clone()
-                } else {
-                    match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
-                        Ok(ty) => ty,
-                        Err(error) => {
-                            if let Some(target) = invocation_target
-                                && !self.probing_types
-                                && self.diagnostics.is_some()
-                                && let Some(&Some(paren)) = self.call_parens.last()
-                                && let Some(method) = selected.or_else(|| match &*methods {
-                                    [only] => Some(only),
-                                    _ => None,
-                                })
-                                && !method.fixed_parameters
-                                && method.generic()
-                            {
-                                if let Some(reason) = infer::inferred_argument_error(
-                                    self,
-                                    method,
-                                    receiver_type,
-                                    args,
-                                    target,
-                                ) {
-                                    self.case_error(
-                                        paren,
-                                        BodyError::InferredArgument(Box::new(reason)),
-                                    )?;
-                                    return Ok(None);
-                                }
-                                if let Some((reason, clauses)) = infer::nested_target_error(
-                                    self,
-                                    method,
-                                    receiver_type,
-                                    args,
-                                    target,
-                                    infer::InvocationPhase::BeforeDeferred,
-                                ) {
-                                    self.case_error(paren, BodyError::Inference(reason, clauses))?;
-                                    return Ok(None);
-                                }
-                            }
-                            if let Some(method) = selected.filter(|_| deferred)
-                                && self.report_inapplicable(
-                                    owner,
-                                    receiver,
-                                    RejectedCandidates::Selected(method),
-                                    args,
-                                    None,
-                                    offset,
-                                )?
-                            {
-                                return Ok(None);
-                            }
-                            return Err(error);
-                        }
-                    }
+                match self.functional_argument(
+                    owner,
+                    receiver,
+                    methods,
+                    args,
+                    context,
+                    offset,
+                    check,
+                    receiver_type,
+                    invocation_target,
+                    &mut errors,
+                    &mut actual,
+                    &mut code,
+                    index,
+                    arg,
+                    first_error,
+                )? {
+                    TypedArgument::Type(ty) => ty,
+                    TypedArgument::Recorded => continue,
+                    TypedArgument::Abort => return Ok(None),
                 }
             } else if let Some((name, arguments)) = arg.anonymous_allocation()
                 && let class = self.classes.get(name)?
@@ -3527,6 +3278,293 @@ impl<'a> Context<'a, '_> {
             errors,
             captured,
         }))
+    }
+
+    /// Types a lambda, method reference or array constructor argument against the candidates' functional parameters.
+    fn functional_argument(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+        invocation_target: Option<&Type>,
+        errors: &mut ArgumentErrors,
+        actual: &mut Vec<Type>,
+        code: &mut Vec<ArgumentCode>,
+        index: usize,
+        arg: &Expr,
+        first_error: usize,
+    ) -> Result<TypedArgument> {
+        for (candidate, method) in methods.iter_mut().enumerate() {
+            let param_index = index.min(method.params.len().saturating_sub(1));
+            let declared = method
+                .params
+                .get(param_index)
+                .is_some_and(|param| *param == method.method.params[param_index].1);
+            // A parameter guessed from the target alone yields only to the solver.
+            let guessed = !declared && method.inference_target.is_some();
+            let infer_target = |target| {
+                infer::argument_target(self, method, receiver_type, &actual, &args[index..], target)
+            };
+            if !method.fixed_parameters
+                && (declared || guessed)
+                && let Some(target) = match context {
+                    CallContext::Target(target) if method.generic() => {
+                        infer_target(Some(target)).or_else(|| infer_target(None))
+                    }
+                    _ => infer_target(None),
+                }
+                .map(|target| {
+                    // A variable-arity argument's target is the element type.
+                    if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
+                        target.array_of(1)
+                    } else {
+                        target
+                    }
+                })
+                .or_else(|| {
+                    if let Expr::MethodReference(base, name, _, _) = arg
+                        && method.inferred_parameter(index)
+                        && self.exact_reference(base, name)
+                    {
+                        errors.reference_bound_checks.push(candidate);
+                    }
+                    if guessed {
+                        return None;
+                    }
+                    infer::recovery_argument_target(self, method, receiver_type, args, index)
+                        .map(|target| {
+                            if method.flags & VARARGS != 0 && index + 1 >= method.params.len() {
+                                target.array_of(1)
+                            } else {
+                                target
+                            }
+                        })
+                        .or_else(|| {
+                            method
+                                .generic_member_parameters(self.classes, receiver_type)
+                                .ok()??
+                                .into_iter()
+                                .nth(param_index)
+                        })
+                })
+            {
+                method.params[param_index] = target;
+            }
+        }
+        let mut targets = Vec::new();
+        for param in methods.iter().filter_map(|m| m.functional_parameter(index)) {
+            if self.classes.erroneous_type(param)? {
+                if !targets.contains(&param) {
+                    targets.push(param);
+                }
+                continue;
+            }
+            let Ok(desc) = self.functional_descriptor(param, None) else {
+                continue;
+            };
+            if matches!(arg, Expr::Lambda(lambda) if lambda.params.len() != desc.method.params.len())
+            {
+                continue;
+            }
+            if !targets.contains(&param) {
+                targets.push(param);
+            }
+        }
+        if targets.len() > 1
+            && let Expr::Lambda(lambda) = arg
+            && lambda.params.is_empty()
+            && let LambdaBody::Value(body) = &lambda.body
+            && let Some(output) = self.known_expression_type(&body.expr)?
+            && output.reference()
+        {
+            targets.retain(|target| {
+                self.functional_signature(target)
+                    .is_ok_and(|(_, _, result)| {
+                        result == Type::Void
+                            || self.convertible(&output, &result, true).unwrap_or(true)
+                    })
+            });
+        }
+        // With an uncertain target, javac reports a reference to an unknown name without
+        // choosing a target or listing argument types. Constructor errors always use this
+        // form.
+        if (targets.len() > 1
+            || methods.iter().any(|m| m.inferred_parameter(index))
+            || matches!(arg, Expr::MethodReference(_, name, _, _) if name == "<init>")
+            || matches!(arg, Expr::ArrayConstructor(..)))
+            && !targets.is_empty()
+            && (self.diagnostics.is_some() || self.pool.emitting)
+            && !self.probing_types
+            && self.report_reference_argument_errors(arg)
+        {
+            self.code.op(0x01, 1);
+            errors.record(self, index, arg, targets[0], first_error);
+            // javac's erroneous qualifier makes the reference fit any target.
+            errors.erroneous |= matches!(arg, Expr::MethodReference(base, ..)
+                if matches!(&**base, Expr::TypeQualifier(ty, _) if !ty.reference()));
+            // So does javac's `checkConstructorRefType` for a class it cannot instantiate.
+            errors.erroneous |= matches!(arg, Expr::MethodReference(_, name, ..) if name == "<init>")
+                && self.reference_argument_errors(arg).iter().any(|e| {
+                    matches!(&e.kind, BodyError::Invocation(m)
+                        if m.starts_with("compiler.err.abstract.cant.be.instantiated")
+                            || m.starts_with("compiler.err.enum.cant.be.instantiated"))
+                });
+            actual.push(targets[0].clone());
+            code.push(ArgumentCode {
+                code: std::mem::take(&mut self.code),
+                erased_read: self.take_erased_read(arg),
+            });
+            return Ok(TypedArgument::Recorded);
+        }
+        let deferred = (targets.len() > 1 || matches!(check, ArgumentCheck::Applicability))
+            && self.deferred_result(arg);
+        if targets.len() > 1 && !deferred {
+            if self.diagnostics.is_some() && matches!(arg, Expr::Lambda(_)) {
+                let accepted: Vec<_> = targets
+                    .iter()
+                    .copied()
+                    .filter(|ty| self.accepts_target(arg, ty))
+                    .collect();
+                if accepted.is_empty() {
+                    self.recover_lambda_targets(arg, &mut targets);
+                } else {
+                    targets = accepted;
+                }
+            } else {
+                targets.retain(|ty| self.accepts_target(arg, ty));
+            }
+        }
+        let (param, selected) = match targets.as_slice() {
+            [ty] => (*ty, None),
+            [] => return Err("no applicable functional parameter".into()),
+            _ => {
+                let candidates = methods.iter().filter_map(|m| {
+                    let target = m
+                        .functional_parameter(index)
+                        .filter(|p| targets.contains(p))?;
+                    Some((m, target))
+                });
+                let (method, param) = self
+                    .most_specific_target(
+                        owner,
+                        receiver_type,
+                        candidates,
+                        args,
+                        context,
+                        OverloadTarget::Argument(offset),
+                    )?
+                    .ok_or("no applicable functional parameter")?;
+                (param, Some(method))
+            }
+        };
+        let recovered = selected
+            .filter(|m| {
+                deferred
+                    && m.generic()
+                    && !m.fixed_parameters
+                    && self.diagnostic_count() > first_error
+            })
+            .and_then(|method| {
+                infer::argument_target(
+                    &self.recovery_probe(&mut Pool::default()),
+                    method,
+                    receiver_type,
+                    &actual,
+                    &args[index..],
+                    invocation_target,
+                )
+            });
+        let param = recovered.as_ref().unwrap_or(param);
+        Ok(TypedArgument::Type(
+            if deferred && matches!(check, ArgumentCheck::Applicability) {
+                let compatible = match arg {
+                    Expr::Lambda(lambda) => self.compatible_lambda_shape(lambda, param),
+                    Expr::MethodReference(base, name, _, _) => {
+                        self.potentially_compatible(base, name, param)
+                    }
+                    _ => unreachable!(),
+                };
+                if !compatible {
+                    return Err("incompatible functional argument".into());
+                }
+                param.clone()
+            } else if matches!(check, ArgumentCheck::Invocation { .. })
+                && self.invalid_raw_functional_target(param)?
+            {
+                let before = self.diagnostic_count();
+                if matches!(arg, Expr::Lambda(_)) {
+                    self.code.default_value(param);
+                } else {
+                    self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument)?;
+                }
+                if self.diagnostic_count() == before {
+                    errors.invalid_raw_target.get_or_insert(index);
+                } else {
+                    errors.erroneous = true;
+                }
+                param.clone()
+            } else {
+                match self.target_expr_uncached(arg, param, FunctionalUse::DirectArgument) {
+                    Ok(ty) => ty,
+                    Err(error) => {
+                        if let Some(target) = invocation_target
+                            && !self.probing_types
+                            && self.diagnostics.is_some()
+                            && let Some(&Some(paren)) = self.call_parens.last()
+                            && let Some(method) = selected.or_else(|| match &*methods {
+                                [only] => Some(only),
+                                _ => None,
+                            })
+                            && !method.fixed_parameters
+                            && method.generic()
+                        {
+                            if let Some(reason) = infer::inferred_argument_error(
+                                self,
+                                method,
+                                receiver_type,
+                                args,
+                                target,
+                            ) {
+                                self.case_error(
+                                    paren,
+                                    BodyError::InferredArgument(Box::new(reason)),
+                                )?;
+                                return Ok(TypedArgument::Abort);
+                            }
+                            if let Some((reason, clauses)) = infer::nested_target_error(
+                                self,
+                                method,
+                                receiver_type,
+                                args,
+                                target,
+                                infer::InvocationPhase::BeforeDeferred,
+                            ) {
+                                self.case_error(paren, BodyError::Inference(reason, clauses))?;
+                                return Ok(TypedArgument::Abort);
+                            }
+                        }
+                        if let Some(method) = selected.filter(|_| deferred)
+                            && self.report_inapplicable(
+                                owner,
+                                receiver,
+                                RejectedCandidates::Selected(method),
+                                args,
+                                None,
+                                offset,
+                            )?
+                        {
+                            return Ok(TypedArgument::Abort);
+                        }
+                        return Err(error);
+                    }
+                }
+            },
+        ))
     }
 
     /// javac's `generateReturnConstraints` rejects the enclosing call when the nested call's
