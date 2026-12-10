@@ -6414,7 +6414,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             saved = self.save_call_arguments(args, &parameter_types, storage)?;
             self.code.release(self.code.held_count() - held);
-            branch_selected = parameter_types.selected.filter(|_| infer::jls());
+            branch_selected = parameter_types.selected;
             if let Some((slot, ty)) = receiver {
                 self.code.load(slot, &ty)?;
             }

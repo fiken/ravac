@@ -2954,8 +2954,7 @@ impl<'a> Context<'a, '_> {
                     }
                     // A sole candidate's argument is typed against its instantiated formal
                     // (JLS 18.5.2.2).
-                    if infer::jls()
-                        && methods.len() == 1
+                    if methods.len() == 1
                         && !m.fixed_parameters
                         && m.generic()
                         // Other diamonds check their own bounds when typed, with their siblings.
@@ -3673,7 +3672,6 @@ impl<'a> Context<'a, '_> {
         };
         let receiver_type = receiver.ty();
         if methods.len() > 1
-            && infer::jls()
             && let Some((mut index, applicable, ambiguous)) =
                 self.applicable_overload(receiver_type, methods, args)?
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))

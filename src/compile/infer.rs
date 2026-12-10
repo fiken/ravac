@@ -72,13 +72,6 @@ pub(super) fn debug() -> bool {
     *DEBUG.get_or_init(|| std::env::var_os("RAVAC_INFER_DEBUG").is_some())
 }
 
-/// The JLS 18.5.2.2 driver for argument targets; `RAVAC_INFER=legacy` selects the old
-/// source-order reduction for comparison.
-pub(super) fn jls() -> bool {
-    static JLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *JLS.get_or_init(|| std::env::var("RAVAC_INFER").map_or(true, |v| v != "legacy"))
-}
-
 fn wildcard(t: &Type) -> bool {
     matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_))
 }
@@ -4156,8 +4149,7 @@ impl Solver<'_, '_, '_> {
     }
 }
 
-/// Inference for a call whose argument types are known. Falls back to the legacy
-/// inference where the solver gives up.
+/// Inference for a call whose argument types are known.
 pub(super) fn from_arguments(
     classes: &Classes<'_>,
     owner: &Class,
@@ -6642,7 +6634,7 @@ fn argument_target_uncached(
     let diamond = arg.uses_diamond();
     let branch_lambda = has_branch_lambda(arg);
     let mut solver = Solver::new(ctx.classes);
-    solver.jls = jls();
+    solver.jls = true;
     let MethodType {
         params,
         result: result_type,
@@ -6737,39 +6729,35 @@ fn argument_target_uncached(
             return None;
         }
     }
-    if solver.jls {
-        // JLS 18.5.2.2: this argument, the later functional ones and those of nested
-        // calls, in dependency order rather than source order.
-        let mut nodes = std::mem::take(&mut solver.deferred);
-        let first = nodes.len();
-        if poly(arg) {
-            nodes.push(Deferred::outer(arg, &f));
-        }
-        for (k, later) in args.iter().enumerate().skip(1) {
-            if poly(later) {
-                nodes.push(Deferred::outer(later, &param_for(index + k)?));
-            }
-        }
-        let mut attempt = solver.clone();
-        let failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
-        if poly(arg)
-            && failed
-                .as_ref()
-                .is_none_or(|f| f.contains(&std::ptr::from_ref(arg)))
-        {
-            if !implicit_lambda(arg) {
-                return None;
-            }
-            // The body does not fit: type it against its resolved inputs for the diagnostic.
-            let mut ground = solver.clone();
-            ground.reduce_nodes(ctx, nodes[..first].to_vec(), &BranchScopes::default())?;
-            return ground.dependent_lambda_target(ctx, &f);
-        }
-        failed?;
-        solver = attempt;
-    } else {
-        solver.reduce_deferred(ctx);
+    // JLS 18.5.2.2: this argument, the later functional ones and those of nested
+    // calls, in dependency order rather than source order.
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    let first = nodes.len();
+    if poly(arg) {
+        nodes.push(Deferred::outer(arg, &f));
     }
+    for (k, later) in args.iter().enumerate().skip(1) {
+        if poly(later) {
+            nodes.push(Deferred::outer(later, &param_for(index + k)?));
+        }
+    }
+    let mut attempt = solver.clone();
+    let failed = attempt.reduce_nodes(ctx, nodes.clone(), &BranchScopes::default());
+    if poly(arg)
+        && failed
+            .as_ref()
+            .is_none_or(|f| f.contains(&std::ptr::from_ref(arg)))
+    {
+        if !implicit_lambda(arg) {
+            return None;
+        }
+        // The body does not fit: type it against its resolved inputs for the diagnostic.
+        let mut ground = solver.clone();
+        ground.reduce_nodes(ctx, nodes[..first].to_vec(), &BranchScopes::default())?;
+        return ground.dependent_lambda_target(ctx, &f);
+    }
+    failed?;
+    solver = attempt;
     if bare_branch || branch_lambda {
         let formal = solver.resolve_function_inputs(ctx, &f, false)?;
         if bare_branch {
@@ -6780,27 +6768,6 @@ fn argument_target_uncached(
             solver = attempt;
         } else {
             return Some(Solver::apply(&formal, &solver.solve()?));
-        }
-    }
-    if poly(arg) && !solver.jls {
-        let ground = implicit_lambda(arg)
-            .then(|| solver.dependent_lambda_target(ctx, &f))
-            .flatten();
-        if solver.functional(ctx, arg, &f).is_none() {
-            return ground;
-        }
-    }
-    for (k, later) in args.iter().enumerate().skip(1) {
-        if poly(later) && !solver.jls {
-            let mut attempt = solver.clone();
-            if attempt
-                .functional(ctx, later, &param_for(index + k)?)
-                .is_some()
-            {
-                solver = attempt;
-            } else if diamond {
-                return None;
-            }
         }
     }
     let values = solver.solve()?;
@@ -6820,31 +6787,29 @@ fn argument_target_uncached(
         .map(|t| Solver::apply(&t, &values))
         .filter(|t| !matches!(t, Type::Intersection(_)));
     let formal = Solver::apply(&f, &values);
-    if solver.jls {
-        let cover = |call: &Expr, target: &Type| {
-            if let Expr::Call(_, _, args, None, _) = call
-                && !args.is_empty()
-                && let Some(method) = solver.lifted_method(call)
-            {
-                let key = covered_key(ctx, method, args, target);
-                let probes = ctx.probes.get_or_init(Default::default);
-                probes.borrow_mut().covered.insert(key);
-            }
-        };
-        for target in own.iter().chain([&formal]) {
-            cover(arg, &uncapture(target, arg));
-        }
-        if let Expr::Lambda(lambda) = arg
-            && lambda.params.is_empty()
-            && let LambdaBody::Value(body) = &lambda.body
-            && let Ok((_, _, result)) = ctx.functional_signature(&uncapture(&formal, arg))
+    let cover = |call: &Expr, target: &Type| {
+        if let Expr::Call(_, _, args, None, _) = call
+            && !args.is_empty()
+            && let Some(method) = solver.lifted_method(call)
         {
-            cover(&body.expr, &result);
+            let key = covered_key(ctx, method, args, target);
+            let probes = ctx.probes.get_or_init(Default::default);
+            probes.borrow_mut().covered.insert(key);
         }
+    };
+    for target in own.iter().chain([&formal]) {
+        cover(arg, &uncapture(target, arg));
+    }
+    if let Expr::Lambda(lambda) = arg
+        && lambda.params.is_empty()
+        && let LambdaBody::Value(body) = &lambda.body
+        && let Ok((_, _, result)) = ctx.functional_signature(&uncapture(&formal, arg))
+    {
+        cover(&body.expr, &result);
     }
     // An implicit lambda's body is attributed against the inferred inputs, even when
     // the body itself contains an error.
-    if solver.jls && implicit_lambda(arg)
+    if implicit_lambda(arg)
         || matches!(arg, Expr::Lambda(lambda) if lambda.explicit_types.is_empty())
             && ctx
                 .functional_signature(&formal)
