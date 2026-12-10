@@ -83,7 +83,12 @@ impl SimpleNames {
         }
     }
 
-    fn add_sibling_captures(&mut self, classes: &Classes<'_>, ty: &Type, site: usize) {
+    fn add_sibling_captures(
+        &mut self,
+        classes: &Classes<'_>,
+        ty: &Type,
+        site: crate::syntax::CaptureSite,
+    ) {
         match ty {
             Type::Capture(c) if c.site == site => self.add(classes, ty),
             Type::Parameterized(_, arguments) => {

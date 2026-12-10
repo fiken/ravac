@@ -172,11 +172,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             _ => return None,
         };
         for input in inputs.iter().filter(|t| wildcarded(t)) {
-            let captured = types::capture_at(
-                self.classes,
-                input.clone(),
-                std::ptr::from_ref(input) as usize,
-            );
+            let captured = types::capture_at(self.classes, input.clone(), CaptureSite::of(input));
             let mut check = self.clone();
             let mut conflict = None;
             for upper in &var.upper {
@@ -386,7 +382,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     "varargs.argument.mismatch"
                 };
                 // javac's argument types are captured.
-                let a = types::capture_at(self.classes, a.clone(), std::ptr::from_ref(a) as usize);
+                let a = types::capture_at(self.classes, a.clone(), CaptureSite::of(a));
                 return Some(format!(
                     "(compiler.misc.infer.{key}: {vars}, (compiler.misc.inconvertible.types: {}, {}))",
                     self.show(&a),

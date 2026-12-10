@@ -172,17 +172,40 @@ impl std::fmt::Debug for CapturePass {
     }
 }
 
+/// Where capture conversion happened. Capturing again at the same site gives the same variables.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub enum CaptureSite {
+    /// A conversion check outside any expression.
+    None,
+    /// An expression or type, by address.
+    Node(usize),
+    /// Part `n` of a node: a method reference's parameters and result, or a chain of captures.
+    Part(usize, usize),
+    /// A call's arguments, by source offset.
+    Offset(usize),
+}
+
+impl CaptureSite {
+    pub fn of<T>(node: &T) -> Self {
+        Self::Node(std::ptr::from_ref(node) as usize)
+    }
+
+    pub fn part<T>(node: &T, n: usize) -> Self {
+        Self::Part(std::ptr::from_ref(node) as usize, n)
+    }
+}
+
 #[derive(Clone, Eq)]
 pub struct CapturedType {
     pub pass: CapturePass,
     pub owner: String,
-    pub site: usize,
+    pub site: CaptureSite,
     pub index: usize,
     pub wildcard: Type,
     pub upper: Type,
 }
 
-// `site` is an address, left out for the same reason.
+// `site` can hold an address, left out for the same reason.
 impl std::fmt::Debug for CapturedType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CapturedType")
@@ -529,7 +552,7 @@ impl Type {
     pub fn captures_from(&self, expr: &Expr) -> bool {
         match self {
             Self::Member(outer, inner) => outer.captures_from(expr) || inner.captures_from(expr),
-            Self::Capture(c) => c.site == std::ptr::from_ref(expr) as usize,
+            Self::Capture(c) => c.site == CaptureSite::of(expr),
             Self::Parameterized(_, args) | Self::Intersection(args) => {
                 args.iter().any(|t| t.captures_from(expr))
             }

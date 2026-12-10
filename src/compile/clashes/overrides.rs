@@ -230,11 +230,7 @@ pub(super) fn override_problem(
         return Some(OverrideProblem::Access(access(prior).1));
     }
     if !types::same_type(&a.result, &b.result) {
-        let actual = types::capture_at(
-            classes,
-            a.result.clone(),
-            std::ptr::from_ref(&a.result) as usize,
-        );
+        let actual = types::capture_at(classes, a.result.clone(), CaptureSite::of(&a.result));
         if !a.result.reference() || !b.result.reference() {
             return Some(OverrideProblem::Return);
         }

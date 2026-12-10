@@ -622,7 +622,7 @@ pub(crate) fn bound_conflict(
         let Some(owner) = classes.find(&name)? else {
             return Ok(None);
         };
-        let actual = types::capture_at(classes, bound.clone(), std::ptr::from_ref(bound) as usize);
+        let actual = types::capture_at(classes, bound.clone(), CaptureSite::of(bound));
         roots.push(owner.name.clone());
         // javac's members closure of the bound class sees a repeated interface last.
         pending.retain(|p: &&Class| p.name != owner.name);

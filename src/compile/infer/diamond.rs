@@ -943,7 +943,11 @@ impl Context<'_, '_> {
             && !self.standalone_call(arg).ok()?
         {
             let ty = self.type_probe(&mut Pool::default()).expr(arg).ok()?;
-            return Some(types::capture_at(self.classes, ty, site.arguments));
+            return Some(types::capture_at(
+                self.classes,
+                ty,
+                CaptureSite::Offset(site.arguments),
+            ));
         }
         let allocation = self.diamond_allocation(arg)?;
         diamond(

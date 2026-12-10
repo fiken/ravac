@@ -234,7 +234,7 @@ pub(crate) fn captured_as_super(
 ) -> Result<Option<Type>> {
     match actual {
         Type::Parameterized(name, args) if capture && name != target && has_wildcard(args) => {
-            let site = std::ptr::from_ref(actual) as usize;
+            let site = CaptureSite::of(actual);
             let captured = capture_at(classes, actual.clone(), site);
             as_super(classes, &captured, target)
         }
@@ -361,7 +361,7 @@ pub(crate) fn return_substitutable(
     if !actual.reference() || !required.reference() {
         return Ok(false);
     }
-    let captured = capture_at(classes, actual.clone(), std::ptr::from_ref(actual) as usize);
+    let captured = capture_at(classes, actual.clone(), CaptureSite::of(actual));
     Ok(assignable(classes, &captured, required)?
         || unchecked_conversion(classes, &captured, required)?)
 }

@@ -1286,8 +1286,8 @@ fn captured_by(t: &Type, arg: &Expr) -> bool {
 /// Replaces the capture variables that capture conversion of `arg` introduced by
 /// the wildcards they capture, so that `arg` can be typed against the result again.
 /// The capture site of a method reference's return type, inside its qualifier's allocation.
-pub(in crate::compile) fn reference_result_site(base: &Expr) -> usize {
-    std::ptr::from_ref(base) as usize + std::mem::size_of::<Expr>() - 1
+pub(in crate::compile) fn reference_result_site(base: &Expr) -> CaptureSite {
+    CaptureSite::part(base, std::mem::size_of::<Expr>() - 1)
 }
 
 pub(super) fn replace_types(t: &Type, pairs: &[(Type, Type)]) -> Type {

@@ -10,7 +10,7 @@ pub(crate) fn capture_value(classes: &Classes<'_>, actual: Type, expr: &Expr) ->
 }
 
 pub(crate) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
-    capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
+    capture_at(classes, actual, CaptureSite::of(expr))
 }
 
 pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
@@ -26,11 +26,11 @@ pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: 
             _ => break,
         }
     }
-    capture_arguments(classes, base, std::ptr::from_ref(expr) as usize, None);
+    capture_arguments(classes, base, CaptureSite::of(expr), None);
     receiver
 }
 
-pub(crate) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: usize) -> Type {
+pub(crate) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: CaptureSite) -> Type {
     capture_arguments(classes, &mut actual, site, None);
     actual
 }
@@ -43,7 +43,7 @@ pub(crate) fn has_wildcard(args: &[Type]) -> bool {
 pub(crate) fn capture_arguments(
     classes: &Classes<'_>,
     actual: &mut Type,
-    site: usize,
+    site: CaptureSite,
     enclosing: Option<&Type>,
 ) {
     if let Type::Capture(c) = actual

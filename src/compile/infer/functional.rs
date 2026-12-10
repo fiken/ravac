@@ -426,11 +426,16 @@ impl<'e> Solver<'_, '_, 'e> {
                         }
                         // The parameters of the function type are the invocation's arguments,
                         // captured, by fixed arity first, then by variable arity.
-                        let site = std::ptr::from_ref(&**base) as usize;
                         let params: Vec<Type> = params
                             .iter()
                             .enumerate()
-                            .map(|(i, p)| types::capture_at(ctx.classes, p.clone(), site + 1 + i))
+                            .map(|(i, p)| {
+                                types::capture_at(
+                                    ctx.classes,
+                                    p.clone(),
+                                    CaptureSite::part(&**base, 1 + i),
+                                )
+                            })
                             .collect();
                         let fixed = (method.params.len() == params.len())
                             .then(|| {

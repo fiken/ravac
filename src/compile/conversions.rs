@@ -237,7 +237,7 @@ impl Context<'_, '_> {
         if let Type::Parameterized(_, args) = from
             && types::has_wildcard(args)
         {
-            let captured = types::capture_at(self.classes, from.clone(), 0);
+            let captured = types::capture_at(self.classes, from.clone(), CaptureSite::None);
             if captured != *from && types::assignable(self.classes, &captured, to)? {
                 return Ok(true);
             }

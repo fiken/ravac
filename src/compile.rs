@@ -269,8 +269,7 @@ fn invalid_type_bound(
                 continue;
             }
             let captured_bound = || {
-                let mut captured =
-                    types::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
+                let mut captured = types::capture_at(classes, ty.clone(), CaptureSite::of(ty));
                 // Capture checks the inner formal against the enclosing declaration (Types.capture).
                 if let Type::Member(outer, _) = &mut captured {
                     let enclosing =
@@ -6734,7 +6733,9 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn redundant_cast(&self, source: &Type, target: &Type, site: CastSite) {
-        if source == target && types::capture_at(self.classes, source.clone(), site.cast) == *target
+        if source == target
+            && types::capture_at(self.classes, source.clone(), CaptureSite::Offset(site.cast))
+                == *target
         {
             self.classes
                 .warnings

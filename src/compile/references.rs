@@ -2232,11 +2232,12 @@ impl<'a> Context<'a, '_> {
     ) -> Result<ReferenceSearch<'a>> {
         let constructor = name == "<init>";
         // Descriptor parameters are captured as javac checks them. The receiver uses `base` itself.
-        let site = std::ptr::from_ref(base) as usize;
         let args: &[Type] = &args
             .iter()
             .enumerate()
-            .map(|(i, t)| types::capture_at(self.classes, t.clone(), site + 1 + i))
+            .map(|(i, t)| {
+                types::capture_at(self.classes, t.clone(), CaptureSite::part(base, 1 + i))
+            })
             .collect::<Vec<_>>();
         let captured;
         let receiver = if !constructor && capture {
@@ -4236,11 +4237,12 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         // javac captures each descriptor parameter type before checking it against the method.
-        let site = std::ptr::from_ref(base) as usize;
         let actual: Vec<_> = actual
             .iter()
             .enumerate()
-            .map(|(i, t)| types::capture_at(self.classes, t.clone(), site + 1 + i))
+            .map(|(i, t)| {
+                types::capture_at(self.classes, t.clone(), CaptureSite::part(base, 1 + i))
+            })
             .collect();
         if let Some(call) = infer::from_arguments(
             self.classes,

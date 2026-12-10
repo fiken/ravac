@@ -357,7 +357,7 @@ impl Context<'_, '_> {
     /// javac's `MethodResultInfo.check` takes the `cvarUpperBound` of a captured argument
     /// and captures it again; the captured variables it mentions are new ones.
     fn method_result_found(&self, captured: &CapturedType, from: &Type) -> Type {
-        fn rename(ty: &mut Type, chain: &[CapturedType], site: usize) {
+        fn rename(ty: &mut Type, chain: &[CapturedType], site: CaptureSite) {
             match ty {
                 Type::Capture(c) if chain.contains(c) => {
                     let mut fresh = (**c).clone();
@@ -382,10 +382,8 @@ impl Context<'_, '_> {
             upper = &inner.upper;
         }
         let mut upper = upper.clone();
-        // Odd addresses next to `from` are no capture site of their own.
-        let site = std::ptr::from_ref(from) as usize;
-        rename(&mut upper, &chain, site + 1);
-        types::capture_at(self.classes, upper, site + 3)
+        rename(&mut upper, &chain, CaptureSite::part(from, 1));
+        types::capture_at(self.classes, upper, CaptureSite::part(from, 3))
     }
 
     /// javac's checkReferenceCompatible reports any return mismatch as inconvertible types.

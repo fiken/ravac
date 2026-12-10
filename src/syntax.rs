@@ -60,8 +60,20 @@ mod tests {
                 upper: Type::Object("java/lang/Object".into()),
             }))
         };
-        let first = format!("{:?}", capture(0x1234_5678, CapturePass::Applicability(0x1111)));
-        let second = format!("{:?}", capture(0x8765_4321, CapturePass::Applicability(0x2222)));
+        let first = format!(
+            "{:?}",
+            capture(
+                CaptureSite::Node(0x1234_5678),
+                CapturePass::Applicability(0x1111)
+            )
+        );
+        let second = format!(
+            "{:?}",
+            capture(
+                CaptureSite::Node(0x8765_4321),
+                CapturePass::Applicability(0x2222)
+            )
+        );
         assert_eq!(first, second);
     }
 }
