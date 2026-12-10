@@ -18,11 +18,13 @@ mod output;
 mod parallel;
 mod phases;
 mod processing;
+mod restart;
 mod signature;
 mod syntax;
 mod versions;
 
 use phases::Phase;
+use restart::{Outcome, Reason};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -1067,6 +1069,7 @@ fn run() -> Result<ExitCode> {
         inputs.len()
     };
     let mut qualified_parents = crate::hash::HashMap::default();
+    let mut defer_allowed = true;
     loop {
         lint.preview = Default::default();
         lint.preview.version = versions.latest;
@@ -1093,29 +1096,32 @@ fn run() -> Result<ExitCode> {
                 &mut qualified_parents,
                 &[],
                 module.as_ref(),
+                defer_allowed,
             )
         }))
         .unwrap_or_else(|payload| {
-            if !payload.is::<syntax::UnfilledBody>()
-                || !DEFER_PENDING.load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if !payload.is::<syntax::UnfilledBody>() || !restart::deferring() {
                 std::panic::resume_unwind(payload);
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(Outcome::Restart(Reason::Deferred))
         });
         console::phase("returned");
-        if DEFER_PENDING.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            // A diagnostic or mismatch occurred with deferred bodies. Restart without deferral.
-            console::release(false);
-            DEFER_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
-            if env::var_os("RAVAC_JOBS_STATS").is_some() {
-                eprintln!("ravac-jobs: restarted without deferred bodies");
+        let result = restart::finish(result);
+        match result {
+            Ok(Outcome::Restart(Reason::Deferred)) => {
+                defer_allowed = false;
+                if env::var_os("RAVAC_JOBS_STATS").is_some() {
+                    eprintln!("ravac-jobs: restarted without deferred bodies");
+                }
+                continue;
             }
-            continue;
+            Ok(Outcome::Restart(Reason::QualifiedParents)) => {
+                debug_assert_ne!(qualified_parents.len(), resolved);
+                continue;
+            }
+            _ => debug_assert_eq!(qualified_parents.len(), resolved),
         }
-        if qualified_parents.len() != resolved {
-            continue;
-        }
+        // Any round that found sources restarts with them, whatever it returned.
         let pending = libraries.take_sources();
         if pending.is_empty() {
             lint.preview.flush_warnings();
@@ -1125,7 +1131,10 @@ fn run() -> Result<ExitCode> {
             // time.
             std::mem::forget(libraries);
             std::mem::forget(texts);
-            return result.map(|code| lint.expected.finish(code));
+            return match result? {
+                Outcome::Done(code) => Ok(lint.expected.finish(code)),
+                Outcome::Restart(reason) => unreachable!("{reason:?} restart without sources"),
+            };
         }
         qualified_parents.retain(|_, parent| parent.is_some());
         for (path, bytes) in pending {
@@ -1173,10 +1182,6 @@ fn print_diagnostics(
     lint.error_count = diagnostics.len() + errors.len();
     ExitCode::FAILURE
 }
-
-/// Deferred bodies remain unfilled. Returning now causes compilation to restart.
-static DEFER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static DEFER_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Inputs needed to reparse a file after binding the class table.
 struct Reparse<'a> {
@@ -1332,7 +1337,8 @@ fn compile_sources(
     qualified_parents: &mut crate::hash::HashMap<String, Option<syntax::Type>>,
     duplicates: &[class_names::Duplicate],
     module: Option<&module::Compilation<'_>>,
-) -> Result<ExitCode> {
+    defer_allowed: bool,
+) -> Result<Outcome> {
     let mut libraries = classpath::Classes::new(binary);
     libraries.track_keys = lint.expected.active();
     libraries.this_escape = lint
@@ -1395,7 +1401,7 @@ fn compile_sources(
         && !binary.debug.coverage
         && libraries.this_escape.is_none()
         && parallel::defers(inputs.len().min(emit_count))
-        && !DEFER_OFF.load(std::sync::atomic::Ordering::Relaxed)
+        && defer_allowed
         && env::var_os("RAVAC_INFER_DEBUG").is_none()
         && env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0");
     let imported = std::sync::Mutex::new(crate::hash::HashSet::default());
@@ -1915,8 +1921,7 @@ fn compile_sources(
     if defer {
         deferred_bodies.resize_with(sources.len(), Vec::new);
         file_units.resize(sources.len(), 0..0);
-        DEFER_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
-        console::hold();
+        restart::defer();
     }
     console::phase("hierarchy");
     let parse_start = std::time::Instant::now();
@@ -2265,7 +2270,7 @@ fn compile_sources(
         })
         .collect();
     if defer && (!rejected.is_empty() || !unresolved.is_empty()) {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::Deferred));
     }
     if rejected.is_empty() && !unresolved.is_empty() {
         let mut probe = libraries.bind(&units)?;
@@ -2290,7 +2295,7 @@ fn compile_sources(
         if prior == qualified_parents.len() {
             qualified_parents.extend(unresolved.iter().map(|class| (class.name.clone(), None)));
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::QualifiedParents));
     }
     let mut parse_werror = false;
     let mut after_parse_werror = vec![];
@@ -2347,10 +2352,10 @@ fn compile_sources(
     }
     if has_lexical_errors && !recover_lexical {
         if binary.discovering() {
-            return Ok(ExitCode::SUCCESS);
+            return Ok(Outcome::Restart(Reason::Sources));
         }
         diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
-        return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+        return Ok(Outcome::Done(print_diagnostics(&diagnostics, &[], &[], lint)));
     }
     if syntax_errors || syntax_failed {
         let mut after_parse = vec![];
@@ -2402,10 +2407,10 @@ fn compile_sources(
     // Like javac, stop before Enter after syntax errors unless the stop policy overrides this.
     if (!errors.is_empty() || syntax_failed || syntax_errors && !recoverable) && !missing_types {
         if !diagnostics.is_empty() && !binary.discovering() {
-            return Ok(print_diagnostics(&diagnostics, &errors, &[], lint));
+            return Ok(Outcome::Done(print_diagnostics(&diagnostics, &errors, &[], lint)));
         }
         if errors.len() > lint.error_limit.0 {
-            return Ok(print_diagnostics(&[], &errors, &[], lint));
+            return Ok(Outcome::Done(print_diagnostics(&[], &errors, &[], lint)));
         }
         if !console::raw() {
             for message in &errors[..errors.len().saturating_sub(1)] {
@@ -2423,7 +2428,7 @@ fn compile_sources(
         })
         .transpose()?;
     if binary.discovering() {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::Sources));
     }
     if lint.werror
         && !lint.preview.warnings.is_empty()
@@ -2439,7 +2444,7 @@ fn compile_sources(
             .with_raw(lint::warnings_error(true)),
         ));
         if !parse_werror || !binary.stop.allows(Phase::Attr, true) {
-            return Ok(print_diagnostics(&diagnostics, &[], &[], lint));
+            return Ok(Outcome::Done(print_diagnostics(&diagnostics, &[], &[], lint)));
         }
     }
     if !rejected.is_empty() {
@@ -2457,6 +2462,7 @@ fn compile_sources(
             qualified_parents,
             &rejected,
             module,
+            defer_allowed,
         );
     }
     libraries.free_headers = parallel::jobs(inputs.len().min(emit_count)) <= 1;
@@ -2911,7 +2917,7 @@ fn compile_sources(
                     draw_diagnostics,
                     lint,
                 )?;
-                return Ok(status);
+                return Ok(Outcome::Done(status));
             }
             if binary.policy.is_some_and(|p| p.attributes_after_error()) {
                 recoverable = true;
@@ -3042,7 +3048,7 @@ fn compile_sources(
         diagnostics.append(&mut cycles);
     }
     if binary.discovering() {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::Sources));
     }
     if !diagnostics.is_empty() && (!recoverable || diagnostics.len() != entered_issues) {
         // Without attribution, still report the supertypes of local and anonymous classes.
@@ -3060,12 +3066,12 @@ fn compile_sources(
             false,
             None,
         );
-        return Ok(print_diagnostics(
+        return Ok(Outcome::Done(print_diagnostics(
             &diagnostics,
             &errors,
             &report.warnings,
             lint,
-        ));
+        )));
     }
     if !missing_types {
         for (file, checks) in source_checks.iter().enumerate() {
@@ -3353,7 +3359,7 @@ fn compile_sources(
         }
     });
     if defer && matches!(split, parallel::Split::Serial) && early.is_none() {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::Deferred));
     }
     if late_annotations && (split.is_parent() || early.is_some()) {
         // Any diagnostic or state from validation belongs before the bodies. Restart the build.
@@ -3389,7 +3395,7 @@ fn compile_sources(
             || before != after
         {
             split.abort();
-            return Ok(ExitCode::SUCCESS);
+            return Ok(Outcome::Restart(Reason::Deferred));
         }
     }
     if matches!(split, parallel::Split::Serial) {
@@ -3574,7 +3580,7 @@ fn compile_sources(
                 }
                 None => {
                     split.abort();
-                    return Ok(ExitCode::SUCCESS);
+                    return Ok(Outcome::Restart(Reason::Deferred));
                 }
             }
         }
@@ -3947,7 +3953,7 @@ fn compile_sources(
     }
     // A phase schedule emits classes even on failure and needs them together.
     if schedule.is_some() && stream.as_ref().is_some_and(|stream| stream.sent) {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::Deferred));
     }
     // Compile files the child could not write. A Lower error triggers a phase schedule that emits
     // classes preceding the error, so recompile clean files too.
@@ -3980,7 +3986,7 @@ fn compile_sources(
                     reparse.fill_bodies(file, &classes, group, &bodies, &warnings[file])?;
                 if filled.is_none() {
                     split.abort();
-                    return Ok(ExitCode::SUCCESS);
+                    return Ok(Outcome::Restart(Reason::Deferred));
                 }
             }
             if let Ok(Some(output)) = compile::compile(class, &classes, None) {
@@ -4006,13 +4012,12 @@ fn compile_sources(
     }
     console::phase("bodies");
     if defer {
-        DEFER_PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
-        console::release(true);
+        restart::settle();
     }
     diagnostics.extend(pending.into_iter().map(|(_, _, entry)| entry));
     lint::retain_first_source_features(&mut diagnostics, &warnings, &classes);
     if binary.discovering() {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Restart(Reason::Sources));
     }
     // javac detects synthetic field conflicts in Lower, which runs only without earlier errors.
     if schedule.is_none()
@@ -4259,12 +4264,12 @@ fn compile_sources(
             diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
         }
         if lint.error_count != 0 {
-            return Ok(ExitCode::FAILURE);
+            return Ok(Outcome::Done(ExitCode::FAILURE));
         }
         if let Some(module) = module.filter(|_| emit_descriptor) {
             output::write_files(&[module.class_file(binary, &classes, dest)?])?;
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Done(ExitCode::SUCCESS));
     }
     let attr_start = if (count > 0 || has_bound_errors) && before_attr > 0 {
         let early = &mut diagnostics[..before_attr];
@@ -4344,10 +4349,10 @@ fn compile_sources(
         if has_located_errors || error_count > lint.error_limit.0 {
             lint.error_count = error_count;
         }
-        return Ok(ExitCode::FAILURE);
+        return Ok(Outcome::Done(ExitCode::FAILURE));
     }
     if !binary.stop.allows(Phase::Generate, false) {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Outcome::Done(ExitCode::SUCCESS));
     }
     console::phase("report");
     for (class, file) in units.iter().zip(origins) {
@@ -4456,7 +4461,7 @@ fn compile_sources(
     std::mem::forget(plain_types);
     std::mem::forget(flags);
     std::mem::forget(declarations);
-    Ok(ExitCode::SUCCESS)
+    Ok(Outcome::Done(ExitCode::SUCCESS))
 }
 
 /// Fork conditions independent of flags. Class file names differing only in case make output
@@ -4924,9 +4929,7 @@ fn main() -> ExitCode {
     console::phase("start");
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !info.payload().is::<syntax::UnfilledBody>()
-            || !DEFER_PENDING.load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() {
             report(info);
         }
     }));
