@@ -1013,16 +1013,26 @@ pub(super) fn check_implementations<'a>(
                             || package(&c.name) == package(&owner.name)
                     })
                     .find_map(|c| {
-                        // Outside the subtypes of the owner only a concrete method is inherited.
-                        let direct = classes.is_subtype(&c.name, &owner.name).unwrap_or(false);
+                        // `MethodSymbol.overrides`: a direct override is checked as a member of
+                        // its own class, and only a concrete method is inherited as an override.
+                        let own = classes
+                            .is_subtype(&c.name, &owner.name)
+                            .unwrap_or(false)
+                            .then(|| generics::instance_type(classes, c).ok())
+                            .flatten();
                         let mut found = c.methods.iter().filter(|m| {
                             std::ptr::eq(*m, required)
                                 || m.name == required.name
                                     && m.params.len() == required.params.len()
                                     && m.flags & STATIC == 0
-                                    && (direct || m.flags & ABSTRACT == 0)
                                     && m.flags & (0x0040 | 0x1000) == 0
-                                    && overrides(c, m)
+                                    && (m.flags & PRIVATE == 0 || c.name == class.name)
+                                    && (own.as_ref().is_some_and(|own| {
+                                        m.binary_signature.is_none()
+                                            && required.binary_signature.is_none()
+                                            && m.descriptor() == signature
+                                            || clashes::adapted_return(classes, own, c, m, owner, required)
+                                    }) || m.flags & ABSTRACT == 0 && overrides(c, m))
                         });
                         let first = found.next()?;
                         Some(if first.flags & ABSTRACT == 0 {
