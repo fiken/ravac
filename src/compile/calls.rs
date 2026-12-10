@@ -19,9 +19,23 @@ pub struct ClassLookups<'a> {
     pub(super) constructed: HashMap<String, &'a Class>,
     /// `class_method_groups` by scope, super host, owner, receiver, name, arity and access.
     groups: HashMap<GroupKey, MethodGroups<'a>>,
+    /// `lexical_method_owner` by class address and name.
+    pub(super) method_scopes: HashMap<(usize, String), Option<&'a Class>>,
+    /// Field searches by scope, caller and name.
+    pub(super) fields: HashMap<(usize, usize, String), crate::classpath::FieldSearch<'a>>,
 }
 
 type GroupKey = (usize, usize, usize, Option<Type>, String, Option<usize>, u8);
+
+/// Whether a class lives as long as the class being compiled, so its address can key a memo.
+/// Probes may enter local and anonymous classes anew.
+pub(super) fn lasting_class(class: &Class) -> bool {
+    !class
+        .name
+        .split('$')
+        .skip(1)
+        .any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+}
 
 impl ClassLookups<'_> {
     /// Prepares the type name tables for the class at address `scope`.
@@ -1372,6 +1386,9 @@ impl<'a> Context<'a, '_> {
             arity,
             access as u8,
         );
+        if !lasting_class(self.class) || !lasting_class(owner) {
+            return self.class_method_groups_uncached(super_host, owner, receiver, name, arity, access);
+        }
         if let Some(groups) = self.method_owners.borrow().groups.get(&key) {
             return Ok(groups.clone());
         }

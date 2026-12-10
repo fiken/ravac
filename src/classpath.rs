@@ -1126,6 +1126,7 @@ pub struct ClassNoise {
     reported_bad_sources: usize,
 }
 
+#[derive(Clone, Copy)]
 pub enum FieldSearch<'b> {
     Missing,
     Inaccessible(&'b Class, &'b Field),

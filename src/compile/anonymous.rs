@@ -1055,8 +1055,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<ScopedField<'a>>> {
         let mut scope = self.class;
         loop {
-            let (found, ambiguous_with) =
-                match self.classes.search_field_from(scope, name, self.class)? {
+            let (found, ambiguous_with) = match self.search_field_cached(scope, name)? {
                     FieldSearch::Found(owner, field) => (Some((owner, field)), None),
                     FieldSearch::Ambiguous([first, (second, _)]) => (Some(first), Some(second)),
                     FieldSearch::Inaccessible(owner, field) => {
@@ -1384,7 +1383,44 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn search_field_cached(
+        &self,
+        scope: &'a Class,
+        name: &str,
+    ) -> Result<crate::classpath::FieldSearch<'a>> {
+        let key = (
+            std::ptr::from_ref(scope) as usize,
+            std::ptr::from_ref(self.class) as usize,
+            name.to_owned(),
+        );
+        if !super::calls::lasting_class(self.class) {
+            return self.classes.search_field_from(scope, name, self.class);
+        }
+        if let Some(&found) = self.method_owners.borrow().fields.get(&key) {
+            return Ok(found);
+        }
+        let found = self.classes.search_field_from(scope, name, self.class)?;
+        self.method_owners.borrow_mut().fields.insert(key, found);
+        Ok(found)
+    }
+
     pub(super) fn lexical_method_owner(&self, name: &str) -> Result<Option<&'a Class>> {
+        let key = (std::ptr::from_ref(self.class) as usize, name.to_owned());
+        if !super::calls::lasting_class(self.class) {
+            return self.lexical_method_owner_uncached(name);
+        }
+        if let Some(&owner) = self.method_owners.borrow().method_scopes.get(&key) {
+            return Ok(owner);
+        }
+        let owner = self.lexical_method_owner_uncached(name)?;
+        self.method_owners
+            .borrow_mut()
+            .method_scopes
+            .insert(key, owner);
+        Ok(owner)
+    }
+
+    fn lexical_method_owner_uncached(&self, name: &str) -> Result<Option<&'a Class>> {
         let mut scope = self.class;
         if scope.enclosing.is_none()
             && scope
