@@ -1970,7 +1970,6 @@ impl<'a> Context<'a, '_> {
                 None,
             )
         } else if let Expr::Call(_, _, inner, None, Some(site)) = &args[index]
-            && !(method.generic() && !method.fixed_parameters)
             // Only a stuck functional argument leaves the inner inference to the check phase.
             && inner.iter().any(|arg| match arg {
                 Expr::Lambda(lambda) => self.deferred_lambda(lambda),

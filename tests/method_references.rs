@@ -1128,3 +1128,22 @@ fn parameterized_abstract_constructor_references_report_at_type_arguments() {
         &[],
     );
 }
+
+#[test]
+fn failed_partially_inferred_arguments_of_generic_calls_report_at_the_enclosing_call() {
+    compare_diagnostics(
+        "partially-inferred-generic-enclosing",
+        &[(
+            "X.java",
+            r#"import java.util.AbstractMap.SimpleEntry;
+            public class X {
+                static <K, V> SimpleEntry<K, V> e(K k, V v) { return null; }
+                static void b(String s) { m(e(s, q -> 1)); }
+                static <T> void m(T t) {}
+                static void d(String s) { n(e(s, q -> 1)); }
+                static void n(Object t) {}
+            }"#,
+        )],
+        &[],
+    );
+}
