@@ -3824,50 +3824,8 @@ impl<'a> Context<'a, '_> {
                 return Err(error);
             }
         };
-        if let [method] = &methods[..]
-            && !method.fixed_parameters
-        {
-            if method.generic() {
-                if let Some(paren) = self.call_parens.last().copied().flatten() {
-                    self.lift_returned_call_failures(args, &errors.deferred, Some(paren));
-                }
-            } else if let Some((index, reason)) =
-                self.lift_returned_call_failures(args, &errors.deferred, None)
-                && let Some(position) = self.call_parens.last().copied().flatten().or(offset)
-            {
-                let end = self.diagnostic_count();
-                self.report_returned_failure(owner, receiver, method, args, index, &reason, position)?;
-                if self.diagnostic_count() > end {
-                    return Ok(None);
-                }
-            }
-            if let Some(index) = errors.lifted_failure
-                && let Some(reason) = infer::uninferred_nested_failure(
-                    self,
-                    method,
-                    receiver_type,
-                    &args[index],
-                    index,
-                    {
-                        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
-                        printer.print_types(&actual);
-                        printer.capture_count()
-                    },
-                )
-            {
-                if self.diagnostics.is_none() {
-                    return Err(reason);
-                }
-                if let Some(position) = offset {
-                    let end = self.diagnostic_count();
-                    self.report_lifted_failure(
-                        owner, receiver, method, args, index, reason, position,
-                    )?;
-                    if self.diagnostic_count() > end {
-                        return Ok(None);
-                    }
-                }
-            }
+        if let ControlFlow::Break(selected) = self.report_returned_failures(owner, receiver, methods, args, offset, receiver_type, &actual, &errors)? {
+            return Ok(selected);
         }
         if let ControlFlow::Break(selected) = self.report_deferred_body_errors(owner, receiver, methods, args, offset, check, receiver_type, &actual, &mut errors, first)? {
             return Ok(selected);
@@ -4413,6 +4371,56 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+
+    /// `select_at` step 3: failures of returned and lifted nested calls for a sole variable-arity or generic candidate.
+    fn report_returned_failures(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], offset: Option<usize>, receiver_type: Option<&Type>, actual: &[Type], errors: &ArgumentErrors) -> Result<ControlFlow<Option<SelectedAt>>> {
+        if let [method] = &methods[..]
+            && !method.fixed_parameters
+        {
+            if method.generic() {
+                if let Some(paren) = self.call_parens.last().copied().flatten() {
+                    self.lift_returned_call_failures(args, &errors.deferred, Some(paren));
+                }
+            } else if let Some((index, reason)) =
+                self.lift_returned_call_failures(args, &errors.deferred, None)
+                && let Some(position) = self.call_parens.last().copied().flatten().or(offset)
+            {
+                let end = self.diagnostic_count();
+                self.report_returned_failure(owner, receiver, method, args, index, &reason, position)?;
+                if self.diagnostic_count() > end {
+                    return Ok(ControlFlow::Break(None));
+                }
+            }
+            if let Some(index) = errors.lifted_failure
+                && let Some(reason) = infer::uninferred_nested_failure(
+                    self,
+                    method,
+                    receiver_type,
+                    &args[index],
+                    index,
+                    {
+                        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+                        printer.print_types(actual);
+                        printer.capture_count()
+                    },
+                )
+            {
+                if self.diagnostics.is_none() {
+                    return Err(reason);
+                }
+                if let Some(position) = offset {
+                    let end = self.diagnostic_count();
+                    self.report_lifted_failure(
+                        owner, receiver, method, args, index, reason, position,
+                    )?;
+                    if self.diagnostic_count() > end {
+                        return Ok(ControlFlow::Break(None));
+                    }
+                }
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// `select_at` step 4: lambda body errors that make every candidate inapplicable, as javac reports them.
