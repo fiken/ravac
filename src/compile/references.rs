@@ -4069,7 +4069,8 @@ impl<'a> Context<'a, '_> {
             self.materialized_qualifier(base, CallContext::standalone(base))?
         };
         match qualifier {
-            // javac types a simple inner class name in its generic outer class as `Outer<T>.Inner`.
+            // javac types a simple inner class name as a member of the enclosing class or supertype
+            // that declares it, like `Outer<T>.Inner`.
             Qualifier::Class(owner)
                 if name == "<init>"
                     && matches!(base, Expr::Name(..))
@@ -4078,15 +4079,36 @@ impl<'a> Context<'a, '_> {
                         .as_deref()
                         .is_some_and(|s| s.starts_with('<'))
                     && let Some(outer) = owner.outer_instance()
-                    && (self.class.name == outer || self.lexically_encloses(outer)?) =>
+                    && let Some(site) = self.implicit_member_site(outer)? =>
             {
-                Ok((generics::instance_type(self.classes, owner)?, true, None))
+                Ok((
+                    Type::Member(Box::new(site), Box::new(owner.declaration_type())),
+                    true,
+                    None,
+                ))
             }
             Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
             Qualifier::Value(ty) => Ok((ty, false, None)),
             Qualifier::Missing(offset, kind) => {
                 Err(ReceiverError::Qualifier(BodyDiagnostic { offset, kind }))
             }
+        }
+    }
+    fn implicit_member_site(&self, outer: &str) -> Result<Option<Type>> {
+        let mut scope = self.class;
+        loop {
+            let site = generics::as_super(
+                self.classes,
+                &generics::instance_type(self.classes, scope)?,
+                outer,
+            )?;
+            if let Some(site) = site {
+                return Ok((!matches!(site, Type::Object(_))).then_some(site));
+            }
+            let Some(enclosing) = &scope.enclosing else {
+                return Ok(None);
+            };
+            scope = self.classes.get(enclosing)?;
         }
     }
     fn reference_receiver_error(&mut self, offset: usize, kind: BodyError) -> Result<()> {
