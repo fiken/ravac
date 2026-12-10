@@ -1478,11 +1478,13 @@ pub(super) fn overrides<'a>(
                     .iter()
                     .find(|m| m.name == prior.name && m.descriptor() == prior.descriptor())
                 {
-                    // The name clash is already reported.
+                    // The name clash or a duplicate method is already reported.
                     if clashing
                         .source_span
                         .as_deref()
                         .is_some_and(|span| invalid_overrides.contains(&span.name))
+                        || classes.duplicate_method(class, clashing).is_some()
+                        || classes.duplicate_method(class, method).is_some()
                     {
                         continue;
                     }
