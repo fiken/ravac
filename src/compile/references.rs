@@ -1224,7 +1224,12 @@ impl<'a> Context<'a, '_> {
                 && self.slot(name).is_none()
                 && self
                     .lexical_field(name)?
-                    .is_some_and(|f| f.capture.is_none() && f.field.flags & STATIC == 0)
+                    .is_some_and(|f| {
+                        f.capture.is_none()
+                            && f.field.flags & STATIC == 0
+                            // javac 25 captures after `Lower` folds constant fields.
+                            && (self.classes.compiler_level < 24 || f.field.constant.get().is_none())
+                    })
             {
                 return Ok(true);
             }

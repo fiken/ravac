@@ -4621,7 +4621,12 @@ impl<'a, 'p> Context<'a, 'p> {
                             offset.ok_or_else(|| error.plain_message(self.classes))?,
                             error,
                         );
-                    } else {
+                    } else if !(constant
+                        && self.classes.compiler_level >= 24
+                        && self.lambda_site.is_some()
+                        && self.lexical_method.flags & STATIC == 0)
+                    {
+                        // A javac 25 lambda reads a constant without its receiver.
                         self.non_static_variable(name, offset)?;
                     }
                     if !constant {
