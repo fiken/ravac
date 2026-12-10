@@ -220,13 +220,19 @@ fn invalid_type_bound(
 ) -> Result<Option<(usize, Type)>> {
     let bindings = generics::bindings(classes, class, ty)?;
     let erroneous = class.erroneous_formals(None);
-    for (index, ((_, bounds), arg)) in formals.iter().zip(args).enumerate() {
+    for (index, ((name, bounds), arg)) in formals.iter().zip(args).enumerate() {
         if *arg == Type::Wildcard || erroneous.contains(&(index as u8)) {
             continue;
         }
-        for sig in bounds {
-            let limit = crate::signature::ty(&mut &**sig, &bindings)
-                .ok_or("unsupported type parameter bound")?;
+        for (bound_index, sig) in bounds.iter().enumerate() {
+            let declared = |site: &Type, bindings: &crate::signature::Bindings<'_>| {
+                generics::declared_class_bound(classes, class, name, bound_index, site, bindings)
+            };
+            let limit = match declared(ty, &bindings) {
+                Some(limit) => limit,
+                None => crate::signature::ty(&mut &**sig, &bindings)
+                    .ok_or("unsupported type parameter bound")?,
+            };
             if classes.erroneous_type(&limit)? {
                 continue;
             }
@@ -240,6 +246,9 @@ fn invalid_type_bound(
                     **outer = generics::instance_type(classes, enclosing)?;
                 }
                 let bindings = generics::bindings(classes, class, &captured)?;
+                if let Some(limit) = declared(&captured, &bindings) {
+                    return Ok(limit);
+                }
                 crate::signature::ty(&mut &**sig, &bindings)
                     .ok_or_else(|| "unsupported captured parameter bound".into())
             };

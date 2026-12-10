@@ -340,7 +340,7 @@ impl Parser<'_> {
                     self.package.trim_end_matches('/').into(),
                 ));
             }
-            if method && !duplicate {
+            if !duplicate {
                 for (index, ty) in bounds
                     .iter()
                     .enumerate()

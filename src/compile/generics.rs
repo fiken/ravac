@@ -435,6 +435,27 @@ pub(super) fn bindings<'a>(
 }
 
 // A classfile signature uses the same name for a hidden enclosing parameter and the visible one.
+/// A class formal's bound as declared, when it names variables the class's own formals hide.
+pub(super) fn declared_class_bound(
+    classes: &Classes<'_>,
+    class: &Class,
+    name: &str,
+    index: usize,
+    site: &Type,
+    vars: &Bindings<'_>,
+) -> Option<Type> {
+    let source = class
+        .source
+        .as_ref()
+        .filter(|s| !s.scoped_bounds.is_empty())?;
+    let formals = class.hierarchy_sites.as_ref()?.formals.clone();
+    let (_, bounds) = source.scoped_bounds.range(formals).next()?;
+    let declared = bounds
+        .iter()
+        .find(|b| b.parameter == name && b.index == index)?;
+    source_instantiation(classes, || Some(site), &declared.ty, vars)
+}
+
 fn source_instantiation<'t>(
     classes: &Classes<'_>,
     receiver: impl FnOnce() -> Option<&'t Type>,
