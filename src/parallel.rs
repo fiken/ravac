@@ -741,7 +741,7 @@ mod unix {
     /// exists.
     pub fn start(jobs: usize, files: usize, ends: Vec<usize>) -> Split {
         let start = Instant::now();
-        let batch = (files / (jobs * 16)).clamp(1, 8);
+        let batch = (files / (jobs * 16)).clamp(1, 2);
         let batches = files.div_ceil(batch);
         let jobs = jobs.min(batches).clamp(1, 64);
         let Ok(board) = Board::new(batches) else {
