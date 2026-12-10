@@ -1449,6 +1449,16 @@ pub(super) fn check_sealing(
                 continue;
             }
             let Some(child) = classes.find(name)? else {
+                // An erroneous type is a supertype of everything, reported at the first reference
+                // unless its own error took that position.
+                if classes.find(&names[0])?.is_some() {
+                    let simple = name.rsplit(['/', '$']).next().unwrap_or(name);
+                    let (raw, plain) = invalid_permits(
+                        format!("must.not.be.supertype: {simple}"),
+                        format!("illegal reference to supertype {simple}"),
+                    );
+                    report(sites.first().copied(), raw, plain)?;
+                }
                 continue;
             };
             // javac's `diagnosticPositionFor` in the sealed class: a nested declaration, else the
