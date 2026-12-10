@@ -493,12 +493,7 @@ pub(crate) fn compatible_cast_arguments(
         } else {
             None
         };
-        if let Some((sub, sup, sub_name)) = pair
-            && (matches!(sub, Type::Member(..))
-                || all_params(sup).iter().any(|a| {
-                    matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_) | Type::Capture(_))
-                }))
-        {
+        if let Some((sub, sup, sub_name)) = pair {
             let class = classes.get(&sub_name)?;
             let mut projected = as_sub_quantified(classes, sup, class, false)?;
             if projected.is_none() {

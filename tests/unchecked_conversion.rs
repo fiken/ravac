@@ -835,6 +835,10 @@ class Filter<K, V> implements KT<K, V, K, V> { public Proc<K, Change<V>, K, Chan
 class Src<K, V> implements PS<K, V, K, Change<V>> { public Proc<K, V, K, Change<V>> get() { return null; } }
 class Agg<K, V, A> implements KT<K, V, Proc<K, V, K, V>, A> { public Proc<K, Change<V>, Proc<K, V, K, V>, Change<A>> get() { return null; } }
 interface KVI<K, V> extends Iterator<Map.Entry<K, V>> { }
+interface ISS<T> extends SortedSet<T>, Comparable<ISS<T>> { }
+abstract class E<T> implements ISS<T> {
+    public <S> ISS<S> sel(Class<S> c) { return (ISS<S>) this; }
+}
 class D<K, V> {
     private class It implements KVI<K, V> {
         public boolean hasNext() { return false; }
