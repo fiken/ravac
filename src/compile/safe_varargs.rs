@@ -25,7 +25,7 @@ pub(super) fn trusted(classes: &Classes<'_>, method: &Method) -> bool {
 
 fn element(method: &Method) -> Option<&Type> {
     match method.params.last() {
-        Some((_, Type::Array(element))) if method.flags & VARARGS != 0 => Some(element),
+        Some((_, Type::Array(element, _))) if method.flags & VARARGS != 0 => Some(element),
         _ => None,
     }
 }
@@ -98,7 +98,7 @@ pub(super) fn check_accessor(classes: &Classes<'_>, method: &Method) -> Option<(
 fn mentions_variable(ty: &Type) -> bool {
     match ty {
         Type::Variable(..) | Type::Capture(_) => true,
-        Type::Array(t) | Type::Extends(t) | Type::Super(t) => mentions_variable(t),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => mentions_variable(t),
         Type::Member(outer, inner) => mentions_variable(outer) || mentions_variable(inner),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().any(mentions_variable)
@@ -136,7 +136,7 @@ impl Context<'_, '_> {
             return;
         };
         let unsafe_target = match to {
-            Type::Array(_) => !varargs_target,
+            Type::Array(..) => !varargs_target,
             Type::Object(_) | Type::Parameterized(..) | Type::Member(..) => true,
             _ => false,
         };
@@ -175,7 +175,7 @@ impl Context<'_, '_> {
                 continue;
             }
             let (target, varargs_target) = match &params[index.min(last)] {
-                Type::Array(element) if expand && index >= last => (&**element, false),
+                Type::Array(element, _) if expand && index >= last => (&**element, false),
                 param => (param, varargs && index == last && !expand),
             };
             self.warn_unsafe_varargs_use(

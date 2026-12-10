@@ -185,7 +185,7 @@ fn ambiguous_in_parent(
 fn ambiguous(classes: &Classes<'_>, receiver: &Type, a: &Member<'_>, b: &Member<'_>) -> bool {
     fn param<'a>(m: &Method, s: &'a Signature, i: usize) -> Option<&'a Type> {
         if m.flags & VARARGS != 0 && i + 1 >= s.params.len() {
-            let Type::Array(item) = s.params.last()? else {
+            let Type::Array(item, _) = s.params.last()? else {
                 return None;
             };
             Some(item)

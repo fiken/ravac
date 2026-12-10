@@ -157,7 +157,7 @@ fn validate_type(
     } else {
         ty
     };
-    if let Type::Array(element) | Type::Extends(element) | Type::Super(element) = leaf {
+    if let Type::Array(element, _) | Type::Extends(element) | Type::Super(element) = leaf {
         return validate_type(element, classes, sites, diagnostics);
     }
     if let Type::Parameterized(name, args) = leaf {
@@ -227,7 +227,7 @@ fn outer_applications(ty: &Type, site: usize, out: &mut Vec<TypeApplication>) {
                 });
             }
         }
-        Type::Array(element) | Type::Extends(element) | Type::Super(element) => {
+        Type::Array(element, _) | Type::Extends(element) | Type::Super(element) => {
             outer_applications(element, site, out);
         }
         Type::Parameterized(_, args) => {
@@ -1892,7 +1892,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn push_local(&mut self, name: &str, ty: &Type) -> usize {
         let mut element = ty;
-        while let Type::Array(component) = element {
+        while let Type::Array(component, _) = element {
             element = component;
         }
         if *element == Type::Void {
@@ -2753,7 +2753,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn object(&self, ty: Type) -> Result<&'a Class> {
-        if !matches!(ty, Type::Array(_))
+        if !matches!(ty, Type::Array(..))
             && let Some(name) = ty.class_name()
         {
             return self.classes.get(&name);
@@ -2859,7 +2859,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let ty = match actual {
             // javac's array creation carries the annotations of its element type.
-            Some(ty @ Type::Array(_))
+            Some(ty @ Type::Array(..))
                 if let Some(levels) = match receiver {
                     Some(Expr::NewArray(_, _, levels)) => Some(&levels[..]),
                     Some(Expr::ArrayInit(_, _, levels, ..)) => Some(&levels[..]),
@@ -2868,7 +2868,7 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 let mut dimensions = 0;
                 let mut element = ty;
-                while let Type::Array(inner) = element {
+                while let Type::Array(inner, _) = element {
                     dimensions += 1;
                     element = inner;
                 }
@@ -3225,7 +3225,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.op(0x57, -1);
             return Ok(true);
         }
-        if !self.classes.recover_missing || matches!(ty, Type::Array(_)) {
+        if !self.classes.recover_missing || matches!(ty, Type::Array(..)) {
             return Ok(false);
         }
         let Some(name) = ty.member_lookup_bound().class_name() else {
@@ -3455,7 +3455,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(Member::Missing);
                     }
                     let ty = types::capture_receiver(self.classes, ty, base);
-                    let owner = if matches!(ty.member_lookup_bound(), Type::Array(_)) {
+                    let owner = if matches!(ty.member_lookup_bound(), Type::Array(..)) {
                         if name == "length" {
                             return Ok(Member::ArrayLength);
                         }
@@ -3694,7 +3694,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<FieldSearch<'a>> {
         match receiver_type {
             Some(ty @ (Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)))
-                if !matches!(ty.member_lookup_bound(), Type::Array(_)) =>
+                if !matches!(ty.member_lookup_bound(), Type::Array(..)) =>
             {
                 self.classes.search_bound_field(ty, name, self.class, owner)
             }
@@ -3867,7 +3867,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// javac's error type for a value whose declared class is missing: later uses stay silent.
     fn missing_value(&mut self, ty: Type, site: Option<usize>) -> Result<Type> {
         if self.classes.recover_missing
-            && !matches!(ty, Type::Array(_))
+            && !matches!(ty, Type::Array(..))
             && let Some(name) = ty.class_name()
             && self.classes.find(&name)?.is_none()
         {
@@ -3952,7 +3952,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn inaccessible_receiver_class(&self, site: &Type) -> Result<Option<&'a Class>> {
         let mut leaf = site.member_lookup_bound();
-        while let Type::Array(component) = leaf {
+        while let Type::Array(component, _) = leaf {
             leaf = component.member_lookup_bound();
         }
         let Some(name) = leaf.class_name() else {
@@ -3968,7 +3968,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(class) = self.inaccessible_receiver_class(site)? else {
             return Ok(None);
         };
-        if matches!(site.member_lookup_bound(), Type::Array(_)) {
+        if matches!(site.member_lookup_bound(), Type::Array(..)) {
             return Ok((name == "length").then(|| "Array".into()));
         }
         Ok(match self.classes.search_field(class, name)? {
@@ -4693,7 +4693,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
                     let ty = types::capture_receiver(self.classes, ty, expr);
-                    let owner = if matches!(ty.member_lookup_bound(), Type::Array(_)) {
+                    let owner = if matches!(ty.member_lookup_bound(), Type::Array(..)) {
                         inaccessible_array = self.inaccessible_receiver_class(&ty)?.is_some();
                         if name == "clone" && args.is_empty() {
                             if inaccessible_array && let Some(site) = site {
@@ -4724,7 +4724,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             if matches!(context, CallContext::Discard) {
                                 return Ok(Type::Object("java/lang/Object".into()));
                             }
-                            if matches!(result, Type::Array(_)) {
+                            if matches!(result, Type::Array(..)) {
                                 let object = Type::Object("java/lang/Object".into());
                                 self.read_cast(&result, &object, site.map(|s| s.arguments))?;
                             }
@@ -5384,7 +5384,7 @@ impl<'a, 'p> Context<'a, 'p> {
             || match (&from, &to) {
                 (_, Type::Object(to)) if to == "java/lang/Object" => true,
                 (Type::Object(from), Type::Object(to)) => self.classes.is_subtype(from, to)?,
-                (Type::Array(_), Type::Object(to)) => {
+                (Type::Array(..), Type::Object(to)) => {
                     matches!(to.as_ref(), "java/io/Serializable" | "java/lang/Cloneable")
                 }
                 _ => false,
@@ -5788,7 +5788,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 "compiler.err.type.found.req: compiler.misc.type.null, (compiler.misc.type.req.ref)"
                     .to_owned(),
             )),
-            Type::Array(_) => Some((name_site, self.missing_member_class(&receiver, "class", member))),
+            Type::Array(..) => Some((name_site, self.missing_member_class(&receiver, "class", member))),
             ty if !ty.reference() => Some((
                 *base_site,
                 format!(
@@ -6793,7 +6793,7 @@ impl<'a, 'p> Context<'a, 'p> {
         positions: &[usize],
         offset: Option<usize>,
     ) -> Result<()> {
-        let Type::Array(element) = ty else {
+        let Type::Array(element, _) = ty else {
             return Err("expected an array".into());
         };
         self.code.integer(values.len() as i32, self.pool);
@@ -7097,7 +7097,7 @@ impl<'a, 'p> Context<'a, 'p> {
             crate::lint::api::qualifier(self.classes, self.class, class, Some(offset));
         }
         match ty {
-            Type::Array(element) | Type::Extends(element) | Type::Super(element) => {
+            Type::Array(element, _) | Type::Extends(element) | Type::Super(element) => {
                 self.warn_inferred_type(element, offset)?
             }
             Type::Parameterized(_, args) => {
@@ -7315,7 +7315,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let start = self.code.position();
         let array = self.expr(base)?;
         let element = match &array {
-            Type::Array(element) => element.as_ref(),
+            Type::Array(element, _) => element.as_ref(),
             Type::Error(_) => {
                 self.discard(&array);
                 self.checked_expr(index, &Type::Int)?;
@@ -8077,7 +8077,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let failed = self.failed_value_site;
         let mut array = self.materialized_expr(&iterable.expr)?;
         if let Type::Capture(c) = &array
-            && matches!(c.upper, Type::Array(_))
+            && matches!(c.upper, Type::Array(..))
         {
             array = c.upper.clone();
         }
@@ -8085,7 +8085,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.
         if !erroneous
             && let Some(site) = iterable.offset
-            && !matches!(array, Type::Array(_))
+            && !matches!(array, Type::Array(..))
             && (array == Type::Void
                 || !array.reference()
                 || types::as_super(self.classes, &array, "java/lang/Iterable")?.is_none())
@@ -8116,7 +8116,7 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             array = Type::Parameterized("java/lang/Iterable".into(), vec![element]);
         }
-        let Type::Array(element) = &array else {
+        let Type::Array(element, _) = &array else {
             return self.for_each_iterable(&array, local, body, erroneous, iterable.offset);
         };
         if !erroneous {

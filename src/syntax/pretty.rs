@@ -534,7 +534,7 @@ impl Printer<'_, '_> {
 
     fn generated_type(&mut self, ty: &Type) -> Option<String> {
         match ty {
-            Type::Array(element) => Some(format!("{}[]", self.generated_type(element)?)),
+            Type::Array(element, _) => Some(format!("{}[]", self.generated_type(element)?)),
             Type::Object(name) => {
                 let full = self.classes.qualified_name(name);
                 let leaf = full.rsplit('.').next()?;
@@ -577,7 +577,7 @@ impl Printer<'_, '_> {
     fn ty(&mut self, ty: &Type) -> Option<String> {
         match ty {
             Type::Variable(..) => return self.generated_type(&ty.erased()),
-            Type::Array(element) => return Some(format!("{}[]", self.ty(element)?)),
+            Type::Array(element, _) => return Some(format!("{}[]", self.ty(element)?)),
             _ => (),
         }
         Some(match ty.erased() {

@@ -502,7 +502,7 @@ pub(super) fn constructor_bridge(
                 .all(|((_, a), (_, b))| a.erased() == *b)
             && m.params.last().unwrap().1.erased() == marker
     }) {
-        marker = Type::Array(Box::new(marker));
+        marker = marker.array_of(1);
     }
     params.extend(
         owner

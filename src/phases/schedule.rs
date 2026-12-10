@@ -532,7 +532,7 @@ fn signature_types<'a>(ty: &'a Type, result: &mut Vec<&'a str>) {
             }
         }
         Type::Variable(_, bound) => signature_types(bound, result),
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => signature_types(t, result),
+        Type::Array(t, _) | Type::Super(t) | Type::Extends(t) => signature_types(t, result),
         Type::Member(owner, inner) => {
             signature_types(owner, result);
             signature_types(inner, result);

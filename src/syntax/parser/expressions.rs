@@ -12,7 +12,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Expr> {
         // javac reports a non-array type during attribution.
         let element = match &ty {
-            Type::Array(element) => (**element).clone(),
+            Type::Array(element, _) => (**element).clone(),
             other => other.clone(),
         };
         self.need("{")?;
@@ -36,7 +36,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if matches!(ty, Type::Array(_)) && self.imports.generic_array(&ty) {
+        if matches!(ty, Type::Array(..)) && self.imports.generic_array(&ty) {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
         Ok(Expr::ArrayInit(
@@ -1583,7 +1583,7 @@ impl<'a> Parser<'a> {
                     };
                     if let Some(name) = constructor {
                         self.note_constructor(name);
-                    } else if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
+                    } else if !matches!(expr, Expr::TypeQualifier(Type::Array(..), _)) {
                         self.variable_use("this");
                     }
                     "<init>".into()
@@ -1607,7 +1607,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 if name == "<init>"
-                    && let Expr::TypeQualifier(array @ Type::Array(_), site) = expr
+                    && let Expr::TypeQualifier(array @ Type::Array(..), site) = expr
                 {
                     // javac attributes the rest of the body with an erroneous array type.
                     for issue in &mut self.checks.enter_issues[primary_issues..] {

@@ -121,7 +121,7 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) ->
             table.push(7);
             u2(table, pool.class("java/lang/Object"));
         }
-        Type::Array(_) => {
+        Type::Array(..) => {
             table.push(7);
             u2(table, pool.class(&ty.descriptor()));
         }
@@ -663,7 +663,7 @@ impl Code {
             pool.method(&descriptor, "clone", "()Ljava/lang/Object;"),
             0,
         );
-        if matches!(ty, Type::Array(_)) {
+        if matches!(ty, Type::Array(..)) {
             ty
         } else {
             Type::Object("java/lang/Object".into())

@@ -564,7 +564,7 @@ impl Context<'_, '_> {
         if !switch.selector.branches() {
             return Ok((None, true));
         }
-        let ty = Type::Array(Box::new(Type::Int));
+        let ty = Type::Int.array_of(1);
         let slot = self.declare(&format!("<enum-map:{}>", self.locals.len()), &ty)?;
         self.code.store(slot, &ty)?;
         Ok((Some(slot), false))
@@ -627,7 +627,7 @@ impl Context<'_, '_> {
         } else {
             if let Some(map_slot) = map_slot {
                 self.code
-                    .load(map_slot, &Type::Array(Box::new(Type::Int)))?;
+                    .load(map_slot, &Type::Int.array_of(1))?;
             } else {
                 let field = self.enum_map_field(owner)?;
                 self.code.load_enum_map(
@@ -3427,7 +3427,7 @@ fn immediate(value: &Constant, pt: &Type) -> Option<Literal> {
 fn type_variable_element(ty: &Type) -> bool {
     match ty {
         Type::Variable(..) => true,
-        Type::Array(inner) => type_variable_element(inner),
+        Type::Array(inner, _) => type_variable_element(inner),
         _ => false,
     }
 }

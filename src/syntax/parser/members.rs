@@ -1432,7 +1432,7 @@ impl<'a> Parser<'a> {
             self.warnings
                 .scope(&annotations, declaration_start..self.words[self.pos].0);
             if let Some(offset) = vararg_site
-                && let Some((_, Type::Array(element))) = params.last()
+                && let Some((_, Type::Array(element, _))) = params.last()
                 && !element.reifiable()
                 && !annotations
                     .iter()
@@ -1487,7 +1487,7 @@ impl<'a> Parser<'a> {
             if records::lower(&mut class, &mut static_init)?
                 && let Some(component) = class.components.as_ref().unwrap().last()
                 && component.varargs
-                && let Type::Array(element) = &component.ty
+                && let Type::Array(element, _) = &component.ty
                 && !element.reifiable()
                 && let Some(sites) = &class.hierarchy_sites
             {

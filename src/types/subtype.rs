@@ -20,7 +20,7 @@ pub(crate) fn equal_with_missing(classes: &Classes<'_>, a: &Type, b: &Type) -> b
         return true;
     }
     match (a, b) {
-        (Type::Array(x), Type::Array(y))
+        (Type::Array(x, _), Type::Array(y, _))
         | (Type::Extends(x), Type::Extends(y))
         | (Type::Super(x), Type::Super(y)) => equal_with_missing(classes, x, y),
         (Type::Parameterized(x, xs), Type::Parameterized(y, ys)) => {
@@ -215,8 +215,8 @@ pub(crate) fn subtype_check(
             classes.is_subtype(source, target)
         }
         (Type::Member(_, inner), Type::Object(_)) => subtype(inner, wanted),
-        (Type::Array(a), Type::Array(b)) if a.reference() && b.reference() => subtype(a, b),
-        (Type::Array(_), Type::Object(target)) => Ok(matches!(
+        (Type::Array(a, _), Type::Array(b, _)) if a.reference() && b.reference() => subtype(a, b),
+        (Type::Array(..), Type::Object(target)) => Ok(matches!(
             target.as_str(),
             "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
         )),
@@ -282,7 +282,7 @@ pub(crate) fn reference_cast_in(
         }
         return Ok(true);
     }
-    if let (Type::Array(a), Type::Array(b)) = (source, target) {
+    if let (Type::Array(a, _), Type::Array(b, _)) = (source, target) {
         return reference_cast_in(classes, a, b, active);
     }
     if matches!(
@@ -334,7 +334,7 @@ pub(crate) fn signature_subtype(
     if actual.reference() != required.reference() && *actual != Type::Null {
         return Ok(false);
     }
-    if let (Type::Array(from), Type::Array(to)) = (actual, required) {
+    if let (Type::Array(from, _), Type::Array(to, _)) = (actual, required) {
         return Ok(from.reference() && to.reference() && signature_subtype(classes, from, to)?);
     }
     if matches!(required, Type::Parameterized(..) | Type::Member(..))

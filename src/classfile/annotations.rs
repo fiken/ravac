@@ -391,7 +391,7 @@ fn collect(
                         .as_ref()
                         .map_or(0, |s| s.inner_depth),
                 ),
-                Type::Array(_) => (
+                Type::Array(..) => (
                     [0, 0],
                     ty.descriptor().bytes().take_while(|b| *b == b'[').count(),
                 ),

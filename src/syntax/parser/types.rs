@@ -69,7 +69,7 @@ impl<'a> Parser<'a> {
     /// Parse `(A & B) x` as an intersection cast when `&` follows the type and an operand follows
     /// `)`.
     pub(super) fn array_cast_bound(&mut self, start: usize, ty: &Type) -> bool {
-        if !matches!(ty, Type::Array(_)) {
+        if !matches!(ty, Type::Array(..)) {
             return false;
         }
         let Some(bracket) = (start..self.pos).find(|&i| self.words[i].1 == "[") else {
@@ -393,7 +393,7 @@ impl<'a> Parser<'a> {
                 TypeTarget::Reference { constructor: false },
                 false,
             )?;
-            let site = if matches!(ty, Type::Array(_)) && !ty.reifiable() {
+            let site = if matches!(ty, Type::Array(..)) && !ty.reifiable() {
                 self.words[type_end].0
             } else {
                 start
@@ -432,7 +432,7 @@ impl<'a> Parser<'a> {
             ty?
         };
         let mut element = &ty;
-        while let Type::Array(inner) = element {
+        while let Type::Array(inner, _) = element {
             element = inner;
         }
         if matches!(element, Type::Variable(..)) {

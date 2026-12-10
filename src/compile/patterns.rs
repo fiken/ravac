@@ -472,7 +472,7 @@ impl<'a> Context<'a, '_> {
         let invalid = match declared {
             RecordPatternType::Erroneous(name) => Some((*name).to_owned()),
             RecordPatternType::Named(ty) => {
-                if !matches!(ty, Type::Array(_))
+                if !matches!(ty, Type::Array(..))
                     && let Some(name) = ty.class_name()
                 {
                     let Some(class) = self.classes.find(&name)? else {
@@ -489,7 +489,7 @@ impl<'a> Context<'a, '_> {
                         return Ok(Some(ty));
                     }
                 }
-                let name = if matches!(ty, Type::Array(_)) {
+                let name = if matches!(ty, Type::Array(..)) {
                     "Array".into()
                 } else {
                     crate::diagnostics::TypePrinter::new(self.classes).print(&ty.erased())
@@ -1145,7 +1145,7 @@ fn instantiable(classes: &Classes<'_>, subclass: &Class, selector: &Type) -> Res
     fn ground(ty: &Type) -> bool {
         match ty {
             Type::Parameterized(_, args) => args.iter().all(ground),
-            Type::Array(element) => ground(element),
+            Type::Array(element, _) => ground(element),
             Type::Member(outer, inner) => ground(outer) && ground(inner),
             Type::Variable(..)
             | Type::Capture(_)

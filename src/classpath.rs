@@ -2149,7 +2149,7 @@ impl<'a> Classes<'a> {
 
     pub fn resolved_type(&self, ty: &Type) -> Result<bool> {
         match ty {
-            Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
+            Type::Array(inner, _) | Type::Extends(inner) | Type::Super(inner) => {
                 self.resolved_type(inner)
             }
             Type::Object(name) => Ok(self.find(name)?.is_some()),

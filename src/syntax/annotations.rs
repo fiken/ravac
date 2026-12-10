@@ -566,7 +566,7 @@ impl Parser<'_> {
             return Ok(());
         }
         let mut leaf = ty;
-        while let Type::Array(element) = leaf {
+        while let Type::Array(element, _) = leaf {
             leaf = element;
         }
         let Some(binary) = leaf.declared_name() else {
@@ -732,7 +732,7 @@ impl Parser<'_> {
         offset: usize,
     ) -> Result<Element> {
         let scalar = match ty {
-            Type::Array(component) => component.as_ref(),
+            Type::Array(component, _) => component.as_ref(),
             other => other,
         };
         let legal = match scalar {

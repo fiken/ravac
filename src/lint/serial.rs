@@ -295,7 +295,7 @@ impl Checker<'_> {
 
     fn instance_field(&mut self, ty: &Type) -> Result<()> {
         let mut element = ty;
-        while let Type::Array(t) = element {
+        while let Type::Array(t, _) = element {
             element = t;
         }
         if element.reference()

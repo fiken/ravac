@@ -57,7 +57,7 @@ pub(crate) fn annotate_type(
             Some(_) => {}
             None => {
                 let mut element = &mut ty;
-                while let crate::syntax::Type::Array(inner) = element {
+                while let crate::syntax::Type::Array(inner, _) = element {
                     element = inner;
                 }
                 place_annotation(element, &[], text);
@@ -78,7 +78,7 @@ fn place_annotation(ty: &mut crate::syntax::Type, path: &[[u8; 2]], text: std::r
                 class.annotate_wildcard(text);
             }
         }
-        (Some(([0, _], rest)), Type::Array(element)) => place_annotation(element, rest, text),
+        (Some(([0, _], rest)), Type::Array(element, _)) => place_annotation(element, rest, text),
         (Some(([1, _], rest)), Type::Member(_, inner)) => place_annotation(inner, rest, text),
         (Some(([2, _], rest)), Type::Extends(bound) | Type::Super(bound)) => {
             place_annotation(bound, rest, text);

@@ -99,7 +99,7 @@ impl Classes<'_> {
 
     pub fn bad_signature_type(&self, ty: &Type) -> Result<Option<String>> {
         let mut element = ty;
-        while let Type::Array(t) = element {
+        while let Type::Array(t, _) = element {
             element = t;
         }
         let Some(name) = element.declared_name() else {

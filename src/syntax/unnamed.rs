@@ -188,6 +188,6 @@ impl super::Method {
             && self.flags & super::PRIVATE == 0
             && self.ret == super::Type::Void
             && (self.params.is_empty()
-                || matches!(self.params.as_slice(), [(_, super::Type::Array(t))] if matches!(t.as_ref(), super::Type::Object(n) if n == "java/lang/String")))
+                || matches!(self.params.as_slice(), [(_, super::Type::Array(t, _))] if matches!(t.as_ref(), super::Type::Object(n) if n == "java/lang/String")))
     }
 }

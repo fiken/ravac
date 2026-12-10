@@ -377,7 +377,7 @@ impl Printer<'_, '_> {
                     format!(".{full}")
                 })
             }
-            Type::Array(element) => Some(format!("{}[]", self.synthetic_type(element)?)),
+            Type::Array(element, _) => Some(format!("{}[]", self.synthetic_type(element)?)),
             Type::Variable(..) | Type::Member(..) => None,
             ty => self.ty(ty),
         }

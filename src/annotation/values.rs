@@ -226,7 +226,7 @@ impl Operand {
     fn check(mut self, classes: &Classes, expr: &Expr, expected: &Type) -> Result<Option<Problem>> {
         // javac's error type for a value of a missing class fits any element.
         if let Some(found) = &self.ty
-            && !matches!(found, Type::Array(_))
+            && !matches!(found, Type::Array(..))
             && let Some(name) = found.class_name()
             && classes.find(&name)?.is_none()
         {
@@ -479,7 +479,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         value: &ValueSite,
         scope: Option<&str>,
     ) -> Result<()> {
-        if let Some(Type::Array(component)) = expected {
+        if let Some(Type::Array(component, _)) = expected {
             return match value {
                 ValueSite::Array {
                     new_type, items, ..
@@ -568,7 +568,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
     /// javac attributes an unresolved element type as an error type without further diagnostics.
     fn resolved(&self, ty: &Type) -> Result<bool> {
         Ok(match ty {
-            Type::Array(component) => self.resolved(component)?,
+            Type::Array(component, _) => self.resolved(component)?,
             Type::Object(name) | Type::Parameterized(name, _) => self.classes.find(name)?.is_some(),
             _ => true,
         })

@@ -194,7 +194,7 @@ impl<'a> WhereClauses<'a> {
                 self.visit_in(classes, outer, scope);
                 self.visit_in(classes, inner, scope);
             }
-            Type::Array(t) | Type::Extends(t) | Type::Super(t) => self.visit_in(classes, t, scope),
+            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => self.visit_in(classes, t, scope),
             Type::Capture(c) if !self.captures.contains(c) => {
                 self.captures.push(c.as_ref().clone());
                 self.visit_in(classes, &c.wildcard, scope);

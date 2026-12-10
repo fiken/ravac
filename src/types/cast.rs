@@ -302,7 +302,7 @@ pub(crate) fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<
             (Type::Parameterized(a, xs), Type::Parameterized(b, ys)) => {
                 a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| unify(x, y, vars))
             }
-            (Type::Array(x), Type::Array(y)) => unify(x, y, vars),
+            (Type::Array(x, _), Type::Array(y, _)) => unify(x, y, vars),
             (x, y) => x == y,
         }
     }

@@ -544,7 +544,7 @@ impl<'a> Parser<'a> {
                 ty => {
                     // javac's `checkClassType`, at `[` for an array type.
                     let tree = (start..self.pos)
-                        .find(|&i| matches!(ty, Type::Array(_)) && self.words[i].1 == "[")
+                        .find(|&i| matches!(ty, Type::Array(..)) && self.words[i].1 == "[")
                         .unwrap_or(start);
                     let found = (self.lookup.print_type)(&ty);
                     let error = DeclarationError::InvalidSupertype(found);
@@ -614,7 +614,7 @@ impl<'a> Parser<'a> {
                 && !is_unnamed_name(&name)
                 && matches!(
                     ty,
-                    Type::Object(_) | Type::Parameterized(..) | Type::Array(_)
+                    Type::Object(_) | Type::Parameterized(..) | Type::Array(..)
                 )
             {
                 let bracket = self.words[self.pos].0;

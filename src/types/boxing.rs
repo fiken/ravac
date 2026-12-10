@@ -49,7 +49,7 @@ pub(crate) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type
             let bound = from.variable_bound().expect("variable");
             unchecked_conversion(classes, &upper_bound(bound, from), to)
         }
-        (Type::Array(a), Type::Array(b)) => unchecked_conversion(classes, a, b),
+        (Type::Array(a, _), Type::Array(b, _)) => unchecked_conversion(classes, a, b),
         (_, Type::Member(_, inner)) if !to.reifiable() => {
             let name = inner.class_name().ok_or("expected member class")?;
             Ok(matches!(
@@ -67,7 +67,7 @@ pub(crate) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type
 /// An unchecked conversion javac warns about: `to` is not reifiable (`isUnbounded`).
 pub(crate) fn unchecked_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     let mut target = to;
-    while let Type::Array(element) = target {
+    while let Type::Array(element, _) = target {
         target = element;
     }
     if let Type::Parameterized(_, args) = target

@@ -248,7 +248,7 @@ fn diamond_uncached(
             for (i, (arg, p)) in args.iter().zip(&sig.params).enumerate() {
                 let compatible = (!matches!(arg, Expr::Null) || p.reference())
                     && if poly(arg) {
-                        !matches!(p, Type::Array(_))
+                        !matches!(p, Type::Array(..))
                     } else {
                         solver.argument(ctx, arg, p).is_some()
                     };

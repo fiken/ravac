@@ -123,7 +123,7 @@ fn annotated_bound<'a>(
     let start = path.len();
     let mut leaf = ty;
     let mut dimensions = String::new();
-    while let Type::Array(inner) = leaf {
+    while let Type::Array(inner, _) = leaf {
         let prefix = names(path);
         if !prefix.is_empty() {
             dimensions.push(' ');

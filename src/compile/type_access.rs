@@ -13,7 +13,7 @@ impl Context<'_, '_> {
         usage: TypeAccess,
     ) -> Result<Option<BodyError>> {
         let (name, args) = match ty {
-            Type::Array(inner) | Type::Extends(inner) | Type::Super(inner) => {
+            Type::Array(inner, _) | Type::Extends(inner) | Type::Super(inner) => {
                 return self.type_access_error(inner, usage);
             }
             Type::Member(outer, inner) => {

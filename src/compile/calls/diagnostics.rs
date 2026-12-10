@@ -45,7 +45,7 @@ fn speculative_captures(ty: &mut Type) {
             speculative_captures(owner);
             speculative_captures(inner);
         }
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => speculative_captures(t),
+        Type::Array(t, _) | Type::Super(t) | Type::Extends(t) => speculative_captures(t),
         _ => {}
     }
 }
@@ -364,7 +364,7 @@ impl Context<'_, '_> {
                     fresh.site = site;
                     *c = Box::new(fresh);
                 }
-                Type::Array(t) | Type::Extends(t) | Type::Super(t) => rename(t, chain, site),
+                Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => rename(t, chain, site),
                 Type::Parameterized(_, args) | Type::Intersection(args) => {
                     args.iter_mut().for_each(|t| rename(t, chain, site));
                 }
@@ -3414,7 +3414,7 @@ impl<'a> Context<'a, '_> {
                     };
                 }
                 let message = if inaccessible_receiver {
-                    let location = if matches!(receiver, Some(Type::Array(_))) && name == "clone" {
+                    let location = if matches!(receiver, Some(Type::Array(..))) && name == "clone" {
                         "Array"
                     } else {
                         &declaring

@@ -451,7 +451,7 @@ impl<'a> Context<'a, '_> {
     fn element_type(&self, iterable: &Expr, before: &Snapshot<'a>) -> Option<Type> {
         let mut pool = Pool::default();
         match self.analysis_probe(before, &mut pool).expr(iterable).ok()? {
-            Type::Array(element) => Some(*element),
+            Type::Array(element, _) => Some(*element),
             collection => {
                 match types::as_super(self.classes, &collection, "java/lang/Iterable").ok()?? {
                     Type::Parameterized(_, mut args) if args.len() == 1 => {

@@ -14,7 +14,7 @@ pub(super) fn type_dependencies<'a>(ty: &'a Type, out: &mut Vec<&'a str>) {
             type_dependencies(outer, out);
             type_dependencies(inner, out);
         }
-        Type::Array(t) | Type::Extends(t) | Type::Super(t) => type_dependencies(t, out),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => type_dependencies(t, out),
         _ => {}
     }
 }

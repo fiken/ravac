@@ -369,7 +369,7 @@ impl SelectedCall<'_, '_> {
         let method = self.method;
         if self.expand
             && method.target_error.is_none()
-            && let Some(Type::Array(element)) = method.params.last()
+            && let Some(Type::Array(element, _)) = method.params.last()
         {
             method.warn_varargs_array(classes, offset, end, element);
         }
@@ -446,7 +446,7 @@ impl SelectedCall<'_, '_> {
                 |i| {
                     let params = &method.params;
                     if self.expand && i + 1 >= params.len() {
-                        if let Some(Type::Array(element)) = params.last() {
+                        if let Some(Type::Array(element, _)) = params.last() {
                             return Some((element.as_ref(), true));
                         }
                         None
@@ -468,12 +468,12 @@ impl SelectedCall<'_, '_> {
         if !self.expand || !ctx.pool.emitting {
             return Ok(true);
         }
-        let Some(Type::Array(element)) = self.method.params.last() else {
+        let Some(Type::Array(element, _)) = self.method.params.last() else {
             return Err("invalid varargs descriptor".into());
         };
         let erased = element.erased();
         let mut leaf = &erased;
-        while let Type::Array(component) = leaf {
+        while let Type::Array(component, _) = leaf {
             leaf = component;
         }
         let Type::Object(name) = leaf else {
@@ -574,7 +574,7 @@ impl SelectedCall<'_, '_> {
         if self.expand || self.errors.last_failed || self.method.flags & VARARGS == 0 {
             return Ok(());
         }
-        if let (Some(array @ Type::Array(element)), Some(actual)) =
+        if let (Some(array @ Type::Array(element, _)), Some(actual)) =
             (self.method.params.last(), self.actual.last())
             && actual != array
             && actual.erased() != array.erased()
@@ -640,7 +640,7 @@ pub(super) fn intersect_throws<T: Eq + Clone>(
 }
 
 pub(super) fn expand_varargs(params: &mut Vec<Type>, arity: usize) -> Option<()> {
-    let Type::Array(element) = params.pop()? else {
+    let Type::Array(element, _) = params.pop()? else {
         return None;
     };
     // Keep the element type for specificity when the varargs tail is empty.
@@ -803,7 +803,7 @@ impl<'a> Candidate<'a> {
         if !element.reifiable() && !safe_varargs::trusted(classes, self.method) {
             classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
-                kind: crate::lint::WarningKind::Array(Type::Array(Box::new(element.clone())), end),
+                kind: crate::lint::WarningKind::Array(element.clone().array_of(1), end),
             });
         }
     }
@@ -934,7 +934,7 @@ impl<'a> Candidate<'a> {
     }
 
     fn functional_parameter(&self, index: usize) -> Option<&Type> {
-        if let Some((Type::Array(element), fixed)) = self.params.split_last()
+        if let Some((Type::Array(element, _), fixed)) = self.params.split_last()
             && self.flags & VARARGS != 0
             && index >= fixed.len()
         {
@@ -3148,7 +3148,7 @@ impl<'a> Context<'a, '_> {
                     errors.reference_bound_checks.push(candidate);
                 }
             };
-            if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
+            if let Some((array @ Type::Array(element, _), fixed)) = m.params.split_last()
                 && m.flags & VARARGS != 0
                 && index >= fixed.len()
                 && (matches!(element.as_ref(), Type::Parameterized(..))
@@ -3172,7 +3172,7 @@ impl<'a> Context<'a, '_> {
                     || m.method.params.last().is_some_and(|(_, t)| t != array);
                 if args.len() == m.params.len() {
                     if poly_call
-                        && let Some(target @ Type::Array(_)) = infer::fixed_argument_target(
+                        && let Some(target @ Type::Array(..)) = infer::fixed_argument_target(
                             self,
                             m,
                             receiver_type,
@@ -3208,7 +3208,7 @@ impl<'a> Context<'a, '_> {
             let (param, declared) = match (m.params.get(index), m.method.params.get(index)) {
                 (Some(param), Some((_, declared))) => (param, declared),
                 _ if m.flags & VARARGS != 0 => match (m.params.last(), m.method.params.last()) {
-                    (Some(Type::Array(param)), Some((_, Type::Array(declared)))) => {
+                    (Some(Type::Array(param, _)), Some((_, Type::Array(declared, _)))) => {
                         (&**param, &**declared)
                     }
                     _ => return None,
@@ -3289,7 +3289,7 @@ impl<'a> Context<'a, '_> {
                     || independent_diamond && matches!(t, Type::Member(..))
                     || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
                     || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
-                    || matches!(t, Type::Array(_) if m.flags & VARARGS == 0
+                    || matches!(t, Type::Array(..) if m.flags & VARARGS == 0
                         || index + 1 < m.params.len() || args.len() > m.params.len()
                         || infer::has_implicit_call_result(arg))
                     || t.numeric()
@@ -5172,7 +5172,7 @@ impl<'a> Context<'a, '_> {
         if !expanded {
             return Ok(actual.len() == params.len() && self.compatible(actual, params, true)?);
         }
-        let Some((Type::Array(component), fixed)) = params.split_last() else {
+        let Some((Type::Array(component, _), fixed)) = params.split_last() else {
             return Ok(false);
         };
         if actual.len() < fixed.len() || !self.compatible(actual, fixed, true)? {
@@ -5230,7 +5230,7 @@ impl<'a> Context<'a, '_> {
         }
         if expand {
             let array = &method.params[fixed];
-            let Type::Array(element) = array else {
+            let Type::Array(element, _) = array else {
                 return Err("invalid varargs descriptor".into());
             };
             self.code.integer(args.len() as i32, self.pool);

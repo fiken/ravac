@@ -9,7 +9,7 @@ use std::borrow::Cow;
 fn single_class_receiver(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Object(_) | Type::Parameterized(..) | Type::Array(_)
+        Type::Object(_) | Type::Parameterized(..) | Type::Array(..)
     )
 }
 
@@ -573,7 +573,7 @@ impl<'a> Context<'a, '_> {
             let name = match target {
                 Type::Capture(_) => "<captured wildcard>".into(),
                 // javac names the type's symbol, which is `Array` for every array type.
-                Type::Array(_) => "Array".into(),
+                Type::Array(..) => "Array".into(),
                 _ => crate::diagnostics::TypePrinter::new(self.classes).print(target),
             };
             Ok(Some(format!(
@@ -611,7 +611,7 @@ impl<'a> Context<'a, '_> {
         }
         let Some(name) = target
             .class_name()
-            .filter(|_| !matches!(target, Type::Array(_)))
+            .filter(|_| !matches!(target, Type::Array(..)))
         else {
             return not_functional();
         };
@@ -2030,7 +2030,7 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
     fn reference_class(&self, ty: &Type) -> Result<&'a Class> {
-        if matches!(ty, Type::Array(_)) {
+        if matches!(ty, Type::Array(..)) {
             self.classes.get("java/lang/Object")
         } else {
             self.object(ty.clone())
@@ -2038,11 +2038,11 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn reference_site_accessible(&self, owner: &Class, receiver: &Type) -> Result<bool> {
-        if !matches!(receiver, Type::Array(_)) {
+        if !matches!(receiver, Type::Array(..)) {
             return self.type_accessible(owner);
         }
         let mut leaf = receiver;
-        while let Type::Array(component) = leaf {
+        while let Type::Array(component, _) = leaf {
             leaf = component;
         }
         match leaf.class_name() {
@@ -2250,14 +2250,14 @@ impl<'a> Context<'a, '_> {
             && super_target.is_none()
             && !self.reference_site_accessible(owner, owner_type)?
         {
-            let methods = if matches!(owner_type, Type::Array(_)) {
+            let methods = if matches!(owner_type, Type::Array(..)) {
                 self.array_reference_methods(owner_type, name, None)?
             } else {
                 self.inaccessible_call_candidates(owner, Some(receiver), name)?
             };
             return Ok(ReferenceSearch::Failed(methods));
         }
-        let methods = if matches!(owner_type, Type::Array(_)) {
+        let methods = if matches!(owner_type, Type::Array(..)) {
             self.array_reference_methods(owner_type, name, Some(args.len()))?
         } else if let Some(target) = super_target {
             self.lookup_super_methods(target, Some(receiver), name, args.len())?
@@ -2332,7 +2332,7 @@ impl<'a> Context<'a, '_> {
                     && self.compatible(args, &params, loose)?
                     && (super_target.is_some()
                         || constructor
-                        || matches!(owner_type, Type::Array(_))
+                        || matches!(owner_type, Type::Array(..))
                         || self.classes.protected_receiver_accessible(
                             method.access_from,
                             method.owner,
@@ -2488,7 +2488,7 @@ impl<'a> Context<'a, '_> {
         };
         if !named {
             // An anonymous class has no name to display as its location.
-            let reason = if owner.anonymous.is_some() && !matches!(owner_type, Type::Array(_)) {
+            let reason = if owner.anonymous.is_some() && !matches!(owner_type, Type::Array(..)) {
                 format!("cant.resolve.args: kindname.method, {name}, , {printed}")
             } else {
                 let site = crate::diagnostics::TypePrinter::new(self.classes).print(owner_type);
@@ -2535,7 +2535,7 @@ impl<'a> Context<'a, '_> {
         }
         let owner = self.reference_class(&owner_type).ok()?;
         let accessible = self.reference_site_accessible(owner, &owner_type).ok()?;
-        let methods = if matches!(owner_type, Type::Array(_)) {
+        let methods = if matches!(owner_type, Type::Array(..)) {
             self.array_reference_methods(&owner_type, name, None)
         } else if let Some(target) = super_target {
             self.lookup_class_methods_from(
@@ -2902,7 +2902,7 @@ impl<'a> Context<'a, '_> {
     ) -> bool {
         if name == "<init>"
             || matches!(base, Expr::Super(..))
-            || matches!(owner_type, Type::Array(_))
+            || matches!(owner_type, Type::Array(..))
         {
             return true;
         }
@@ -2934,7 +2934,7 @@ impl<'a> Context<'a, '_> {
         else {
             return ReferenceShape::Compatible;
         };
-        if matches!(receiver, Type::Array(_)) && name == "<init>" {
+        if matches!(receiver, Type::Array(..)) && name == "<init>" {
             return if arity == 1 {
                 ReferenceShape::Compatible
             } else {
@@ -3040,7 +3040,7 @@ impl<'a> Context<'a, '_> {
 
     /// Whether the type has a method with the name, regardless of access and arity.
     fn reference_named(&self, owner: &'a Class, owner_type: &Type, name: &str) -> Result<bool> {
-        let owner = if matches!(owner_type, Type::Array(_)) {
+        let owner = if matches!(owner_type, Type::Array(..)) {
             self.classes.get("java/lang/Object")?
         } else {
             owner
@@ -3432,7 +3432,7 @@ impl<'a> Context<'a, '_> {
         if self.raw_reference_qualifier(base, &ty, qualified) {
             return None;
         }
-        let methods = if matches!(ty, Type::Array(_)) {
+        let methods = if matches!(ty, Type::Array(..)) {
             self.array_reference_methods(&ty, name, None)
         } else if let Some(target) = super_target {
             self.lookup_class_methods_from(Some(target.host), owner, Some(&ty), name, None)
@@ -3503,7 +3503,7 @@ impl<'a> Context<'a, '_> {
             }
             let methods = match super_target {
                 Some(target) => self.lookup_super_methods(target, Some(&ty), name, n),
-                None if matches!(ty, Type::Array(_)) => {
+                None if matches!(ty, Type::Array(..)) => {
                     self.array_reference_methods(&ty, name, Some(n))
                 }
                 None => self.lookup_candidates(owner, Some(&ty), name, Some(n)),
@@ -3545,7 +3545,7 @@ impl<'a> Context<'a, '_> {
         else {
             return false;
         };
-        if matches!(ty, Type::Array(_)) {
+        if matches!(ty, Type::Array(..)) {
             return false;
         }
         let Ok(owner) = self.reference_class(&ty) else {
@@ -3881,7 +3881,7 @@ impl<'a> Context<'a, '_> {
         if expand {
             // Like javac's `varargsElement`, give the array its instantiated element type.
             let array = target.params.last().map(Type::erased);
-            let Some(array @ Type::Array(element)) = &array else {
+            let Some(array @ Type::Array(element, _)) = &array else {
                 return Err("invalid varargs descriptor".into());
             };
             inner.code.integer(args.len() as i32, inner.pool);
@@ -4028,7 +4028,7 @@ impl<'a> Context<'a, '_> {
                 .len()
                 .min(usize::from(unbound) + method.params.len() - usize::from(expand));
             inputs.extend(params[..fixed].iter().map(Type::erased));
-            if expand && let Some(Type::Array(element)) = method.params.last().map(Type::erased) {
+            if expand && let Some(Type::Array(element, _)) = method.params.last().map(Type::erased) {
                 inputs.extend(params[fixed..].iter().map(|_| (*element).clone()));
             }
             return inputs;
@@ -4050,7 +4050,7 @@ impl<'a> Context<'a, '_> {
                 _ => inputs.push(ty.erased()),
             }
         }
-        if expand && let Some(Type::Array(element)) = method.params.last().map(Type::erased) {
+        if expand && let Some(Type::Array(element, _)) = method.params.last().map(Type::erased) {
             inputs.extend(described.map(|_| (*element).clone()));
         }
         inputs
@@ -4661,7 +4661,7 @@ impl<'a> Context<'a, '_> {
         }
         if self.pool.emitting
             && expand
-            && let Some(Type::Array(element)) = method.params.last()
+            && let Some(Type::Array(element, _)) = method.params.last()
         {
             method.warn_varargs_array(self.classes, offset, offset, element);
         }
@@ -4865,7 +4865,7 @@ impl<'a> Context<'a, '_> {
             );
             (5, member)
         } else if name == "clone"
-            && matches!(method.result, Type::Array(_))
+            && matches!(method.result, Type::Array(..))
             && method.owner.name == "java/lang/Object"
         {
             let array = &method.result;

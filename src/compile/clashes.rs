@@ -426,7 +426,7 @@ pub(crate) fn check_duplicate_methods(
             .is_some_and(|s| s.starts_with('<'))
             && method.params.iter().any(|(_, t)| {
                 let mut base = t;
-                while let Type::Array(element) = base {
+                while let Type::Array(element, _) = base {
                     base = element;
                 }
                 base.intersection_bounds().is_some()

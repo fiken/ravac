@@ -121,7 +121,7 @@ pub(super) fn plain_arguments(args: &[Type]) -> bool {
                 | Type::Variable(..)
                 | Type::Inference(_)
                 | Type::Parameterized(..)
-                | Type::Array(_)
+                | Type::Array(..)
         ) && !a.contains_capture()
             && !a.signature().contains(['*', '+', '-'])
     })
@@ -314,7 +314,7 @@ fn bind_result<'a>(
         Type::Super(bound) | Type::Extends(bound) => bound,
         other => other,
     };
-    if let (Some(rest), Type::Array(element)) = (sig.strip_prefix('['), target) {
+    if let (Some(rest), Type::Array(element, _)) = (sig.strip_prefix('['), target) {
         *sig = rest;
         return bind_result(sig, element, vars, argument_classes, lower_bounds);
     }
@@ -357,7 +357,7 @@ fn bind_result<'a>(
 /// A local class in an instance of a generic type carries that instantiation even when unnamed in the source.
 pub(super) fn local_cast_type(classes: &Classes<'_>, ty: &Type) -> Result<Option<Type>> {
     match ty {
-        Type::Array(element) => {
+        Type::Array(element, _) => {
             return Ok(local_cast_type(classes, element)?.map(|ty| ty.array_of(1)));
         }
         Type::Member(outer, inner) => {
@@ -444,7 +444,7 @@ pub(super) fn narrowing_type(
                     constrain(x, y, vars);
                 }
             }
-            (Type::Array(x), Type::Array(y)) => constrain(x, y, vars),
+            (Type::Array(x, _), Type::Array(y, _)) => constrain(x, y, vars),
             (Type::Member(a, b), Type::Member(x, y)) => {
                 constrain(a, x, vars);
                 constrain(b, y, vars);
@@ -814,7 +814,7 @@ fn nested_wildcard(ty: &Type) -> bool {
     fn contains(ty: &Type) -> bool {
         match ty {
             Type::Wildcard | Type::Super(_) | Type::Extends(_) => true,
-            Type::Array(t) => contains(t),
+            Type::Array(t, _) => contains(t),
             Type::Member(outer, inner) => contains(outer) || contains(inner),
             Type::Parameterized(_, args) => args.iter().any(contains),
             _ => false,
@@ -826,7 +826,7 @@ fn nested_wildcard(ty: &Type) -> bool {
             t => t,
         };
         match inner {
-            Type::Array(t) => contains(t),
+            Type::Array(t, _) => contains(t),
             _ => inner.direct_arguments().iter().any(contains),
         }
     })
@@ -969,7 +969,7 @@ fn target_bindings(
             }
             Some(())
         }
-        (Type::Array(a), Type::Array(b)) => target_bindings(classes, a, b, values),
+        (Type::Array(a, _), Type::Array(b, _)) => target_bindings(classes, a, b, values),
         _ => types::same_type(pattern, target).then_some(()),
     }
 }

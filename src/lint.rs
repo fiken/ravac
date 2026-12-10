@@ -974,7 +974,7 @@ impl WarningKind {
                     .map(|(i, ty)| {
                         if *varargs
                             && i + 1 == params.len()
-                            && let Type::Array(element) = ty
+                            && let Type::Array(element, _) = ty
                         {
                             format!("{}...", printer.print(element))
                         } else {

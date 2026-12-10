@@ -313,7 +313,7 @@ pub(crate) fn as_super_in_header(
 pub(crate) fn fixed_type(ty: &Type) -> bool {
     match ty {
         Type::Variable(..) | Type::Inference(_) | Type::Capture(_) | Type::Intersection(_) => false,
-        Type::Array(t) | Type::Extends(t) | Type::Super(t) => fixed_type(t),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => fixed_type(t),
         Type::Parameterized(_, args) => args.iter().all(fixed_type),
         Type::Member(outer, inner) => fixed_type(outer) && fixed_type(inner),
         _ => true,

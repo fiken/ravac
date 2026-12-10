@@ -77,9 +77,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             self.unchecked = true;
             return Ok(());
         }
-        if let Type::Array(te) = t
+        if let Type::Array(te, _) = t
             && let Type::Parameterized(name, _) = te.as_ref()
-            && let Type::Array(se) = s
+            && let Type::Array(se, _) = s
             && matches!(
                 types::as_super(self.classes, se, name),
                 Ok(Some(Type::Object(_)))
@@ -172,16 +172,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     _ => Err(()),
                 }
             }
-            Type::Array(_) if matches!(s, Type::Capture(_)) => {
+            Type::Array(..) if matches!(s, Type::Capture(_)) => {
                 self.subtype(s.capture_upper_bound(), t)
             }
-            Type::Array(te) => {
+            Type::Array(te, _) => {
                 let se = match s {
-                    Type::Array(se) => se.as_ref().clone(),
+                    Type::Array(se, _) => se.as_ref().clone(),
                     Type::Intersection(bs) => bs
                         .iter()
                         .find_map(|b| match b {
-                            Type::Array(e) => Some(e.as_ref().clone()),
+                            Type::Array(e, _) => Some(e.as_ref().clone()),
                             _ => None,
                         })
                         .ok_or(())?,
@@ -326,7 +326,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.equal(o1, o2)?;
                 self.equal(i1, i2)
             }
-            (Type::Array(x), Type::Array(y)) => self.equal(x, y),
+            (Type::Array(x, _), Type::Array(y, _)) => self.equal(x, y),
             (Type::Extends(x), Type::Extends(y)) | (Type::Super(x), Type::Super(y)) => {
                 self.equal(x, y)
             }
@@ -625,7 +625,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     pub(super) fn operand(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
         if poly(arg) {
-            if matches!(f, Type::Array(_)) {
+            if matches!(f, Type::Array(..)) {
                 return None;
             }
             if self.proper_first && pertinent(ctx, arg, f) {
@@ -886,7 +886,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let Some(array) = array else {
             return tail.is_empty().then_some(());
         };
-        let Type::Array(element) = array else {
+        let Type::Array(element, _) = array else {
             return None;
         };
         if let [last] = tail
@@ -1373,7 +1373,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         markers(bound, out);
                     }
                 }
-                Type::Array(e) | Type::Extends(e) | Type::Super(e) => markers(e, out),
+                Type::Array(e, _) | Type::Extends(e) | Type::Super(e) => markers(e, out),
                 Type::Parameterized(_, args) | Type::Intersection(args) => {
                     args.iter().for_each(|a| markers(a, out));
                 }

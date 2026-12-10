@@ -131,7 +131,7 @@ fn invocation(
     if applicable.is_none() && varargs && actual.len() + 1 >= params.len() {
         let mut attempt = solver.clone();
         let (last, fixed) = params.split_last()?;
-        let Type::Array(component) = last else {
+        let Type::Array(component, _) = last else {
             return None;
         };
         let ok = actual[..fixed.len()]
@@ -915,7 +915,7 @@ pub(super) fn argument_target_uncached(
             total != params.len() || index + 1 >= params.len() && (poly(arg) || branch_lambda)
         });
     let component = match params.last() {
-        Some(Type::Array(c)) if expanded => Some((**c).clone()),
+        Some(Type::Array(c, _)) if expanded => Some((**c).clone()),
         _ => None,
     };
     let param_for = |j: usize| -> Option<Type> {
@@ -1303,7 +1303,7 @@ pub(super) fn replace_types(t: &Type, pairs: &[(Type, Type)]) -> Type {
             replace_types(outer, pairs).into(),
             replace_types(inner, pairs).into(),
         ),
-        Type::Array(e) => Type::Array(replace_types(e, pairs).into()),
+        Type::Array(e, _) => replace_types(e, pairs).array_of(1),
         Type::Extends(b) => Type::Extends(replace_types(b, pairs).into()),
         Type::Super(b) => Type::Super(replace_types(b, pairs).into()),
         _ => t.clone(),
@@ -1324,7 +1324,7 @@ pub(in crate::compile) fn uncapture(t: &Type, arg: &Expr) -> Type {
         Type::Member(outer, inner) => {
             Type::Member(uncapture(outer, arg).into(), uncapture(inner, arg).into())
         }
-        Type::Array(e) => Type::Array(uncapture(e, arg).into()),
+        Type::Array(e, _) => uncapture(e, arg).array_of(1),
         Type::Extends(b) => Type::Extends(uncapture(b, arg).into()),
         Type::Super(b) => Type::Super(uncapture(b, arg).into()),
         _ => t.clone(),

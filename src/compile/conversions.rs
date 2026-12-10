@@ -12,7 +12,7 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
     if from == to {
         return Ok(false);
     }
-    if let (Type::Array(element), Type::Array(target)) = (from, to) {
+    if let (Type::Array(element, _), Type::Array(target, _)) = (from, to) {
         return unchecked_cast(ctx, element, target);
     }
     if !matches!(to, Type::Variable(..) | Type::Capture(_))

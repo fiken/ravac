@@ -258,7 +258,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.classes,
         )?;
         check_type(ty, self.classes)?;
-        if !matches!(ty, Type::Array(_)) {
+        if !matches!(ty, Type::Array(..)) {
             self.illegal_initializer(Some(ty), values, offset);
             self.failed_value_site = Some(offset);
             self.code.default_value(ty);

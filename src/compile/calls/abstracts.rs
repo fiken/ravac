@@ -64,7 +64,7 @@ impl<'a> Candidate<'a> {
         fn parameterized(t: &Type) -> bool {
             match t {
                 Type::Parameterized(..) | Type::Member(..) => true,
-                Type::Array(element) => parameterized(element),
+                Type::Array(element, _) => parameterized(element),
                 Type::Variable(_, bound) => {
                     matches!(
                         *bound.resolved(),

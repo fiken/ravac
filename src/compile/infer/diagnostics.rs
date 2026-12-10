@@ -666,7 +666,7 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
     let varargs = method.flags & VARARGS != 0;
     let fixed = params.len().checked_sub(usize::from(varargs))?;
     let element = match params.last() {
-        Some(Type::Array(element)) if varargs => Some(&**element),
+        Some(Type::Array(element, _)) if varargs => Some(&**element),
         _ => None,
     };
     if args.len() < fixed || !varargs && args.len() != fixed {
@@ -1302,7 +1302,7 @@ pub(in crate::compile) fn applicability_error(
     };
     let fixed = params.len().saturating_sub(1);
     if method.flags & VARARGS != 0 {
-        let Some(Type::Array(component)) = params.pop() else {
+        let Some(Type::Array(component, _)) = params.pop() else {
             return None;
         };
         if actual.len() < params.len() {

@@ -26,7 +26,7 @@ pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Typ
         return Ok(true);
     }
     match (left, right) {
-        (Type::Array(a), Type::Array(b))
+        (Type::Array(a, _), Type::Array(b, _))
         | (Type::Super(a), Type::Super(b))
         | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),
         (Type::Member(a, inner), Type::Member(b, other)) => {
@@ -114,7 +114,7 @@ pub(crate) fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
                 .collect();
             Type::Parameterized(name.clone(), args)
         }
-        Type::Array(item) => Type::Array(unbounded_wildcards(classes, item).into()),
+        Type::Array(item, _) => unbounded_wildcards(classes, item).array_of(1),
         Type::Extends(bound) => Type::Extends(unbounded_wildcards(classes, bound).into()),
         Type::Super(bound) => Type::Super(unbounded_wildcards(classes, bound).into()),
         Type::Member(outer, inner) => Type::Member(
@@ -156,7 +156,7 @@ pub(crate) fn same_type(a: &Type, b: &Type) -> bool {
         (Type::Wildcard, Type::Extends(t)) | (Type::Extends(t), Type::Wildcard) => {
             matches!(t.as_ref(),Type::Object(n) if n=="java/lang/Object")
         }
-        (Type::Array(a), Type::Array(b))
+        (Type::Array(a, _), Type::Array(b, _))
         | (Type::Extends(a), Type::Extends(b))
         | (Type::Super(a), Type::Super(b)) => same_type(a, b),
         (Type::Parameterized(a, x), Type::Parameterized(b, y)) => a == b && same_types(x, y),

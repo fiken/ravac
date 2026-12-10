@@ -44,7 +44,7 @@ fn ivar(t: &Type) -> Option<usize> {
 fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     match t {
         Type::Inference(i) => f(*i as usize),
-        Type::Array(e) | Type::Extends(e) | Type::Super(e) => visit(e, f),
+        Type::Array(e, _) | Type::Extends(e) | Type::Super(e) => visit(e, f),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().for_each(|a| visit(a, f));
         }

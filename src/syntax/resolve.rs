@@ -194,7 +194,7 @@ impl Imports {
             return true;
         }
         let mut element = ty;
-        while let Type::Array(inner) = element {
+        while let Type::Array(inner, _) = element {
             element = inner;
         }
         let (binary, parameterized) = match element {

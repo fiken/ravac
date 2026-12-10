@@ -676,7 +676,7 @@ impl Parser<'_> {
             DimensionMode::Type,
         )?;
         if let Some(site) = site
-            && !matches!(ty, Type::Array(_))
+            && !matches!(ty, Type::Array(..))
         {
             if *site == name
                 && let Some(pos) = leading
@@ -1061,7 +1061,7 @@ impl Parser<'_> {
             return Ok(());
         }
         let mut leaf = ty;
-        while let Type::Array(t) = leaf {
+        while let Type::Array(t, _) = leaf {
             leaf = t;
         }
         let Type::Object(name) = leaf else {
@@ -1123,7 +1123,7 @@ impl Parser<'_> {
             return Ok(());
         }
         let mut leaf = ty;
-        while let Type::Array(t) = leaf {
+        while let Type::Array(t, _) = leaf {
             leaf = t;
         }
         let Type::Object(name) = leaf else {
@@ -1845,7 +1845,7 @@ impl Parser<'_> {
         }
         let mut element = &base;
         let mut available = usize::from(u8::MAX);
-        while let Type::Array(inner) = element {
+        while let Type::Array(inner, _) = element {
             available -= 1;
             element = inner;
         }

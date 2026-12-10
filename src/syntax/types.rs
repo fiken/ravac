@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Type {
     Float,
     Double,
@@ -13,7 +13,7 @@ pub enum Type {
     Boolean,
     Int,
     Void,
-    Array(Box<Type>),
+    Array(Box<Type>, ArrayAnnotations),
     Object(ClassRef),
     Variable(String, VariableBound),
     /// An inference variable (JLS 18.1.1), by index in its inference context. Behaves as a type
@@ -33,6 +33,60 @@ pub enum Type {
     /// javac's `noType`, given to some bindings of erroneous patterns. Related like the error
     /// type.
     None,
+}
+
+/// The type annotations of an array type, as javac prints them. Equality and hashing ignore them.
+#[derive(Clone, Default)]
+pub struct ArrayAnnotations(Option<Rc<Vec<Rc<str>>>>);
+
+impl ArrayAnnotations {
+    pub fn list(&self) -> &[Rc<str>] {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    pub fn annotate(&mut self, annotation: Rc<str>) {
+        Rc::make_mut(self.0.get_or_insert_default()).push(annotation);
+    }
+}
+
+impl PartialEq for ArrayAnnotations {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ArrayAnnotations {}
+
+impl std::fmt::Debug for Type {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Float => f.write_str("Float"),
+            Self::Double => f.write_str("Double"),
+            Self::Char => f.write_str("Char"),
+            Self::Byte => f.write_str("Byte"),
+            Self::Short => f.write_str("Short"),
+            Self::Long => f.write_str("Long"),
+            Self::Boolean => f.write_str("Boolean"),
+            Self::Int => f.write_str("Int"),
+            Self::Void => f.write_str("Void"),
+            Self::Array(element, _) => f.debug_tuple("Array").field(element).finish(),
+            Self::Object(class) => f.debug_tuple("Object").field(class).finish(),
+            Self::Variable(name, bound) => f.debug_tuple("Variable").field(name).field(bound).finish(),
+            Self::Inference(index) => f.debug_tuple("Inference").field(index).finish(),
+            Self::Capture(c) => f.debug_tuple("Capture").field(c).finish(),
+            Self::Intersection(bounds) => f.debug_tuple("Intersection").field(bounds).finish(),
+            Self::Parameterized(class, args) => {
+                f.debug_tuple("Parameterized").field(class).field(args).finish()
+            }
+            Self::Member(outer, inner) => f.debug_tuple("Member").field(outer).field(inner).finish(),
+            Self::Wildcard => f.write_str("Wildcard"),
+            Self::Extends(bound) => f.debug_tuple("Extends").field(bound).finish(),
+            Self::Super(bound) => f.debug_tuple("Super").field(bound).finish(),
+            Self::Null => f.write_str("Null"),
+            Self::Error(original) => f.debug_tuple("Error").field(original).finish(),
+            Self::None => f.write_str("None"),
+        }
+    }
 }
 
 /// A class name in a type, with the type annotations of that use. Equality, order and hashing
@@ -421,7 +475,7 @@ impl std::hash::Hash for Type {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
         match self {
-            Self::Array(t) | Self::Extends(t) | Self::Super(t) => t.hash(state),
+            Self::Array(t, _) | Self::Extends(t) | Self::Super(t) => t.hash(state),
             Self::Object(name) => name.hash(state),
             Self::Variable(name, _) => name.hash(state),
             Self::Inference(index) => index.hash(state),
@@ -538,7 +592,7 @@ impl Type {
             Self::Member(owner, member) => {
                 Ok(owner.erroneous(missing)? || member.erroneous(missing)?)
             }
-            Self::Array(ty) => ty.erroneous(missing),
+            Self::Array(ty, _) => ty.erroneous(missing),
             _ => Ok(false),
         }
     }
@@ -571,7 +625,7 @@ impl Type {
             Self::Inference(_) => Some("java/lang/Object".into()),
             Self::Capture(c) => c.upper.class_name(),
             Self::Intersection(bounds) => bounds[0].class_name(),
-            Self::Array(_) => Some(self.descriptor().into()),
+            Self::Array(..) => Some(self.descriptor().into()),
             Self::Error(Some(original)) => original.class_name(),
             _ => self.declared_name().map(Into::into),
         }
@@ -586,7 +640,7 @@ impl Type {
             Self::Variable(..) | Self::Inference(_) | Self::Intersection(_) | Self::Capture(_) => {
                 false
             }
-            Self::Array(element) => element.reifiable(),
+            Self::Array(element, _) => element.reifiable(),
             Self::Member(outer, inner) => outer.reifiable() && inner.reifiable(),
             Self::Parameterized(_, args) => args.iter().all(Self::unbounded_wildcard),
             _ => true,
@@ -631,13 +685,13 @@ impl Type {
         Ok(self.array_of(n))
     }
     pub fn array_of(self, dimensions: usize) -> Self {
-        (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
+        (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t), ArrayAnnotations::default()))
     }
     pub(crate) fn denotable(&self) -> bool {
         match self {
             Self::Variable(name, _) if name.starts_with(FRESH_VARIABLE) => false,
             Self::Intersection(_) | Self::Capture(_) => false,
-            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.denotable(),
+            Self::Array(t, _) | Self::Super(t) | Self::Extends(t) => t.denotable(),
             Self::Member(owner, member) => owner.denotable() && member.denotable(),
             Self::Parameterized(_, args) => args.iter().all(Self::denotable),
             _ => true,
@@ -701,7 +755,7 @@ impl Type {
                 }
                 projected.map(Self::Intersection)
             }
-            Self::Array(t) => t
+            Self::Array(t, _) => t
                 .project(upwards, visiting)?
                 .map(|element| element.array_of(1)),
             Self::Parameterized(name, args) => {
@@ -736,7 +790,7 @@ impl Type {
     pub(crate) fn contains_variable(&self, check: &impl Fn(&Type) -> bool) -> bool {
         match self {
             Self::Variable(..) | Self::Inference(_) => check(self),
-            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_variable(check),
+            Self::Array(t, _) | Self::Super(t) | Self::Extends(t) => t.contains_variable(check),
             Self::Parameterized(_, args) | Self::Intersection(args) => {
                 args.iter().any(|t| t.contains_variable(check))
             }
@@ -755,7 +809,7 @@ impl Type {
         match self {
             Self::Capture(_) => true,
             Self::Variable(_, t) => t.contains_capture(),
-            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_capture(),
+            Self::Array(t, _) | Self::Super(t) | Self::Extends(t) => t.contains_capture(),
             Self::Member(owner, t) => owner.contains_capture() || t.contains_capture(),
             Self::Intersection(ts) | Self::Parameterized(_, ts) => {
                 ts.iter().any(Self::contains_capture)
@@ -770,7 +824,7 @@ impl Type {
             Self::Parameterized(_, args) | Self::Intersection(args) => {
                 args.iter().any(|t| t.captures_from(expr))
             }
-            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.captures_from(expr),
+            Self::Array(t, _) | Self::Super(t) | Self::Extends(t) => t.captures_from(expr),
             _ => false,
         }
     }
@@ -791,7 +845,7 @@ impl Type {
             Self::Float => out.push('F'),
             Self::Double => out.push('D'),
             Self::Void => out.push('V'),
-            Self::Array(element) => {
+            Self::Array(element, _) => {
                 out.push('[');
                 element.push_descriptor(out);
             }
@@ -832,7 +886,7 @@ impl Type {
 
     pub fn erased(&self) -> Self {
         match self {
-            Self::Array(element) => Self::Array(Box::new(element.erased())),
+            Self::Array(element, _) => element.erased().array_of(1),
             Self::Variable(_, bound) => bound.erased(),
             Self::Inference(_) => Self::Object("java/lang/Object".into()),
             Self::Extends(bound) => bound.erased(),
@@ -862,7 +916,7 @@ impl Type {
                 let prefix = outer.class_name().unwrap().len() + 2;
                 out.replace_range(start..start + prefix, "");
             }
-            Self::Array(element) => {
+            Self::Array(element, _) => {
                 out.push('[');
                 element.push_signature(out);
             }
@@ -899,7 +953,7 @@ impl Type {
     /// Whether `signature` equals `descriptor`.
     pub fn signature_is_descriptor(&self) -> bool {
         match self {
-            Self::Array(element) => element.signature_is_descriptor(),
+            Self::Array(element, _) => element.signature_is_descriptor(),
             Self::Member(..)
             | Self::Variable(..)
             | Self::Inference(_)
@@ -920,7 +974,7 @@ impl Type {
                 | Self::Object(_)
                 | Self::Member(..)
                 | Self::Parameterized(..)
-                | Self::Array(_)
+                | Self::Array(..)
                 | Self::Null
                 | Self::Error(_)
                 | Self::None
@@ -967,7 +1021,7 @@ fn map_leaves(t: &Type, replace: &mut impl FnMut(&Type) -> Option<Type>) -> Type
             Box::new(map_leaves(outer, replace)),
             Box::new(map_leaves(inner, replace)),
         ),
-        Type::Array(t) => map_leaves(t, replace).array_of(1),
+        Type::Array(t, _) => map_leaves(t, replace).array_of(1),
         Type::Extends(t) => Type::Extends(Box::new(map_leaves(t, replace))),
         Type::Super(t) => Type::Super(Box::new(map_leaves(t, replace))),
         _ => t.clone(),

@@ -94,7 +94,7 @@ pub(crate) fn glb(classes: &Classes, types: Vec<Type>) -> Type {
                     .is_none_or(|c| c.flags & INTERFACE == 0),
                 _ => false,
             };
-            if minimal.iter().any(|ty| matches!(ty, Type::Array(_)))
+            if minimal.iter().any(|ty| matches!(ty, Type::Array(..)))
                 || minimal.iter().filter(|t| class(t)).count() > 1
             {
                 // As javac does, retry with lower-bounded capture variables

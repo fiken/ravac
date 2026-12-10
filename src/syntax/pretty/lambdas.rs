@@ -121,7 +121,7 @@ impl Printer<'_, '_> {
             out.push_str("strictfp ");
         }
         // javac builds the result tree from the type symbol; every array has the synthetic Array symbol.
-        let result = if matches!(method.ret.erased(), Type::Array(_)) {
+        let result = if matches!(method.ret.erased(), Type::Array(..)) {
             ".Array".to_owned()
         } else {
             self.generated_type(&method.ret.erased())?

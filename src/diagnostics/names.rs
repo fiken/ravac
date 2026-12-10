@@ -61,7 +61,7 @@ impl SimpleNames {
                 }
                 self.add(classes, bound);
             }
-            Type::Array(t) | Type::Extends(t) | Type::Super(t) => self.add(classes, t),
+            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => self.add(classes, t),
             Type::Intersection(bounds) => {
                 for t in bounds {
                     self.add(classes, t);
@@ -100,7 +100,7 @@ impl SimpleNames {
                 self.add_sibling_captures(classes, outer, site);
                 self.add_sibling_captures(classes, inner, site);
             }
-            Type::Array(t) | Type::Extends(t) | Type::Super(t) => {
+            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => {
                 self.add_sibling_captures(classes, t, site);
             }
             Type::Intersection(bounds) => {
@@ -245,7 +245,7 @@ pub fn type_parameters(classes: &Classes<'_>, vars: &str) -> String {
 pub fn mentions_variable(ty: &Type, name: &str) -> bool {
     match ty {
         Type::Variable(v, _) => v == name,
-        Type::Array(t) | Type::Extends(t) | Type::Super(t) => mentions_variable(t, name),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => mentions_variable(t, name),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().any(|t| mentions_variable(t, name))
         }

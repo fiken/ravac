@@ -29,7 +29,7 @@ pub(crate) struct TypeSite {
 pub(crate) fn may_require_identity(ty: &Type) -> bool {
     match ty {
         Type::Parameterized(..) | Type::Member(..) | Type::Variable(..) | Type::Capture(..) => true,
-        Type::Array(t) | Type::Extends(t) | Type::Super(t) => may_require_identity(t),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => may_require_identity(t),
         Type::Intersection(ts) => ts.iter().any(may_require_identity),
         _ => false,
     }
@@ -56,7 +56,7 @@ fn requires(ty: &Type, classes: &Classes<'_>, seen: &mut HashSet<*const Type>) -
         Type::Member(outer, inner) => {
             requires(outer, classes, seen) || requires(inner, classes, seen)
         }
-        Type::Array(t) | Type::Super(t) | Type::Extends(t) => requires(t, classes, seen),
+        Type::Array(t, _) | Type::Super(t) | Type::Extends(t) => requires(t, classes, seen),
         Type::Intersection(ts) => ts.iter().any(|t| requires(t, classes, seen)),
         Type::Variable(_, bound) => {
             let bound = bound.resolved();

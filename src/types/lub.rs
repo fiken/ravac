@@ -80,7 +80,7 @@ pub(crate) fn collapse_wildcards(t: &Type) -> Type {
             collapse_wildcards(outer).into(),
             collapse_wildcards(inner).into(),
         ),
-        Type::Array(element) => collapse_wildcards(element).array_of(1),
+        Type::Array(element, _) => collapse_wildcards(element).array_of(1),
         Type::Super(bound) => Type::Super(collapse_wildcards(bound).into()),
         Type::Extends(bound) => match collapse_wildcards(bound) {
             nested @ (Type::Extends(_) | Type::Wildcard) => nested,
@@ -109,18 +109,18 @@ pub(crate) fn common_type(
         let bounds: Vec<Type> = inputs.iter().map(class_bound).collect();
         return common_type(classes, &bounds, visiting);
     }
-    if let Type::Array(_) = first
+    if let Type::Array(..) = first
         && let Some(components) = inputs
             .iter()
             .map(|t| match t {
-                Type::Array(element) if element.reference() => Some((**element).clone()),
+                Type::Array(element, _) if element.reference() => Some((**element).clone()),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()
     {
         return Some(common_type(classes, &components, visiting)?.array_of(1));
     }
-    if inputs.iter().any(|t| matches!(t, Type::Array(_))) {
+    if inputs.iter().any(|t| matches!(t, Type::Array(..))) {
         let mut bounds = Vec::new();
         for name in ["java/io/Serializable", "java/lang/Cloneable"] {
             let bound = Type::Object(name.into());
