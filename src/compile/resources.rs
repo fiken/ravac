@@ -744,6 +744,7 @@ impl Context<'_, '_> {
         let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
         self.initializing = local.map(|decl| decl.name.clone());
         let declaring = std::mem::replace(&mut self.declaring, self.initializing.clone());
+        let mut erroneous = false;
         let ty = match local {
             None => match self.existing_resource(init)? {
                 Some(ty) => ty,
@@ -772,11 +773,18 @@ impl Context<'_, '_> {
                 ty.clone()
             }
             Some(_) => {
+                let failed = self.failed_value_site;
                 let ty = self.expr(init)?;
                 if ty == Type::Null {
-                    return Err("cannot infer resource type from null".into());
+                    // An erroneous initializer gives the variable javac's error type.
+                    if self.failed_value_site == failed && !erroneous_value(init, &ty) {
+                        return Err("cannot infer resource type from null".into());
+                    }
+                    erroneous = true;
+                    Type::Object("java/lang/Object".into())
+                } else {
+                    ty
                 }
-                ty
             }
         };
         self.initializing = None;
@@ -784,6 +792,12 @@ impl Context<'_, '_> {
         check_type(&ty, self.classes)?;
         let slot = self.declare_validated_at(name, &ty, local.map(|decl| decl.name_offset))?;
         self.code.store(slot, &ty)?;
+        if erroneous {
+            self.erroneous_locals.insert(self.locals.len() - 1);
+            let normal = self.handler_block(body)?;
+            self.truncate_locals(scope);
+            return Ok(normal);
+        }
         if !assignable(
             self.classes,
             &ty,
