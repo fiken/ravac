@@ -4622,20 +4622,22 @@ impl<'a> Context<'a, '_> {
                 .pool
                 .method(&array.descriptor(), "clone", "()Ljava/lang/Object;");
             code.indexed(0xb6, clone, 0);
+            // javac 21's `MemberReferenceToLambda` coerces the call to the array type, even
+            // for a `void` method.
+            let cast = if self.classes.compiler_level < 24 {
+                Some(array)
+            } else {
+                Some(&result).filter(|r| {
+                    **r != Type::Void && r.erased() != Type::Object("java/lang/Object".into())
+                })
+            };
+            if let Some(name) = cast.and_then(|t| t.erased().class_name().map(Cow::into_owned)) {
+                code.indexed(0xc0, self.pool.class(&name), 0);
+            }
             if result == Type::Void {
                 code.op(0x57, -1);
                 code.op(0xb1, 0);
             } else {
-                // javac 21's `MemberReferenceToLambda` coerces the call to the array type.
-                let cast = if self.classes.compiler_level < 24 {
-                    Some(array)
-                } else {
-                    Some(&result).filter(|r| r.erased() != Type::Object("java/lang/Object".into()))
-                };
-                if let Some(name) = cast.and_then(|t| t.erased().class_name().map(Cow::into_owned))
-                {
-                    code.indexed(0xc0, self.pool.class(&name), 0);
-                }
                 code.op(0xb0, -1);
             }
             let body = self.prepare_synthetic(
