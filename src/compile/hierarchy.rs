@@ -151,7 +151,7 @@ pub(crate) fn check_inheritance(
                 })?;
                 // javac's Attr goes on after TypeEnter's supertype errors.
                 for (offset, msg) in found {
-                    if offset == sites.declaration {
+                    if msg.contains("invalid.supertype.record") || msg.starts_with("only records") {
                         report(file, offset, msg);
                     } else {
                         recovered.push((file, offset, msg));
