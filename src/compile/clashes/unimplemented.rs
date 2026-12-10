@@ -97,18 +97,27 @@ pub(in crate::compile) fn override_clash(
             && finder.inherited_in((owner, m), origin)
     });
     let this = (origin, sym);
+    let mut own = None;
+    let mut others: Vec<Option<Option<Signature>>> = (0..members.len()).map(|_| None).collect();
     for &m1 in &members {
         if !finder.overrides_with(this, m1, false) {
             continue;
         }
-        for &m2 in &members {
-            if same(m1, m2) {
+        for (i, &m2) in members.iter().enumerate() {
+            if same(m1, m2) || !m2.1.same_erased_parameters(m1.1) {
                 continue;
             }
-            let Some((own, other)) = finder.signatures(receiver, this, m2) else {
+            let Some(own) = own
+                .get_or_insert_with(|| Member::new(this.0, this.1).adapt(classes, receiver, "M"))
+            else {
+                return None;
+            };
+            let Some(other) = others[i]
+                .get_or_insert_with(|| Member::new(m2.0, m2.1).adapt(classes, receiver, "M"))
+            else {
                 continue;
             };
-            if !own.subsignature(&other) && m2.1.same_erased_parameters(m1.1) {
+            if !own.subsignature(other) {
                 let direct = same(m1, this);
                 return Some(clash(
                     classes,
