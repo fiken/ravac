@@ -24,7 +24,9 @@ JDKS = {
 }
 JAVA_OPTS = ["-Duser.language=en", "-Duser.country=US", "-Dfile.encoding=UTF-8"]
 # Cases left out of runs. Both javac and ravac overflow the stack on undecidable subtyping (disabled in ECJ too).
-DISABLED = {"GenericTypeTest._test1397"}
+# MethodVerifyTest.test140: javac's Check.firstIncompatibility iterates a HashMap keyed on
+# identity hash codes, so the reported interface pair varies between runs.
+DISABLED = {"GenericTypeTest._test1397", "MethodVerifyTest.test140"}
 
 
 def fetch(args):
