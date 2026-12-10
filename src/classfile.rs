@@ -2510,11 +2510,20 @@ pub fn encode(
         } else {
             method
         };
-        let flags = if classes.target_level >= 17 {
+        let mut flags = if classes.target_level >= 17 {
             method.flags & !crate::syntax::STRICTFP
         } else {
             method.flags
         };
+        if method.name == "<init>"
+            && flags & crate::syntax::PRIVATE != 0
+            && classes
+                .relaxed_constructors
+                .borrow()
+                .contains(&(class.name.clone(), class.binary_descriptor(method)))
+        {
+            flags &= !crate::syntax::PRIVATE;
+        }
         u2(&mut body, flags);
         u2(&mut body, pool.utf(&method.name));
         u2(&mut body, pool.descriptor(&class.binary_descriptor(method)));

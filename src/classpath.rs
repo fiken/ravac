@@ -1134,6 +1134,9 @@ pub struct Classes<'a> {
     pub access_numbers: RefCell<HashMap<String, Vec<String>>>,
     pub access_placeholders: std::cell::Cell<usize>,
     pub access_sequence: std::cell::Cell<usize>,
+    /// Private constructors of local classes that javac makes package-private when another
+    /// class calls them.
+    pub relaxed_constructors: RefCell<crate::hash::HashSet<(String, String)>>,
     /// Access methods first used in each class's lambda bodies, by lambda.
     pub lambda_accesses: RefCell<HashMap<String, Vec<Vec<(String, String, usize)>>>>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
@@ -1298,6 +1301,7 @@ impl<'a> Classes<'a> {
             access_numbers: Default::default(),
             access_placeholders: Default::default(),
             access_sequence: Default::default(),
+            relaxed_constructors: Default::default(),
             lambda_accesses: Default::default(),
             local_groups: Default::default(),
             local_hosts: Default::default(),

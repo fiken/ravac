@@ -312,6 +312,15 @@ pub(super) fn constructor_bridge(
         return Ok(None);
     }
     let descriptor = owner.binary_descriptor(target);
+    // javac's `Lower.needsPrivateAccess` makes a private constructor of a local class
+    // package-private instead.
+    if locally_nested(owner, classes)? {
+        classes
+            .relaxed_constructors
+            .borrow_mut()
+            .insert((owner.name.clone(), descriptor));
+        return Ok(None);
+    }
     let mut bridges = owner.protected_calls.borrow_mut();
     if let Some(index) = bridges
         .iter()
@@ -503,6 +512,20 @@ fn number_accesses(classes: &Classes<'_>, pool: &mut Pool, entries: Vec<(String,
     }
     if !renames.is_empty() {
         pool.rename_utf8(&renames);
+    }
+}
+
+/// Whether `class` is a local or anonymous class, or nested in one.
+fn locally_nested(class: &Class, classes: &Classes<'_>) -> Result<bool> {
+    let mut current = class;
+    loop {
+        if current.local.is_some() || current.anonymous.is_some() {
+            return Ok(true);
+        }
+        let Some(outer) = current.enclosing.as_deref() else {
+            return Ok(false);
+        };
+        current = classes.get(outer)?;
     }
 }
 
