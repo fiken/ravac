@@ -1247,7 +1247,7 @@ impl<'a> Context<'a, '_> {
         self.load_lexical_this_at(scope, site)
     }
 
-    fn lexically_encloses(&self, name: &str) -> Result<bool> {
+    pub(super) fn lexically_encloses(&self, name: &str) -> Result<bool> {
         let mut scope = self.class;
         while let Some(enclosing) = &scope.enclosing {
             if enclosing == name {

@@ -1427,7 +1427,11 @@ impl<'a> Context<'a, '_> {
                 let order = if lambda.erroneous_parameters.is_empty() {
                     lambda.offset
                 } else {
-                    lambda.parameter_offsets.last().copied().unwrap_or(lambda.offset)
+                    lambda
+                        .parameter_offsets
+                        .last()
+                        .copied()
+                        .unwrap_or(lambda.offset)
                 };
                 self.attribution_error(
                     lambda.offset,
@@ -4065,6 +4069,19 @@ impl<'a> Context<'a, '_> {
             self.materialized_qualifier(base, CallContext::standalone(base))?
         };
         match qualifier {
+            // javac types a simple inner class name in its generic outer class as `Outer<T>.Inner`.
+            Qualifier::Class(owner)
+                if name == "<init>"
+                    && matches!(base, Expr::Name(..))
+                    && !owner
+                        .signature
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with('<'))
+                    && let Some(outer) = owner.outer_instance()
+                    && (self.class.name == outer || self.lexically_encloses(outer)?) =>
+            {
+                Ok((generics::instance_type(self.classes, owner)?, true, None))
+            }
             Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
             Qualifier::Value(ty) => Ok((ty, false, None)),
             Qualifier::Missing(offset, kind) => {
