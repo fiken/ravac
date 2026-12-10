@@ -69,6 +69,12 @@ enum Problem {
         owner: String,
         method: bool,
     },
+    /// A record component or, with `accessor`, its accessor.
+    DuplicateRecordMember {
+        name: String,
+        owner: String,
+        accessor: bool,
+    },
     Receiver(Receiver),
     /// Classes in a qualified type name and their preceding dot positions. javac reports the first
     /// class inaccessible from the lexically enclosing classes in `context`.
@@ -528,6 +534,26 @@ impl EnterIssue {
                 return Ok(Some(crate::diagnostics::duplicate_variable(
                     name, kind, &symbol, None, raw,
                 )));
+            }
+            Problem::DuplicateRecordMember {
+                name,
+                owner,
+                accessor,
+            } => {
+                let class = classes.get(owner)?;
+                let (kind, symbol) = crate::diagnostics::variable_owner(classes, class, raw);
+                return Ok(Some(match (accessor, raw) {
+                    (true, true) => format!(
+                        "compiler.err.already.defined: kindname.method, {name}(), kindname.{kind}, {symbol}"
+                    ),
+                    (false, true) => format!(
+                        "compiler.err.already.defined: kindname.record.component, {name}, kindname.{kind}, {symbol}"
+                    ),
+                    (true, false) => format!("method {name}() is already defined in {kind} {symbol}"),
+                    (false, false) => {
+                        format!("record component {name} is already defined in {kind} {symbol}")
+                    }
+                }));
             }
             Problem::DuplicateTypeParameter {
                 name,
@@ -1123,6 +1149,23 @@ impl Parser<'_> {
                 name: name.into(),
                 owner: owner.into(),
                 method: method.map(|(name, previous)| (name.to_owned(), previous.clone())),
+            },
+        );
+    }
+
+    pub(super) fn duplicate_record_member(
+        &mut self,
+        offset: usize,
+        name: &str,
+        owner: &str,
+        accessor: bool,
+    ) {
+        self.record_enter_issue(
+            offset,
+            Problem::DuplicateRecordMember {
+                name: name.to_owned(),
+                owner: owner.to_owned(),
+                accessor,
             },
         );
     }

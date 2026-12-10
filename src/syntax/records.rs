@@ -1,9 +1,9 @@
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn record_components(&mut self) -> Result<Vec<RecordComponent>> {
-        let mut components = vec![];
-        let mut names = HashSet::default();
+    pub(super) fn record_components(&mut self, owner: &str) -> Result<Vec<RecordComponent>> {
+        let mut components: Vec<RecordComponent> = vec![];
+        let mut duplicates = vec![];
         if !self.take("(") {
             let error = self.expected(&["("]);
             if !self.recover_syntax_error() {
@@ -23,11 +23,15 @@ impl Parser<'_> {
                     break;
                 }
             };
-            if !names.insert(component.name.clone()) {
-                return Err(format!("duplicate record component {}", component.name));
-            }
             let varargs = component.varargs;
-            components.push(component);
+            // javac enters the field, the canonical constructor's parameter and the accessor of
+            // each component, and reports each duplicate in turn.
+            if let Some(first) = components.iter().find(|c| c.name == component.name) {
+                self.duplicate_record_member(site, &component.name, owner, false);
+                duplicates.push((first.type_offset, component));
+            } else {
+                components.push(component);
+            }
             if self.take(")") {
                 break;
             }
@@ -43,8 +47,43 @@ impl Parser<'_> {
                     .push((site, DeclarationError::VarargsNotLast));
             }
         }
+        if !duplicates.is_empty() {
+            self.record_duplicates.insert(owner.into(), duplicates);
+        }
         components.shrink_to_fit();
         Ok(components)
+    }
+
+    /// javac enters the compact constructor's parameters from all components.
+    pub(super) fn duplicate_compact_parameters(&mut self, owner: &str) {
+        let Some(duplicates) = self.record_duplicates.get(owner) else {
+            return;
+        };
+        let duplicates: Vec<_> = duplicates
+            .iter()
+            .map(|(_, c)| (c.type_offset, c.name.clone(), c.ty.clone()))
+            .collect();
+        for (offset, name, ty) in duplicates {
+            self.duplicate_variable(offset, &name, owner, Some(("<init>", &ty)));
+        }
+    }
+
+    /// javac adds an accessor for each component without an explicit one.
+    pub(super) fn duplicate_accessors(&mut self, class: &Class) {
+        let Some(duplicates) = self.record_duplicates.remove(&class.name) else {
+            return;
+        };
+        let mut reported = HashSet::default();
+        for (first, duplicate) in &duplicates {
+            if !class
+                .methods
+                .iter()
+                .any(|m| m.name == duplicate.name && m.params.is_empty())
+                && reported.insert(&duplicate.name)
+            {
+                self.duplicate_record_member(*first, &duplicate.name, &class.name, true);
+            }
+        }
     }
 
     fn record_component(&mut self) -> Result<(usize, RecordComponent)> {

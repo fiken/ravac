@@ -3498,6 +3498,8 @@ struct Parser<'a> {
     class_lambdas: usize,
     /// Whether the current class is local, anonymous or nested inside either.
     in_local_class: bool,
+    /// Duplicate record components by record, with the first component's type position.
+    record_duplicates: HashMap<String, Vec<(usize, RecordComponent)>>,
     /// Number of enclosing blocks where local variables may be visible.
     block_depth: usize,
     /// Reusable working lists allow finished lists to have exact capacity.
@@ -3846,6 +3848,7 @@ impl<'a> Source<'a> {
             sealing_conflict: false,
             class_lambdas: 0,
             in_local_class: false,
+            record_duplicates: HashMap::default(),
             block_depth: 0,
             statement_pool: vec![],
             argument_pool: vec![],
@@ -5471,7 +5474,7 @@ impl<'a> Parser<'a> {
             self.imports.lexical_owners.push(name.clone());
             let component_start = self.checks.enter_issues.len();
             let start = self.words[self.pos].0;
-            let components = self.record_components()?;
+            let components = self.record_components(&name)?;
             if let Some(reads) = &mut self.checks.header_reads {
                 reads
                     .components
@@ -6549,6 +6552,9 @@ impl<'a> Parser<'a> {
             }
             let return_missing = self.checks.enter_issues.len() - return_missing_start;
             let mut vararg_site = None;
+            if compact {
+                self.duplicate_compact_parameters(&class.name);
+            }
             let mut params = if compact {
                 let components = class.components.as_ref().unwrap();
                 if components.last().is_some_and(|c| c.varargs) {
@@ -7212,6 +7218,7 @@ impl<'a> Parser<'a> {
             });
         }
         if class.components.is_some() {
+            self.duplicate_accessors(&class);
             if records::lower(&mut class, &mut static_init)?
                 && let Some(component) = class.components.as_ref().unwrap().last()
                 && component.varargs
