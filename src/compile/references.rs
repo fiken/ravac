@@ -1324,7 +1324,7 @@ impl<'a> Context<'a, '_> {
             {
                 break;
             }
-            if i >= inputs.len() {
+            if i >= inputs.len() || lambda.erroneous_parameters.contains(&i) {
                 probe.erroneous_locals.insert(index);
             }
         }
@@ -1668,10 +1668,12 @@ impl<'a> Context<'a, '_> {
         }
         for (i, (n, t)) in method.params.iter().enumerate() {
             check_type(t, self.classes)?;
-            let offset = i
-                .checked_sub(capture_count)
-                .and_then(|i| lambda.parameter_offsets.get(i).copied());
+            let parameter = i.checked_sub(capture_count);
+            let offset = parameter.and_then(|i| lambda.parameter_offsets.get(i).copied());
             inner.declare_validated_at(n, t, offset)?;
+            if parameter.is_some_and(|i| lambda.erroneous_parameters.contains(&i)) {
+                inner.erroneous_locals.insert(inner.locals.len() - 1);
+            }
         }
         for name in &erroneous_captures {
             if let Some(index) = inner.locals.iter().rposition(|(n, _)| n == name) {

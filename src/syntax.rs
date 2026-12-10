@@ -2325,6 +2325,8 @@ pub struct Lambda {
     pub body_end: usize,
     pub parameter_annotations: Vec<Vec<Annotation>>,
     pub explicit_types: Vec<Type>,
+    /// Explicit parameters whose type javac attributes as erroneous.
+    pub erroneous_parameters: Vec<usize>,
     pub params: Vec<String>,
     /// Names used in the body in source order, with `<new>X` for `new X` and `<call>m` for an
     /// unqualified call.
@@ -9655,6 +9657,7 @@ impl<'a> Parser<'a> {
         let mut parameter_offsets = vec![];
         let mut parameter_type_offsets = vec![];
         let mut explicit_types = vec![];
+        let mut erroneous_parameters = vec![];
         let mut parameter_annotations = vec![];
         if self.take("(") {
             if !self.take(")") {
@@ -9675,6 +9678,7 @@ impl<'a> Parser<'a> {
                 let enter = self.checks.enter_issues.len();
                 loop {
                     let start = self.pos;
+                    let parameter_enter = self.checks.enter_issues.len();
                     let mut kind = LambdaParameterKind::Implicit;
                     let mut varargs = false;
                     let mut missing_name = false;
@@ -9727,11 +9731,16 @@ impl<'a> Parser<'a> {
                             if missing_name {
                                 kind = LambdaParameterKind::Implicit;
                             } else {
-                                explicit_types.push(self.array_type(
-                                    ty,
-                                    dims,
-                                    self.words[self.pos].0,
-                                ));
+                                // javac attributes the lambda with an erroneous parameter type.
+                                let end = self.words[self.pos].0;
+                                let mut erroneous = false;
+                                for issue in &mut self.checks.enter_issues[parameter_enter..] {
+                                    erroneous |= issue.recover_local_type(end);
+                                }
+                                if erroneous {
+                                    erroneous_parameters.push(explicit_types.len());
+                                }
+                                explicit_types.push(self.array_type(ty, dims, end));
                             }
                         }
                         parameter_annotations.push(annotations);
@@ -9854,6 +9863,11 @@ impl<'a> Parser<'a> {
                 offset: Some(offset),
             }))
         };
+        // An erroneous type matches any descriptor parameter, so the lambda takes the
+        // descriptor's types.
+        if !erroneous_parameters.is_empty() {
+            explicit_types.clear();
+        }
         let names = self.lambda_names.pop().unwrap();
         Ok(Expr::Lambda(Box::new(Lambda {
             offset,
@@ -9864,6 +9878,7 @@ impl<'a> Parser<'a> {
             parameter_offsets,
             parameter_type_offsets,
             explicit_types,
+            erroneous_parameters,
             params,
             names,
             body,
