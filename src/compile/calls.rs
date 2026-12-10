@@ -2027,6 +2027,7 @@ impl<'a> Context<'a, '_> {
     pub(super) fn erroneous_argument(&self, arg: &Expr) -> bool {
         match arg {
             Expr::Name(name, _) => self.erroneous_local(name),
+            Expr::Erroneous(..) => true,
             Expr::Field(base, ..) | Expr::Call(Some(base), ..) | Expr::Index(base, ..) => {
                 self.erroneous_argument(base)
             }

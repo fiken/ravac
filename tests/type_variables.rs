@@ -744,3 +744,17 @@ fn intersection_casts_are_checked_like_javac_check_intersection() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn calls_on_type_variable_class_literals_are_erroneous_arguments() {
+    compare_diagnostics(
+        "type-variable-literal-call-argument",
+        &[(
+            "T.java",
+            r#"class T<X> {
+    void t() { System.out.println(X.class.getSimpleName()); }
+}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}
