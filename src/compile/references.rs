@@ -886,6 +886,13 @@ impl<'a> Context<'a, '_> {
             .iter()
             .enumerate()
             .map(|(i, arg)| {
+                // A failed inference can leave `? super ?` or `? extends ?`, which ground like `?`.
+                let arg = match arg {
+                    Type::Super(bound) | Type::Extends(bound) if **bound == Type::Wildcard => {
+                        &Type::Wildcard
+                    }
+                    _ => arg,
+                };
                 if !matches!(arg, Type::Wildcard | Type::Extends(_)) {
                     return match arg {
                         Type::Super(lower) => (**lower).clone(),
