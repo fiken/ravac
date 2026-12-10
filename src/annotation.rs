@@ -180,17 +180,65 @@ pub fn attribute(
             continue;
         }
         // Classes populate the Annotate queue in javac's completion order.
+        let completion = crate::syntax::missing::member_completion_order(checks);
+        let rank = |class: usize| {
+            completion.as_ref().map_or(class, |c| {
+                c.ranks.get(&class).copied().unwrap_or(usize::MAX)
+            })
+        };
+        // A class completed from another class's member signature queues its header annotations
+        // there.
+        let key = |site: &UseSite| {
+            let (member, part) = site.queue;
+            let own = (
+                rank(site.class),
+                site.class,
+                member,
+                part,
+                site.offset,
+                0,
+                site.offset,
+            );
+            let Some(completion) = &completion else {
+                return own;
+            };
+            match completion.triggers.get(&site.class) {
+                Some(&(class, offset))
+                    if completion
+                        .bodies
+                        .get(&site.class)
+                        .is_some_and(|&body| site.offset < body) =>
+                {
+                    let (member, part) = checks
+                        .ref_slots
+                        .get(&offset)
+                        .copied()
+                        .unwrap_or((offset, 2));
+                    let header = completion.headers.get(&site.class).copied().unwrap_or(0);
+                    (
+                        rank(class),
+                        class,
+                        member,
+                        part,
+                        offset,
+                        header,
+                        site.offset,
+                    )
+                }
+                _ => own,
+            }
+        };
         let mut queue: Vec<_> = uses
             .iter()
             .enumerate()
             .filter(|(_, site)| !site.nested && !site.in_body)
-            .map(|(index, site)| {
-                let (member, part) = site.queue;
-                ((site.class, member, part, site.offset), Ok(index))
-            })
+            .map(|(index, site)| (key(site), Ok(index)))
             .chain(checks.annotation_defaults.iter().map(|d| {
                 let offset = d.offset(uses);
-                ((d.class, offset, 0, offset), Err(d))
+                (
+                    (rank(d.class), d.class, offset, 2, offset, 0, offset),
+                    Err(d),
+                )
             }))
             .collect();
         queue.sort_by_key(|(key, _)| *key);

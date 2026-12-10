@@ -290,6 +290,68 @@ pub fn in_completion_order<'a>(
     if phase != Phase::Declaration || checks.signature_refs.is_empty() || ordered.is_empty() {
         return ordered;
     }
+    let Some((bodies, refs)) = completion_refs(checks) else {
+        return ordered;
+    };
+    let mut classes: Vec<usize> = ordered.iter().map(|i| i.class).collect();
+    classes.dedup();
+    let mut issues: HashMap<usize, Vec<&'a EnterIssue>> = HashMap::default();
+    for issue in &ordered {
+        issues.entry(issue.class).or_default().push(issue);
+    }
+    let completion = Completion {
+        bodies,
+        refs,
+        issues,
+        members: Default::default(),
+        triggers: Default::default(),
+        headers: Default::default(),
+    };
+    completion.run(&classes)
+}
+
+/// Classes in javac's completion order, which also orders the Annotate queue.
+pub struct CompletionOrder {
+    /// The rank of each class in the members phase.
+    pub ranks: HashMap<usize, usize>,
+    /// Where a class completes its header within another class's member signatures.
+    pub triggers: HashMap<usize, (usize, usize)>,
+    /// The order in which classes complete their headers.
+    pub headers: HashMap<usize, usize>,
+    pub bodies: HashMap<usize, usize>,
+}
+
+pub fn member_completion_order(checks: &super::SourceChecks) -> Option<CompletionOrder> {
+    let (bodies, refs) = completion_refs(checks)?;
+    let mut classes: Vec<usize> = bodies.keys().copied().collect();
+    classes.sort_unstable();
+    let completion = Completion {
+        bodies,
+        refs,
+        issues: HashMap::default(),
+        members: Default::default(),
+        triggers: Default::default(),
+        headers: Default::default(),
+    };
+    completion.run(&classes);
+    let ranks = completion
+        .members
+        .into_inner()
+        .into_iter()
+        .enumerate()
+        .map(|(rank, class)| (class, rank))
+        .collect();
+    Some(CompletionOrder {
+        ranks,
+        triggers: completion.triggers.into_inner(),
+        headers: completion.headers.into_inner(),
+        bodies: completion.bodies,
+    })
+}
+
+type CompletionRefs = (HashMap<usize, usize>, HashMap<usize, Vec<(usize, usize)>>);
+
+fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
     let bodies: HashMap<usize, usize> = checks
         .class_bodies
         .iter()
@@ -310,36 +372,12 @@ pub fn in_completion_order<'a>(
         }
     }
     if refs.is_empty() {
-        return ordered;
+        return None;
     }
     for list in refs.values_mut() {
         list.sort_unstable();
     }
-    let mut classes: Vec<usize> = ordered.iter().map(|i| i.class).collect();
-    classes.dedup();
-    let mut issues: HashMap<usize, Vec<&'a EnterIssue>> = HashMap::default();
-    for issue in &ordered {
-        issues.entry(issue.class).or_default().push(issue);
-    }
-    let completion = Completion {
-        bodies,
-        refs,
-        issues,
-    };
-    let mut done = HashSet::default();
-    let mut out = Vec::with_capacity(ordered.len());
-    for &first in &classes {
-        if !done.insert(first) {
-            continue;
-        }
-        let mut todo = std::collections::VecDeque::new();
-        completion.header(first, &mut done, &mut out, &mut todo);
-        todo.push_front(first);
-        while let Some(class) = todo.pop_front() {
-            completion.members(class, &mut done, &mut out, &mut todo);
-        }
-    }
-    out
+    Some((bodies, refs))
 }
 
 /// Files in the order javac's TypeEnter first completes one of their classes. A class named in a
@@ -418,9 +456,29 @@ struct Completion<'a> {
     bodies: HashMap<usize, usize>,
     refs: HashMap<usize, Vec<(usize, usize)>>,
     issues: HashMap<usize, Vec<&'a EnterIssue>>,
+    members: std::cell::RefCell<Vec<usize>>,
+    triggers: std::cell::RefCell<HashMap<usize, (usize, usize)>>,
+    headers: std::cell::RefCell<HashMap<usize, usize>>,
 }
 
 impl<'a> Completion<'a> {
+    fn run(&self, classes: &[usize]) -> Vec<&'a EnterIssue> {
+        let mut done = HashSet::default();
+        let mut out = vec![];
+        for &first in classes {
+            if !done.insert(first) {
+                continue;
+            }
+            let mut todo = std::collections::VecDeque::new();
+            self.header(first, &mut done, &mut out, &mut todo);
+            todo.push_front(first);
+            while let Some(class) = todo.pop_front() {
+                self.members(class, &mut done, &mut out, &mut todo);
+            }
+        }
+        out
+    }
+
     fn walk(
         &self,
         class: usize,
@@ -441,8 +499,16 @@ impl<'a> Completion<'a> {
                            done: &mut HashSet<usize>,
                            out: &mut Vec<&'a EnterIssue>,
                            todo: &mut std::collections::VecDeque<usize>| {
-            while let Some(&(_, target)) = refs.next_if(|&&(offset, _)| offset < before) {
+            while let Some(&(offset, target)) = refs.next_if(|&&(offset, _)| offset < before) {
                 if done.insert(target) {
+                    let trigger = if header {
+                        self.triggers.borrow().get(&class).copied()
+                    } else {
+                        Some((class, offset))
+                    };
+                    if let Some(trigger) = trigger {
+                        self.triggers.borrow_mut().insert(target, trigger);
+                    }
                     // Like javac's phase queues: supertypes join the queue, member signatures
                     // complete ahead of it.
                     let mut nested = std::collections::VecDeque::new();
@@ -473,6 +539,10 @@ impl<'a> Completion<'a> {
         out: &mut Vec<&'a EnterIssue>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
+        let mut headers = self.headers.borrow_mut();
+        let next = headers.len();
+        headers.entry(class).or_insert(next);
+        drop(headers);
         self.walk(class, true, done, out, todo);
     }
 
@@ -483,6 +553,7 @@ impl<'a> Completion<'a> {
         out: &mut Vec<&'a EnterIssue>,
         todo: &mut std::collections::VecDeque<usize>,
     ) {
+        self.members.borrow_mut().push(class);
         self.walk(class, false, done, out, todo);
     }
 }

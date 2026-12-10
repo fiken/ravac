@@ -3416,6 +3416,9 @@ pub struct SourceChecks {
     pub class_bodies: Vec<(usize, String, usize)>,
     /// Types named outside bodies, by entering index of the class, offset and binary name.
     pub signature_refs: Vec<(usize, usize, String)>,
+    /// The Annotate queue slot of a member signature's type reference, by its offset. See
+    /// `queue_method_annotations`.
+    pub ref_slots: HashMap<usize, (usize, u8)>,
     pub header_reads: Option<HeaderReads>,
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
@@ -6696,6 +6699,9 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
+                    self.slot_signature_refs(declaration_start, |offset| {
+                        (offset < name_offset).then_some(1)
+                    });
                     if legacy_inner && flags & STATIC != 0 {
                         self.checks.inner_statics.push((
                             class.name.clone(),

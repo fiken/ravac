@@ -75,13 +75,37 @@ impl Parser<'_> {
                 continue;
             }
             let part = if parameters.contains(&site.offset) {
-                0
-            } else if formals.contains(&site.offset) {
                 2
+            } else if formals.contains(&site.offset) {
+                5
             } else {
-                1
+                4
             };
             site.queue = (start, part);
+        }
+        // `signature` completes classes named in type parameters, then in parameters, then in the
+        // result type.
+        self.slot_signature_refs(start, |offset| {
+            Some(if formals.contains(&offset) {
+                1
+            } else if parameters.contains(&offset) {
+                2
+            } else {
+                3
+            })
+        });
+    }
+
+    /// Places the classes named in a member's signature from `start` in the Annotate queue: a
+    /// class completed there queues its own annotations at that slot.
+    pub(super) fn slot_signature_refs(&mut self, start: usize, part: impl Fn(usize) -> Option<u8>) {
+        for &(_, offset, _) in self.checks.signature_refs.iter().rev() {
+            if offset < start {
+                break;
+            }
+            if let Some(part) = part(offset) {
+                self.checks.ref_slots.entry(offset).or_insert((start, part));
+            }
         }
     }
 
@@ -274,7 +298,7 @@ impl Parser<'_> {
             type_variable,
             depth: self.attribution_depth(),
             class: self.class_order.last().copied().unwrap_or(0),
-            queue: (offset, 0),
+            queue: (offset, 2),
             validated: None,
             body_scoping: None,
             repeated,
