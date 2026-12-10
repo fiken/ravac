@@ -3525,6 +3525,7 @@ impl<'a> Context<'a, '_> {
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
             let first = self.diagnostic_count();
+            let mut reported_ambiguity = false;
             // javac's `methodLogResolveHelper` reports nothing for erroneous arguments.
             if let Some((previous, last)) = ambiguous
                 && !args.iter().any(|arg| self.erroneous_argument(arg))
@@ -3545,6 +3546,7 @@ impl<'a> Context<'a, '_> {
                 // javac reports no resolution error for erroneous argument types.
                 if !args.iter().any(|arg| matches!(arg, Expr::Erroneous(..))) {
                     self.ambiguous_call(offset, &previous, &last, AmbiguousCall::Invocation)?;
+                    reported_ambiguity = true;
                 }
             }
             if self.classes.resolution_notes.is_some() {
@@ -3552,6 +3554,7 @@ impl<'a> Context<'a, '_> {
                 let listed = applicable.iter().map(|&i| methods[i].clone()).collect();
                 self.preselected_overloads = Some((offset, listed, chosen));
             }
+            let reported = self.diagnostic_count();
             let selected = self.select_at(
                 owner,
                 receiver,
@@ -3565,6 +3568,42 @@ impl<'a> Context<'a, '_> {
                 Ok(Some(call)) => return Ok(Some(call.offset(index))),
                 // javac reports the failure against the chosen overload.
                 Ok(None) if self.diagnostic_count() > first && self.probing_types => {
+                    return Ok(None);
+                }
+                // javac checks the arguments against the method it goes on with, where the typed
+                // arguments could pick the other one.
+                Ok(None)
+                    if reported_ambiguity
+                        && !self.probing_types
+                        && self.diagnostics.as_deref().is_some_and(|d| {
+                            d.len() > reported
+                                && d[reported..]
+                                    .iter()
+                                    .all(|e| !matches!(e.kind, BodyError::Invocation(_)))
+                        }) =>
+                {
+                    if infer::debug() {
+                        eprintln!("overload {}: ambiguous choice fails", methods[index].name);
+                    }
+                    return Ok(None);
+                }
+                Err(_)
+                    if reported_ambiguity
+                        && !self.probing_types
+                        && self.diagnostic_count() == reported
+                        && self.report_inapplicable(
+                            owner,
+                            receiver,
+                            RejectedCandidates::Selected(&methods[index]),
+                            args,
+                            None,
+                            offset,
+                        )?
+                        && self.diagnostic_count() > reported =>
+                {
+                    if infer::debug() {
+                        eprintln!("overload {}: ambiguous choice fails", methods[index].name);
+                    }
                     return Ok(None);
                 }
                 _ => {}
