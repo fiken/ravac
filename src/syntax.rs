@@ -1713,6 +1713,8 @@ pub struct MethodSpan {
     pub end: usize,
     /// `default` value outside an annotation interface, rejected by javac in Attr.
     pub default_value: bool,
+    /// javac's position of each thrown type.
+    pub throws: Box<[usize]>,
 }
 
 #[derive(Clone)]
@@ -6956,6 +6958,7 @@ impl<'a> Parser<'a> {
                 annotations.extend(receiver);
             }
             let mut exceptions = vec![];
+            let mut throws = vec![];
             let mut thrown_signature = String::new();
             let mut generic_throws = false;
             let parameter_count = self.raw_validations.len() - parameter_validations;
@@ -7003,6 +7006,7 @@ impl<'a> Parser<'a> {
                     }
                     self.allow_restricted_type = self.peek() == "yield";
                     self.restricted_names = RestrictedNames::Unchecked;
+                    let type_start = self.pos;
                     let exception = if index == 0 && class.definition.is_some() {
                         let (exception, site) = self.located_bound(&mut annotations, target)?;
                         self.declaration_errors
@@ -7011,6 +7015,7 @@ impl<'a> Parser<'a> {
                     } else {
                         self.declared_type(&mut annotations, target)?
                     };
+                    throws.push(self.type_tree_position(type_start, self.pos, false));
                     thrown_signature.push('^');
                     thrown_signature.push_str(&exception.signature());
                     match exception {
@@ -7257,6 +7262,7 @@ impl<'a> Parser<'a> {
                     body: body_start,
                     end: parameter_semicolon.unwrap_or(self.words[self.pos - 1].0),
                     default_value,
+                    throws: throws.into(),
                 })),
                 parameter_annotations: parameter_annotations.into(),
                 annotations: annotations.into(),

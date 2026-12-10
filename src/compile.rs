@@ -1308,13 +1308,32 @@ pub fn compile_shared<'a>(
             methods.push(None);
             continue;
         }
-        for exception in &method.exceptions {
+        for (index, exception) in method.exceptions.iter().enumerate() {
             if classes.recover_missing && classes.find(exception)?.is_none() {
                 continue;
             }
             classes.get(exception)?;
             if !classes.is_subtype(exception, "java/lang/Throwable")? {
-                return Err(format!("{exception} is not throwable"));
+                // javac's Attr.visitMethodDef checks each thrown type against Throwable.
+                let site = method
+                    .source_span
+                    .as_ref()
+                    .and_then(|s| s.throws.get(index).copied());
+                let (Some(errors), Some(offset)) = (diagnostics.as_deref_mut(), site) else {
+                    return Err(format!("{exception} is not throwable"));
+                };
+                let variable = method
+                    .binary_signature
+                    .as_deref()
+                    .and_then(|s| s.split('^').nth(index + 1))
+                    .and_then(|t| t.strip_prefix('T')?.strip_suffix(';'));
+                let found = variable.map_or_else(|| classes.qualified_name(exception), Into::into);
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::MethodDeclaration(format!(
+                        "compiler.err.prob.found.req: (compiler.misc.inconvertible.types: {found}, java.lang.Throwable)"
+                    )),
+                });
             }
         }
         let object_string = method.name == "toString"
