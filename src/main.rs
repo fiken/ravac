@@ -2963,8 +2963,8 @@ fn compile_sources(
                 &checks.header_types,
                 &classes,
                 draw_diagnostics,
-                |offset, msg| {
-                    header_errors.push(located(file, offset, msg));
+                |group, offset, msg| {
+                    header_errors.push((group, located(file, offset, msg)));
                 },
             );
         }
@@ -3863,15 +3863,18 @@ fn compile_sources(
         }
     }
     if !header_errors.is_empty() {
-        header_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
+        // javac validates a header type's arguments before its qualifier.
+        header_errors.sort_by_key(|(group, h)| (h.0, *group));
         let mut headers = header_errors.into_iter().peekable();
         for body in diagnostics.split_off(body_start) {
-            while let Some(header) = headers.next_if(|h| (h.0, h.1) <= (body.0, body.1)) {
+            while let Some((_, header)) =
+                headers.next_if(|(group, h)| (h.0, *group) <= (body.0, body.1))
+            {
                 diagnostics.push(header);
             }
             diagnostics.push(body);
         }
-        diagnostics.extend(headers);
+        diagnostics.extend(headers.map(|(_, h)| h));
     }
     let attribution = (diagnostics.len() > body_start).then(|| {
         let order = lint::AttributionOrder::new(&warnings, &classes);
