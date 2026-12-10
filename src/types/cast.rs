@@ -345,7 +345,7 @@ fn as_sub_quantified(
     ty: &Type,
     class: &Class,
     rewrite: bool,
-) -> Result<Option<Type>> {
+) -> Result<Option<Vec<Type>>> {
     fn upper(t: &Type) -> Type {
         match t {
             Type::Extends(b) => (**b).clone(),
@@ -413,44 +413,53 @@ fn as_sub_quantified(
         CastVariables::Preserve
     };
     let ty = cast_projection(ty, true, variables).unwrap_or_else(|| ty.clone());
-    let (Type::Parameterized(name, _), Type::Parameterized(_, target_args)) =
-        (&ty, instance_type(classes, class)?)
-    else {
+    let Some(name) = ty.class_name() else {
         return Ok(None);
     };
-    let fresh: Vec<Type> = target_args
+    let instance = instance_type(classes, class)?;
+    let formals: Vec<String> = all_params(&instance)
         .iter()
-        .enumerate()
-        .map(|(i, arg)| match arg {
-            Type::Variable(_, bound) => Type::Variable(format!("#sub.{i}"), bound.clone()),
-            other => other.clone(),
+        .filter_map(|t| match t {
+            Type::Variable(n, _) => Some(n.clone()),
+            _ => None,
         })
         .collect();
-    let Some(base) = as_super(classes, &Type::Parameterized(class.name.clone(), fresh.clone()), name)?
-    else {
+    let index = |n: &str| formals.iter().position(|f| f == n);
+    let declared = crate::syntax::map_variable_bounds(&instance, &mut |n, bound| {
+        index(n).map(|i| Type::Variable(format!("#sub.{i}"), bound.clone()))
+    });
+    let Some(base) = as_super(classes, &declared, &name)? else {
         return Ok(None);
     };
-    let mut vars = vec![None; fresh.len()];
+    let mut vars = vec![None; formals.len()];
     if !adapt(classes, &base, &ty, &mut vars)? {
         return Ok(None);
     }
-    let res = Type::Parameterized(
-        class.name.clone(),
-        fresh
-            .iter()
-            .zip(&vars)
-            .map(|(f, v)| v.clone().unwrap_or_else(|| f.clone()))
-            .collect(),
-    );
+    let res = crate::syntax::map_variables(&declared, &|n, _| {
+        let i: usize = n.strip_prefix("#sub.")?.parse().ok()?;
+        vars.get(i)?.clone()
+    });
     if !assignable(classes, &res, &ty)? {
         return Ok(None);
     }
-    Ok(Some(Type::Parameterized(
-        class.name.clone(),
+    Ok(Some(
         vars.into_iter()
             .map(|v| v.unwrap_or(Type::Wildcard))
             .collect(),
-    )))
+    ))
+}
+
+/// javac's `allparams`: the type arguments of the enclosing types, then the type's own.
+fn all_params(ty: &Type) -> Vec<&Type> {
+    match ty {
+        Type::Member(outer, inner) => {
+            let mut params = all_params(outer);
+            params.extend(all_params(inner));
+            params
+        }
+        Type::Parameterized(_, args) => args.iter().collect(),
+        _ => vec![],
+    }
 }
 
 pub(crate) fn compatible_cast_arguments(
@@ -474,25 +483,38 @@ pub(crate) fn compatible_cast_arguments(
         }
         return Ok(true);
     }
-    if let (Type::Parameterized(target_name, target_args), Type::Parameterized(_, source_args)) =
-        (target, source)
-        && source_args
-            .iter()
-            .any(|a| matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_) | Type::Capture(_)))
-        && classes.is_subtype(target_name, &source.class_name().unwrap())?
-    {
-        let class = classes.get(target_name)?;
-        let mut sub = as_sub_quantified(classes, source, class, false)?;
-        if sub.is_none() {
-            sub = as_sub_quantified(classes, source, class, true)?;
-        }
-        if let Some(Type::Parameterized(_, sub_args)) = sub {
-            for (a, b) in target_args.iter().zip(&sub_args) {
-                if !cast_arguments_overlap(classes, a, b, active)? {
-                    return Ok(false);
-                }
+    // javac projects the supertype side onto the class of the subtype side (`asSub`), from either
+    // direction.
+    if let (Some(source_name), Some(target_name)) = (source.class_name(), target.class_name()) {
+        let pair = if classes.is_subtype(&target_name, &source_name)? {
+            Some((target, source, target_name))
+        } else if classes.is_subtype(&source_name, &target_name)? {
+            Some((source, target, source_name))
+        } else {
+            None
+        };
+        if let Some((sub, sup, sub_name)) = pair
+            && (matches!(sub, Type::Member(..))
+                || all_params(sup).iter().any(|a| {
+                    matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_) | Type::Capture(_))
+                }))
+        {
+            let class = classes.get(&sub_name)?;
+            let mut projected = as_sub_quantified(classes, sup, class, false)?;
+            if projected.is_none() {
+                projected = as_sub_quantified(classes, sup, class, true)?;
             }
-            return Ok(true);
+            let params = all_params(sub);
+            if let Some(projected) = projected
+                && projected.len() == params.len()
+            {
+                for (a, b) in params.into_iter().zip(&projected) {
+                    if !cast_arguments_overlap(classes, a, b, active)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
         }
     }
     let owner = classes.get(&source.class_name().ok_or("expected a class type")?)?;

@@ -833,10 +833,18 @@ class Change<T> { }
 interface KT<KI, VI, KO, VO> extends PS<KI, Change<VI>, KO, Change<VO>> { }
 class Filter<K, V> implements KT<K, V, K, V> { public Proc<K, Change<V>, K, Change<V>> get() { return null; } }
 class Src<K, V> implements PS<K, V, K, Change<V>> { public Proc<K, V, K, Change<V>> get() { return null; } }
+class Agg<K, V, A> implements KT<K, V, Proc<K, V, K, V>, A> { public Proc<K, Change<V>, Proc<K, V, K, V>, Change<A>> get() { return null; } }
+interface KVI<K, V> extends Iterator<Map.Entry<K, V>> { }
 class D<K, V> {
+    private class It implements KVI<K, V> {
+        public boolean hasNext() { return false; }
+        public Map.Entry<K, V> next() { return null; }
+    }
     void ok(PS<K, V, ?, ?> p) {
         Filter<K, V> f = (Filter<K, V>) p;
         Src<K, V> s = (Src<K, V>) p;
+        KT<K, ?, K, ?> a = (KT<K, ?, K, ?>) new Agg<K, K, V>();
+        KVI<K, Change<V>> i = (KVI<K, Change<V>>) new It();
     }
     void bad(PS<Integer, V, ?, ?> p, PS<K, String, ?, ?> q, PS<K, V, ? extends Number, ?> r, List<? extends Number> l, Collection<? super Integer> c) {
         Object a = (Filter<String, V>) p;
