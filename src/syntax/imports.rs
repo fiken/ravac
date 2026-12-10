@@ -90,7 +90,7 @@ pub(crate) fn ambiguous_type_message(
     other: &str,
     raw: bool,
 ) -> Result<String> {
-    let describe = |binary: &str| -> Result<String> {
+    let describe = |binary: &str| -> Result<[String; 3]> {
         let class = classes.get(binary)?;
         let kind = if class.flags & ANNOTATION != 0 {
             "class"
@@ -104,22 +104,13 @@ pub(crate) fn ambiguous_type_message(
             .map(|n| classes.qualified_name(n))
             .unwrap_or_else(|| match binary.rsplit_once('/') {
                 Some((p, _)) => p.replace('/', "."),
-                None if raw => "compiler.misc.unnamed.package".into(),
-                None => "unnamed package".into(),
+                None => crate::messages::diag!(raw, "compiler.misc.unnamed.package"),
             });
-        Ok(if raw {
-            format!("kindname.{kind}, {name}, {owner}")
-        } else {
-            format!("{kind} {name} in {owner}")
-        })
+        Ok([crate::messages::kind(raw, kind), name, owner])
     };
-    let first = describe(first)?;
-    let other = describe(other)?;
-    Ok(if raw {
-        format!("compiler.err.ref.ambiguous: {simple}, {first}, {other}")
-    } else {
-        format!("reference to {simple} is ambiguous\n  both {first} and {other} match")
-    })
+    let [k1, n1, o1] = describe(first)?;
+    let [k2, n2, o2] = describe(other)?;
+    Ok(crate::messages::diag!(raw, "compiler.err.ref.ambiguous", simple, k1, n1, o1, k2, n2, o2))
 }
 
 impl FileImports {

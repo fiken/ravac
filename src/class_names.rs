@@ -26,11 +26,8 @@ pub(crate) fn public_filename_error(
     } else {
         "class"
     };
-    let message = if raw {
-        format!("compiler.err.class.public.should.be.in.file: kindname.{kind}, {name}")
-    } else {
-        format!("{kind} {name} is public, should be declared in a file named {name}.java")
-    };
+    let kind = crate::messages::kind(raw, kind);
+    let message = crate::messages::diag!(raw, "compiler.err.class.public.should.be.in.file", kind, name);
     Some((class.hierarchy_sites.as_ref()?.declaration, message))
 }
 
@@ -228,17 +225,16 @@ pub(crate) fn defined(
                     )
                 );
                 let init = if is_static { "static" } else { "instance" };
-                return Ok(if raw {
-                    format!(
-                        "compiler.err.already.defined.in.clinit: kindname.{kind}, {name}, kindname.{init}.init, kindname.{}, {parent_name}",
-                        kind_of(parent)
-                    )
-                } else {
-                    format!(
-                        "{kind} {name} is already defined in {init} initializer of {} {parent_name}",
-                        kind_of(parent)
-                    )
-                });
+                use crate::messages::kind as k;
+                return Ok(crate::messages::diag!(
+                    raw,
+                    "compiler.err.already.defined.in.clinit",
+                    k(raw, kind),
+                    name,
+                    k(raw, &format!("{init}.init")),
+                    k(raw, kind_of(parent)),
+                    parent_name
+                ));
             }
         } else {
             (kind_of(parent), parent_name)
@@ -254,11 +250,13 @@ pub(crate) fn defined(
             });
         ("package", package)
     };
-    Ok(if raw {
-        format!(
-            "compiler.err.already.defined: kindname.{kind}, {name}, kindname.{owner_kind}, {owner}"
-        )
-    } else {
-        format!("{kind} {name} is already defined in {owner_kind} {owner}")
-    })
+    use crate::messages::kind as k;
+    Ok(crate::messages::diag!(
+        raw,
+        "compiler.err.already.defined",
+        k(raw, kind),
+        name,
+        k(raw, owner_kind),
+        owner
+    ))
 }

@@ -1,4 +1,4 @@
-use crate::messages::diag;
+use crate::messages::{self, diag, frag};
 use super::*;
 use crate::classpath::Classes;
 use crate::diagnostics::{TypePrinter, bounds::TypeArity};
@@ -850,11 +850,8 @@ impl EnterIssue {
     fn render(&self, classes: &Classes, raw: bool, bad_source: bool) -> Result<Option<String>> {
         let (absent, location, context) = match &self.problem {
             Problem::NonReferenceArgument(ty) => {
-                return Ok(Some(if raw {
-                    format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.ref)")
-                } else {
-                    format!("unexpected type: reference required, found {ty}")
-                }));
+                let required = frag!(raw, "compiler.misc.type.req.ref");
+                return Ok(Some(diag!(raw, "compiler.err.type.found.req", ty, required)));
             }
             Problem::InvalidTypeUse(error) => return Ok(Some(error.message(raw))),
             Problem::TypeArity(error) => return Ok(Some(error.message(classes, raw))),
@@ -924,20 +921,19 @@ impl EnterIssue {
             } => {
                 let class = classes.get(owner)?;
                 let (kind, symbol) = crate::diagnostics::variable_owner(classes, class, raw);
-                return Ok(Some(match (accessor, raw) {
-                    (true, true) => format!(
-                        "compiler.err.already.defined: kindname.method, {name}(), kindname.{kind}, {symbol}"
-                    ),
-                    (false, true) => format!(
-                        "compiler.err.already.defined: kindname.record.component, {name}, kindname.{kind}, {symbol}"
-                    ),
-                    (true, false) => {
-                        format!("method {name}() is already defined in {kind} {symbol}")
-                    }
-                    (false, false) => {
-                        format!("record component {name} is already defined in {kind} {symbol}")
-                    }
-                }));
+                let (member_kind, member) = if *accessor {
+                    ("method", format!("{name}()"))
+                } else {
+                    ("record.component", name.clone())
+                };
+                return Ok(Some(diag!(
+                    raw,
+                    "compiler.err.already.defined",
+                    messages::kind(raw, member_kind),
+                    member,
+                    messages::kind(raw, kind),
+                    symbol
+                )));
             }
             Problem::DuplicateTypeParameter {
                 name,
@@ -966,13 +962,14 @@ impl EnterIssue {
                     Some(m) => ("method", m.name.clone()),
                     None => (class.diagnostic_kind(), class_name()),
                 };
-                return Ok(Some(if raw {
-                    format!(
-                        "compiler.err.already.defined: kindname.type.variable, {name}, kindname.{kind}, {owner}"
-                    )
-                } else {
-                    format!("type variable {name} is already defined in {kind} {owner}")
-                }));
+                return Ok(Some(diag!(
+                    raw,
+                    "compiler.err.already.defined",
+                    messages::kind(raw, "type.variable"),
+                    name,
+                    messages::kind(raw, kind),
+                    owner
+                )));
             }
             Problem::Receiver(receiver) => return Ok(Some(receiver.message(classes, raw))),
             Problem::YieldWarning => {
@@ -982,15 +979,8 @@ impl EnterIssue {
                         .into(),
                 ));
             }
-            Problem::RestrictedReference { name, .. } if raw => {
-                return Ok(Some(format!(
-                    "compiler.err.illegal.ref.to.restricted.type: {name}"
-                )));
-            }
             Problem::RestrictedReference { name, .. } => {
-                return Ok(Some(format!(
-                    "illegal reference to restricted type '{name}'"
-                )));
+                return Ok(Some(diag!(raw, "compiler.err.illegal.ref.to.restricted.type", name)));
             }
             Problem::Inaccessible { class, .. } => {
                 return super::imports::access_message(classes, class, raw).map(Some);
@@ -1001,11 +991,8 @@ impl EnterIssue {
             }
             Problem::ClassClash { class, kind } => {
                 let name = class.replace('/', ".");
-                return Ok(Some(if raw {
-                    format!("compiler.err.clash.with.pkg.of.same.name: kindname.{kind}, {name}")
-                } else {
-                    format!("{kind} {name} clashes with package of same name")
-                }));
+                let kind = messages::kind(raw, kind);
+                return Ok(Some(diag!(raw, "compiler.err.clash.with.pkg.of.same.name", kind, name)));
             }
             Problem::Access { .. } => unreachable!("access is checked in resolve_access"),
         };
@@ -1736,50 +1723,19 @@ impl Receiver {
                     expected,
                     found,
                 },
-                true,
+                _,
             ) => {
                 let key = match (self, constructor) {
-                    (Self::Type { .. }, false) => "incorrect.receiver.type",
-                    (Self::Type { .. }, true) => "incorrect.constructor.receiver.type",
-                    (_, false) => "incorrect.receiver.name",
-                    (_, true) => "incorrect.constructor.receiver.name",
+                    (Self::Type { .. }, false) => "compiler.err.incorrect.receiver.type",
+                    (Self::Type { .. }, true) => "compiler.err.incorrect.constructor.receiver.type",
+                    (_, false) => "compiler.err.incorrect.receiver.name",
+                    (_, true) => "compiler.err.incorrect.constructor.receiver.name",
                 };
-                format!("compiler.err.{key}: {}, {}", print(expected), print(found))
+                diag!(raw, key, print(expected), print(found))
             }
-            (
-                Self::Type {
-                    constructor,
-                    expected,
-                    found,
-                }
-                | Self::Name {
-                    constructor,
-                    expected,
-                    found,
-                },
-                false,
-            ) => {
-                let what = if matches!(self, Self::Type { .. }) {
-                    "type"
-                } else {
-                    "name"
-                };
-                let class = if *constructor {
-                    "enclosing outer class"
-                } else {
-                    "enclosing class"
-                };
-                format!(
-                    "the receiver {what} does not match the {class} type (required {}, found {})",
-                    print(expected),
-                    print(found)
-                )
-            }
-            (Self::StaticOuter, true) => {
-                "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
-            }
-            (Self::StaticOuter, false) => {
-                "non-static variable this cannot be referenced from a static context".into()
+            (Self::StaticOuter, _) => {
+                let variable = messages::kind(raw, "variable");
+                diag!(raw, "compiler.err.non-static.cant.be.ref", variable, "this")
             }
             (Self::TopLevelConstructor, _) => diag!(raw, "compiler.err.receiver.parameter.not.applicable.constructor.toplevel.class"),
         }
