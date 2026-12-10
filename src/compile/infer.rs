@@ -277,6 +277,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     uninferred_upper: bool,
     /// Keep `Object` upper bounds, which javac lists in a bound error.
     keep_object: bool,
+    /// Accept a raw lower bound of a parameterized upper bound without marking the
+    /// invocation unchecked.
+    quiet_raw_bounds: bool,
     /// Captures the enclosing message shows before the failure's own.
     capture_base: usize,
     applicability_only: bool,
@@ -416,6 +419,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             uninferred_failure: None,
             uninferred_upper: false,
             keep_object: false,
+            quiet_raw_bounds: false,
             capture_base: 0,
             applicability_only: false,
             infer_captures: false,
@@ -649,7 +653,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     }
                     // javac's incorporation checks with `isSubtypeUnchecked`.
                     Type::Object(_) if !self.containment => {
-                        self.unchecked = true;
+                        self.unchecked |= !self.quiet_raw_bounds;
                         Ok(())
                     }
                     _ => Err(()),
@@ -2920,7 +2924,15 @@ fn arguments_applicable<'e>(
             if lifted == Some(None) {
                 return Some(false);
             }
-            if lifted.is_some() && !attempt.unchecked {
+            // Only an unchecked nested invocation has its erased standalone type, not one
+            // whose bounds alone need an unchecked conversion.
+            let checked_nested = || {
+                let mut quiet = solver.clone();
+                quiet.unchecked = false;
+                quiet.quiet_raw_bounds = true;
+                quiet.argument(ctx, arg, formal).is_some() && !quiet.unchecked
+            };
+            if lifted.is_some() && (!attempt.unchecked || checked_nested()) {
                 solver = attempt;
                 !strict || strict_results(ctx, arg, primitive)
             } else {
@@ -3083,6 +3095,57 @@ pub(super) fn nested_applicability_failure(
         return None;
     }
     solver.format_failure(generic, false)
+}
+
+/// javac's check phase for an applicable method whose lifted generic call arguments
+/// instantiate to a type that does not convert to the instantiated formal, as when a raw
+/// lower bound passed an upper bound unchecked.
+pub(super) fn check_phase_mismatch(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<String> {
+    if method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0 {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let MethodType { params, result, .. } = solver.method_type(method.owner, receiver, method)?;
+    if params.len() != args.len() {
+        return None;
+    }
+    let mut lifted = vec![];
+    for (arg, formal) in args.iter().zip(&params) {
+        if matches!(arg, Expr::Call(_, _, _, None, _)) && poly_argument(ctx, arg) {
+            let actual = solver.lift_call(ctx, arg)?;
+            solver.return_compatible(&actual, formal).ok()?;
+            lifted.push((actual, formal));
+        } else {
+            solver.argument(ctx, arg, formal)?;
+        }
+    }
+    if !solver.deferred.is_empty() {
+        return None;
+    }
+    if let Some(target) = target {
+        solver.return_compatible(&result, target).ok()?;
+    }
+    let values = solver.clone().solve()?;
+    for (actual, formal) in lifted {
+        let from = Solver::apply(&actual, &values);
+        let required = Solver::apply(formal, &values);
+        if !proper(&from) || !proper(&required) || ctx.convertible(&from, &required, true).ok()? {
+            continue;
+        }
+        return Some(format!(
+            "(compiler.misc.infer.no.conforming.assignment.exists: {}, (compiler.misc.inconvertible.types: {}, {}))",
+            variable_names(&solver.vars),
+            solver.show(&from),
+            solver.show(&required)
+        ));
+    }
+    None
 }
 
 /// The reason javac's resolution of a sole candidate fails on a nested generic call: a
@@ -4856,7 +4919,16 @@ impl<'e> Solver<'_, '_, 'e> {
         if let Some(allocation) = ctx.diamond_allocation(arg) {
             // Typing an anonymous diamond standalone would fix its superclass.
             let mut attempt = self.clone();
+            attempt.unchecked = false;
             if let Some(result) = attempt.lift_diamond(ctx, &allocation) {
+                // JLS 18.5.2.1: an unchecked invocation contributes its erased type, inferred
+                // apart from this context.
+                if attempt.unchecked && !allocation.anonymous {
+                    let erased = result.erased();
+                    self.compatible(&erased, f).ok()?;
+                    return Some(Some(erased));
+                }
+                attempt.unchecked |= self.unchecked;
                 *self = attempt;
                 self.compatible(&result, f).ok()?;
                 return Some((!allocation.anonymous).then_some(result));

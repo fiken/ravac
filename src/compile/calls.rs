@@ -4407,6 +4407,26 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(None);
         }
+        if let [method] = &*methods
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+            && self.diagnostics.is_some()
+            && let Some(reason) = infer::check_phase_mismatch(
+                self,
+                method,
+                receiver_type,
+                args,
+                match context {
+                    CallContext::Target(t) => Some(t),
+                    _ => None,
+                },
+            )
+        {
+            self.case_error(
+                paren,
+                BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
+            )?;
+            return Ok(None);
+        }
         if self.report_inapplicable(
             owner,
             receiver,
