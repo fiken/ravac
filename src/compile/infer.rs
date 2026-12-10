@@ -2899,6 +2899,7 @@ fn variable_names(variables: &[SharedVar]) -> String {
     variables
         .iter()
         .map(|v| v.name.as_str())
+        .filter(|name| !name.is_empty())
         .collect::<Vec<_>>()
         .join(",")
 }
