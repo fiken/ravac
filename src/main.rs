@@ -2524,7 +2524,9 @@ fn compile_sources(
                 draw_diagnostics,
                 |offset, kind, message| {
                     duplicates.insert((owner.name.as_str(), offset), kind);
-                    if !reported_positions.contains(&(file, offset)) {
+                    // Attr enters the members of a local class with its body.
+                    let local = owner.local.is_some() || owner.anonymous.is_some();
+                    if !local && !reported_positions.contains(&(file, offset)) {
                         let error = located(file, offset, message);
                         if merged {
                             member_duplicates.push(error);

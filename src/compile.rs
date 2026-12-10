@@ -1034,6 +1034,25 @@ pub fn compile_shared<'a>(
             }
         }
     }
+    if class.local.is_some() || class.anonymous.is_some() {
+        let mut found = vec![];
+        let checked = check_duplicate_methods(classes, class, diagnostics.is_some(), |offset, _, message| {
+            found.push((offset, message))
+        });
+        if !classes.recover_missing {
+            checked?;
+        }
+        if let Some(errors) = diagnostics.as_deref_mut() {
+            for (offset, message) in found {
+                errors.push(BodyDiagnostic {
+                    offset,
+                    kind: BodyError::MethodDeclaration(message),
+                });
+            }
+        } else if let Some((offset, message)) = found.into_iter().next() {
+            return Err(classes.plain_error(offset, message.clone(), || message));
+        }
+    }
     let supers = classes.superclasses(&class.name)?;
     if let Some(parent) = supers.first()
         && parent.flags & (FINAL | 0x0200) != 0
@@ -1042,13 +1061,22 @@ pub fn compile_shared<'a>(
             return Ok(None);
         }
         // javac reports a final superclass and attributes the class.
-        if diagnostics.is_none() && classes.recover_missing
-            || !local_header && parent.flags & 0x0200 != 0
-        {
+        if diagnostics.is_none() && classes.recover_missing {
             return Err(format!("invalid superclass {}", parent.name));
         }
-        if diagnostics.is_none() {
+        if diagnostics.is_none() || parent.flags & 0x0200 != 0 {
             return Ok(None);
+        }
+    }
+    // TypeEnter drops a class named as an interface; ravac skips the class after the error.
+    for owner in std::iter::once(class).chain(supers.iter().copied()) {
+        for name in &owner.interfaces {
+            if classes
+                .find(name)?
+                .is_some_and(|c| c.flags & INTERFACE == 0)
+            {
+                return Ok(None);
+            }
         }
     }
     let interfaces = hierarchy::interfaces(class, &supers, classes)?;

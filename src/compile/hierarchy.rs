@@ -149,16 +149,12 @@ pub(crate) fn check_inheritance(
                 check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                     found.push((offset, msg))
                 })?;
-                // javac's Attr goes on after a final superclass.
-                let final_only = found.iter().all(|(_, msg)| {
-                    msg.starts_with("compiler.err.cant.inherit.from.final")
-                        || msg.starts_with("cannot inherit from final")
-                });
+                // javac's Attr goes on after TypeEnter's supertype errors.
                 for (offset, msg) in found {
-                    if final_only {
-                        recovered.push((file, offset, msg));
-                    } else {
+                    if offset == sites.declaration {
                         report(file, offset, msg);
+                    } else {
+                        recovered.push((file, offset, msg));
                     }
                 }
             } else {
