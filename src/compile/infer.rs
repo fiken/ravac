@@ -3962,15 +3962,8 @@ impl<'e> Solver<'_, '_, 'e> {
                 if name == "<init>"
                     && matches!(owner, Type::Object(_))
                     && call.owner.signature.is_some()
-                    && call.flags & VARARGS == 0
-                    && let mut attempt = self.clone()
-                    && let Some(constructor) =
-                        attempt.constructor_type(call.owner, Some(call.method), None)
-                    && constructor.params.len() == params.len()
-                    && params
-                        .iter()
-                        .zip(&constructor.params)
-                        .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
+                    && let Some((attempt, constructor)) =
+                        self.reference_constructor(call.owner, call.method, &params)
                 {
                     // The constructor's parameters bound the inferred class arguments, as for a diamond.
                     *self = attempt;
@@ -6978,6 +6971,38 @@ impl<'e> Solver<'_, '_, 'e> {
                         .all(|u| self.assignable(t, &Solver::apply(u, &values)))
             });
         valid.then_some(values)
+    }
+
+    /// The diamond-like inference of a constructor reference, by fixed arity first, then by
+    /// variable arity.
+    fn reference_constructor(
+        &self,
+        owner: &Class,
+        method: &Method,
+        params: &[Type],
+    ) -> Option<(Self, MethodType)> {
+        let mut attempt = self.clone();
+        let constructor = attempt.constructor_type(owner, Some(method), None)?;
+        if constructor.params.len() == params.len()
+            && params
+                .iter()
+                .zip(&constructor.params)
+                .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
+        {
+            return Some((attempt, constructor));
+        }
+        if method.flags & VARARGS == 0 {
+            return None;
+        }
+        let mut attempt = self.clone();
+        let constructor = attempt.constructor_type(owner, Some(method), None)?;
+        let mut expanded = constructor.params.clone();
+        calls::expand_varargs(&mut expanded, params.len())?;
+        params
+            .iter()
+            .zip(&expanded)
+            .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
+            .then_some((attempt, constructor))
     }
 
     /// Introduces inference variables for the type parameters of `owner` and of

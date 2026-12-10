@@ -1087,3 +1087,25 @@ fn failed_partially_inferred_arguments_fail_the_enclosing_call() {
         &[],
     );
 }
+
+#[test]
+fn varargs_constructor_references_infer_class_arguments() {
+    let output = compare_program(
+        "reference-varargs-diamond",
+        r#"package demo;
+import java.util.*;
+class Main {
+    static class S<T> {
+        final List<T> items;
+        @SafeVarargs
+        S(T... items) { this.items = Arrays.asList(items); }
+    }
+    public static void main(String[] args) {
+        List<S<String>> out = new ArrayList<>();
+        List.of("a", "b").stream().map(S::new).forEach(out::add);
+        for (S<String> s : out) System.out.println(s.items);
+    }
+}"#,
+    );
+    assert_eq!(output, b"[a]\n[b]\n");
+}
