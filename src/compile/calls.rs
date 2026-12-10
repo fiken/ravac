@@ -2945,7 +2945,7 @@ impl<'a> Context<'a, '_> {
                         && !self.standalone_call(arg).unwrap_or(true)
                         && infer::applicable(self, m, receiver_type, args, infer::Phase::Loose)
                             == Some(false)
-                        && infer::uninferred_nested_failure(self, m, receiver_type, arg, index)
+                        && infer::uninferred_nested_failure(self, m, receiver_type, arg, index, 0)
                             .is_some()
                     {
                         // javac solves the invocation without its target while resolving.
@@ -3719,20 +3719,30 @@ impl<'a> Context<'a, '_> {
                 }
             }
             if let Some(index) = errors.lifted_failure
-                && let Some(position) = offset
-                && self.diagnostics.is_some()
                 && let Some(reason) = infer::uninferred_nested_failure(
                     self,
                     method,
                     receiver_type,
                     &args[index],
                     index,
+                    {
+                        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+                        printer.print_types(&actual);
+                        printer.capture_count()
+                    },
                 )
             {
-                let end = self.diagnostic_count();
-                self.report_lifted_failure(owner, receiver, method, args, index, reason, position)?;
-                if self.diagnostic_count() > end {
-                    return Ok(None);
+                if self.diagnostics.is_none() {
+                    return Err(reason);
+                }
+                if let Some(position) = offset {
+                    let end = self.diagnostic_count();
+                    self.report_lifted_failure(
+                        owner, receiver, method, args, index, reason, position,
+                    )?;
+                    if self.diagnostic_count() > end {
+                        return Ok(None);
+                    }
                 }
             }
         }

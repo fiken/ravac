@@ -273,6 +273,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     upper_glb_failure: bool,
     /// An instantiation that fails an equality bound after `instantiateAsUninferredVars`.
     uninferred_failure: Option<Box<(Type, Type)>>,
+    /// Captures the enclosing message shows before the failure's own.
+    capture_base: usize,
     applicability_only: bool,
     infer_captures: bool,
     /// Check a new bound against the proper bounds first, as javac's incorporation queue does.
@@ -408,6 +410,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             unchecked_bounds: false,
             upper_glb_failure: false,
             uninferred_failure: None,
+            capture_base: 0,
             applicability_only: false,
             infer_captures: false,
             proper_first: false,
@@ -1272,7 +1275,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 names.add(self.classes, ty);
             }
         });
-        let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
+        let mut printer =
+            crate::diagnostics::TypePrinter::new(self.classes).captures_after(self.capture_base);
         let key = |kind: Bound| match kind {
             Bound::Eq => "eq",
             Bound::Upper => "upper",
@@ -3023,18 +3027,22 @@ pub(super) fn nested_applicability_failure(
 }
 
 /// The reason javac's resolution of a sole candidate fails on a nested generic call: a
-/// dependency cycle whose variables `instantiateAsUninferredVars` cannot equate.
+/// dependency cycle whose variables `instantiateAsUninferredVars` cannot equate, or a
+/// result equal to a capture that does not fit the formal.
 pub(super) fn uninferred_nested_failure(
     ctx: &Context<'_, '_>,
     method: &calls::Candidate<'_>,
     receiver: Option<&Type>,
     arg: &Expr,
     index: usize,
+    capture_base: usize,
 ) -> Option<String> {
     if method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0 {
         return None;
     }
     let mut solver = Solver::new(ctx.classes);
+    // javac captures the nested call's arguments again in its inference context.
+    solver.capture_base = capture_base;
     let formal = solver
         .method_type(method.owner, receiver, method)?
         .params
@@ -3047,7 +3055,15 @@ pub(super) fn uninferred_nested_failure(
     if !solver.deferred.is_empty() {
         return None;
     }
-    solver.return_compatible(&result, &formal).ok()?;
+    if solver.return_compatible(&result, &formal).is_err() {
+        // A nested result equal to a capture: javac's incorporation checks the capture
+        // against the formal by its declared bound, which it does not capture again.
+        let (a, ..) = solver.failure?;
+        if !solver.vars[a].eq.iter().any(|t| matches!(t, Type::Capture(_))) {
+            return None;
+        }
+        return solver.format_failure(true, false);
+    }
     if solver.solve().is_some() {
         return None;
     }

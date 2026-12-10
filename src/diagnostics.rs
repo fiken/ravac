@@ -2018,6 +2018,7 @@ pub fn print_types(classes: &Classes<'_>, types: &[Type]) -> String {
 pub(crate) struct TypePrinter<'a> {
     classes: &'a Classes<'a>,
     captures: Vec<&'a CapturedType>,
+    capture_base: usize,
     qualified: bool,
     plain: bool,
     simple: bool,
@@ -2028,6 +2029,7 @@ impl<'a> TypePrinter<'a> {
         Self {
             classes,
             captures: Vec::new(),
+            capture_base: 0,
             qualified: true,
             plain: false,
             simple: false,
@@ -2053,6 +2055,17 @@ impl<'a> TypePrinter<'a> {
     pub(crate) fn simple(mut self) -> Self {
         self.simple = true;
         self.plain()
+    }
+
+    /// Numbers the captures it prints after `count` others the message shows.
+    pub(crate) fn captures_after(mut self, count: usize) -> Self {
+        self.capture_base = count;
+        self
+    }
+
+    /// The captures printed so far.
+    pub(crate) fn capture_count(&self) -> usize {
+        self.captures.len()
     }
 
     pub fn qualified(mut self, enabled: bool) -> Self {
@@ -2137,7 +2150,13 @@ impl<'a> TypePrinter<'a> {
             Type::Capture(c) => {
                 let names = self.classes.simple_names.as_ref().map(|n| n.borrow());
                 // Captures not collected beforehand are numbered after the collected ones.
-                let collected = names.as_ref().map_or(0, |n| n.capture_count());
+                // Captures of another capture conversion follow the message's own.
+                let (names, collected) = if self.capture_base > 0 {
+                    (None, self.capture_base)
+                } else {
+                    let collected = names.as_ref().map_or(0, |n| n.capture_count());
+                    (names, collected)
+                };
                 let index = names
                     .and_then(|names| names.capture_index(c))
                     .or_else(|| {
