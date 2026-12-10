@@ -4644,7 +4644,7 @@ impl<'a> Context<'a, '_> {
                                 && !l.params.is_empty() && l.explicit_types.is_empty())
                         }) =>
                     {
-                        Some(why.reason(true))
+                        Some(why.reason(true, true))
                     }
                     _ => None,
                 });

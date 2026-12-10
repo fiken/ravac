@@ -4,6 +4,7 @@ pub(crate) mod layout;
 pub(crate) mod names;
 pub(crate) mod where_clauses;
 use crate::classpath::Classes;
+use crate::messages::{diag, frag, msg};
 use crate::syntax::{CapturedType, Class, STATIC, Statement, Type};
 use std::fmt::Write;
 
@@ -14,23 +15,14 @@ pub(crate) fn member_access_message(name: &str, owner: &str, flags: u16, raw: bo
         PRIVATE => Some("private"),
         _ => Some("protected"),
     };
-    match (access, raw) {
-        (Some(access), true) => format!("compiler.err.report.access: {name}, {access}, {owner}"),
-        (Some(access), false) => format!("{name} has {access} access in {owner}"),
-        (None, true) => format!("compiler.err.not.def.public.cant.access: {name}, {owner}"),
-        (None, false) => {
-            format!("{name} is not public in {owner}; cannot be accessed from outside package")
-        }
+    match access {
+        Some(access) => diag!(raw, "compiler.err.report.access", name, access, owner),
+        None => diag!(raw, "compiler.err.not.def.public.cant.access", name, owner),
     }
 }
 
 pub(crate) fn anonymous_class_name(binary: &str, raw: bool) -> String {
-    let binary = binary.replace('/', ".");
-    if raw {
-        format!("compiler.misc.anonymous.class: {binary}")
-    } else {
-        format!("<anonymous {binary}>")
-    }
+    diag!(raw, "compiler.misc.anonymous.class", binary.replace('/', "."))
 }
 
 #[derive(Clone, Copy)]
@@ -98,36 +90,20 @@ pub enum LexicalError {
 
 impl LexicalError {
     pub fn message(&self, raw: bool) -> String {
-        let (key, label) = match self {
-            Self::IllegalChar(ch) => {
-                return if raw {
-                    format!("compiler.err.illegal.char: {ch}")
-                } else {
-                    format!("illegal character: '{ch}'")
-                };
-            }
-            Self::IllegalDot => ("illegal.dot", "illegal '.'"),
-            Self::NonasciiDigit => ("illegal.nonascii.digit", "illegal non-ASCII digit"),
-            Self::IllegalEscape => ("illegal.esc.char", "illegal escape character"),
-            Self::EmptyChar => ("empty.char.lit", "empty character literal"),
-            Self::UnclosedChar => ("unclosed.char.lit", "unclosed character literal"),
-            Self::CharLineEnd => (
-                "illegal.line.end.in.char.lit",
-                "illegal line end in character literal",
-            ),
-            Self::UnclosedString => ("unclosed.str.lit", "unclosed string literal"),
-            Self::TextBlockOpen => (
-                "illegal.text.block.open",
-                "illegal text block open delimiter sequence, missing line terminator",
-            ),
-            Self::UnclosedTextBlock => ("unclosed.text.block", "unclosed text block"),
-            Self::IllegalUnicodeEscape => ("illegal.unicode.esc", "illegal unicode escape"),
+        let key = match self {
+            Self::IllegalChar(ch) => return diag!(raw, "compiler.err.illegal.char", ch),
+            Self::IllegalDot => "illegal.dot",
+            Self::NonasciiDigit => "illegal.nonascii.digit",
+            Self::IllegalEscape => "illegal.esc.char",
+            Self::EmptyChar => "empty.char.lit",
+            Self::UnclosedChar => "unclosed.char.lit",
+            Self::CharLineEnd => "illegal.line.end.in.char.lit",
+            Self::UnclosedString => "unclosed.str.lit",
+            Self::TextBlockOpen => "illegal.text.block.open",
+            Self::UnclosedTextBlock => "unclosed.text.block",
+            Self::IllegalUnicodeEscape => "illegal.unicode.esc",
         };
-        if raw {
-            format!("compiler.err.{key}")
-        } else {
-            label.into()
-        }
+        diag!(raw, &format!("compiler.err.{key}"))
     }
 }
 
@@ -144,30 +120,19 @@ pub enum NumberError {
 
 impl NumberError {
     fn message(&self, raw: bool) -> String {
-        let (key, description) = match self {
-            Self::Underscore => ("illegal.underscore", "illegal underscore"),
-            Self::BinaryDigit => (
-                "illegal.digit.in.binary.literal",
-                "illegal digit in a binary literal",
-            ),
-            Self::InvalidBinary => ("invalid.binary.number", "invalid binary number"),
-            Self::InvalidHex => ("invalid.hex.number", "invalid hexadecimal number"),
-            Self::MalformedFloat => ("malformed.fp.lit", "malformed floating-point literal"),
-            Self::FloatOverflow => ("fp.number.too.large", "floating-point number too large"),
-            Self::FloatUnderflow => ("fp.number.too.small", "floating-point number too small"),
+        let key = match self {
+            Self::Underscore => "illegal.underscore",
+            Self::BinaryDigit => "illegal.digit.in.binary.literal",
+            Self::InvalidBinary => "invalid.binary.number",
+            Self::InvalidHex => "invalid.hex.number",
+            Self::MalformedFloat => "malformed.fp.lit",
+            Self::FloatOverflow => "fp.number.too.large",
+            Self::FloatUnderflow => "fp.number.too.small",
             Self::IntegerRange(value) => {
-                return if raw {
-                    format!("compiler.err.int.number.too.large: {value}")
-                } else {
-                    format!("integer number too large: {value}")
-                };
+                return diag!(raw, "compiler.err.int.number.too.large", value);
             }
         };
-        if raw {
-            format!("compiler.err.{key}")
-        } else {
-            description.to_owned()
-        }
+        diag!(raw, &format!("compiler.err.{key}"))
     }
 }
 
@@ -294,6 +259,7 @@ pub enum DeclarationError {
 fn token_name(token: &str, raw: bool) -> String {
     match token {
         "<identifier>" if raw => "token.identifier".into(),
+        "<identifier>" => crate::messages::text("compiler.misc.token.identifier", &[]),
         "." | "," | ";" | "(" | ")" | "[" | "]" | "{" | "}" => format!("'{token}'"),
         _ => token.into(),
     }
@@ -446,27 +412,17 @@ impl DeclarationError {
             (Self::Number(e), _) => e.message(raw),
             (Self::Expected(tokens), _) => {
                 let names: Vec<_> = tokens.iter().map(|t| token_name(t, raw)).collect();
-                match (names.as_slice(), raw) {
-                    ([one], true) => format!("compiler.err.expected: {one}"),
-                    (names, true) => {
-                        format!("compiler.err.expected{}: {}", names.len(), names.join(", "))
-                    }
-                    ([one], false) => format!("{one} expected"),
-                    ([first, second], false) => format!("{first} or {second} expected"),
-                    ([init @ .., last], false) => format!("{}, or {last} expected", init.join(", ")),
-                    ([], false) => unreachable!(),
-                }
+                let key = match names.len() {
+                    1 => "compiler.err.expected".to_owned(),
+                    n => format!("compiler.err.expected{n}"),
+                };
+                let args: Vec<&dyn std::fmt::Display> =
+                    names.iter().map(|n| n as &dyn std::fmt::Display).collect();
+                crate::messages::diagnostic(raw, &key, &args)
             }
-            (Self::StatementNotExpected, true) => "compiler.err.statement.not.expected".into(),
-            (Self::StatementNotExpected, false) => "statement not expected here".into(),
-            (Self::PrematureEof, true) => "compiler.err.premature.eof".into(),
-            (Self::PrematureEof, false) => "reached end of file while parsing".into(),
-            (Self::ExpectedTypeOrMember, true) => {
-                "compiler.err.class.method.or.field.expected".into()
-            }
-            (Self::ExpectedTypeOrMember, false) => {
-                "class, interface, annotation type, enum, record, method or field expected".into()
-            }
+            (Self::StatementNotExpected, _) => diag!(raw, "compiler.err.statement.not.expected"),
+            (Self::PrematureEof, _) => diag!(raw, "compiler.err.premature.eof"),
+            (Self::ExpectedTypeOrMember, _) => diag!(raw, "compiler.err.class.method.or.field.expected"),
             (Self::ExpectedTopLevel(release), _) => {
                 let mut kinds = vec!["class".into(), "interface".into(), "enum".into()];
                 if *release >= 16 {
@@ -474,382 +430,194 @@ impl DeclarationError {
                 }
                 Self::Expected(kinds).message(raw)
             }
-            (Self::VariableNotAllowed, true) => "compiler.err.variable.not.allowed".into(),
-            (Self::VariableNotAllowed, false) => "variable declaration not allowed here".into(),
-            (Self::EnumConstantExpected, true) => "compiler.err.enum.constant.expected".into(),
-            (Self::EnumConstantExpected, false) => "enum constant expected here".into(),
-            (Self::EnumConstantNotExpected, true) => "compiler.err.enum.constant.not.expected".into(),
-            (Self::EnumConstantNotExpected, false) => "enum constant not expected here".into(),
-            (Self::EnumGeneric, true) => "compiler.err.enum.cant.be.generic".into(),
-            (Self::EnumGeneric, false) => "enums cannot be generic".into(),
-            (Self::ExtraneousSemicolon, true) => "compiler.err.extraneous.semicolon".into(),
-            (Self::ExtraneousSemicolon, false) => "extraneous semicolon".into(),
-            (Self::ElseWithoutIf, true) => "compiler.err.else.without.if".into(),
-            (Self::ElseWithoutIf, false) => "'else' without 'if'".into(),
-            (Self::FinallyWithoutTry, true) => "compiler.err.finally.without.try".into(),
-            (Self::FinallyWithoutTry, false) => "'finally' without 'try'".into(),
-            (Self::CatchWithoutTry, true) => "compiler.err.catch.without.try".into(),
-            (Self::CatchWithoutTry, false) => "'catch' without 'try'".into(),
+            (Self::VariableNotAllowed, _) => diag!(raw, "compiler.err.variable.not.allowed"),
+            (Self::EnumConstantExpected, _) => diag!(raw, "compiler.err.enum.constant.expected"),
+            (Self::EnumConstantNotExpected, _) => diag!(raw, "compiler.err.enum.constant.not.expected"),
+            (Self::EnumGeneric, _) => diag!(raw, "compiler.err.enum.cant.be.generic"),
+            (Self::ExtraneousSemicolon, _) => diag!(raw, "compiler.err.extraneous.semicolon"),
+            (Self::ElseWithoutIf, _) => diag!(raw, "compiler.err.else.without.if"),
+            (Self::FinallyWithoutTry, _) => diag!(raw, "compiler.err.finally.without.try"),
+            (Self::CatchWithoutTry, _) => diag!(raw, "compiler.err.catch.without.try"),
             (Self::CaseLabelEnd, _) => Self::Expected(vec![":".into(), "->".into()]).message(raw),
-            (Self::IllegalStartOfType | Self::EmptyTypeArguments | Self::MissingPatternType, true) => {
-                "compiler.err.illegal.start.of.type".into()
-            }
-            (Self::IllegalStartOfType | Self::EmptyTypeArguments | Self::MissingPatternType, false) => {
-                "illegal start of type".into()
-            }
-            (Self::VoidParameter(_), true) => "compiler.err.void.not.allowed.here".into(),
-            (Self::VoidParameter(_), false) => "'void' type not allowed here".into(),
-            (Self::ParenthesizedQualifier, true) => {
-                "compiler.err.illegal.parenthesized.expression".into()
-            }
-            (Self::ParenthesizedQualifier, false) => {
-                "illegal parenthesized type or package name".into()
-            }
-            (Self::NotStatement(_), true) => "compiler.err.not.stmt".into(),
-            (Self::NotStatement(_), false) => "not a statement".into(),
+            (Self::IllegalStartOfType | Self::EmptyTypeArguments | Self::MissingPatternType, _) => diag!(raw, "compiler.err.illegal.start.of.type"),
+            (Self::VoidParameter(_), _) => diag!(raw, "compiler.err.void.not.allowed.here"),
+            (Self::ParenthesizedQualifier, _) => diag!(raw, "compiler.err.illegal.parenthesized.expression"),
+            (Self::NotStatement(_), _) => diag!(raw, "compiler.err.not.stmt"),
             (Self::ConditionEnd, _) => Self::Expected(vec![")".into()]).message(raw),
-            (Self::ParameterDelimiter, true) => "compiler.err.expected3: ',', ')', '['".into(),
-            (Self::ParameterDelimiter, false) => "expected ',', ')' or '['".into(),
-            (Self::MissingType, true) => "compiler.err.illegal.start.of.type".into(),
-            (Self::MissingType, false) => "illegal start of type".into(),
-            (Self::VarargsNotLast, true) => "compiler.err.varargs.must.be.last".into(),
-            (Self::VarargsNotLast, false) => "varargs parameter must be last".into(),
-            (Self::VarargsOldArray, true) => "compiler.err.varargs.and.old.array.syntax".into(),
-            (Self::VarargsOldArray, false) => "array brackets after varargs parameter".into(),
-            (Self::RecordInstanceInitializer, true) => "compiler.err.instance.initializer.not.allowed.in.records".into(),
-            (Self::RecordInstanceInitializer, false) => "instance initializers not allowed in records".into(),
-            (Self::RecordComponentModifiers, true) => "compiler.err.record.cant.declare.field.modifiers".into(),
-            (Self::RecordComponentModifiers, false) => "record components cannot have modifiers".into(),
-            (Self::RecordInstanceField, true) => "compiler.err.record.cannot.declare.instance.fields".into(),
-            (Self::RecordInstanceField, false) => "field declaration must be static\n  (consider replacing field with record component)".into(),
-            (Self::RecordOldArray, true) => {
-                "compiler.err.record.component.and.old.array.syntax".into()
+            (Self::ParameterDelimiter, _) => {
+                Self::Expected(vec![",".into(), ")".into(), "[".into()]).message(raw)
             }
-            (Self::RecordOldArray, false) => "array brackets after record component".into(),
-            (Self::MissingImportDot, true) => "compiler.err.expected: '.'".into(),
-            (Self::MissingImportDot, false) => "expected '.' in import".into(),
-            (Self::MissingSemicolon, true) => "compiler.err.expected: ';'".into(),
-            (Self::MissingSemicolon, false) => "expected ';'".into(),
-            (Self::BadFileName(name), true) => format!("compiler.err.bad.file.name: {name}"),
-            (Self::BadFileName(name), false) => format!("bad file name: {name}"),
-            (Self::MissingReturnType, true) => "compiler.err.invalid.meth.decl.ret.type.req".into(),
-            (Self::MissingReturnType, false) => "invalid method declaration; return type required".into(),
-            (Self::MissingIdentifier | Self::MissingBindingName, true) => "compiler.err.expected: token.identifier".into(),
-            (Self::MissingIdentifier | Self::MissingBindingName, false) => "<identifier> expected".into(),
-            (Self::ResourceVariableExpected, true) => {
-                "compiler.err.try.with.resources.expr.needs.var".into()
+            (Self::MissingType, _) => diag!(raw, "compiler.err.illegal.start.of.type"),
+            (Self::VarargsNotLast, _) => diag!(raw, "compiler.err.varargs.must.be.last"),
+            (Self::VarargsOldArray, _) => diag!(raw, "compiler.err.varargs.and.old.array.syntax"),
+            (Self::RecordInstanceInitializer, _) => diag!(raw, "compiler.err.instance.initializer.not.allowed.in.records"),
+            (Self::RecordComponentModifiers, _) => diag!(raw, "compiler.err.record.cant.declare.field.modifiers"),
+            (Self::RecordInstanceField, _) => diag!(raw, "compiler.err.record.cannot.declare.instance.fields"),
+            (Self::RecordOldArray, _) => diag!(raw, "compiler.err.record.component.and.old.array.syntax"),
+            (Self::MissingImportDot, _) => Self::Expected(vec![".".into()]).message(raw),
+            (Self::MissingSemicolon, _) => Self::Expected(vec![";".into()]).message(raw),
+            (Self::BadFileName(name), _) => diag!(raw, "compiler.err.bad.file.name", name),
+            (Self::MissingReturnType, _) => diag!(raw, "compiler.err.invalid.meth.decl.ret.type.req"),
+            (Self::MissingIdentifier | Self::MissingBindingName, _) => {
+                Self::Expected(vec!["<identifier>".into()]).message(raw)
             }
-            (Self::ResourceVariableExpected, false) => "expected a resource variable".into(),
-            (Self::PlainTry, true) => {
-                "compiler.err.try.without.catch.finally.or.resource.decls".into()
-            }
-            (Self::PlainTry, false) => {
-                "try requires a catch, finally or resource declaration".into()
-            }
-            (Self::MissingAnnotationElementValue, true) => "compiler.err.annotation.missing.element.value".into(),
-            (Self::MissingAnnotationElementValue, false) => "annotation is missing element value".into(),
-            (Self::MissingExpression | Self::ErroneousExpression, true) => {
-                "compiler.err.illegal.start.of.expr".into()
-            }
-            (Self::MissingExpression | Self::ErroneousExpression, false) => {
-                "expected an expression".into()
-            }
-            (Self::RepeatedAnnotationTarget, true) => {
-                "compiler.err.repeated.annotation.target".into()
-            }
-            (Self::RepeatedAnnotationTarget, false) => "duplicate annotation target".into(),
-            (Self::AnnotationMemberType, true) => {
-                "compiler.err.invalid.annotation.member.type".into()
-            }
-            (Self::AnnotationMemberType, false) => "invalid annotation element type".into(),
-            (Self::AnnotationParameters, true) => {
-                "compiler.err.intf.annotation.members.cant.have.params".into()
-            }
-            (Self::AnnotationParameters, false) => {
-                "annotation elements cannot have parameters".into()
-            }
-            (Self::AnnotationTypeParameters, true) => {
-                "compiler.err.intf.annotation.members.cant.have.type.params".into()
-            }
-            (Self::AnnotationTypeParameters, false) => {
-                "annotation elements cannot have type parameters".into()
-            }
-            (Self::AnnotationThrows, true) => {
-                "compiler.err.throws.not.allowed.in.intf.annotation".into()
-            }
-            (Self::AnnotationThrows, false) => {
-                "annotation elements cannot declare exceptions".into()
-            }
-            (Self::GenericAnnotation(name), true) => {
-                format!("compiler.err.intf.annotation.cant.have.type.params: {name}")
-            }
-            (Self::GenericAnnotation(name), false) => {
-                format!("annotation interface {name} cannot be generic")
-            }
-            (Self::AnnotationExtends, true) => "compiler.err.cant.extend.intf.annotation".into(),
-            (Self::AnnotationExtends, false) => "'extends' not allowed for @interfaces".into(),
-            (Self::DefaultOutsideAnnotation, true) => {
-                "compiler.err.default.allowed.in.intf.annotation.member".into()
-            }
-            (Self::DefaultOutsideAnnotation, false) => {
-                "default value only allowed in an annotation interface declaration".into()
-            }
-            (Self::AnnotatedClassLiteral, true) => {
-                "compiler.err.no.annotations.on.dot.class".into()
-            }
-            (Self::AnnotatedClassLiteral, false) => {
-                "no annotations are allowed in the type of a class literal".into()
-            }
-            (Self::ThisAsIdentifier, true) => "compiler.err.this.as.identifier".into(),
-            (Self::ThisAsIdentifier, false) => {
-                "as of release 8, 'this' is allowed as the parameter name for the receiver type only\n  which has to be the first parameter, and cannot be a lambda parameter".into()
-            }
-            (Self::WrongReceiver, true) => "compiler.err.wrong.receiver".into(),
-            (Self::WrongReceiver, false) => "wrong receiver parameter name".into(),
-            (Self::VarargsAndReceiver, true) => "compiler.err.varargs.and.receiver".into(),
-            (Self::VarargsAndReceiver, false) => {
-                "varargs notation not allowed on receiver parameter".into()
-            }
-            (Self::ArrayAndReceiver, true) => "compiler.err.array.and.receiver".into(),
-            (Self::ArrayAndReceiver, false) => {
-                "legacy array notation not allowed on receiver parameter".into()
-            }
-            (Self::InterfaceMethodBody, true) => "compiler.err.intf.meth.cant.have.body".into(),
-            (Self::InterfaceMethodBody, false) => {
-                "interface abstract methods cannot have body".into()
-            }
-            (Self::ArrayDimensions, true) => "compiler.err.limit.dimensions".into(),
-            (Self::ArrayDimensions, false) => "array exceeds JVM dimension limit".into(),
-            (Self::GenericArray, true) => "compiler.err.generic.array.creation".into(),
-            (Self::MissingMemberArguments, true) => {
-                "compiler.err.improperly.formed.type.param.missing".into()
-            }
-            (Self::MissingMemberArguments, false) => {
-                "improperly formed type, some parameters are missing".into()
-            }
-            (Self::RawEnclosingType, true) => {
-                "compiler.err.improperly.formed.type.inner.raw.param".into()
-            }
-            (Self::RawEnclosingType, false) => {
-                "improperly formed type, type arguments given on a raw type".into()
-            }
-            (Self::NonStaticMemberType(name), true) => {
-                format!("compiler.err.non-static.cant.be.ref: kindname.class, {name}")
-            }
-            (Self::NonStaticMemberType(name), false) => {
-                format!("non-static class {name} cannot be referenced from a static context")
-            }
-            (Self::StaticMemberOfParameterizedType, true) => {
-                "compiler.err.cant.select.static.class.from.param.type".into()
-            }
-            (Self::StaticMemberOfParameterizedType, false) => {
-                "cannot select a static class from a parameterized type".into()
-            }
-            (Self::GenericArray, false) => "generic array creation".into(),
-            (Self::SizedArrayInitializer, true) => {
-                "compiler.err.illegal.array.creation.both.dimension.and.initialization".into()
-            }
-            (Self::SizedArrayInitializer, false) => {
-                "array creation with both dimension expression and initialization is illegal".into()
-            }
-            (Self::ConflictingModifiers(a, b), true) => {
-                format!("compiler.err.illegal.combination.of.modifiers: {a}, {b}")
-            }
-            (Self::MissingArrayDimension, true) => "compiler.err.array.dimension.missing".into(),
-            (Self::MissingArrayDimension, false) => "array dimension missing".into(),
-            (Self::ArrayDiamond, true) => "compiler.err.cannot.create.array.with.diamond".into(),
-            (Self::ArrayDiamond, false) => "cannot create array with '<>'".into(),
-            (Self::ArrayTypeArguments, true) => {
-                "compiler.err.cannot.create.array.with.type.arguments".into()
-            }
-            (Self::ArrayTypeArguments, false) => {
-                "cannot create array with type arguments".into()
-            }
-            (Self::TypeVariableDereference, true) => "compiler.err.type.var.cant.be.deref".into(),
-            (Self::TypeVariableDereference, false) => "type variable cannot be dereferenced".into(),
-            (Self::ClassRequired(name), true) => format!(
-                "compiler.err.type.found.req: (compiler.misc.type.parameter: {name}), (compiler.misc.type.req.class)"
+            (Self::ResourceVariableExpected, _) => diag!(raw, "compiler.err.try.with.resources.expr.needs.var"),
+            (Self::PlainTry, _) => diag!(raw, "compiler.err.try.without.catch.finally.or.resource.decls"),
+            (Self::MissingAnnotationElementValue, _) => diag!(raw, "compiler.err.annotation.missing.element.value"),
+            (Self::MissingExpression | Self::ErroneousExpression, _) => diag!(raw, "compiler.err.illegal.start.of.expr"),
+            (Self::RepeatedAnnotationTarget, _) => diag!(raw, "compiler.err.repeated.annotation.target"),
+            (Self::AnnotationMemberType, _) => diag!(raw, "compiler.err.invalid.annotation.member.type"),
+            (Self::AnnotationParameters, _) => diag!(raw, "compiler.err.intf.annotation.members.cant.have.params"),
+            (Self::AnnotationTypeParameters, _) => diag!(raw, "compiler.err.intf.annotation.members.cant.have.type.params"),
+            (Self::AnnotationThrows, _) => diag!(raw, "compiler.err.throws.not.allowed.in.intf.annotation"),
+            (Self::GenericAnnotation(name), _) => diag!(raw, "compiler.err.intf.annotation.cant.have.type.params", name),
+            (Self::AnnotationExtends, _) => diag!(raw, "compiler.err.cant.extend.intf.annotation"),
+            (Self::DefaultOutsideAnnotation, _) => diag!(raw, "compiler.err.default.allowed.in.intf.annotation.member"),
+            (Self::AnnotatedClassLiteral, _) => diag!(raw, "compiler.err.no.annotations.on.dot.class"),
+            (Self::ThisAsIdentifier, _) => diag!(raw, "compiler.err.this.as.identifier"),
+            (Self::WrongReceiver, _) => diag!(raw, "compiler.err.wrong.receiver"),
+            (Self::VarargsAndReceiver, _) => diag!(raw, "compiler.err.varargs.and.receiver"),
+            (Self::ArrayAndReceiver, _) => diag!(raw, "compiler.err.array.and.receiver"),
+            (Self::InterfaceMethodBody, _) => diag!(raw, "compiler.err.intf.meth.cant.have.body"),
+            (Self::ArrayDimensions, _) => diag!(raw, "compiler.err.limit.dimensions"),
+            (Self::GenericArray, _) => diag!(raw, "compiler.err.generic.array.creation"),
+            (Self::MissingMemberArguments, _) => diag!(raw, "compiler.err.improperly.formed.type.param.missing"),
+            (Self::RawEnclosingType, _) => diag!(raw, "compiler.err.improperly.formed.type.inner.raw.param"),
+            (Self::NonStaticMemberType(name), _) => diag!(
+                raw,
+                "compiler.err.non-static.cant.be.ref",
+                crate::messages::kind(raw, "class"),
+                name
             ),
-            (Self::ClassRequired(name), false) => {
-                format!("unexpected type: type parameter {name}, class required")
-            }
-            (Self::InvalidSupertype(ty), true) => format!(
-                "compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class)"
+            (Self::StaticMemberOfParameterizedType, _) => diag!(raw, "compiler.err.cant.select.static.class.from.param.type"),
+            (Self::SizedArrayInitializer, _) => diag!(raw, "compiler.err.illegal.array.creation.both.dimension.and.initialization"),
+            (Self::ConflictingModifiers(a, b), _) => diag!(raw, "compiler.err.illegal.combination.of.modifiers", a, b),
+            (Self::MissingArrayDimension, _) => diag!(raw, "compiler.err.array.dimension.missing"),
+            (Self::ArrayDiamond, _) => diag!(raw, "compiler.err.cannot.create.array.with.diamond"),
+            (Self::ArrayTypeArguments, _) => diag!(raw, "compiler.err.cannot.create.array.with.type.arguments"),
+            (Self::TypeVariableDereference, _) => diag!(raw, "compiler.err.type.var.cant.be.deref"),
+            (Self::ClassRequired(name) | Self::VariableAsInterface(name), _) => diag!(
+                raw,
+                "compiler.err.type.found.req",
+                frag!(raw, "compiler.misc.type.parameter", name),
+                frag!(raw, "compiler.misc.type.req.class")
             ),
-            (Self::InvalidSupertype(ty), false) => {
-                format!("unexpected type: class required, found {ty}")
-            }
-            (Self::WildcardSupertype(ty), true) => {
-                format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.exact)")
-            }
-            (Self::WildcardSupertype(ty), false) => format!(
-                "unexpected type\n  required: class or interface without bounds\n  found:    {ty}"
+            (Self::InvalidSupertype(ty), _) => diag!(
+                raw,
+                "compiler.err.type.found.req",
+                ty,
+                frag!(raw, "compiler.misc.type.req.class")
             ),
-            (Self::ReferenceTypeRequired(ty), true) => {
-                format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.class.array)")
-            }
-            (Self::ReferenceTypeRequired(ty), false) => {
-                format!("reference type required, found {ty}")
-            }
-            (Self::ConflictingModifiers(a, b), false) => format!("illegal combination of modifiers: {a} and {b}"),
-            (Self::NativeBody, true) => "compiler.err.native.meth.cant.have.body".into(),
-            (Self::NativeBody, false) => "native methods cannot have a body".into(),
-            (Self::StaticReceiver, true) => {
-                "compiler.err.non-static.cant.be.ref: kindname.variable, this".into()
-            }
-            (Self::StaticReceiver, false) => "static methods cannot declare a receiver".into(),
-            (Self::StaticImportOwner, true) => {
-                "compiler.err.static.imp.only.classes.and.interfaces".into()
-            }
-            (Self::StaticImportOwner, false) => {
-                "static import only from classes and interfaces".into()
-            }
-            (Self::IllegalModifier(m) | Self::ModifierNotAllowed(m), true) => {
-                format!("compiler.err.mod.not.allowed.here: {m}")
-            }
-            (Self::IllegalModifier(m) | Self::ModifierNotAllowed(m), false) => {
-                format!("modifier {m} not allowed here")
-            }
-            (Self::RepeatedModifier, true) => "compiler.err.repeated.modifier".into(),
-            (Self::RepeatedModifier, false) => "repeated modifier".into(),
-            (Self::DefaultLabelNotAllowed, true) => "compiler.err.default.label.not.allowed".into(),
-            (Self::DefaultLabelNotAllowed, false) => "default label not allowed here".into(),
-            (Self::SwitchCaseUnexpectedStatement, true) => {
-                "compiler.err.switch.case.unexpected.statement".into()
-            }
-            (Self::SwitchCaseUnexpectedStatement, false) => {
-                "unexpected statement in case, expected is an expression, a block or a throw statement"
-                    .into()
-            }
-            (Self::RecordPatternAnnotation, true) => {
-                "compiler.err.record.patterns.annotations.not.allowed".into()
-            }
-            (Self::RecordPatternAnnotation, false) => {
-                "annotations not allowed on record patterns".into()
-            }
-            (Self::SealedLocalClass, true) => {
-                "compiler.err.sealed.or.non.sealed.local.classes.not.allowed".into()
-            }
-            (Self::SealedLocalClass, false) => "sealed or non-sealed local classes not allowed".into(),
-            (Self::LocalAnnotation, true) => "compiler.err.annotation.decl.not.allowed.here".into(),
-            (Self::LocalAnnotation, false) => "annotation interface declaration not allowed here".into(),
-            (Self::LocalEnum, true) => "compiler.err.local.enum".into(),
-            (Self::LocalEnum, false) => "enum types must not be local".into(),
-            (Self::LocalInterface, true) => "compiler.err.intf.not.allowed.here".into(),
-            (Self::LocalInterface, false) => "interface not allowed here".into(),
-            (Self::Feature(feature, release, since), true) => {
+            (Self::WildcardSupertype(ty), _) => diag!(
+                raw,
+                "compiler.err.type.found.req",
+                ty,
+                frag!(raw, "compiler.misc.type.req.exact")
+            ),
+            (Self::ReferenceTypeRequired(ty), _) => diag!(
+                raw,
+                "compiler.err.type.found.req",
+                ty,
+                frag!(raw, "compiler.misc.type.req.class.array")
+            ),
+            (Self::NativeBody, _) => diag!(raw, "compiler.err.native.meth.cant.have.body"),
+            (Self::StaticReceiver, _) => diag!(
+                raw,
+                "compiler.err.non-static.cant.be.ref",
+                crate::messages::kind(raw, "variable"),
+                "this"
+            ),
+            (Self::StaticImportOwner, _) => diag!(raw, "compiler.err.static.imp.only.classes.and.interfaces"),
+            (Self::IllegalModifier(m) | Self::ModifierNotAllowed(m), _) => diag!(raw, "compiler.err.mod.not.allowed.here", m),
+            (Self::RepeatedModifier, _) => diag!(raw, "compiler.err.repeated.modifier"),
+            (Self::DefaultLabelNotAllowed, _) => diag!(raw, "compiler.err.default.label.not.allowed"),
+            (Self::SwitchCaseUnexpectedStatement, _) => diag!(raw, "compiler.err.switch.case.unexpected.statement"),
+            (Self::RecordPatternAnnotation, _) => diag!(raw, "compiler.err.record.patterns.annotations.not.allowed"),
+            (Self::SealedLocalClass, _) => diag!(raw, "compiler.err.sealed.or.non.sealed.local.classes.not.allowed"),
+            (Self::LocalAnnotation, _) => diag!(raw, "compiler.err.annotation.decl.not.allowed.here"),
+            (Self::LocalEnum, _) => diag!(raw, "compiler.err.local.enum"),
+            (Self::LocalInterface, _) => diag!(raw, "compiler.err.intf.not.allowed.here"),
+            (Self::Feature(feature, release, since), _) => {
                 let suffix = if matches!(*feature, "case.null" | "pattern.matching.instanceof") {
                     ""
                 } else {
                     ".plural"
                 };
-                format!(
-                    "compiler.err.feature.not.supported.in.source{suffix}: (compiler.misc.feature.{feature}), {release}, {since}"
+                diag!(
+                    raw,
+                    &format!("compiler.err.feature.not.supported.in.source{suffix}"),
+                    frag!(raw, &format!("compiler.misc.feature.{feature}")),
+                    release,
+                    since
                 )
             }
-            (Self::Feature(feature, release, since), false) => {
-                format!(
-                    "{} requires Java {since} (source release {release})",
-                    feature.replace('.', " ")
-                )
-            }
-            (Self::CyclicBound(name), true) => format!("compiler.err.cyclic.inheritance: {name}"),
-            (Self::PermitsWithoutSealed(kind), true) => format!("compiler.err.invalid.permits.clause: (compiler.misc.class.is.not.sealed: {kind})"),
-            (Self::PermitsWithoutSealed(kind), false) => format!("invalid permits clause\n  ({kind} must be sealed)"),
-            (Self::CompactConstructorThrows(name), true) => format!("compiler.err.invalid.canonical.constructor.in.record: (compiler.misc.compact), {name}, (compiler.misc.throws.clause.not.allowed.for.canonical.constructor: (compiler.misc.compact))"),
-            (Self::CompactConstructorThrows(name), false) => format!("invalid compact constructor in record {name}\n  (throws clause not allowed for compact constructor)"),
-            (Self::CyclicBound(name), false) => {
-                format!("cyclic type variable bound involving {name}")
-            }
-            (Self::RepeatedInterface, true) => "compiler.err.repeated.interface".into(),
-            (Self::RepeatedInterface, false) => "repeated interface".into(),
-            (Self::BoundAfterVariable, true) => {
-                "compiler.err.type.var.may.not.be.followed.by.other.bounds".into()
-            }
-            (Self::BoundAfterVariable, false) => {
-                "a type variable cannot be followed by another bound".into()
-            }
-            (Self::ReferenceBoundRequired(ty), true) => {
-                format!("compiler.err.type.found.req: {ty}, (compiler.misc.type.req.ref)")
-            }
-            (Self::ReferenceBoundRequired(ty), false) => {
-                format!("unexpected type\n  required: reference\n  found:    {ty}")
-            }
-            (Self::InterfaceExpected, true) => "compiler.err.intf.expected.here".into(),
-            (Self::InterfaceExpected, false) => "expected an interface bound".into(),
-            (Self::VariableAsInterface(name), true) => format!(
-                "compiler.err.type.found.req: (compiler.misc.type.parameter: {name}), (compiler.misc.type.req.class)"
+            (Self::CyclicBound(name), _) => diag!(raw, "compiler.err.cyclic.inheritance", name),
+            (Self::PermitsWithoutSealed(kind), _) => diag!(
+                raw,
+                "compiler.err.invalid.permits.clause",
+                frag!(raw, "compiler.misc.class.is.not.sealed", kind)
             ),
-            (Self::VariableAsInterface(name), false) => {
-                format!("type variable {name} cannot be used as an interface bound")
+            (Self::CompactConstructorThrows(name), _) => {
+                let compact = frag!(raw, "compiler.misc.compact");
+                diag!(
+                    raw,
+                    "compiler.err.invalid.canonical.constructor.in.record",
+                    compact,
+                    name,
+                    frag!(
+                        raw,
+                        "compiler.misc.throws.clause.not.allowed.for.canonical.constructor",
+                        compact
+                    )
+                )
             }
-            (Self::RestrictedType(name, usage), true) => match usage {
+            (Self::RepeatedInterface, _) => diag!(raw, "compiler.err.repeated.interface"),
+            (Self::BoundAfterVariable, _) => diag!(raw, "compiler.err.type.var.may.not.be.followed.by.other.bounds"),
+            (Self::ReferenceBoundRequired(ty), _) => diag!(
+                raw,
+                "compiler.err.type.found.req",
+                ty,
+                frag!(raw, "compiler.misc.type.req.ref")
+            ),
+            (Self::InterfaceExpected, _) => diag!(raw, "compiler.err.intf.expected.here"),
+
+            (Self::RestrictedType(name, usage), _) => match usage {
                 RestrictedUse::Declaration(since) => {
-                    format!("compiler.err.restricted.type.not.allowed: {name}, {since}")
+                    diag!(raw, "compiler.err.restricted.type.not.allowed", name, since)
                 }
-                RestrictedUse::Here => {
-                    format!("compiler.err.restricted.type.not.allowed.here: {name}")
-                }
+                RestrictedUse::Here => diag!(raw, "compiler.err.restricted.type.not.allowed.here", name),
                 RestrictedUse::Array => {
-                    format!("compiler.err.restricted.type.not.allowed.array: {name}")
+                    diag!(raw, "compiler.err.restricted.type.not.allowed.array", name)
                 }
                 RestrictedUse::Compound => {
-                    format!("compiler.err.restricted.type.not.allowed.compound: {name}")
+                    diag!(raw, "compiler.err.restricted.type.not.allowed.compound", name)
                 }
             },
-            (Self::InvalidYield, true) => "compiler.err.invalid.yield".into(),
-            (Self::InvalidYield, false) => "invalid use of a restricted identifier 'yield'\n  (to invoke a method called yield, qualify the yield with a receiver or type name)".into(),
-            (Self::UnderscoreNotVariable, true) => "compiler.err.use.of.underscore.not.allowed.non.variable".into(),
-            (Self::UnderscoreNotVariable, false) => "underscore not allowed here".into(),
-            (Self::UnderscoreAsIdentifier(false), true) => "compiler.err.underscore.as.identifier".into(),
-            (Self::UnderscoreAsIdentifier(false), false) => "as of release 9, '_' is a keyword, and may not be used as an identifier".into(),
-            (Self::UnderscoreAsIdentifier(true), true) => "compiler.err.use.of.underscore.not.allowed".into(),
-            (Self::UnderscoreAsIdentifier(true), false) => "as of release 21, the underscore keyword '_' is only allowed to declare\n  unnamed patterns, local variables, exception parameters or lambda parameters".into(),
-            (Self::UnnamedClassPreview, true) => "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.unnamed.classes)".into(),
-            (Self::UnnamedClassPreview, false) => "unnamed classes are a preview feature and are disabled by default.\n  (use --enable-preview to enable unnamed classes)".into(),
-            (Self::UnnamedClassPackage, true) => "compiler.err.unnamed.class.should.not.have.package.declaration".into(),
-            (Self::UnnamedClassPackage, false) => "unnamed class should not have package declaration".into(),
-            (Self::UnnamedPreviewDisabled, true) => "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.unnamed.variables)".into(),
-            (Self::UnnamedPreviewDisabled, false) => "unnamed variables are a preview feature and are disabled by default.\n  (use --enable-preview to enable unnamed variables)".into(),
-            (Self::MissingUnnamedInitializer, _) => Self::Expected(vec!["=".into()]).message(raw),
-            (Self::UnderscoreBrackets, true) => "compiler.err.use.of.underscore.not.allowed.with.brackets".into(),
-            (Self::UnderscoreBrackets, false) => "the underscore keyword '_' is not allowed to be followed by brackets".into(),
-            (Self::KeywordAsIdentifier(keyword), true) => {
-                format!("compiler.err.{keyword}.as.identifier")
-            }
-            (Self::KeywordAsIdentifier(keyword), false) => {
-                let release = if *keyword == "enum" { "5" } else { "1.4" };
-                format!(
-                    "as of release {release}, '{keyword}' is a keyword, and may not be used as an identifier"
-                )
-            }
-            (Self::LambdaParameters(fragment), true) => format!(
-                "compiler.err.invalid.lambda.parameter.declaration: (compiler.misc.{fragment})"
+            (Self::InvalidYield, _) => diag!(raw, "compiler.err.invalid.yield"),
+            (Self::UnderscoreNotVariable, _) => diag!(raw, "compiler.err.use.of.underscore.not.allowed.non.variable"),
+            (Self::UnderscoreAsIdentifier(false), _) => diag!(raw, "compiler.err.underscore.as.identifier"),
+            (Self::UnderscoreAsIdentifier(true), _) => diag!(raw, "compiler.err.use.of.underscore.not.allowed"),
+            (Self::UnnamedClassPreview, _) => diag!(
+                raw,
+                "compiler.err.preview.feature.disabled.plural",
+                frag!(raw, "compiler.misc.feature.unnamed.classes")
             ),
-            (Self::LambdaParameters(fragment), false) => {
-                let reason = match *fragment {
-                    "var.and.implicit.not.allowed" => {
-                        "cannot mix 'var' and implicitly-typed parameters"
-                    }
-                    "var.and.explicit.not.allowed" => {
-                        "cannot mix 'var' and explicitly-typed parameters"
-                    }
-                    _ => "cannot mix implicitly-typed and explicitly-typed parameters",
-                };
-                format!("invalid lambda parameter declaration\n  ({reason})")
+            (Self::UnnamedClassPackage, _) => diag!(raw, "compiler.err.unnamed.class.should.not.have.package.declaration"),
+            (Self::UnnamedPreviewDisabled, _) => diag!(
+                raw,
+                "compiler.err.preview.feature.disabled.plural",
+                frag!(raw, "compiler.misc.feature.unnamed.variables")
+            ),
+            (Self::MissingUnnamedInitializer, _) => Self::Expected(vec!["=".into()]).message(raw),
+            (Self::UnderscoreBrackets, _) => diag!(raw, "compiler.err.use.of.underscore.not.allowed.with.brackets"),
+            (Self::KeywordAsIdentifier(keyword), _) => {
+                diag!(raw, &format!("compiler.err.{keyword}.as.identifier"))
             }
-            (Self::RestrictedType(name, usage), false) => match usage {
-                RestrictedUse::Declaration(since) => format!(
-                    "'{name}' not allowed here\n  as of release {since}, '{name}' is a restricted type name and cannot be used for type declarations"
-                ),
-                RestrictedUse::Here => format!("'{name}' is not allowed here"),
-                RestrictedUse::Array => {
-                    format!("'{name}' is not allowed as an element type of an array")
-                }
-                RestrictedUse::Compound => {
-                    format!("'{name}' is not allowed in a compound declaration")
-                }
-            },
+            (Self::LambdaParameters(fragment), _) => diag!(
+                raw,
+                "compiler.err.invalid.lambda.parameter.declaration",
+                frag!(raw, &format!("compiler.misc.{fragment}"))
+            ),
         }
     }
 }
@@ -891,35 +659,15 @@ impl AssignmentError {
             Self::DefaultConstructor => "var.not.initialized.in.default.constructor",
             Self::AlreadyAssigned => "var.might.already.be.assigned",
             Self::AssignedInLoop => "var.might.be.assigned.in.loop",
-            Self::FinalLocal => "cant.assign.val.to.var: final",
-            Self::FinalStatic => "cant.assign.val.to.var: static final",
+            Self::FinalLocal => return diag!(raw, "compiler.err.cant.assign.val.to.var", "final", name),
+            Self::FinalStatic => {
+                return diag!(raw, "compiler.err.cant.assign.val.to.var", "static final", name);
+            }
             Self::FinalParameter => "final.parameter.may.not.be.assigned",
             Self::MultiCatch => "multicatch.parameter.may.not.be.assigned",
             Self::Resource => "try.resource.may.not.be.assigned",
         };
-        if raw {
-            let separator = if matches!(self, Self::FinalLocal | Self::FinalStatic) {
-                ", "
-            } else {
-                ": "
-            };
-            format!("compiler.err.{key}{separator}{name}")
-        } else {
-            match self {
-                Self::Uninitialized => format!("variable {name} might not have been initialized"),
-                Self::DefaultConstructor => {
-                    format!("variable {name} not initialized in the default constructor")
-                }
-                Self::AssignedInLoop => format!("variable {name} might be assigned in loop"),
-                Self::AlreadyAssigned => {
-                    format!("variable {name} might already have been assigned")
-                }
-                Self::FinalStatic => {
-                    format!("cannot assign a value to static final variable {name}")
-                }
-                _ => format!("cannot assign final variable {name}"),
-            }
-        }
+        diag!(raw, &format!("compiler.err.{key}"), name)
     }
 }
 
@@ -937,34 +685,18 @@ pub type CaptureSites = Vec<(usize, CaptureKind)>;
 
 impl CaptureKind {
     pub fn message(self, name: &str, raw: bool) -> String {
-        match (self, raw) {
-            (Self::InnerClass, true) => format!(
-                "compiler.err.cant.ref.non.effectively.final.var: {name}, (compiler.misc.inner.cls)"
-            ),
-            (Self::InnerClass, false) => format!("captured local {name} must be effectively final"),
-            (Self::Lambda, true) => format!(
-                "compiler.err.cant.ref.non.effectively.final.var: {name}, (compiler.misc.lambda)"
-            ),
-            (Self::Resource, true) => {
-                format!("compiler.err.try.with.resources.expr.effectively.final.var: {name}")
+        let site = match self {
+            Self::InnerClass => "compiler.misc.inner.cls",
+            Self::Lambda => "compiler.misc.lambda",
+            Self::Guard => "compiler.misc.guard",
+            Self::Resource => {
+                return diag!(raw, "compiler.err.try.with.resources.expr.effectively.final.var", name);
             }
-            (Self::Guard, true) => format!(
-                "compiler.err.cant.ref.non.effectively.final.var: {name}, (compiler.misc.guard)"
-            ),
-            (Self::Guard, false) => {
-                format!("local {name} referenced from a guard must be effectively final")
+            Self::GuardAssignment => {
+                return diag!(raw, "compiler.err.cannot.assign.not.declared.guard", name);
             }
-            (Self::GuardAssignment, true) => {
-                format!("compiler.err.cannot.assign.not.declared.guard: {name}")
-            }
-            (Self::GuardAssignment, false) => {
-                format!("cannot assign to {name}, as it was not declared inside the guard")
-            }
-            (Self::Lambda, false) => format!("captured local {name} must be effectively final"),
-            (Self::Resource, false) => {
-                format!("resource {name} must be final or effectively final")
-            }
-        }
+        };
+        diag!(raw, "compiler.err.cant.ref.non.effectively.final.var", name, frag!(raw, site))
     }
 }
 
@@ -983,31 +715,26 @@ impl InitializerReference {
     }
 
     pub fn description(self, field: &str) -> String {
-        match self {
-            Self::SameField => format!("self-reference in initializer of variable '{field}'"),
-            Self::LaterField => {
-                format!("reference to variable '{field}' before it has been initialized")
-            }
-        }
+        msg!(&format!("compiler.warn.{}", self.key()), field)
     }
 }
 
 pub fn static_type_variable(name: &str, raw: bool) -> String {
-    if raw {
-        format!("compiler.err.non-static.cant.be.ref: kindname.type.variable, {name}")
-    } else {
-        format!("non-static type variable {name} cannot be referenced from a static context")
-    }
+    diag!(
+        raw,
+        "compiler.err.non-static.cant.be.ref",
+        crate::messages::kind(raw, "type.variable"),
+        name
+    )
 }
 
 pub fn completion_failure(name: &str, raw: bool) -> String {
-    if raw {
-        format!(
-            "compiler.err.cant.access: {name}, (compiler.misc.user.selected.completion.failure)"
-        )
-    } else {
-        format!("cannot access {name}\n  user-selected completion failure by class name")
-    }
+    diag!(
+        raw,
+        "compiler.err.cant.access",
+        name,
+        frag!(raw, "compiler.misc.user.selected.completion.failure")
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1029,35 +756,23 @@ pub enum VoidTargetError {
 }
 
 impl VoidTargetError {
-    pub fn reason(self, lambda: bool) -> String {
-        let key = match self {
-            Self::Statement => return "(compiler.misc.stat.expr.expected)".into(),
-            Self::Functional => "not.a.functional.intf: void",
-            Self::Conditional => "conditional.target.cant.be.void",
-            Self::Switch => "switch.expression.target.cant.be.void",
-            Self::Return => "unexpected.ret.val",
+    pub fn reason(self, lambda: bool, raw: bool) -> String {
+        let fragment = match self {
+            Self::Statement => return frag!(raw, "compiler.misc.stat.expr.expected"),
+            Self::Functional => frag!(raw, "compiler.misc.not.a.functional.intf", "void"),
+            Self::Conditional => frag!(raw, "compiler.misc.conditional.target.cant.be.void"),
+            Self::Switch => frag!(raw, "compiler.misc.switch.expression.target.cant.be.void"),
+            Self::Return => frag!(raw, "compiler.misc.unexpected.ret.val"),
         };
-        let fragment = format!("(compiler.misc.{key})");
         if lambda {
-            format!("(compiler.misc.incompatible.ret.type.in.lambda: {fragment})")
+            frag!(raw, "compiler.misc.incompatible.ret.type.in.lambda", fragment)
         } else {
             fragment
         }
     }
 
     fn plain(self, lambda: bool) -> String {
-        let detail = match self {
-            Self::Statement => return "incompatible types: lambda body is not compatible with a void functional interface\n    (consider using a block lambda body, or use a statement expression instead)".into(),
-            Self::Functional => "void is not a functional interface",
-            Self::Conditional => "target-type for conditional expression cannot be void",
-            Self::Switch => "target-type for switch expression cannot be void",
-            Self::Return => "unexpected return value",
-        };
-        if lambda {
-            format!("incompatible types: bad return type in lambda expression\n    {detail}")
-        } else {
-            format!("incompatible types: {detail}")
-        }
+        msg!("compiler.err.prob.found.req", self.reason(lambda, false))
     }
 }
 
@@ -1078,11 +793,12 @@ fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> Stri
             break;
         }
     }
-    if raw {
-        format!("compiler.err.cant.access: {symbol}, (compiler.misc.class.file.not.found: {file})")
-    } else {
-        format!("cannot access {symbol}\n  class file for {file} not found")
-    }
+    diag!(
+        raw,
+        "compiler.err.cant.access",
+        symbol,
+        frag!(raw, "compiler.misc.class.file.not.found", file)
+    )
 }
 
 pub enum MissingQualifier {
@@ -1413,16 +1129,19 @@ impl BodyError {
     }
 
     pub fn plain_message(&self, classes: &Classes<'_>) -> String {
+        use crate::messages::kind;
+        let printer = || TypePrinter::new(classes);
+        let unqualified = |ty: &Type| TypePrinter::new(classes).qualified(false).print(ty);
         match self {
             Self::ExpectedVariable => {
-                "unexpected type\n  required: variable\n  found:    value".into()
+                msg!("compiler.err.unexpected.type", kind(false, "variable"), kind(false, "value"))
             }
             Self::TypeArity(error) => error.message(classes, false),
             Self::InvalidReferenceReceiver(error) => error.message(classes, false),
             Self::MissingQualifier(error) => error.message(classes, false),
             Self::AnnotationValue(error) => error.message(false),
             Self::RestrictedTypeReference(name) => {
-                format!("illegal reference to restricted type '{name}'")
+                msg!("compiler.err.illegal.ref.to.restricted.type", name)
             }
             Self::VoidTarget(error, lambda) => error.plain(lambda.is_some()),
             Self::AmbiguousTypes(name, [first, other]) => {
@@ -1430,71 +1149,90 @@ impl BodyError {
                     .unwrap_or_else(|e| e)
             }
             Self::Assignment(kind, name) => kind.message(name, false),
-            Self::MemberTypeQualifier(kind) => {
-                format!("unexpected type\n  required: class,package\n  found:    {kind}")
-            }
-            Self::IncompatibleLambdaParameters(_) => {
-                "incompatible types: incompatible parameter types in lambda expression".into()
-            }
-            Self::IncompatibleLambdaBlock => {
-                "lambda body is neither value nor void compatible".into()
-            }
-            Self::MissingLambdaReturn(..) => {
-                "incompatible types: bad return type in lambda expression\n    missing return value"
-                    .into()
-            }
-            Self::ConstructorQualifier(kind) => {
-                format!("unexpected type\n  required: class\n  found:    {kind}")
-            }
-            Self::ParameterizedStaticReference => {
-                "invalid method reference\n  parameterized qualifier on static method reference"
-                    .into()
-            }
-            Self::GenericArray => DeclarationError::GenericArray.message(false),
-            Self::InvalidFunctionalGround(ty) => format!(
-                "incompatible types: cannot infer functional interface descriptor for {}",
-                TypePrinter::new(classes).qualified(false).print(ty)
+            Self::MemberTypeQualifier(found) => msg!(
+                "compiler.err.unexpected.type",
+                format!("{},{}", kind(false, "class"), kind(false, "package")),
+                kind(false, found)
             ),
-            Self::AnonymousDiamondSource(ty) => format!(
-                "cannot infer type arguments for {}\n  reason: '<>' with anonymous inner classes is not supported in -source {}\n    (use -source 9 or higher to enable '<>' with anonymous inner classes)",
-                TypePrinter::new(classes).qualified(false).print(ty),
-                classes.source_level
+            Self::IncompatibleLambdaParameters(_) => msg!(
+                "compiler.err.prob.found.req",
+                msg!("compiler.misc.incompatible.arg.types.in.lambda")
+            ),
+            Self::IncompatibleLambdaBlock => {
+                msg!("compiler.err.lambda.body.neither.value.nor.void.compatible")
+            }
+            Self::MissingLambdaReturn(result, _) => msg!(
+                "compiler.err.prob.found.req",
+                msg!(
+                    "compiler.misc.incompatible.ret.type.in.lambda",
+                    msg!("compiler.misc.missing.ret.val", printer().print(result))
+                )
+            ),
+            Self::ConstructorQualifier(found) => {
+                msg!("compiler.err.unexpected.type", kind(false, "class"), kind(false, found))
+            }
+            Self::ParameterizedStaticReference => msg!(
+                "compiler.err.invalid.mref",
+                kind(false, "method"),
+                msg!("compiler.misc.static.mref.with.targs")
+            ),
+            Self::GenericArray => DeclarationError::GenericArray.message(false),
+            Self::InvalidFunctionalGround(ty) => msg!(
+                "compiler.err.prob.found.req",
+                msg!("compiler.misc.no.suitable.functional.intf.inst", unqualified(ty))
+            ),
+            Self::AnonymousDiamondSource(ty) => msg!(
+                "compiler.err.cant.apply.diamond.1",
+                unqualified(ty),
+                msg!(
+                    "compiler.misc.feature.not.supported.in.source",
+                    msg!("compiler.misc.feature.diamond.and.anon.class"),
+                    classes.source_level,
+                    9
+                )
             ),
             Self::NonGenericDiamond(name) => {
-                let owner = TypePrinter::new(classes).qualified(false).print(name);
-                format!(
-                    "cannot infer type arguments for {owner}\n  reason: cannot use '<>' with non-generic class {owner}"
+                let owner = unqualified(name);
+                msg!(
+                    "compiler.err.cant.apply.diamond.1",
+                    owner,
+                    msg!("compiler.misc.diamond.non.generic", owner)
                 )
             }
             Self::TypeTestOperand(Type::Void) => DeclarationError::IllegalStartOfType.message(false),
-            Self::PrimitivePatternsDisabled => {
-                "primitive patterns are a preview feature and are disabled by default.\n  (use --enable-preview to enable primitive patterns)".into()
+            Self::PrimitivePatternsDisabled => msg!(
+                "compiler.err.preview.feature.disabled.plural",
+                msg!("compiler.misc.feature.primitive.patterns")
+            ),
+            Self::PrimitivePatternTarget(ty) => {
+                DeclarationError::ReferenceTypeRequired(printer().print(ty)).message(false)
             }
-            Self::PrimitivePatternTarget(ty) => DeclarationError::ReferenceTypeRequired(
-                TypePrinter::new(classes).print(ty)
-            ).message(false),
-            Self::TypeTestOperand(ty) => format!(
-                "unexpected type\n  required: reference\n  found:    {}",
-                TypePrinter::new(classes).print(ty)
+            Self::TypeTestOperand(ty) => msg!(
+                "compiler.err.type.found.req",
+                printer().print(ty),
+                msg!("compiler.misc.type.req.ref")
             ),
-            Self::ArrayRequired(ty) => format!(
-                "array required, but {} found",
-                TypePrinter::new(classes).print(ty)
+            Self::ArrayRequired(ty) => msg!("compiler.err.array.req.but.found", printer().print(ty)),
+            Self::ForeachNotApplicable(ty) => msg!(
+                "compiler.err.foreach.not.applicable.to.type",
+                printer().print(ty),
+                msg!("compiler.misc.type.req.array.or.iterable")
             ),
-            Self::ForeachNotApplicable(ty) => format!(
-                "for-each not applicable to expression type\n  required: array or java.lang.Iterable\n  found:    {}",
-                TypePrinter::new(classes).print(ty)
+            Self::IllegalInitializer(ty) => msg!(
+                "compiler.err.illegal.initializer.for.type",
+                ty.as_ref().map_or_else(
+                    || crate::messages::text("compiler.misc.type.none", &[]),
+                    |ty| unqualified(ty)
+                )
             ),
-            Self::IllegalInitializer(ty) => format!(
-                "illegal initializer for {}",
-                ty.as_ref().map_or("<none>".into(), |ty| TypePrinter::new(classes)
-                    .qualified(false)
-                    .print(ty))
+            Self::EnumSuperCall(name) => msg!(
+                "compiler.err.call.to.super.not.allowed.in.enum.ctor",
+                printer().class_name(name)
             ),
-            Self::EnumSuperCall(_) => "call to super not allowed in enum constructor".into(),
-            Self::ExactTypeRequired(ty) => format!(
-                "unexpected type\n  required: class or interface without bounds\n  found:    {}",
-                TypePrinter::new(classes).qualified(false).print(ty)
+            Self::ExactTypeRequired(ty) => msg!(
+                "compiler.err.type.found.req",
+                unqualified(ty),
+                msg!("compiler.misc.type.req.exact")
             ),
             Self::CompletionFailure(name) => {
                 completion_failure(name.rsplit('.').next().unwrap(), false)
@@ -1502,14 +1240,14 @@ impl BodyError {
             Self::MissingClassFile(name) => missing_class_message(classes, name, false),
             Self::BadClass(name) => classes.bad_class_message(name, false),
             Self::Operator(op, operands) => {
-                let mut printer = TypePrinter::new(classes);
+                let mut printer = printer();
                 match operands.as_slice() {
-                    [operand] => format!(
-                        "bad operand type {} for unary operator '{op}'",
-                        printer.print(operand)
-                    ),
-                    [left, right] => format!(
-                        "bad operand types for binary operator '{op}': {} and {}",
+                    [operand] => {
+                        msg!("compiler.err.operator.cant.be.applied", op, printer.print(operand))
+                    }
+                    [left, right] => msg!(
+                        "compiler.err.operator.cant.be.applied.1",
+                        op,
                         printer.print(left),
                         printer.print(right)
                     ),
@@ -1518,92 +1256,109 @@ impl BodyError {
             }
             Self::BadSource(binary) => classes.bad_sources[binary].message(binary, false),
             Self::StaticTypeVariable(name) => static_type_variable(name, false),
-            Self::Dereference(Type::Null) => "<nulltype> cannot be dereferenced".into(),
-            Self::Dereference(ty) => format!(
-                "{} cannot be dereferenced",
-                TypePrinter::new(classes).print(ty)
+            Self::Dereference(Type::Null) => msg!("compiler.err.cant.deref", "<nulltype>"),
+            Self::Dereference(ty) => msg!("compiler.err.cant.deref", printer().print(ty)),
+            Self::VoidNotAllowed => msg!("compiler.err.void.not.allowed.here"),
+            Self::InitializedBeforeConstructor(name) => {
+                msg!("compiler.err.cant.assign.initialized.before.ctor.called", name)
+            }
+            Self::FlexibleConstructorsDisabled if classes.compiler_level < 25 => msg!(
+                "compiler.err.preview.feature.disabled",
+                msg!("compiler.misc.feature.flexible.constructors")
             ),
-            Self::VoidNotAllowed => "'void' type not allowed here".into(),
-            Self::InitializedBeforeConstructor(name) => format!("cannot assign initialized field '{name}' before supertype constructor has been called"),
-            Self::FlexibleConstructorsDisabled if classes.compiler_level < 25 => "flexible constructors is a preview feature and is disabled by default.\n  (use --enable-preview to enable flexible constructors)".into(),
-            Self::FlexibleConstructorsDisabled => format!("flexible constructors is not supported in -source {}\n  (use -source 25 or higher to enable flexible constructors)", classes.source_level),
+            Self::FlexibleConstructorsDisabled => msg!(
+                "compiler.err.feature.not.supported.in.source",
+                msg!("compiler.misc.feature.flexible.constructors"),
+                classes.source_level,
+                25
+            ),
             Self::NonCanonicalConstructor(name) => {
                 let class = classes.qualified_name(name);
                 let simple = class.rsplit('.').next().unwrap();
                 if classes.compiler_level < 22 {
-                    format!("constructor is not canonical, so its first statement must invoke another constructor of class {simple}")
+                    msg!("compiler.err.first.statement.must.be.call.to.another.constructor", simple)
                 } else {
-                    format!("constructor is not canonical, so it must invoke another constructor of class {simple}")
+                    msg!("compiler.err.non.canonical.constructor.invoke.another.constructor", simple)
                 }
             }
             Self::ConstructorPlacement(error, _) => match error {
-                ConstructorPlacement::Outside => "explicit constructor invocation may only appear within a constructor body".into(),
-                ConstructorPlacement::Nested => "explicit constructor invocation not allowed here".into(),
-                ConstructorPlacement::Redundant => "redundant explicit constructor invocation".into(),
-                ConstructorPlacement::Return(_) => "'return' not allowed before explicit constructor invocation".into(),
-                ConstructorPlacement::First(own) => format!("call to {} must be first statement in constructor", if *own { "this" } else { "super" }),
+                ConstructorPlacement::Outside => msg!("compiler.err.call.must.only.appear.in.ctor"),
+                ConstructorPlacement::Nested => msg!("compiler.err.ctor.calls.not.allowed.here"),
+                ConstructorPlacement::Redundant => msg!("compiler.err.redundant.superclass.init"),
+                ConstructorPlacement::Return(_) => {
+                    msg!("compiler.err.return.before.superclass.initialized")
+                }
+                ConstructorPlacement::First(own) => msg!(
+                    "compiler.err.call.must.be.first.stmt.in.ctor",
+                    if *own { "this" } else { "super" }
+                ),
             },
-            Self::BeforeConstructor(name) => {
-                format!("cannot reference {name} before supertype constructor has been called")
-            }
+            Self::BeforeConstructor(name) => msg!("compiler.err.cant.ref.before.ctor.called", name),
             Self::NonStaticVariable(name) => {
-                format!("non-static variable {name} cannot be referenced from a static context")
+                msg!("compiler.err.non-static.cant.be.ref", kind(false, "variable"), name)
             }
             Self::NonStaticMethod(symbol) => {
-                format!("non-static method {symbol} cannot be referenced from a static context")
+                msg!("compiler.err.non-static.cant.be.ref", kind(false, "method"), symbol)
             }
             Self::NotEnclosingClass(class) => {
-                format!("not an enclosing class: {}", classes.qualified_name(class))
+                msg!("compiler.err.not.encl.class", classes.qualified_name(class))
             }
-            Self::NonDenotableEnclosing(ty) => format!(
-                "enclosing class type: {} is non-denotable, try casting to a denotable type",
-                TypePrinter::new(classes).plain().print(ty)
+            Self::NonDenotableEnclosing(ty) => msg!(
+                "compiler.err.enclosing.class.type.non.denotable",
+                printer().plain().print(ty)
             ),
-            Self::IllegalQualifiedSuper(binary) => format!(
-                "illegal qualifier; {} is not an inner class",
+            Self::IllegalQualifiedSuper(binary) => msg!(
+                "compiler.err.illegal.qual.not.icls",
                 classes.qualified_name(binary).rsplit('.').next().unwrap()
             ),
             Self::AnonymousInterfaceQualifier => {
-                "anonymous class implements interface; cannot have qualifier for new".into()
+                msg!("compiler.err.anon.class.impl.intf.no.qual.for.new")
             }
-            Self::AnonymousInterfaceArgs => {
-                "anonymous class implements interface; cannot have arguments".into()
-            }
+            Self::AnonymousInterfaceArgs => msg!("compiler.err.anon.class.impl.intf.no.args"),
             Self::AnonymousInterfaceTypeArgs => {
-                "anonymous class implements interface; cannot have type arguments".into()
+                msg!("compiler.err.anon.class.impl.intf.no.typeargs")
             }
             Self::StaticMemberOfParameterizedType => {
                 DeclarationError::StaticMemberOfParameterizedType.message(false)
             }
-            Self::QualifiedNewOfStatic(_) => "qualified new of static class".into(),
-            Self::NoEnclosingInstance(class) => format!(
-                "no enclosing instance of type {} is in scope",
+            Self::QualifiedNewOfStatic(class) => {
+                msg!("compiler.err.qualified.new.of.static.class", classes.qualified_name(class))
+            }
+            Self::NoEnclosingInstance(class) => msg!(
+                "compiler.err.no.encl.instance.of.type.in.scope",
                 classes.qualified_name(class)
             ),
-            Self::LocalInStatic(name) => format!("local class {name} cannot be instantiated in this static context"),
-            Self::EnclosingInstanceRequired(class) => format!(
-                "an enclosing instance that contains {} is required",
-                classes.qualified_name(class)
-            ),
+            Self::LocalInStatic(name) => {
+                msg!("compiler.err.local.cant.be.inst.static", kind(false, "class"), name)
+            }
+            Self::EnclosingInstanceRequired(class) => {
+                msg!("compiler.err.encl.class.required", classes.qualified_name(class))
+            }
             Self::ImplicitParameterType(error) => error.plain_message(classes),
-            Self::InaccessibleEnclosingType(member, _) => {
-                return format!("{member} is defined in an inaccessible class or interface");
+            Self::InaccessibleEnclosingType(member, owner) => {
+                msg!("compiler.err.not.def.access.class.intf.cant.access", member, owner)
             }
             Self::InaccessibleMember(name, owner, flags) => {
                 member_access_message(name, owner, *flags, false)
             }
             Self::TypeMismatch(from, to) => {
-                let mut printer = TypePrinter::new(classes).plain();
+                let mut printer = printer().plain();
                 let (found, required) = (printer.print(from), printer.print(to));
-                if from.numeric() && to.numeric() {
-                    format!("incompatible types: possible lossy conversion from {found} to {required}")
+                let key = if from.numeric() && to.numeric() {
+                    "compiler.misc.possible.loss.of.precision"
                 } else {
-                    format!("incompatible types: {found} cannot be converted to {required}")
-                }
+                    "compiler.misc.inconvertible.types"
+                };
+                msg!("compiler.err.prob.found.req", msg!(key, found, required))
             }
-            Self::AmbiguousField(name, [first, second]) => format!(
-                "reference to {name} is ambiguous: both variable {name} in {} and variable {name} in {} match",
+            Self::AmbiguousField(name, [first, second]) => msg!(
+                "compiler.err.ref.ambiguous",
+                name,
+                kind(false, "variable"),
+                name,
                 classes.qualified_name(first),
+                kind(false, "variable"),
+                name,
                 classes.qualified_name(second)
             ),
             _ => self.raw_message(classes),
@@ -1731,7 +1486,7 @@ impl BodyError {
             }
             BodyError::Assignment(error, name) => return error.message(name, true),
             BodyError::VoidTarget(error, lambda) => {
-                return format!("compiler.err.prob.found.req: {}", error.reason(lambda.is_some()));
+                return format!("compiler.err.prob.found.req: {}", error.reason(lambda.is_some(), true));
             }
             BodyError::EnumStaticReference => return "compiler.err.illegal.enum.static.ref".into(),
             BodyError::Dereference(ty) => {

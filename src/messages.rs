@@ -267,6 +267,20 @@ pub fn diagnostic(raw: bool, key: &str, args: &[&dyn Display]) -> String {
     if raw { self::raw(key, args) } else { message(key, args) }
 }
 
+/// A nested `compiler.misc` diagnostic as an argument: `(key: args)` when `raw`, else its text.
+pub fn fragment(raw: bool, key: &str, args: &[&dyn Display]) -> String {
+    if raw { format!("({})", self::raw(key, args)) } else { message(key, args) }
+}
+
+/// javac's `KindName` argument: `kindname.class` when `raw`, else its localized name.
+pub fn kind(raw: bool, name: &str) -> String {
+    if raw {
+        format!("kindname.{name}")
+    } else {
+        text(&format!("compiler.misc.kindname.{name}"), &[])
+    }
+}
+
 /// `message` with the arguments inline: `msg!("compiler.err.cant.deref", ty)`.
 macro_rules! msg {
     ($key:expr $(, $arg:expr)* $(,)?) => {
@@ -280,8 +294,14 @@ macro_rules! diag {
         $crate::messages::diagnostic($raw, $key, &[$(&$arg as &dyn ::std::fmt::Display),*])
     };
 }
+/// `fragment` with the arguments inline: `frag!(raw, "compiler.misc.type.req.class")`.
+macro_rules! frag {
+    ($raw:expr, $key:expr $(, $arg:expr)* $(,)?) => {
+        $crate::messages::fragment($raw, $key, &[$(&$arg as &dyn ::std::fmt::Display),*])
+    };
+}
 #[allow(unused_imports)]
-pub(crate) use {diag, msg};
+pub(crate) use {diag, frag, msg};
 
 mod locale {
     /// Bundle suffixes for the default locale, most specific first, as `ResourceBundle.Control`

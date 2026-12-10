@@ -302,7 +302,7 @@ impl Context<'_, '_> {
                             && site.is_some()
                             && *site != self.lambda_site =>
                     {
-                        let why = why.reason(true);
+                        let why = why.reason(true, true);
                         error.kind = BodyError::Inference(
                             format!("(compiler.misc.incompatible.ret.type.in.lambda: {why})"),
                             String::new(),
@@ -385,7 +385,7 @@ impl Context<'_, '_> {
                     String::new(),
                 ),
                 BodyError::FunctionalTarget(reason) => (reason.clone(), String::new()),
-                BodyError::VoidTarget(why, lambda) => (why.reason(lambda.is_some()), String::new()),
+                BodyError::VoidTarget(why, lambda) => (why.reason(lambda.is_some(), true), String::new()),
                 BodyError::MissingLambdaReturn(ty, _) => (
                     crate::diagnostics::missing_lambda_return(self.classes, ty),
                     String::new(),

@@ -817,7 +817,7 @@ impl Context<'_, '_> {
                     let why = probe
                         .poly_void_error(&value.expr)
                         .unwrap_or(VoidTargetError::Statement);
-                    return Ok(Some(why.reason(true)));
+                    return Ok(Some(why.reason(true, true)));
                 }
                 LambdaBody::Block(body) => {
                     let mut returns = Vec::new();
@@ -829,7 +829,7 @@ impl Context<'_, '_> {
                             None
                         };
                         *site = MismatchSite::Branch(pos.unwrap_or(lambda.offset));
-                        return Ok(Some(VoidTargetError::Return.reason(explicit)));
+                        return Ok(Some(VoidTargetError::Return.reason(explicit, true)));
                     }
                 }
                 _ => {}
