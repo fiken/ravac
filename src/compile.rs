@@ -1591,6 +1591,7 @@ struct FinalAssignments {
 struct LoopWrites {
     id: usize,
     first_site: usize,
+    flow_errors: usize,
 }
 
 struct FinalWriteSite {
@@ -1963,6 +1964,8 @@ struct Context<'a, 'p> {
     binding_scope: usize,
     /// Indices in `locals` of `var` locals with javac's error type.
     erroneous_locals: HashSet<usize>,
+    /// Errors of javac's AssignAnalyzer so far.
+    flow_errors: usize,
     /// `var` bindings of an erroneous record pattern, which javac types as none.
     none_locals: HashSet<usize>,
     /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
@@ -2091,6 +2094,7 @@ impl<'a, 'p> Context<'a, 'p> {
             hoist_disabled: false,
             binding_scope: 0,
             erroneous_locals: HashSet::default(),
+            flow_errors: 0,
             none_locals: HashSet::default(),
             clashed_bindings: HashSet::default(),
             dead_code: false,
@@ -2843,6 +2847,9 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         if self.probing_types {
             return Ok(());
+        }
+        if error.requires_flow() {
+            self.flow_errors += 1;
         }
         if error.requires_flow() && self.diagnostics.is_none() {
             return self.flow_issue(offset, BodyError::Assignment(error, name.into()), || {
@@ -9010,6 +9017,7 @@ impl<'a, 'p> Context<'a, 'p> {
         LoopWrites {
             id,
             first_site: self.final_write_sites.len(),
+            flow_errors: self.flow_errors,
         }
     }
     fn check_loop_backedge(&mut self, before: &HashSet<String>, writes: &LoopWrites) -> Result<()> {
@@ -9026,7 +9034,13 @@ impl<'a, 'p> Context<'a, 'p> {
         for name in invalidated {
             self.mark_reassigned(&name)?;
         }
-        for i in writes.first_site..self.final_write_sites.len() {
+        // AssignAnalyzer repeats a loop body only if the first pass reported nothing.
+        let sites = if self.flow_errors == writes.flow_errors {
+            writes.first_site..self.final_write_sites.len()
+        } else {
+            0..0
+        };
+        for i in sites {
             let site = &self.final_write_sites[i];
             let name = &site.name;
             if writes.id < site.first_repeating_loop {
