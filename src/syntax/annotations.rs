@@ -551,7 +551,15 @@ impl Parser<'_> {
         if first_end >= self.pos || self.words[first_end].1 != "." {
             return Ok(());
         }
-        if (self.lookup.flags)(binary)?.is_none() {
+        // javac's error type for a missing member has no enclosing type.
+        let missing_leaf = (self.lookup.flags)(binary)?.is_none();
+        if missing_leaf
+            && !binary
+                .rsplit_once(['$', '/'])
+                .map(|(outer, _)| (self.lookup.flags)(outer))
+                .transpose()?
+                .is_some_and(|flags| flags.is_some())
+        {
             return Ok(());
         }
         let mut segments = vec![(start, start)];
@@ -561,9 +569,13 @@ impl Parser<'_> {
             segments.push((dot, name));
             dot = self.type_arguments_end(name + 1).unwrap_or(name + 1);
         }
-        let scoping = segments
-            .len()
-            .saturating_sub(1 + self.inner_type_depth(binary)?);
+        let depth = if missing_leaf {
+            0
+        } else {
+            self.inner_type_depth(binary)?
+        };
+        let scoping = segments.len().saturating_sub(1 + depth);
+        let leaf_dot = segments.last().map(|&(dot, _)| dot);
         let name_offset = self.words[start].0;
         // javac attributes an annotated leading package name as a type before checking scoping.
         let leading_missing = !modifiers
@@ -601,9 +613,10 @@ impl Parser<'_> {
                 .iter()
                 .any(|issue| {
                     issue.unresolved()
-                        && segments
-                            .iter()
-                            .any(|&(dot, _)| issue.offset == self.words[dot].0)
+                        && segments.iter().any(|&(dot, _)| {
+                            issue.offset == self.words[dot].0
+                                && !(missing_leaf && Some(dot) == leaf_dot)
+                        })
                 })
             {
                 return Ok(());

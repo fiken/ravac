@@ -568,6 +568,11 @@ impl Parser<'_> {
                 *offset != type_site || !matches!(error, DeclarationError::RawEnclosingType)
             });
             self.receiver_issue(type_site, issue);
+            // javac validates no type annotations on the rejected receiver type.
+            let end = self.words[self.pos].0;
+            self.checks
+                .scoping_annotations
+                .retain(|s| !(type_site..end).contains(&s.offset));
         }
         if !static_outer && named != expected {
             let issue = missing::Receiver::Name {
@@ -997,7 +1002,7 @@ impl Parser<'_> {
         let value = self.named_member(start, end, &annotated_names, value, application)?;
         self.record_application(&value, positions);
         let ty = self.member_type_suffix(value, annotations, site, None, &checks, invalid)?;
-        if !invalid {
+        if !invalid || unresolved {
             self.scoping_annotations(start, &ty, annotations, false)?;
         }
         if self.checks.enter_issues[checks.enter..]

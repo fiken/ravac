@@ -10236,7 +10236,7 @@ impl<'a> Parser<'a> {
                     &checks,
                     invalid,
                 )?;
-                if !invalid {
+                if !invalid || unresolved {
                     self.scoping_annotations(type_start, &ty, &annotations, false)?;
                 }
                 let diamond = creation.diamond;
