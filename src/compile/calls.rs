@@ -1827,10 +1827,27 @@ impl<'a> Context<'a, '_> {
         let Expr::Call(receiver, name, args, types, _) = arg else {
             return Ok(false);
         };
-        Ok(types.is_some()
-            || self
-                .argument_methods(receiver.as_deref(), name, args)?
-                .is_some_and(|methods| !methods.is_empty() && methods.iter().all(|m| !m.generic())))
+        if types.is_some() {
+            return Ok(true);
+        }
+        let Some(methods) = self.argument_methods(receiver.as_deref(), name, args)? else {
+            return Ok(false);
+        };
+        if methods.is_empty() || methods.iter().all(|m| m.generic()) {
+            return Ok(false);
+        }
+        if methods.iter().all(|m| !m.generic()) {
+            return Ok(true);
+        }
+        // The invoked method decides, when overload resolution settles it without a target.
+        let Some((receiver, methods)) = infer::invoked_methods(self, receiver.as_deref(), name, args)
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.applicable_overload(receiver.as_ref(), &methods, args),
+            Ok(Some((index, _, None))) if !methods[index].generic()
+        ))
     }
 
     /// Whether `expr` invokes a generic method whose declared return type is one of

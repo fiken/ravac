@@ -366,7 +366,7 @@ fn potentially_compatible(ctx: &Context<'_, '_>, arg: &Expr, formal: &Type) -> b
 
 /// The receiver type and the candidates of an invocation. The receiver of an invocation is
 /// never a poly expression: it is typed standalone.
-pub(super) fn invoked_methods<'a>(
+pub(in crate::compile) fn invoked_methods<'a>(
     ctx: &Context<'a, '_>,
     receiver: Option<&Expr>,
     name: &str,

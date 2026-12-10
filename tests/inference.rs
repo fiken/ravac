@@ -3155,3 +3155,26 @@ abstract class A<R> {
         &[],
     );
 }
+
+#[test]
+fn lambda_bodies_calling_a_non_generic_overload_among_generic_ones_are_standalone() {
+    common::compare_diagnostics(
+        "lambda-body-chosen-overload",
+        &[(
+            "B.java",
+            r#"import java.util.*;
+import java.util.function.*;
+interface Row {}
+interface R1<T> extends Row {}
+interface RowN extends Row {}
+class B {
+    static <T, U> U[] map(Collection<? extends T> c, Function<? super T, ? extends U> f, IntFunction<U[]> k) { return null; }
+    static <T1> R1<T1> row(T1 t1) { return null; }
+    static RowN row(Object... v) { return null; }
+    RowN[] rows(List<String> values) { return map(values, v -> row((Object[]) null), RowN[]::new); }
+}
+"#,
+        )],
+        &[],
+    );
+}
