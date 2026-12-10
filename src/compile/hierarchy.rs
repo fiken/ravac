@@ -50,8 +50,11 @@ pub(crate) fn check_inheritance(
     missing_supers: &mut Vec<(usize, usize, BodyError)>,
     recovered: &mut Vec<(usize, usize, String)>,
     local: &mut Vec<(usize, usize, String)>,
-    mut report: impl FnMut(usize, usize, String),
+    mut fatal_report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
+    // Errors in javac's order; recoverable ones only matter when none is fatal.
+    let ordered = std::cell::RefCell::new(Vec::new());
+    let mut report = |file, offset, msg| ordered.borrow_mut().push((file, offset, msg, true));
     let mut roots: Vec<_> = units
         .iter()
         .zip(origins)
@@ -140,7 +143,9 @@ pub(crate) fn check_inheritance(
                 && let Some(error @ crate::diagnostics::bounds::SupertypeKind::Final(_)) =
                     crate::diagnostics::bounds::SupertypeKind::check(name, base.flags, false)
             {
-                recovered.push((file, site.offset, error.message(classes, raw)));
+                ordered
+                    .borrow_mut()
+                    .push((file, site.offset, error.message(classes, raw), false));
             }
         } else {
             // Attr checks local and anonymous classes with their bodies.
@@ -154,7 +159,7 @@ pub(crate) fn check_inheritance(
                     if msg.contains("invalid.supertype.record") || msg.starts_with("only records") {
                         report(file, offset, msg);
                     } else {
-                        recovered.push((file, offset, msg));
+                        ordered.borrow_mut().push((file, offset, msg, false));
                     }
                 }
             } else {
@@ -237,6 +242,15 @@ pub(crate) fn check_inheritance(
             for (_, file, offset, message) in cycles {
                 report(file, offset, message);
             }
+        }
+    }
+    let ordered = ordered.into_inner();
+    let fatal = ordered.iter().any(|e| e.3);
+    for (file, offset, msg, _) in ordered {
+        if fatal {
+            fatal_report(file, offset, msg);
+        } else {
+            recovered.push((file, offset, msg));
         }
     }
     Ok(())
@@ -730,8 +744,9 @@ pub(super) fn interface_closure<'a>(
             return Ok(());
         }
         let interface = classes.supertype(owner, name, true)?;
+        // javac's TypeEnter drops a class named as an interface.
         if interface.flags & INTERFACE == 0 {
-            return Err(format!("{name} is not an interface").into());
+            return Ok(());
         }
         result.push(interface);
         active.insert(name.to_owned());

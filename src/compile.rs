@@ -1068,17 +1068,6 @@ pub fn compile_shared<'a>(
             return Ok(None);
         }
     }
-    // TypeEnter drops a class named as an interface; ravac skips the class after the error.
-    for owner in std::iter::once(class).chain(supers.iter().copied()) {
-        for name in &owner.interfaces {
-            if classes
-                .find(name)?
-                .is_some_and(|c| c.flags & INTERFACE == 0)
-            {
-                return Ok(None);
-            }
-        }
-    }
     let interfaces = hierarchy::interfaces(class, &supers, classes)?;
     let mut inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
     if !erroneous_superclass(class, &supers)

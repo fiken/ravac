@@ -2573,7 +2573,7 @@ fn compile_sources(
         recoverable = true;
     }
     for (file, offset, msg) in final_supers {
-        if !reported_positions.contains(&(file, offset)) {
+        if reported_positions.insert((file, offset)) {
             diagnostics.push(located(file, offset, msg));
         }
     }
