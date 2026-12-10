@@ -536,6 +536,16 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                 Ok(())
             }
             ValueSite::Expression(offset, expr, literal_errors) => {
+                if let Expr::ClassLiteral(_, Some(end)) = expr.as_ref() {
+                    for issue in self.issues {
+                        if issue.phase == Phase::AnnotationValue
+                            && issue.anchor == Some(*end)
+                            && let Some(message) = issue.diagnostic(self.classes, self.raw)?
+                        {
+                            (self.emit)(issue.offset, message);
+                        }
+                    }
+                }
                 for &dot in literal_errors {
                     (self.emit)(
                         dot,

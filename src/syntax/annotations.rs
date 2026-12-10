@@ -191,11 +191,22 @@ impl Parser<'_> {
                     None
                 };
                 let mut value_offset = self.words[self.pos].0;
+                let value_issues = self.checks.enter_issues.len();
                 let target_list = name == "java/lang/annotation/Target"
                     && key.as_deref().is_none_or(|k| k == "value");
                 let (value, site) = self.with_annotation_scan(None, |p| {
                     p.annotation_value_at(&mut value_offset, target_list)
                 })?;
+                // javac attributes a declaration annotation's class literals in `Annotate`.
+                if target.is_none() {
+                    for issue in &mut self.checks.enter_issues[value_issues..] {
+                        if issue.phase == super::missing::Phase::Declaration
+                            && issue.anchor.is_some()
+                        {
+                            issue.phase = super::missing::Phase::AnnotationValue;
+                        }
+                    }
+                }
                 if !named {
                     offset = value_offset;
                 }
@@ -353,6 +364,7 @@ impl Parser<'_> {
             return self.annotation_creation(offset);
         }
         let outer = self.annotation_literal_errors.replace(vec![]);
+        let issues = self.checks.enter_issues.len();
         let expr = if self.checks.header_reads.is_some() {
             let reads = self.checks.header_reads.take();
             let result = self.expr_at(0, offset);
@@ -364,7 +376,12 @@ impl Parser<'_> {
         let errors = std::mem::replace(&mut self.annotation_literal_errors, outer).unwrap();
         let expr = std::rc::Rc::new(expr?);
         let site = ValueSite::Expression(*offset, expr.clone(), errors.into_boxed_slice());
-        if let Expr::ClassLiteral(ty, _) = expr.as_ref() {
+        if let Expr::ClassLiteral(ty, end) = expr.as_ref() {
+            for issue in &mut self.checks.enter_issues[issues..] {
+                if issue.phase == super::missing::Phase::Declaration {
+                    issue.anchor = *end;
+                }
+            }
             return Ok((Value::Class(ty.descriptor()), site));
         }
         if let Some((qualifier, member)) = crate::constant::member(&expr) {

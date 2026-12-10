@@ -27,6 +27,9 @@ pub enum Phase {
     /// Annotation name in javac's `Annotate` queue (members and type parameters), reported during
     /// annotation attribution.
     Annotation,
+    /// Type of a class literal in a declaration annotation's value, reported as `Annotate`
+    /// attributes the value.
+    AnnotationValue,
     Body,
 }
 
