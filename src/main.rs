@@ -1474,15 +1474,32 @@ fn compile_sources(
             },
         )
     };
+    // javac enters classes of a package in another module in the unnamed module, where lookups
+    // never find them.
+    let mut hidden = crate::hash::HashSet::default();
+    if release >= 9 {
+        for (source, decls) in sources.iter().zip(&mut declarations) {
+            if let Some((name, _)) = source.package_name()
+                && source.package_offset().is_some()
+                && binary
+                    .system_modules()?
+                    .package_in_other_module(&name.replace('.', "/"))
+                    .is_some()
+            {
+                hidden.extend(decls.drain(..).map(|d| d.name));
+            }
+        }
+    }
     let flags: crate::hash::HashMap<_, _> = declarations
         .iter()
         .flatten()
         .map(|d| (d.name.as_str(), d))
         .collect();
     libraries.check_requested_sources(|name| {
-        flags
-            .get(name)
-            .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
+        hidden.contains(name)
+            || flags
+                .get(name)
+                .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
     });
     let mut duplicate_names = flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
     let initial_lint = (lint.preview.clone(), lint.warning_count);
