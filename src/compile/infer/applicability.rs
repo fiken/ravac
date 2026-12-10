@@ -60,7 +60,7 @@ impl Solver<'_, '_, '_> {
                     return Some(false);
                 }
             } else if if proper(a) && proper(b) {
-                !calls::signature_subtype(ctx.classes, a, b).unwrap_or(false)
+                !types::signature_subtype(ctx.classes, a, b).unwrap_or(false)
             } else {
                 self.subtype(a, b).is_err()
             } {

@@ -1207,14 +1207,6 @@ fn interface_candidate(
     Ok(false)
 }
 
-fn return_substitutable(classes: &Classes<'_>, actual: &Type, required: &Type) -> Result<bool> {
-    Ok(actual == required
-        || actual.reference()
-            && required.reference()
-            && (types::assignable(classes, actual, required)?
-                || types::unchecked_conversion(classes, actual, required)?))
-}
-
 fn inherited_implementation<'a>(
     class: &Class,
     receiver: &Type,
@@ -1288,7 +1280,7 @@ fn inherited_bridge<'a>(
                 return Ok(m.flags & ABSTRACT == 0
                     && !pending_bridge(class, parent, m, required)
                     && (required.flags & PUBLIC == 0 || m.flags & PUBLIC != 0)
-                    && return_substitutable(classes, &m.ret, &ret)?);
+                    && types::return_substitutable(classes, &m.ret, &ret)?);
             }
         }
     }
@@ -1357,7 +1349,7 @@ pub(super) fn overrides<'a>(
             {
                 continue;
             }
-            let compatible = return_substitutable(classes, &method.ret, &ret)? || adapted();
+            let compatible = types::return_substitutable(classes, &method.ret, &ret)? || adapted();
             if invalid {
                 found |= compatible;
                 if compatible

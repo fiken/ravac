@@ -1017,34 +1017,6 @@ fn erased_parameters(raw: &[Type], params: &[Type]) -> bool {
     raw.len() == params.len() && raw.iter().zip(params).all(|(a, b)| *a == b.erased())
 }
 
-pub(super) fn signature_subtype(
-    classes: &Classes<'_>,
-    actual: &Type,
-    required: &Type,
-) -> Result<bool> {
-    if actual == required {
-        return Ok(true);
-    }
-    // Subtyping relates primitive types only to primitive types (JLS 4.10).
-    if actual.reference() != required.reference() && *actual != Type::Null {
-        return Ok(false);
-    }
-    if let (Type::Array(from), Type::Array(to)) = (actual, required) {
-        return Ok(from.reference() && to.reference() && signature_subtype(classes, from, to)?);
-    }
-    if matches!(required, Type::Parameterized(..) | Type::Member(..))
-        && required.reifiable()
-        && let Some(name) = required.class_name()
-        && matches!(
-            types::as_super(classes, actual, &name)?,
-            Some(Type::Object(_))
-        )
-    {
-        return Ok(false);
-    }
-    types::assignable(classes, actual, required)
-}
-
 pub(super) fn maximally_specific<T>(
     candidates: &[T],
     mut as_specific: impl FnMut(&T, &T) -> Result<bool>,
@@ -5169,7 +5141,7 @@ impl<'a> Context<'a, '_> {
             return Ok(specific);
         }
         for (from, to) in params.iter().zip(other_params) {
-            if !signature_subtype(self.classes, from, to)? {
+            if !types::signature_subtype(self.classes, from, to)? {
                 return Ok(false);
             }
         }

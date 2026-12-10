@@ -331,3 +331,48 @@ pub(crate) fn widens(from: &Type, to: &Type) -> bool {
         }
     }
 }
+
+/// Subtyping without unchecked conversion: a raw type is no subtype of a reifiable
+/// parameterization.
+pub(crate) fn signature_subtype(
+    classes: &Classes<'_>,
+    actual: &Type,
+    required: &Type,
+) -> Result<bool> {
+    if actual == required {
+        return Ok(true);
+    }
+    // Subtyping relates primitive types only to primitive types (JLS 4.10).
+    if actual.reference() != required.reference() && *actual != Type::Null {
+        return Ok(false);
+    }
+    if let (Type::Array(from), Type::Array(to)) = (actual, required) {
+        return Ok(from.reference() && to.reference() && signature_subtype(classes, from, to)?);
+    }
+    if matches!(required, Type::Parameterized(..) | Type::Member(..))
+        && required.reifiable()
+        && let Some(name) = required.class_name()
+        && matches!(as_super(classes, actual, &name)?, Some(Type::Object(_)))
+    {
+        return Ok(false);
+    }
+    assignable(classes, actual, required)
+}
+
+/// javac's `returnTypeSubstitutable`: the same type, or reference types related by
+/// `isSubtypeUnchecked` after capture.
+pub(crate) fn return_substitutable(
+    classes: &Classes<'_>,
+    actual: &Type,
+    required: &Type,
+) -> Result<bool> {
+    if same_type(actual, required) {
+        return Ok(true);
+    }
+    if !actual.reference() || !required.reference() {
+        return Ok(false);
+    }
+    let captured = capture_at(classes, actual.clone(), std::ptr::from_ref(actual) as usize);
+    Ok(assignable(classes, &captured, required)?
+        || unchecked_conversion(classes, &captured, required)?)
+}

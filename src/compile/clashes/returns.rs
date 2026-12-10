@@ -1,26 +1,16 @@
 use super::overrides::{OverrideProblem, override_problem, record_warnings, symbol};
 use super::*;
 
-fn return_subtype(classes: &Classes<'_>, from: &Type, to: &Type) -> bool {
-    if types::same_type(from, to) {
-        return true;
-    }
-    if !from.reference() || !to.reference() {
-        return false;
-    }
-    let captured = types::capture_at(classes, from.clone(), std::ptr::from_ref(from) as usize);
-    types::assignable(classes, &captured, to).unwrap_or(false)
-        || types::unchecked_conversion(classes, &captured, to).unwrap_or(false)
-}
-
 pub(super) fn can_return(
     classes: &Classes<'_>,
     implementation: &Signature,
     target: &Signature,
 ) -> bool {
-    return_subtype(classes, &implementation.result, &target.result)
-        || (!implementation.same(target)
-            && return_subtype(classes, &implementation.result, &target.result.erased()))
+    let substitutable = |required: &Type| {
+        types::return_substitutable(classes, &implementation.result, required).unwrap_or(false)
+    };
+    substitutable(&target.result)
+        || !implementation.same(target) && substitutable(&target.result.erased())
 }
 
 pub(super) fn trivial_result(a: &Member<'_>, b: &Member<'_>) -> bool {
@@ -232,8 +222,10 @@ impl Inheritance<'_> {
                 if generic_supers[0].flags & ABSTRACT != 0
                     && matches!(owners[2], Type::Parameterized(..) | Type::Member(_, _))
                     && a.method.flags & b.method.flags & ABSTRACT != 0
-                    && !return_subtype(self.classes, &site.result, &other.result)
-                    && !return_subtype(self.classes, &other.result, &site.result)
+                    && !types::return_substitutable(self.classes, &site.result, &other.result)
+                        .unwrap_or(false)
+                    && !types::return_substitutable(self.classes, &other.result, &site.result)
+                        .unwrap_or(false)
                     && self.implementation(group, a, false).method.flags & ABSTRACT != 0
                     && self.implementation(group, b, false).method.flags & ABSTRACT != 0
                 {
@@ -425,8 +417,9 @@ impl Inheritance<'_> {
                     continue;
                 }
                 if !erased
-                    && (return_subtype(classes, &a.result, &b.result)
-                        || return_subtype(classes, &b.result, &a.result))
+                    && (types::return_substitutable(classes, &a.result, &b.result).unwrap_or(false)
+                        || types::return_substitutable(classes, &b.result, &a.result)
+                            .unwrap_or(false))
                 {
                     continue;
                 }

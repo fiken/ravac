@@ -56,25 +56,6 @@ impl<'a> MethodGroups<'a> {
     }
 }
 
-fn abstract_return_subtype(
-    classes: &Classes<'_>,
-    result: &Type,
-    required: &Type,
-    unchecked: bool,
-) -> Result<bool> {
-    if result == required {
-        return Ok(true);
-    }
-    if !result.reference() || !required.reference() {
-        return Ok(false);
-    }
-    if !unchecked {
-        return signature_subtype(classes, result, required);
-    }
-    Ok(types::assignable(classes, result, required)?
-        || types::unchecked_conversion(classes, result, required)?)
-}
-
 impl<'a> Candidate<'a> {
     pub(super) fn erasure_alternative(&self, other: &Self) -> bool {
         if self.flags & other.flags & ABSTRACT == 0 {
@@ -151,12 +132,16 @@ impl<'a> Candidate<'a> {
                     {
                         continue;
                     }
-                    if !abstract_return_subtype(
-                        classes,
-                        &candidate.result,
-                        &other.result,
-                        unchecked,
-                    )? {
+                    let (result, required) = (&candidate.result, &other.result);
+                    let fits = if unchecked {
+                        types::return_substitutable(classes, result, required)?
+                    } else {
+                        result == required
+                            || result.reference()
+                                && required.reference()
+                                && types::signature_subtype(classes, result, required)?
+                    };
+                    if !fits {
                         continue 'candidate;
                     }
                 }
