@@ -1009,8 +1009,7 @@ pub(super) fn check(
                                 overrides::OverrideProblem::Forbidden(_)
                                 | overrides::OverrideProblem::Throws(_)
                                 | overrides::OverrideProblem::Return => {
-                                    invalid_overrides
-                                        .push(m.site());
+                                    invalid_overrides.push(m.site());
                                     recoverable_errors += 1;
                                 }
                                 overrides::OverrideProblem::Access(_) => recoverable_errors += 1,
@@ -1252,7 +1251,10 @@ pub(super) fn check(
     let mut class_end = class_end;
     if let Some(sites) = &class.hierarchy_sites
         && (!class.interfaces.is_empty()
-            || class.parent.as_deref().is_some_and(|p| p != "java/lang/Object"))
+            || class
+                .parent
+                .as_deref()
+                .is_some_and(|p| p != "java/lang/Object"))
     {
         let mut parents = generics::direct_parents(classes, class, &receiver)?;
         if class.parent.is_some() {

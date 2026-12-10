@@ -100,6 +100,16 @@ pub(super) fn warn_interrupted_close(
     Ok(())
 }
 
+impl Cleanup {
+    /// The resource variable's slot, to tell it from a later duplicate of its name.
+    pub(super) fn resource_slot(&self) -> Option<usize> {
+        match self.finalizer {
+            Finalizer::Resource { slot, .. } => Some(slot),
+            _ => None,
+        }
+    }
+}
+
 impl Context<'_, '_> {
     pub(super) fn is_resource_variable(&self, name: &str) -> Result<bool> {
         if self.slot(name).is_some() {

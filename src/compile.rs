@@ -923,7 +923,6 @@ fn erroneous_signature(classes: &Classes<'_>, method: &Method) -> Result<bool> {
     Ok(false)
 }
 
-
 /// javac's superclass iteration stops at an erroneous superclass, before `Object`.
 pub(super) fn erroneous_superclass(class: &Class, supers: &[&Class]) -> bool {
     std::iter::once(class)
@@ -6669,10 +6668,12 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => None,
         };
         let mut found = None;
+        let mut site_class = None;
         let error = match error {
             Some(error) => Some(error),
             None => {
                 let owner = self.object(receiver.clone())?;
+                site_class = Some(owner);
                 found = self.classes.member_type(&owner.name, member)?;
                 found.is_none().then(|| {
                     let kind = if owner.flags & INTERFACE != 0 {
@@ -6709,6 +6710,22 @@ impl<'a, 'p> Context<'a, 'p> {
                 &binary,
                 self.diagnostics.is_some(),
             )?;
+            self.case_error(name_site, BodyError::Invocation(msg))?;
+            self.code.op(0x57, -1);
+            self.code.op(0x01, 1);
+            return Ok(Type::Object(binary));
+        }
+        // javac's `isAccessible(env, site, sym)` also needs the qualifier's class.
+        if let Some(site) = site_class
+            && !self.type_accessible(site)?
+        {
+            self.flush_qualifier(&mut base_code)?;
+            let msg = format!(
+                "compiler.err.not.def.access.class.intf.cant.access: {}, {}",
+                self.classes.qualified_name(&binary),
+                self.classes
+                    .qualified_name(inner.enclosing.as_deref().unwrap_or(&site.name))
+            );
             self.case_error(name_site, BodyError::Invocation(msg))?;
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
@@ -8401,11 +8418,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if self.method.final_params.contains(name) {
             self.assignment_error(AssignmentError::FinalParameter, name, offset)
-        } else if self
-            .resources
-            .iter()
-            .any(|r| r.resource_name.as_deref() == Some(name))
-        {
+        } else if self.resources.iter().any(|r| {
+            r.resource_name.as_deref() == Some(name)
+                && r.resource_slot() == self.slot(name).map(|(slot, _)| slot)
+        }) {
             self.assignment_error(AssignmentError::Resource, name, offset)
         } else {
             self.record_write(name, offset)

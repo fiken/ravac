@@ -87,7 +87,11 @@ pub(crate) fn check_inheritance(
     }
     // Top-level classes keep the order of javac's first completion batch.
     roots.sort_by_key(|(c, file, sites)| {
-        let rank = if c.name.contains('$') { file_order.get(file).copied().unwrap_or(*file) } else { *file };
+        let rank = if c.name.contains('$') {
+            file_order.get(file).copied().unwrap_or(*file)
+        } else {
+            *file
+        };
         (rank, sites.declaration)
     });
     let locations: HashMap<_, _> = roots
@@ -1031,7 +1035,9 @@ pub(super) fn check_implementations<'a>(
                                         m.binary_signature.is_none()
                                             && required.binary_signature.is_none()
                                             && m.descriptor() == signature
-                                            || clashes::adapted_return(classes, own, c, m, owner, required)
+                                            || clashes::adapted_return(
+                                                classes, own, c, m, owner, required,
+                                            )
                                     }) || m.flags & ABSTRACT == 0 && overrides(c, m))
                         });
                         let first = found.next()?;
@@ -1188,10 +1194,7 @@ fn interface_candidate(
             Some((params, _)) => params,
             None => m.params.iter().map(|(_, t)| t.clone()).collect(),
         };
-        Ok(types
-            .iter()
-            .map(Type::descriptor)
-            .collect())
+        Ok(types.iter().map(Type::descriptor).collect())
     };
     let wanted = params(owner, required)?;
     let mut candidates: Vec<(&Class, &Method)> = vec![];
@@ -1221,14 +1224,7 @@ fn interface_candidate(
         }
         return Ok(!std::ptr::eq(m, required)
             && classes.is_subtype(&c.name, &owner.name)?
-            && clashes::adapted_return(
-                classes,
-                &receiver,
-                c,
-                m,
-                owner,
-                required,
-            ));
+            && clashes::adapted_return(classes, &receiver, c, m, owner, required));
     }
     Ok(false)
 }

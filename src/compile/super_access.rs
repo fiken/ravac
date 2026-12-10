@@ -317,6 +317,10 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         if method.flags & STATIC != 0 {
+            // Attr reports `illegal.static.intf.meth.call` for it and goes on.
+            if self.diagnostics.is_some() {
+                return Ok(None);
+            }
             return Err(format!("{name} is not an interface default method"));
         }
         let this = generics::instance_type(self.classes, target.host)?;
