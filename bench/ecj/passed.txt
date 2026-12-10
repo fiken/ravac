@@ -4000,6 +4000,7 @@ GenericsRegressionTest_1_8.testBug424591_comment22
 GenericsRegressionTest_1_8.testBug424631
 GenericsRegressionTest_1_8.testBug424637
 GenericsRegressionTest_1_8.testBug424710
+GenericsRegressionTest_1_8.testBug424712a
 GenericsRegressionTest_1_8.testBug424712b
 GenericsRegressionTest_1_8.testBug424845
 GenericsRegressionTest_1_8.testBug424906
@@ -5576,6 +5577,7 @@ LambdaExpressionsTest.test422515a
 LambdaExpressionsTest.test422800
 LambdaExpressionsTest.test423684
 LambdaExpressionsTest.test424226
+LambdaExpressionsTest.test424589
 LambdaExpressionsTest.test424628
 LambdaExpressionsTest.test425152
 LambdaExpressionsTest.test425512
@@ -6181,6 +6183,7 @@ LocalStaticsTest.testBug566748_002
 LocalStaticsTest.testBug566774_001
 LocalStaticsTest.testBug566774_002
 LocalStaticsTest.testBug566774_003
+LocalStaticsTest.testBug566774_004
 LocalStaticsTest.testBug568514LocalEnums_001
 LocalStaticsTest.testBug568514LocalEnums_002
 LocalStaticsTest.testBug568514LocalEnums_003
@@ -8716,6 +8719,7 @@ NullTypeAnnotationTest.testBug534516
 NullTypeAnnotationTest.testBug534516#2
 NullTypeAnnotationTest.testBug536459
 NullTypeAnnotationTest.testBug536555
+NullTypeAnnotationTest.testBug540264
 NullTypeAnnotationTest.testBug542707_1
 NullTypeAnnotationTest.testBug560213binary
 NullTypeAnnotationTest.testBug560213binary#2
@@ -10324,6 +10328,7 @@ RecordsRestrictedClassTest.testBug564672_049
 RecordsRestrictedClassTest.testBug564672_050
 RecordsRestrictedClassTest.testBug564672_051
 RecordsRestrictedClassTest.testBug564672_052
+RecordsRestrictedClassTest.testBug564672_053
 RecordsRestrictedClassTest.testBug564672b_001
 RecordsRestrictedClassTest.testBug564672b_002
 RecordsRestrictedClassTest.testBug564672b_003
