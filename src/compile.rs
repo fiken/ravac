@@ -6814,8 +6814,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         "class"
                     };
+                    // javac's annotated type starts with its annotations.
                     (
-                        name_site,
+                        name_site.min(*type_site),
                         self.missing_member_class(&receiver, kind, member),
                     )
                 })
