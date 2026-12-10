@@ -1381,28 +1381,21 @@ fn compile_sources(
     let mut line_starts = Vec::with_capacity(inputs.len());
     let prefetch = inputs.len() >= 16;
     // Defer bodies only when a fork is expected. Otherwise restart compilation.
-    let defer = duplicates.is_empty()
-        && module.is_none()
-        && !draw_diagnostics
-        && !lint.expected.active()
+    let defer = splittable(
+        binary,
+        duplicates,
+        draw_diagnostics,
+        lint.expected.active(),
+        libraries.this_escape.is_some(),
+    ) && module.is_none()
         && lint.formatter.is_none()
         && lint.default_categories()
         && doc_comments.is_none()
-        && binary.source_output.is_none()
-        && binary.dump_modifiers.is_none()
-        && !binary.dump_lambda_deduplication
-        && !binary.preview
-        && !implicit_str
         && binary.source_level >= 14
-        && !binary.discovering()
-        && binary.fail_complete.is_none()
         && binary.policy.is_none()
-        && binary.stop.allows(Phase::Generate, false)
         && !binary.debug.coverage
-        && libraries.this_escape.is_none()
         && parallel::defers(inputs.len().min(emit_count))
         && defer_allowed
-        && env::var_os("RAVAC_INFER_DEBUG").is_none()
         && env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0");
     let imported = std::sync::Mutex::new(crate::hash::HashSet::default());
     let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
@@ -3276,29 +3269,23 @@ fn compile_sources(
     let mut compiled = vec![];
     let mut reported = crate::hash::HashSet::default();
     let files = inputs.len().min(emit_count);
-    let parallel = schedule.is_none()
+    let parallel = splittable(
+        binary,
+        duplicates,
+        draw_diagnostics,
+        track_keys,
+        classes.this_escape.is_some(),
+    ) && schedule.is_none()
         && pending.is_empty()
         && diagnostics.is_empty()
         && errors.is_empty()
         && member_errors.is_empty()
         && header_errors.is_empty()
-        && duplicates.is_empty()
-        && !draw_diagnostics
-        && !track_keys
-        && binary.source_output.is_none()
-        && binary.dump_modifiers.is_none()
-        && !binary.dump_lambda_deduplication
-        && !binary.preview
         && binary.source_level >= 9
-        && !binary.discovering()
-        && binary.fail_complete.is_none()
-        && binary.stop.allows(Phase::Generate, false)
-        && classes.this_escape.is_none()
         && classes.resolution_notes.is_none()
         && classes.simple_names.is_none()
         && classes.qualified_parents.is_none()
         && classes.bad_sources.is_empty()
-        && std::env::var_os("RAVAC_INFER_DEBUG").is_none()
         && parallel_safe(&units, &origins, emit_count);
     // Like javac's `Log.shouldReport`, keep one error per position to suppress cascading errors in
     // an expression.
@@ -4462,6 +4449,29 @@ fn compile_sources(
     std::mem::forget(flags);
     std::mem::forget(declarations);
     Ok(Outcome::Done(ExitCode::SUCCESS))
+}
+
+/// Conditions for both deferred bodies and parallel compilation. Deferral expects the parallel
+/// path and restarts the build without it, so the shared conditions live here.
+fn splittable(
+    binary: &classpath::Libraries,
+    duplicates: &[class_names::Duplicate],
+    draw_diagnostics: bool,
+    track_keys: bool,
+    this_escape: bool,
+) -> bool {
+    duplicates.is_empty()
+        && !draw_diagnostics
+        && !track_keys
+        && binary.source_output.is_none()
+        && binary.dump_modifiers.is_none()
+        && !binary.dump_lambda_deduplication
+        && !binary.preview
+        && !binary.discovering()
+        && binary.fail_complete.is_none()
+        && binary.stop.allows(Phase::Generate, false)
+        && !this_escape
+        && env::var_os("RAVAC_INFER_DEBUG").is_none()
 }
 
 /// Fork conditions independent of flags. Class file names differing only in case make output
