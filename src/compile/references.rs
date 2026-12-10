@@ -4699,7 +4699,16 @@ impl<'a> Context<'a, '_> {
                     .ok_or("missing access method")?,
             )
         } else {
-            let interface = method.binary_owner().flags & INTERFACE != 0;
+            // javac's handle names the declaring class, except for an `Object` method found
+            // through an interface, which Attr copies into the interface.
+            let owner = if method.owner.name == "java/lang/Object"
+                && method.qualifier.flags & INTERFACE != 0
+            {
+                method.qualifier
+            } else {
+                method.owner
+            };
+            let interface = owner.flags & INTERFACE != 0;
             let kind = if name == "<init>" {
                 8
             } else if is_static {
@@ -4716,8 +4725,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 receiver.binary_descriptor(&method)
             };
-            let member =
-                LambdaMember::new(&method.binary_owner().name, name, descriptor, interface);
+            let member = LambdaMember::new(&owner.name, name, descriptor, interface);
             (kind, member)
         };
         // javac deserializes an Object method inherited by an interface as an Object method.
