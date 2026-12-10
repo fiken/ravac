@@ -343,14 +343,49 @@ impl Context<'_, '_> {
             "inconvertible.types"
         };
         let mut printer = TypePrinter::new(self.classes);
+        let found = match from {
+            Type::Capture(c) => std::borrow::Cow::Owned(self.method_result_found(c, from)),
+            ty => std::borrow::Cow::Borrowed(ty),
+        };
         Ok(Some(format!(
             "(compiler.misc.{key}: {}, {})",
-            printer.print(match from {
-                Type::Capture(c) => &c.upper,
-                ty => ty,
-            }),
+            printer.print(&found),
             printer.print(to)
         )))
+    }
+
+    /// javac's `MethodResultInfo.check` takes the `cvarUpperBound` of a captured argument
+    /// and captures it again; the captured variables it mentions are new ones.
+    fn method_result_found(&self, captured: &CapturedType, from: &Type) -> Type {
+        fn rename(ty: &mut Type, chain: &[CapturedType], site: usize) {
+            match ty {
+                Type::Capture(c) if chain.contains(c) => {
+                    let mut fresh = (**c).clone();
+                    fresh.site = site;
+                    *c = Box::new(fresh);
+                }
+                Type::Array(t) | Type::Extends(t) | Type::Super(t) => rename(t, chain, site),
+                Type::Parameterized(_, args) | Type::Intersection(args) => {
+                    args.iter_mut().for_each(|t| rename(t, chain, site));
+                }
+                Type::Member(outer, inner) => {
+                    rename(outer, chain, site);
+                    rename(inner, chain, site);
+                }
+                _ => {}
+            }
+        }
+        let mut chain = vec![captured.clone()];
+        let mut upper = &captured.upper;
+        while let Type::Capture(inner) = upper {
+            chain.push((**inner).clone());
+            upper = &inner.upper;
+        }
+        let mut upper = upper.clone();
+        // Odd addresses next to `from` are no capture site of their own.
+        let site = std::ptr::from_ref(from) as usize;
+        rename(&mut upper, &chain, site + 1);
+        generics::capture_at(self.classes, upper, site + 3)
     }
 
     /// javac's checkReferenceCompatible reports any return mismatch as inconvertible types.
