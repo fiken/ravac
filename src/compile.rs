@@ -2189,6 +2189,8 @@ impl<'a, 'p> Context<'a, 'p> {
             )?;
             self.push_local(name, ty);
         }
+        // Like javac's `Gen.genMethod`, the limit leaves out captured variables.
+        let declared_slots = self.local_slots();
         if method.name == "<init>" {
             for c in self.class.local_captures() {
                 self.declare_validated(&format!("<capture:{}>", c.local), &c.field.ty)?;
@@ -2201,7 +2203,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .as_deref()
                 .map(|s| TypeUseSite::At(s.name)),
         )?;
-        if self.local_slots() > 255 {
+        if declared_slots > 255 {
             return Err("too many method parameters".into());
         }
         if method.flags & (ABSTRACT | NATIVE) != 0 {
