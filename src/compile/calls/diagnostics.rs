@@ -2050,6 +2050,39 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    pub(super) fn report_lifted_failure(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        method: &Candidate<'a>,
+        args: &[Expr],
+        index: usize,
+        reason: String,
+        position: usize,
+    ) -> Result<()> {
+        let Some(mut arguments) = self.diagnostic_arguments(args, None, position) else {
+            return Ok(());
+        };
+        arguments[index].nested_error = Some(Inapplicable::from(reason));
+        let Some(message) = self.inapplicable_message(
+            owner,
+            receiver,
+            RejectedCandidates::Selected(method),
+            &arguments,
+            self.classes.compact_method_diagnostics,
+            None,
+            true,
+        )?
+        else {
+            return Ok(());
+        };
+        self.attribution_error(
+            position,
+            BodyError::Invocation(format!("compiler.err.{}", message.text)),
+        );
+        Ok(())
+    }
+
     pub(super) fn report_plain_callback_result(
         &mut self,
         method: &Candidate<'_>,

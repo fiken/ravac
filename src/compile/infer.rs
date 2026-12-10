@@ -271,6 +271,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     unchecked_bounds: bool,
     /// The failure is javac's `checkCompatibleUpperBounds`, reported as is.
     upper_glb_failure: bool,
+    /// An instantiation that fails an equality bound after `instantiateAsUninferredVars`.
+    uninferred_failure: Option<Box<(Type, Type)>>,
     applicability_only: bool,
     infer_captures: bool,
     /// Check a new bound against the proper bounds first, as javac's incorporation queue does.
@@ -405,6 +407,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             unchecked: false,
             unchecked_bounds: false,
             upper_glb_failure: false,
+            uninferred_failure: None,
             applicability_only: false,
             infer_captures: false,
             proper_first: false,
@@ -1200,6 +1203,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     fn format_failure(&self, declared_first: bool, plain: bool) -> Option<String> {
+        if let Some(conflict) = &self.uninferred_failure
+            && !plain
+        {
+            let (inferred, bound) = &**conflict;
+            return Some(format!(
+                "(compiler.misc.inferred.do.not.conform.to.eq.bounds: {}, {})",
+                self.show(inferred),
+                self.show(bound)
+            ));
+        }
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
         let list = |kind: Bound| {
@@ -1891,7 +1904,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                     } else {
                         let set = self.cycle(a, &remaining);
-                        let (solver, saved) = self.clone().uninferred_cycle(&set, values, false)?;
+                        let (solver, saved) = match self.clone().uninferred_cycle(&set, values.clone(), false) {
+                            Ok(solved) => solved,
+                            Err(_) => {
+                                // javac rolls the failed node back and instantiates it with
+                                // `instantiateAsUninferredVars` before it gives up.
+                                if let Err(Some(conflict)) =
+                                    self.clone().uninferred_cycle(&set, values, true)
+                                {
+                                    self.uninferred_failure = Some(Box::new(conflict));
+                                }
+                                return None;
+                            }
+                        };
                         *self = solver;
                         values = saved;
                         remaining.retain(|r| !set.contains(r));
@@ -1906,7 +1931,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // with `instantiateAsUninferredVars`.
                 if let Some((solver, saved, mut rest)) = before
                     && let set = solver.cycle(batch[0], &rest)
-                    && let Some((solver, saved)) = solver.uninferred_cycle(&set, saved, true)
+                    && let Ok((solver, saved)) = solver.uninferred_cycle(&set, saved, true)
                 {
                     *self = solver;
                     values = saved;
@@ -1981,9 +2006,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         set: &[usize],
         mut values: Vec<Option<Type>>,
         fresh: bool,
-    ) -> Option<(Self, Vec<Option<Type>>)> {
+    ) -> std::result::Result<(Self, Vec<Option<Type>>), Option<(Type, Type)>> {
         if set.iter().any(|&a| self.vars[a].capture.is_some()) {
-            return None;
+            return Err(None);
         }
         let (mentioning, plain): (Vec<usize>, Vec<usize>) = set.iter().partition(|&&a| {
             self.vars[a].upper.iter().any(|u| {
@@ -1999,23 +2024,29 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .map(|t| substitute(t, &values))
                 .collect();
             if !upper.iter().all(proper) {
-                return None;
+                return Err(None);
             }
             let value = if upper.is_empty() {
                 object()
             } else {
-                generics::glb(self.classes, upper)?
+                generics::glb(self.classes, upper).ok_or(None)?
             };
             values[a] = Some(value.clone());
             self.vars[a].eq.push(value);
         }
         if !mentioning.is_empty() {
             if !fresh {
-                return None;
+                return Err(None);
             }
+            // javac's `instantiateAsUninferredVars` bounds the fresh variables by the upper
+            // bounds alone, and checks the others after.
             let saved_lower: Vec<_> = mentioning
                 .iter()
                 .map(|&a| std::mem::take(&mut self.vars[a].lower))
+                .collect();
+            let saved_eq: Vec<_> = mentioning
+                .iter()
+                .map(|&a| std::mem::take(&mut self.vars[a].eq))
                 .collect();
             let prefix = self.fresh_prefix.clone();
             if prefix.is_none() {
@@ -2023,34 +2054,36 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             let fresh = self.fresh_variables(&mentioning);
             self.fresh_prefix = prefix;
-            for (&a, lower) in mentioning.iter().zip(saved_lower) {
+            for ((&a, lower), eq) in mentioning.iter().zip(saved_lower).zip(saved_eq) {
                 self.vars[a].lower = lower;
+                self.vars[a].eq = eq;
             }
-            for (b, t) in fresh? {
+            for (b, t) in fresh.ok_or(None)? {
                 values[b] = Some(t.clone());
                 self.vars[b].eq.push(t);
             }
         }
-        for &a in set {
-            let value = values[a].clone()?;
+        // javac checks the variables of a merged graph node in reverse discovery order.
+        for &a in set.iter().rev() {
+            let value = values[a].clone().ok_or(None)?;
             let lower: Vec<Type> = self.vars[a].lower.iter().cloned().collect();
             for l in lower {
                 if self.subtype(&substitute(&l, &values), &value).is_err() {
-                    return None;
+                    return Err(None);
                 }
             }
             let eq: Vec<Type> = self.vars[a].eq.iter().cloned().collect();
             for e in eq {
                 let e = substitute(&e, &values);
                 if e != value && self.equal(&e, &value).is_err() {
-                    return None;
+                    return Err(Some((value, e)));
                 }
             }
         }
         if self.upper_glb_violation(&values).is_some() {
-            return None;
+            return Err(None);
         }
-        Some((self, values))
+        Ok((self, values))
     }
 
     /// A fresh type variable for `a` when its only bounds are upper bounds that mention it.
@@ -2937,6 +2970,39 @@ pub(super) fn nested_applicability_failure(
         return None;
     }
     solver.format_failure(generic, false)
+}
+
+/// The reason javac's resolution of a sole candidate fails on a nested generic call: a
+/// dependency cycle whose variables `instantiateAsUninferredVars` cannot equate.
+pub(super) fn uninferred_nested_failure(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    arg: &Expr,
+    index: usize,
+) -> Option<String> {
+    if method.fixed_parameters || !method.generic() || method.flags & VARARGS != 0 {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    let formal = solver
+        .method_type(method.owner, receiver, method)?
+        .params
+        .into_iter()
+        .nth(index)?;
+    if ctx.has_nested_callback(arg) {
+        return None;
+    }
+    let result = solver.lift_call(ctx, arg)?;
+    if !solver.deferred.is_empty() {
+        return None;
+    }
+    solver.return_compatible(&result, &formal).ok()?;
+    if solver.solve().is_some() {
+        return None;
+    }
+    solver.uninferred_failure.as_ref()?;
+    solver.format_failure(true, false)
 }
 
 pub(super) fn inferred_argument_error(

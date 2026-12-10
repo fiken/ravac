@@ -119,6 +119,8 @@ pub(super) struct ArgumentErrors {
     failed_value: bool,
     last_failed: bool,
     failed_arguments: Vec<usize>,
+    /// A nested generic call whose joint inference with the sole candidate fails.
+    lifted_failure: Option<usize>,
 }
 
 pub(super) fn deferred_argument(arg: &Expr) -> bool {
@@ -2936,6 +2938,20 @@ impl<'a> Context<'a, '_> {
                     {
                         return None;
                     }
+                    if methods.len() == 1
+                        && !m.fixed_parameters
+                        && m.generic()
+                        && matches!(arg, Expr::Call(_, _, _, None, _))
+                        && !self.standalone_call(arg).unwrap_or(true)
+                        && infer::applicable(self, m, receiver_type, args, infer::Phase::Loose)
+                            == Some(false)
+                        && infer::uninferred_nested_failure(self, m, receiver_type, arg, index)
+                            .is_some()
+                    {
+                        // javac solves the invocation without its target while resolving.
+                        errors.lifted_failure.get_or_insert(index);
+                        return None;
+                    }
                     // A sole candidate's argument is typed against its instantiated formal
                     // (JLS 18.5.2.2).
                     if infer::jls()
@@ -3698,6 +3714,23 @@ impl<'a> Context<'a, '_> {
             {
                 let end = self.diagnostic_count();
                 self.report_returned_failure(owner, receiver, method, args, index, &reason, position)?;
+                if self.diagnostic_count() > end {
+                    return Ok(None);
+                }
+            }
+            if let Some(index) = errors.lifted_failure
+                && let Some(position) = offset
+                && self.diagnostics.is_some()
+                && let Some(reason) = infer::uninferred_nested_failure(
+                    self,
+                    method,
+                    receiver_type,
+                    &args[index],
+                    index,
+                )
+            {
+                let end = self.diagnostic_count();
+                self.report_lifted_failure(owner, receiver, method, args, index, reason, position)?;
                 if self.diagnostic_count() > end {
                     return Ok(None);
                 }
