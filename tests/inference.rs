@@ -3227,3 +3227,27 @@ class B {
         &[],
     );
 }
+
+#[test]
+fn fresh_cycle_variables_see_earlier_fresh_bounds() {
+    compare_diagnostics(
+        "inference-fresh-cycle-order",
+        &[(
+            "T.java",
+            r#"import java.time.LocalDateTime;
+import java.util.*;
+import java.util.function.Function;
+import static java.util.Comparator.*;
+class T {
+    static class L { Long getId() { return 1L; } }
+    static <X> Function<X, X> id() { return null; }
+    static <A, K extends Comparable<? super K>> Comparator<A> cmp(Function<? super A, ? extends K> f) { return null; }
+    static Comparator<String> a() { return cmp(id()); }
+    static Optional<LocalDateTime> b(List<LocalDateTime> l) { return l.stream().max(comparing(Function.identity())); }
+    static Comparator<L> c() { return comparing(L::getId, nullsLast(naturalOrder())); }
+    static Comparator<L> d() { return comparing(l -> l.getId(), nullsLast(naturalOrder())); }
+}"#,
+        )],
+        &[],
+    );
+}

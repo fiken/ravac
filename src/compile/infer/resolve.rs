@@ -681,8 +681,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             ));
             links.push(link);
         }
-        set.iter()
+        // javac's `replaceTypeVarsInBounds` takes the merged node in reverse discovery order,
+        // so later bounds see the earlier fresh variables complete.
+        let mut fresh = set
+            .iter()
             .zip(links)
+            .rev()
             .map(|(&a, link)| {
                 let upper: Vec<Type> = self.vars[a]
                     .upper
@@ -705,7 +709,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     ),
                 ))
             })
-            .collect()
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        fresh.reverse();
+        Ok(fresh)
     }
 
     pub(super) fn apply(t: &Type, values: &[Type]) -> Type {
