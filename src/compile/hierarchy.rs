@@ -690,11 +690,13 @@ pub(super) fn may_share_subtype<'a>(
         {
             continue;
         }
-        if let Sealing::Sealed(children) = &a.sealing {
+        // Before Java 17 an enum with constant bodies is not sealed.
+        let sealed = classes.source_level >= 17;
+        if sealed && let Sealing::Sealed(children) = &a.sealing {
             for child in children {
                 pending.push((classes.get(child)?, b));
             }
-        } else if let Sealing::Sealed(children) = &b.sealing {
+        } else if sealed && let Sealing::Sealed(children) = &b.sealing {
             for child in children {
                 pending.push((a, classes.get(child)?));
             }
