@@ -272,7 +272,7 @@ fn check_uses(
         if let Some(group) = scoping.get(&site.offset)
             && let Some(message) = group.message(site, sites, host, classes, raw)?
         {
-            if site.depth == 0 {
+            if site.depth == 0 && !site.type_position {
                 // javac's MemberEnter checks the scoping of signature types before Annotate.
                 scoping_errors.push((group.offset, message));
             } else {
