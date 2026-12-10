@@ -68,7 +68,10 @@ impl<'a> Context<'a, '_> {
                     .borrow_mut()
                     .insert(class.name.clone(), scope);
             }
-            for member in &self.classes.local_groups[name] {
+            let group = &self.classes.local_groups[name];
+            let mut ends = Vec::with_capacity(group.len());
+            let base = self.diagnostics.as_ref().map_or(0, |d| d.len());
+            for member in group {
                 if let Some(output) =
                     compile(member, self.classes, self.diagnostics.as_deref_mut())?
                 {
@@ -77,6 +80,10 @@ impl<'a> Context<'a, '_> {
                         .borrow_mut()
                         .insert(member.name.clone(), output);
                 }
+                ends.push(self.diagnostics.as_ref().map_or(0, |d| d.len()));
+            }
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                inline_member_diagnostics(group, base, &ends, diagnostics);
             }
         }
         for c in local.bindings.get().unwrap() {
@@ -97,7 +104,13 @@ impl<'a> Context<'a, '_> {
         if bindings.is_empty() {
             return Ok(());
         }
-        for member in self.classes.local_groups.get(local.name.as_str()).into_iter().flatten() {
+        for member in self
+            .classes
+            .local_groups
+            .get(local.name.as_str())
+            .into_iter()
+            .flatten()
+        {
             if member.local.is_some()
                 || member.anonymous.is_some()
                 || member.flags & (STATIC | INTERFACE) != 0
@@ -581,5 +594,57 @@ impl FreeNames<'_, '_> {
             _ => (),
         }
         Ok(())
+    }
+}
+
+/// javac attributes the member classes of a local class as it reaches them in the class body.
+fn inline_member_diagnostics(
+    group: &[&Class],
+    base: usize,
+    ends: &[usize],
+    diagnostics: &mut Vec<BodyDiagnostic>,
+) {
+    if group.len() < 2 || diagnostics.len() == base {
+        return;
+    }
+    let mut blocks: Vec<Vec<BodyDiagnostic>> = Vec::with_capacity(group.len());
+    let mut tail = diagnostics.split_off(base);
+    for i in (0..group.len()).rev() {
+        let start = if i == 0 { base } else { ends[i - 1] };
+        blocks.push(tail.split_off(start - base));
+    }
+    blocks.reverse();
+    let start = |c: &Class| c.hierarchy_sites.as_ref().map_or(0, |s| s.start);
+    let index = |n: &str| group.iter().position(|c| c.name == n);
+    fn emit(
+        i: usize,
+        group: &[&Class],
+        blocks: &mut [Vec<BodyDiagnostic>],
+        out: &mut Vec<BodyDiagnostic>,
+        start: &dyn Fn(&Class) -> usize,
+        index: &dyn Fn(&str) -> Option<usize>,
+    ) {
+        let mut children: Vec<usize> = (0..group.len())
+            .filter(|&c| group[c].enclosing.as_deref().and_then(index) == Some(i))
+            .collect();
+        children.sort_by_key(|&c| start(group[c]));
+        let mut children = children.into_iter().peekable();
+        for diagnostic in std::mem::take(&mut blocks[i]) {
+            while let Some(&c) = children.peek()
+                && start(group[c]) < diagnostic.offset
+            {
+                children.next();
+                emit(c, group, blocks, out, start, index);
+            }
+            out.push(diagnostic);
+        }
+        for c in children {
+            emit(c, group, blocks, out, start, index);
+        }
+    }
+    for i in 0..group.len() {
+        if group[i].enclosing.as_deref().and_then(index).is_none() {
+            emit(i, group, &mut blocks, diagnostics, &start, &index);
+        }
     }
 }
