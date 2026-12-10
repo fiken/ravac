@@ -829,6 +829,9 @@ impl Context<'_, '_> {
                     )
                 }) && let Some(reason) = probe.functional_branch_mismatch(expr, &result)
                 {
+                    if let Some(offset) = value.offset {
+                        *site = MismatchSite::LambdaResult(offset);
+                    }
                     return Ok(Some(format!(
                         "(compiler.misc.incompatible.ret.type.in.lambda: {reason})"
                     )));

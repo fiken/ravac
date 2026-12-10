@@ -3569,6 +3569,14 @@ impl<'a> Context<'a, '_> {
                                         || !lambda.explicit_types.is_empty())
                             }
                             BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
+                            // javac reports a returned functional expression's target through
+                            // the lambda's return check context.
+                            BodyError::TargetMismatch { site, order, .. }
+                                if *site == lambda.offset
+                                    && returns_functional_at(lambda, *order) =>
+                            {
+                                true
+                            }
                             BodyError::TargetMismatch { site, .. } if *site == lambda.offset => {
                                 *lambda_bounds.get_or_insert_with(has_bound_error)
                             }
@@ -4529,4 +4537,16 @@ impl<'a> Context<'a, '_> {
         }
         Ok(())
     }
+}
+
+fn returns_functional_at(lambda: &crate::syntax::Lambda, offset: usize) -> bool {
+    let mut returns = Vec::new();
+    match &lambda.body {
+        LambdaBody::Value(value) => returns.push(&value.expr),
+        LambdaBody::Block(body) => specificity::return_expressions(body, &mut returns),
+    }
+    returns.iter().any(|expr| {
+        matches!(expr, Expr::Lambda(_) | Expr::MethodReference(..))
+            && expr.functional_site() == Some(offset)
+    })
 }

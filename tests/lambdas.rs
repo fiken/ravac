@@ -963,3 +963,27 @@ fn explicit_lambda_returns_are_checked_before_arity() {
         &[],
     );
 }
+
+#[test]
+fn returned_functional_expressions_with_non_functional_targets_fail_the_call() {
+    compare_diagnostics(
+        "lambda-returned-functional-target",
+        &[(
+            "X.java",
+            r#"interface K { int foo(String x, int y); }
+            interface S { String foo(String x); }
+            public class X {
+                static void goo(K i) {}
+                static void soo(S s) {}
+                void t() {
+                    goo((first, second) -> { return (xyz, pqr) -> first.length(); });
+                    goo((first, second) -> (xyz, pqr) -> 1);
+                    goo((first, second) -> { return "x"; });
+                    soo(first -> { return () -> 1; });
+                    goo((first, second) -> { return X::t; });
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
