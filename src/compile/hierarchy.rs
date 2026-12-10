@@ -64,30 +64,48 @@ pub(crate) fn check_inheritance(
     // javac completes the member classes of a statically imported class, when it closes the
     // importing file's import scopes, before those of the importing file.
     let mut file_order = HashMap::default();
+    struct Index<'u> {
+        units: &'u [Class],
+        origins: &'u [usize],
+        first_unit: HashMap<usize, usize>,
+        by_name: HashMap<&'u str, usize>,
+    }
     fn visit(
         file: usize,
-        units: &[Class],
-        origins: &[usize],
+        index: &Index<'_>,
         order: &mut HashMap<usize, usize>,
         seen: &mut HashSet<usize>,
     ) {
         if !seen.insert(file) {
             return;
         }
-        if let Some(i) = origins.iter().position(|&f| f == file) {
-            for owner in units[i].imports.static_owners() {
+        if let Some(&i) = index.first_unit.get(&file) {
+            for owner in index.units[i].imports.static_owners() {
                 let top = owner.split('$').next().unwrap_or(owner);
-                if let Some(j) = units.iter().position(|u| u.name == top || u.name == owner) {
-                    visit(origins[j], units, origins, order, seen);
+                let found = [top, owner].map(|name| index.by_name.get(name).copied());
+                if let Some(j) = found.into_iter().flatten().min() {
+                    visit(index.origins[j], index, order, seen);
                 }
             }
         }
         let rank = order.len();
         order.insert(file, rank);
     }
+    let mut index = Index {
+        units,
+        origins,
+        first_unit: HashMap::default(),
+        by_name: HashMap::default(),
+    };
+    for (i, &file) in origins.iter().enumerate() {
+        index.first_unit.entry(file).or_insert(i);
+    }
+    for (j, unit) in units.iter().enumerate() {
+        index.by_name.entry(unit.name.as_str()).or_insert(j);
+    }
     let mut seen = HashSet::default();
     for &file in origins {
-        visit(file, units, origins, &mut file_order, &mut seen);
+        visit(file, &index, &mut file_order, &mut seen);
     }
     // Top-level classes keep the order of javac's first completion batch.
     roots.sort_by_key(|(c, file, sites)| {
