@@ -46,6 +46,16 @@ pub(super) enum Bootstrap {
         instantiated: String,
         alternate: Option<AlternateFactory>,
     },
+    /// A `StringConcatFactory` call, with the recipe and its constants for
+    /// `makeConcatWithConstants`.
+    Concat(Option<(String, Vec<String>)>),
+}
+
+/// The bootstrap method handles that javac enters after all the arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Factory {
+    Lambda { alternate: bool },
+    Concat { constants: bool },
 }
 
 impl Bootstrap {
@@ -133,7 +143,19 @@ impl Pool {
         )
     }
 
-    fn lambda_handle(&mut self, alternate: bool) -> u16 {
+    fn factory_handle(&mut self, factory: Factory) -> u16 {
+        let alternate = match factory {
+            Factory::Lambda { alternate } => alternate,
+            Factory::Concat { constants } => {
+                let (name, descriptor) = if constants {
+                    ("makeConcatWithConstants", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;")
+                } else {
+                    ("makeConcat", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;")
+                };
+                let method = self.method("java/lang/invoke/StringConcatFactory", name, descriptor);
+                return self.add(Constant::Handle(6, method));
+            }
+        };
         let meta = if alternate {
             self.method("java/lang/invoke/LambdaMetafactory", "altMetafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;")
         } else {
@@ -189,13 +211,27 @@ impl Pool {
         for bootstrap in std::mem::take(&mut self.bootstraps) {
             let (method, args) = match bootstrap {
                 Bootstrap::Indexed(method, args) => (method, args),
+                Bootstrap::Concat(recipe) => {
+                    pending.push((table.len(), Factory::Concat {
+                        constants: recipe.is_some(),
+                    }));
+                    let args = recipe.map_or_else(Vec::new, |(recipe, constants)| {
+                        std::iter::once(&recipe)
+                            .chain(&constants)
+                            .map(|text| self.string(text))
+                            .collect()
+                    });
+                    (0, args)
+                }
                 Bootstrap::Lambda {
                     sam,
                     implementation,
                     instantiated,
                     alternate,
                 } => {
-                    pending.push((table.len(), alternate.is_some()));
+                    pending.push((table.len(), Factory::Lambda {
+                        alternate: alternate.is_some(),
+                    }));
                     (
                         0,
                         self.lambda_arguments(
@@ -214,10 +250,11 @@ impl Pool {
             }
         }
         // javac assigns all bootstrap arguments before the factory handles.
-        let mut handles = [None; 2];
-        for (offset, alternate) in pending {
-            let handle = handles[usize::from(alternate)]
-                .get_or_insert_with(|| self.lambda_handle(alternate));
+        let mut handles = HashMap::default();
+        for (offset, factory) in pending {
+            let handle = *handles
+                .entry(factory)
+                .or_insert_with(|| self.factory_handle(factory));
             table[offset..offset + 2].copy_from_slice(&handle.to_be_bytes());
         }
         self.bootstrap_phase = false;

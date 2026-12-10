@@ -21,7 +21,7 @@ struct ConcatCall {
     types: Vec<Type>,
     slots: i32,
     recipe: String,
-    constants: Vec<u16>,
+    constants: Vec<String>,
     result: Option<Type>,
 }
 
@@ -33,10 +33,10 @@ impl ConcatCall {
         self.recipe.push('\u{1}');
     }
 
-    fn literal(&mut self, text: &str, pool: &mut Pool) {
+    fn literal(&mut self, text: &str) {
         // Escape reserved markers and keep the recipe within the classfile UTF-8 limit.
         if text.contains(['\u{1}', '\u{2}']) || self.recipe.len() + text.len() > RECIPE_LIMIT {
-            self.constants.push(pool.string(text));
+            self.constants.push(text.to_owned());
             self.recipe.push('\u{2}');
         } else {
             self.recipe.push_str(text);
@@ -634,7 +634,7 @@ impl Context<'_, '_> {
             return;
         }
         if self.classes.concat_mode == ConcatMode::IndyWithConstants {
-            call.literal(text, self.pool);
+            call.literal(text);
         } else if !text.is_empty() {
             self.code.ldc(self.pool.string(text));
             call.argument(&Type::Object(STRING.into()));
@@ -723,7 +723,7 @@ impl Context<'_, '_> {
             if self.classes.concat_mode == ConcatMode::IndyWithConstants
                 && matches!(expr, Expr::Null)
             {
-                call.literal("null", self.pool);
+                call.literal("null");
                 continue;
             }
             if self.classes.concat_mode == ConcatMode::IndyWithConstants
@@ -738,7 +738,7 @@ impl Context<'_, '_> {
                 )
                 && let Some(text) = self.constant(expr)?.and_then(|c| c.java_text())
             {
-                call.literal(&text, self.pool);
+                call.literal(&text);
                 continue;
             }
             // javac's `IndyConstants` puts any argument with a constant value in the recipe.

@@ -372,10 +372,6 @@ impl Pool {
                 .map(|(method, code, _)| (method, code)),
         );
     }
-    /// javac 21 numbers lambdas as its `LambdaToMethod` analyzer completes them, after their
-    /// bodies and in source order across the class's members. Ravac compiles field initializers
-    /// with each constructor, so renumber the class-wide counter by source order and list the
-    /// lambda methods to match.
     /// Renames Utf8 entries, such as access methods numbered late.
     pub fn rename_utf8(&mut self, renames: &HashMap<String, String>) {
         let mut renamed = vec![];
@@ -397,6 +393,10 @@ impl Pool {
         self.lambda_methods.sort_by_key(|(_, _, order)| *order);
     }
 
+    /// javac 21 numbers lambdas as its `LambdaToMethod` analyzer completes them, after their
+    /// bodies and in source order across the class's members. Ravac compiles field initializers
+    /// with each constructor, so renumber the class-wide counter by source order and list the
+    /// lambda methods to match.
     pub fn order_lambdas(&mut self) {
         let mut counted = std::mem::take(&mut self.counted_lambdas);
         self.lambda_methods.sort_by_key(|(_, _, order)| *order);
@@ -604,31 +604,25 @@ impl Pool {
         let desc = self.descriptor(descriptor);
         self.add(Constant::MethodType(desc))
     }
+    /// A `StringConcatFactory` call site. Like javac's `PoolWriter`, the recipe and the factory
+    /// enter the pool only with the `BootstrapMethods` attribute.
     pub fn string_concat(
         &mut self,
         descriptor: &str,
-        recipe: Option<(&str, Vec<u16>)>,
+        recipe: Option<(&str, Vec<String>)>,
     ) -> Result<u16> {
-        const FACTORY: &str = "java/lang/invoke/StringConcatFactory";
-        let (name, bootstrap, args) = if let Some((recipe, mut constants)) = recipe {
-            constants.insert(0, self.string(recipe));
-            (
-                "makeConcatWithConstants",
-                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;",
-                constants,
-            )
+        let name = if recipe.is_some() {
+            "makeConcatWithConstants"
         } else {
-            (
-                "makeConcat",
-                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
-                vec![],
-            )
+            "makeConcat"
         };
-        self.bootstrap_phase = true;
-        let method = self.method(FACTORY, name, bootstrap);
-        let handle = self.add(Constant::Handle(6, method));
-        self.bootstrap_phase = false;
-        self.dynamic(name, descriptor, (handle, args), Constant::InvokeDynamic)
+        let recipe = recipe.map(|(recipe, constants)| (recipe.to_owned(), constants));
+        self.dynamic(
+            name,
+            descriptor,
+            bootstrap::Bootstrap::Concat(recipe),
+            Constant::InvokeDynamic,
+        )
     }
     pub fn string_template(
         &mut self,
