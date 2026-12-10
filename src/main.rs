@@ -3749,7 +3749,8 @@ fn compile_sources(
                 let before = match error.kind {
                     diagnostics::BodyError::RecordPattern { end, .. }
                     | diagnostics::BodyError::IncompatibleLambdaParameters(end) => end,
-                    diagnostics::BodyError::FunctionalTarget(_) => classes
+                    diagnostics::BodyError::FunctionalTarget(_)
+                    | diagnostics::BodyError::MethodDeclaration(_) => classes
                         .attribution_after
                         .borrow()
                         .get(&error.offset)

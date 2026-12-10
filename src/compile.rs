@@ -8355,7 +8355,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let target = self.cast_target.take();
                 if ty.reference() {
                     self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
-                    self.check_intersection_implementation(ty, site.cast)?;
+                    self.check_intersection_implementation(ty, site.cast, site.operand)?;
                 }
                 if let Some(offset) = value.functional_site() {
                     if matches!(ty, Type::Intersection(_))

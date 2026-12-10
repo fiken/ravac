@@ -771,6 +771,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         target: &Type,
         site: usize,
+        operand: usize,
     ) -> Result<()> {
         if self.pool.emitting
             && !self.probing_types
@@ -788,6 +789,11 @@ impl<'a> Context<'a, '_> {
             if let Some(message) =
                 clashes::bound_conflict(site, self.classes, bounds, package, raw)?
             {
+                // javac's `checkIntersection` checks the bounds before attributing the class.
+                self.classes
+                    .attribution_after
+                    .borrow_mut()
+                    .insert(site, operand);
                 return self.case_error(site, BodyError::MethodDeclaration(message));
             }
         }

@@ -851,6 +851,8 @@ pub(crate) fn bound_conflict(
         let actual =
             generics::capture_at(classes, bound.clone(), std::ptr::from_ref(bound) as usize);
         roots.push(owner.name.clone());
+        // javac's members closure of the bound class sees a repeated interface last.
+        pending.retain(|p: &&Class| p.name != owner.name);
         if owner.flags & INTERFACE == 0 {
             types.insert(0, actual);
             has_class = true;
