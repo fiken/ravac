@@ -2618,573 +2618,31 @@ impl<'a> Context<'a, '_> {
                         | Expr::Switch(_)
                 )
             {
-                let mut nested_callback = None;
-                let mut branch_reference = None;
-                let mut captured_targets = vec![];
-                if (methods.len() == 1 || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
-                    && infer::has_implicit_call_result(arg)
-                {
-                    captured_targets.extend(methods.iter().map(|method| {
-                        (method.generic() && !method.fixed_parameters)
-                            .then(|| {
-                                infer::captured_call_argument(
-                                    self,
-                                    method,
-                                    receiver_type,
-                                    &actual,
-                                    args,
-                                    &argument_diagnostics,
-                                    invocation_target,
-                                )
-                            })
-                            .flatten()
-                    }));
-                }
-                let has_captures = captured_targets.iter().any(Option::is_some);
-                let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
-                    if let Some(Some((target, _))) = captured_targets.get(candidate) {
-                        return Some(target.clone());
-                    }
-                    // javac types the results of an inapplicable call without a target.
-                    if methods.len() == 1
-                        && !m.fixed_parameters
-                        && m.generic()
-                        && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                        && infer::applicability_failure(self, m, receiver_type, args).is_some()
-                    {
-                        return None;
-                    }
-                    if methods.len() == 1
-                        && !m.fixed_parameters
-                        && m.generic()
-                        && matches!(arg, Expr::Call(_, _, _, None, _))
-                        && !self.standalone_call(arg).unwrap_or(true)
-                        && infer::applicable(self, m, receiver_type, args, infer::Phase::Loose)
-                            == Some(false)
-                        && infer::uninferred_nested_failure(self, m, receiver_type, arg, index, 0)
-                            .is_some()
-                    {
-                        // javac solves the invocation without its target while resolving.
-                        errors.lifted_failure.get_or_insert(index);
-                        return None;
-                    }
-                    // A sole candidate's argument is typed against its instantiated formal
-                    // (JLS 18.5.2.2).
-                    if methods.len() == 1
-                        && !m.fixed_parameters
-                        && m.generic()
-                        // Other diamonds check their own bounds when typed, with their siblings.
-                        && (!arg.uses_diamond()
-                            || args.iter().filter(|a| a.uses_diamond()).all(|a| {
-                                self.diamond_allocation(a).is_some_and(|a| a.unconstrained())
-                            }))
-                        && let Some(target) = infer::argument_target(
-                            self,
-                            m,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            invocation_target,
-                        )
-                        .or_else(|| {
-                            // Inference against the target failed and is reported at the call;
-                            // the arguments are typed against the applicable instantiation.
-                            let target = invocation_target?;
-                            infer::driver_argument_target(
-                                self,
-                                m,
-                                receiver_type,
-                                args,
-                                target,
-                                index,
-                            )
-                        })
-                    {
-                        return Some(target);
-                    }
-                    let mut missing_target = || {
-                        if !m.fixed_parameters
-                            && *branch_reference
-                                .get_or_insert_with(|| self.pertinent_reference_branch(arg))
-                            && m.inferred_parameter(index)
-                        {
-                            errors.reference_bound_checks.push(candidate);
-                        }
-                    };
-                    if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
-                        && m.flags & VARARGS != 0
-                        && index >= fixed.len()
-                        && (matches!(element.as_ref(), Type::Parameterized(..))
-                            || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                            || matches!(arg, Expr::Call(_, _, _, None, _)))
-                    {
-                        let accepts = |target: &Type| {
-                            self.type_probe(&mut Pool::default())
-                                .applicability_argument(arg, target)
-                                .is_ok_and(|actual| {
-                                    self.convertible(&actual, target, true).unwrap_or(false)
-                                })
-                        };
-                        let poly_call = m.generic()
-                            && !m.fixed_parameters
-                            && infer::has_implicit_call_result(arg);
-                        let specialized = m.fixed_parameters
-                            || !m
-                                .binary_signature
-                                .as_ref()
-                                .is_some_and(|s| s.starts_with('<'))
-                            || m.method.params.last().is_some_and(|(_, t)| t != array);
-                        if args.len() == m.params.len() {
-                            if poly_call
-                                && let Some(target @ Type::Array(_)) = infer::fixed_argument_target(
-                                    self,
-                                    m,
-                                    receiver_type,
-                                    &actual,
-                                    &args[index..],
-                                    invocation_target,
-                                )
-                            {
-                                return Some(target);
-                            }
-                            if (poly_call || specialized) && accepts(array) {
-                                return Some(array.clone());
-                            }
-                        }
-                        if specialized {
-                            if accepts(element) {
-                                return Some((**element).clone());
-                            }
-                            if m.fixed_parameters || !infer::functional_branch(arg) {
-                                return None;
-                            }
-                            return infer::argument_target(
-                                self,
-                                m,
-                                receiver_type,
-                                &actual,
-                                &args[index..],
-                                invocation_target,
-                            );
-                        }
-                    }
-                    // Trailing variable-arity arguments take the element type.
-                    let (param, declared) = match (m.params.get(index), m.method.params.get(index))
-                    {
-                        (Some(param), Some((_, declared))) => (param, declared),
-                        _ if m.flags & VARARGS != 0 => {
-                            match (m.params.last(), m.method.params.last()) {
-                                (Some(Type::Array(param)), Some((_, Type::Array(declared)))) => {
-                                    (&**param, &**declared)
-                                }
-                                _ => return None,
-                            }
-                        }
-                        _ => return None,
-                    };
-                    if param.captures_from(arg) {
-                        let Type::Parameterized(owner, args) = param else {
-                            return None;
-                        };
-                        let mut projected = args.clone();
-                        for ty in &mut projected {
-                            if ty.captures_from(arg) {
-                                let Type::Capture(capture) = ty else {
-                                    return None;
-                                };
-                                *ty = capture.wildcard.clone();
-                            }
-                        }
-                        return Some(Type::Parameterized(owner.clone(), projected));
-                    }
-                    // A typed prefix does not retain a poly sibling's inference variables.
-                    if independent_diamond
-                        && !m.fixed_parameters
-                        && let Some(target) = infer::argument_target(
-                            self,
-                            m,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            invocation_target,
-                        )
-                    {
-                        return Some(target);
-                    }
-                    // A target-first guess may not fit a nested generic call whose own
-                    // inference joins the invocation's (JLS 18.5.2.2), or the arms of a
-                    // reference conditional.
-                    if !m.fixed_parameters
-                        && m.inference_target.is_some()
-                        && param != declared
-                        && (matches!(arg, Expr::Call(_, _, _, None, _))
-                            && !self.standalone_call(arg).unwrap_or(true)
-                            || matches!(arg, Expr::Conditional(_, yes, no, _)
-                                if !infer::standalone_conditional(self, yes, no)))
-                        && let Some(target) = infer::argument_target(
-                            self,
-                            m,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            invocation_target,
-                        )
-                    {
-                        return Some(target);
-                    }
-                    if matches!(param, Type::Parameterized(..))
-                        && (m.fixed_parameters || param != declared)
-                    {
-                        missing_target();
-                        return Some(param.clone());
-                    }
-                    let target = self.poly_argument_target(
-                        m,
-                        receiver_type,
-                        &actual,
-                        args,
-                        context,
-                        &mut evidence,
-                        missing_target,
-                    );
-                    target
-                    .filter(|guess| {
-                        m.inference_target.is_none() || param == declared || self.convertible(guess, param, true).unwrap_or(false)
-                    })
-                    .or_else(|| Some(param.clone()))
-                    .filter(|t| {
-                        matches!(t, Type::Parameterized(..) | Type::Intersection(_))
-                            || independent_diamond && matches!(t, Type::Member(..))
-                            || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
-                            || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
-                            || matches!(t, Type::Array(_) if m.flags & VARARGS == 0
-                                || index + 1 < m.params.len() || args.len() > m.params.len()
-                                || infer::has_implicit_call_result(arg))
-                            || t.numeric()
-                            || *t == Type::Boolean
-                    })
-                };
-                let first = argument_target(0, &methods[0]);
-                let mut selected = (methods.len() == 1).then(|| &methods[0]);
-                let expected = if has_captures && methods.len() > 1 {
-                    let candidates = methods
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| (m, argument_target(i, m)))
-                        .collect::<Vec<_>>();
-                    self.most_specific_target(
-                        owner,
-                        receiver_type,
-                        candidates.into_iter(),
-                        args,
-                        context,
-                        OverloadTarget::Argument(offset),
-                    )?
-                    .and_then(|(method, target)| {
-                        selected = Some(method);
-                        target
-                    })
-                } else if methods
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .all(|(i, m)| argument_target(i, m) == first)
-                {
-                    first
-                } else if self.standalone_call(arg)? {
-                    None
-                } else if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
-                    || self.needs_overload_target(arg)
-                {
-                    let candidates: Vec<_> = methods
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| (m, argument_target(i, m)))
-                        .collect();
-                    match self.most_specific_target(
-                        owner,
-                        receiver_type,
-                        candidates.into_iter(),
-                        args,
-                        context,
-                        OverloadTarget::Argument(offset),
-                    )? {
-                        Some((method, target)) => {
-                            selected = Some(method);
-                            target
-                        }
-                        None => None,
-                    }
-                } else if methods
-                    .iter()
-                    .all(|m| !matches!(m.params.get(index), Some(Type::Parameterized(..))))
-                {
-                    None
-                } else {
-                    let mut viable = methods.iter().enumerate().filter_map(|(i, m)| {
-                        let target = argument_target(i, m);
-                        let param = target.as_ref().or_else(|| m.params.get(index))?;
-                        self.type_probe(&mut Pool::default())
-                            .checked_expr(arg, param)
-                            .ok()?;
-                        Some(target)
-                    });
-                    match viable.next() {
-                        Some(first) if viable.all(|t| t == first) => first,
-                        Some(_) => {
-                            let candidates: Vec<_> = methods
-                                .iter()
-                                .enumerate()
-                                .map(|(i, m)| (m, argument_target(i, m)))
-                                .collect();
-                            self.most_specific_target(
-                                owner,
-                                receiver_type,
-                                candidates.into_iter(),
-                                args,
-                                context,
-                                OverloadTarget::Argument(offset),
-                            )?
-                            .and_then(|(_, target)| target)
-                        }
-                        None => None,
-                    }
-                };
-                let captured_target = selected.and_then(|selected| {
-                    let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
-                    captured_targets.get_mut(index)?.take()
-                });
-                if let Some((target, calls)) = captured_target {
-                    inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
-                    let first = self.captured_calls.len();
-                    self.captured_calls.extend(calls);
-                    let typed = self.conditional_arm(arg, ConditionalContext::Argument(&target));
-                    captured.extend(self.captured_calls.drain(first..));
-                    typed?
-                } else if matches!(check, ArgumentCheck::Applicability)
-                    && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
-                    && let Some(target) = expected.as_ref().or_else(|| methods[0].params.get(index))
-                {
-                    self.applicability_argument(arg, target)?
-                } else if let Some(target) = expected.as_ref() {
-                    // Capturing a target inferred from these arms would feed it back as a fresh input.
-                    inferred_branch_target = capture
-                        && target.direct_wildcard().is_some()
-                        && selected.is_some_and(|method| {
-                            !method.fixed_parameters
-                                && (self.pertinent_reference_branch(arg)
-                                    || infer::functional_branch(arg))
-                                && infer::argument_target(
-                                    self,
-                                    method,
-                                    receiver_type,
-                                    &actual,
-                                    &args[index..],
-                                    None,
-                                )
-                                .as_ref()
-                                    == Some(target)
-                        });
-                    // javac casts an argument to the parameter type instantiated by
-                    // the enclosing inference, which is not known yet.
-                    self.own_result = matches!(arg, Expr::Call(..))
-                        && methods.iter().any(|m| m.inferred_parameter(index));
-                    let before = self.diagnostic_count();
-                    let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
-                    self.own_result = false;
-                    let mut result_failure = None;
-                    if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
-                        && let Some(method) =
-                            selected.filter(|m| m.fixed_parameters || !m.inferred_parameter(index))
-                        && (self.diagnostic_count() > before
-                            || match &typed {
-                                Err(_) => true,
-                                Ok(actual) => {
-                                    methods.len() > 1 && !self.convertible(actual, target, true)?
-                                }
-                            })
-                    {
-                        result_failure = infer::callback_result_mismatch(
-                            self,
-                            arg,
-                            target,
-                            self.diagnostics.is_none(),
-                        );
-                        if let Some((actual, reason)) = &result_failure
-                            && self.diagnostics.is_none()
-                        {
-                            self.report_plain_callback_result(
-                                method, args, index, target, actual, reason,
-                            )?;
-                            return Ok(None);
-                        }
-                    }
-                    // A failure forced by the driver is reported where the result is converted,
-                    // which the enclosing invocation does.
-                    let mut forced = None;
-                    if let Expr::Call(_, _, _, None, Some(site)) = arg
-                        && self.forced_target_errors.contains(&site.arguments)
-                        && let Some((reason, suffix)) =
-                            self.target_errors.get(&site.arguments).cloned()
-                        && let Some(diagnostics) = self.diagnostics.as_deref_mut()
-                        && !diagnostics[before..]
-                            .iter()
-                            .any(|d| d.offset == site.arguments)
-                    {
-                        forced = Some(diagnostics.len());
-                        diagnostics.push(BodyDiagnostic {
-                            offset: site.arguments,
-                            kind: BodyError::Inference(reason, suffix),
-                        });
-                    }
-                    if let (Some(method), Some(pos)) = (selected, offset)
-                        && let Expr::Call(_, _, _, None, Some(site)) = arg
-                        && let Some(error) = self.diagnostics.as_deref().and_then(|ds| {
-                            ds[before..].iter().position(|d| {
-                                d.offset == site.arguments
-                                    && matches!(
-                                        d.kind,
-                                        BodyError::Inference(..)
-                                            | BodyError::TargetMismatch { .. }
-                                            | BodyError::Invocation(_)
-                                            | BodyError::RewrittenInvocation(_)
-                                    )
-                            })
-                        })
-                    {
-                        self.report_poly_applicability(
-                            owner,
-                            receiver,
-                            method,
-                            args,
-                            index,
-                            pos,
-                            before..=before + error,
-                        )?;
-                    }
-                    if let Some(at) = forced
-                        && let Some(diagnostics) = self.diagnostics.as_deref_mut()
-                        && diagnostics
-                            .get(at)
-                            .is_some_and(|d| matches!(d.kind, BodyError::Inference(..)))
-                    {
-                        // Only an inapplicable enclosing invocation reports it.
-                        diagnostics.remove(at);
-                    }
-                    if let Some(method) = selected
-                        && let Expr::Call(_, _, _, None, Some(site)) = arg
-                        && let Some(diagnostics) = self.diagnostics.as_deref_mut()
-                        && matches!(diagnostics.get(before..), Some([error]) if error.offset == site.arguments && matches!(error.kind, BodyError::InferredArgument(..)))
-                    {
-                        let error = diagnostics.pop().unwrap();
-                        let callback = method.generic()
-                            && !method.fixed_parameters
-                            && matches!(&error.kind, BodyError::InferredArgument(mismatch) if mismatch.deferred);
-                        if pending_inference.is_none() || callback && !pending_callback {
-                            pending_inference =
-                                Some((index, method.clone(), target.clone(), error));
-                            pending_callback = callback;
-                        }
-                        target.clone()
-                    } else {
-                        // javac infers a nested call with a stuck lambda within the enclosing
-                        // inference, which fails on the bounds the lambda's result adds.
-                        if let Some(method) = selected
-                            && method.generic()
-                            && !method.fixed_parameters
-                            && let Some(t) = invocation_target
-                            && let Expr::Call(_, _, inner, None, _) = arg
-                            && inner.iter().any(|arg| {
-                                matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda))
-                            })
-                            && self.diagnostics.as_deref().is_some_and(|d| {
-                                matches!(d.get(before..), Some([error]) if matches!(
-                                    &error.kind,
-                                    BodyError::InferredArgument(_)
-                                        | BodyError::TargetMismatch { .. }
-                                ))
-                            })
-                            && let Some(infer::InvocationFailure::Target(reason)) =
-                                infer::invocation_failure(
-                                    self,
-                                    method,
-                                    receiver_type,
-                                    args,
-                                    t,
-                                    false,
-                                )
-                            && reason.starts_with("(compiler.misc.incompatible.")
-                            && let Some(&Some(paren)) = self.call_parens.last()
-                            && let Some(diagnostics) = self.diagnostics.as_deref_mut()
-                        {
-                            diagnostics[before] = BodyDiagnostic {
-                                offset: paren,
-                                kind: BodyError::Invocation(format!(
-                                    "compiler.err.prob.found.req: {reason}"
-                                )),
-                            };
-                            return Ok(None);
-                        }
-                        if let Some(method) = selected
-                            && self.reject_by_nested_result(
-                                owner, receiver, methods, method, args, index, before, offset,
-                                check,
-                            )?
-                        {
-                            return Ok(None);
-                        }
-                        if self.diagnostics.is_some()
-                            && (result_failure.is_some()
-                                || typed.is_err()
-                                || self.diagnostic_count() > before)
-                            && let Some(method) = selected
-                            && self.report_nested_argument_error(
-                                owner,
-                                receiver,
-                                method,
-                                args,
-                                index,
-                                target,
-                                before,
-                                result_failure,
-                            )?
-                        {
-                            return Ok(None);
-                        }
-                        typed?
-                    }
-                } else {
-                    let arg_context = if matches!(context, CallContext::Evidence) {
-                        CallContext::Evidence
-                    } else {
-                        CallContext::Infer
-                    };
-                    let before = self.diagnostic_count();
-                    let typed = self.invocation_expr(arg, arg_context);
-                    if let Some(method) = selected
-                        && self.reject_by_nested_result(
-                            owner, receiver, methods, method, args, index, before, offset, check,
-                        )?
-                    {
-                        return Ok(None);
-                    }
-                    if let Some(method) = selected
-                        && let Some(param) = method.params.get(index)
-                        && (self.diagnostics.as_deref().is_some_and(|errors| {
-                            errors[before..]
-                                .iter()
-                                .any(|e| call_argument_at(arg, e.offset))
-                        }) && self.has_nested_callback(arg)
-                            || matches!(arg, Expr::New(_, new, true, _)
-                                if new.diamond.is_some_and(|site| self.diagnostics.as_deref()
-                                    .is_some_and(|errors| errors[before..].iter().any(|e| e.offset == site)))))
-                        && self.report_nested_argument_error(
-                            owner, receiver, method, args, index, param, before, None,
-                        )?
-                    {
-                        return Ok(None);
-                    }
-                    typed?
+                match self.poly_expression_argument(
+                    owner,
+                    receiver,
+                    methods,
+                    args,
+                    context,
+                    offset,
+                    check,
+                    receiver_type,
+                    invocation_target,
+                    &mut errors,
+                    &mut pending_inference,
+                    &mut pending_callback,
+                    &argument_diagnostics,
+                    &mut captured,
+                    &actual,
+                    capture,
+                    &mut evidence,
+                    index,
+                    arg,
+                    independent_diamond,
+                    &mut inferred_branch_target,
+                )? {
+                    Some(ty) => ty,
+                    None => return Ok(None),
                 }
             } else {
                 self.expr(arg)?
@@ -3593,6 +3051,578 @@ impl<'a> Context<'a, '_> {
             .filter(|a| a.diamond)
             .and_then(|a| a.attributed_parent())
             .unwrap_or(ty))
+    }
+
+    /// Types a generic class instance creation, method invocation, conditional or switch argument,
+    /// whose type may depend on the candidate's parameter.
+    fn poly_expression_argument(
+        &mut self,
+        owner: &'a Class,
+        receiver: ReceiverType,
+        methods: &mut [Candidate<'a>],
+        args: &[Expr],
+        context: CallContext,
+        offset: Option<usize>,
+        check: ArgumentCheck,
+        receiver_type: Option<&Type>,
+        invocation_target: Option<&Type>,
+        errors: &mut ArgumentErrors,
+        pending_inference: &mut Option<(usize, Candidate<'a>, Type, BodyDiagnostic)>,
+        pending_callback: &mut bool,
+        argument_diagnostics: &[usize],
+        captured: &mut Vec<infer::CapturedCall>,
+        actual: &[Type],
+        capture: bool,
+        evidence: &mut HashMap<usize, Vec<Type>>,
+        index: usize,
+        arg: &Expr,
+        independent_diamond: bool,
+        inferred_branch_target: &mut bool,
+    ) -> Result<Option<Type>> {
+        let mut nested_callback = None;
+        let mut branch_reference = None;
+        let mut captured_targets = vec![];
+        if (methods.len() == 1 || matches!(arg, Expr::Conditional(..) | Expr::Switch(_)))
+            && infer::has_implicit_call_result(arg)
+        {
+            captured_targets.extend(methods.iter().map(|method| {
+                (method.generic() && !method.fixed_parameters)
+                    .then(|| {
+                        infer::captured_call_argument(
+                            self,
+                            method,
+                            receiver_type,
+                            &actual,
+                            args,
+                            &argument_diagnostics,
+                            invocation_target,
+                        )
+                    })
+                    .flatten()
+            }));
+        }
+        let has_captures = captured_targets.iter().any(Option::is_some);
+        let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
+            if let Some(Some((target, _))) = captured_targets.get(candidate) {
+                return Some(target.clone());
+            }
+            // javac types the results of an inapplicable call without a target.
+            if methods.len() == 1
+                && !m.fixed_parameters
+                && m.generic()
+                && matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                && infer::applicability_failure(self, m, receiver_type, args).is_some()
+            {
+                return None;
+            }
+            if methods.len() == 1
+                && !m.fixed_parameters
+                && m.generic()
+                && matches!(arg, Expr::Call(_, _, _, None, _))
+                && !self.standalone_call(arg).unwrap_or(true)
+                && infer::applicable(self, m, receiver_type, args, infer::Phase::Loose)
+                    == Some(false)
+                && infer::uninferred_nested_failure(self, m, receiver_type, arg, index, 0).is_some()
+            {
+                // javac solves the invocation without its target while resolving.
+                errors.lifted_failure.get_or_insert(index);
+                return None;
+            }
+            // A sole candidate's argument is typed against its instantiated formal
+            // (JLS 18.5.2.2).
+            if methods.len() == 1
+                && !m.fixed_parameters
+                && m.generic()
+                // Other diamonds check their own bounds when typed, with their siblings.
+                && (!arg.uses_diamond()
+                    || args.iter().filter(|a| a.uses_diamond()).all(|a| {
+                        self.diamond_allocation(a).is_some_and(|a| a.unconstrained())
+                    }))
+                && let Some(target) = infer::argument_target(
+                    self,
+                    m,
+                    receiver_type,
+                    &actual,
+                    &args[index..],
+                    invocation_target,
+                )
+                .or_else(|| {
+                    // Inference against the target failed and is reported at the call;
+                    // the arguments are typed against the applicable instantiation.
+                    let target = invocation_target?;
+                    infer::driver_argument_target(
+                        self,
+                        m,
+                        receiver_type,
+                        args,
+                        target,
+                        index,
+                    )
+                })
+            {
+                return Some(target);
+            }
+            let mut missing_target = || {
+                if !m.fixed_parameters
+                    && *branch_reference.get_or_insert_with(|| self.pertinent_reference_branch(arg))
+                    && m.inferred_parameter(index)
+                {
+                    errors.reference_bound_checks.push(candidate);
+                }
+            };
+            if let Some((array @ Type::Array(element), fixed)) = m.params.split_last()
+                && m.flags & VARARGS != 0
+                && index >= fixed.len()
+                && (matches!(element.as_ref(), Type::Parameterized(..))
+                    || matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                    || matches!(arg, Expr::Call(_, _, _, None, _)))
+            {
+                let accepts = |target: &Type| {
+                    self.type_probe(&mut Pool::default())
+                        .applicability_argument(arg, target)
+                        .is_ok_and(|actual| {
+                            self.convertible(&actual, target, true).unwrap_or(false)
+                        })
+                };
+                let poly_call =
+                    m.generic() && !m.fixed_parameters && infer::has_implicit_call_result(arg);
+                let specialized = m.fixed_parameters
+                    || !m
+                        .binary_signature
+                        .as_ref()
+                        .is_some_and(|s| s.starts_with('<'))
+                    || m.method.params.last().is_some_and(|(_, t)| t != array);
+                if args.len() == m.params.len() {
+                    if poly_call
+                        && let Some(target @ Type::Array(_)) = infer::fixed_argument_target(
+                            self,
+                            m,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            invocation_target,
+                        )
+                    {
+                        return Some(target);
+                    }
+                    if (poly_call || specialized) && accepts(array) {
+                        return Some(array.clone());
+                    }
+                }
+                if specialized {
+                    if accepts(element) {
+                        return Some((**element).clone());
+                    }
+                    if m.fixed_parameters || !infer::functional_branch(arg) {
+                        return None;
+                    }
+                    return infer::argument_target(
+                        self,
+                        m,
+                        receiver_type,
+                        &actual,
+                        &args[index..],
+                        invocation_target,
+                    );
+                }
+            }
+            // Trailing variable-arity arguments take the element type.
+            let (param, declared) = match (m.params.get(index), m.method.params.get(index)) {
+                (Some(param), Some((_, declared))) => (param, declared),
+                _ if m.flags & VARARGS != 0 => match (m.params.last(), m.method.params.last()) {
+                    (Some(Type::Array(param)), Some((_, Type::Array(declared)))) => {
+                        (&**param, &**declared)
+                    }
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if param.captures_from(arg) {
+                let Type::Parameterized(owner, args) = param else {
+                    return None;
+                };
+                let mut projected = args.clone();
+                for ty in &mut projected {
+                    if ty.captures_from(arg) {
+                        let Type::Capture(capture) = ty else {
+                            return None;
+                        };
+                        *ty = capture.wildcard.clone();
+                    }
+                }
+                return Some(Type::Parameterized(owner.clone(), projected));
+            }
+            // A typed prefix does not retain a poly sibling's inference variables.
+            if independent_diamond
+                && !m.fixed_parameters
+                && let Some(target) = infer::argument_target(
+                    self,
+                    m,
+                    receiver_type,
+                    &actual,
+                    &args[index..],
+                    invocation_target,
+                )
+            {
+                return Some(target);
+            }
+            // A target-first guess may not fit a nested generic call whose own
+            // inference joins the invocation's (JLS 18.5.2.2), or the arms of a
+            // reference conditional.
+            if !m.fixed_parameters
+                && m.inference_target.is_some()
+                && param != declared
+                && (matches!(arg, Expr::Call(_, _, _, None, _))
+                    && !self.standalone_call(arg).unwrap_or(true)
+                    || matches!(arg, Expr::Conditional(_, yes, no, _)
+                        if !infer::standalone_conditional(self, yes, no)))
+                && let Some(target) = infer::argument_target(
+                    self,
+                    m,
+                    receiver_type,
+                    &actual,
+                    &args[index..],
+                    invocation_target,
+                )
+            {
+                return Some(target);
+            }
+            if matches!(param, Type::Parameterized(..)) && (m.fixed_parameters || param != declared)
+            {
+                missing_target();
+                return Some(param.clone());
+            }
+            let target = self.poly_argument_target(
+                m,
+                receiver_type,
+                &actual,
+                args,
+                context,
+                evidence,
+                missing_target,
+            );
+            target
+            .filter(|guess| {
+                m.inference_target.is_none() || param == declared || self.convertible(guess, param, true).unwrap_or(false)
+            })
+            .or_else(|| Some(param.clone()))
+            .filter(|t| {
+                matches!(t, Type::Parameterized(..) | Type::Intersection(_))
+                    || independent_diamond && matches!(t, Type::Member(..))
+                    || (m.fixed_parameters || !m.generic()) && matches!(t, Type::Variable(..) | Type::Member(..) | Type::Capture(_))
+                    || matches!(t, Type::Object(name) if name != "java/lang/Object" || (infer::functional_branch(arg) && m.inferred_parameter(index)))
+                    || matches!(t, Type::Array(_) if m.flags & VARARGS == 0
+                        || index + 1 < m.params.len() || args.len() > m.params.len()
+                        || infer::has_implicit_call_result(arg))
+                    || t.numeric()
+                    || *t == Type::Boolean
+            })
+        };
+        let first = argument_target(0, &methods[0]);
+        let mut selected = (methods.len() == 1).then(|| &methods[0]);
+        let expected = if has_captures && methods.len() > 1 {
+            let candidates = methods
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m, argument_target(i, m)))
+                .collect::<Vec<_>>();
+            self.most_specific_target(
+                owner,
+                receiver_type,
+                candidates.into_iter(),
+                args,
+                context,
+                OverloadTarget::Argument(offset),
+            )?
+            .and_then(|(method, target)| {
+                selected = Some(method);
+                target
+            })
+        } else if methods
+            .iter()
+            .enumerate()
+            .skip(1)
+            .all(|(i, m)| argument_target(i, m) == first)
+        {
+            first
+        } else if self.standalone_call(arg)? {
+            None
+        } else if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
+            || self.needs_overload_target(arg)
+        {
+            let candidates: Vec<_> = methods
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (m, argument_target(i, m)))
+                .collect();
+            match self.most_specific_target(
+                owner,
+                receiver_type,
+                candidates.into_iter(),
+                args,
+                context,
+                OverloadTarget::Argument(offset),
+            )? {
+                Some((method, target)) => {
+                    selected = Some(method);
+                    target
+                }
+                None => None,
+            }
+        } else if methods
+            .iter()
+            .all(|m| !matches!(m.params.get(index), Some(Type::Parameterized(..))))
+        {
+            None
+        } else {
+            let mut viable = methods.iter().enumerate().filter_map(|(i, m)| {
+                let target = argument_target(i, m);
+                let param = target.as_ref().or_else(|| m.params.get(index))?;
+                self.type_probe(&mut Pool::default())
+                    .checked_expr(arg, param)
+                    .ok()?;
+                Some(target)
+            });
+            match viable.next() {
+                Some(first) if viable.all(|t| t == first) => first,
+                Some(_) => {
+                    let candidates: Vec<_> = methods
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| (m, argument_target(i, m)))
+                        .collect();
+                    self.most_specific_target(
+                        owner,
+                        receiver_type,
+                        candidates.into_iter(),
+                        args,
+                        context,
+                        OverloadTarget::Argument(offset),
+                    )?
+                    .and_then(|(_, target)| target)
+                }
+                None => None,
+            }
+        };
+        let captured_target = selected.and_then(|selected| {
+            let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
+            captured_targets.get_mut(index)?.take()
+        });
+        Ok(Some(if let Some((target, calls)) = captured_target {
+            *inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
+            let first = self.captured_calls.len();
+            self.captured_calls.extend(calls);
+            let typed = self.conditional_arm(arg, ConditionalContext::Argument(&target));
+            captured.extend(self.captured_calls.drain(first..));
+            typed?
+        } else if matches!(check, ArgumentCheck::Applicability)
+            && *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
+            && let Some(target) = expected.as_ref().or_else(|| methods[0].params.get(index))
+        {
+            self.applicability_argument(arg, target)?
+        } else if let Some(target) = expected.as_ref() {
+            // Capturing a target inferred from these arms would feed it back as a fresh input.
+            *inferred_branch_target = capture
+                && target.direct_wildcard().is_some()
+                && selected.is_some_and(|method| {
+                    !method.fixed_parameters
+                        && (self.pertinent_reference_branch(arg) || infer::functional_branch(arg))
+                        && infer::argument_target(
+                            self,
+                            method,
+                            receiver_type,
+                            &actual,
+                            &args[index..],
+                            None,
+                        )
+                        .as_ref()
+                            == Some(target)
+                });
+            // javac casts an argument to the parameter type instantiated by
+            // the enclosing inference, which is not known yet.
+            self.own_result = matches!(arg, Expr::Call(..))
+                && methods.iter().any(|m| m.inferred_parameter(index));
+            let before = self.diagnostic_count();
+            let typed = self.conditional_arm(arg, ConditionalContext::Argument(target));
+            self.own_result = false;
+            let mut result_failure = None;
+            if *nested_callback.get_or_insert_with(|| self.has_nested_callback(arg))
+                && let Some(method) =
+                    selected.filter(|m| m.fixed_parameters || !m.inferred_parameter(index))
+                && (self.diagnostic_count() > before
+                    || match &typed {
+                        Err(_) => true,
+                        Ok(actual) => {
+                            methods.len() > 1 && !self.convertible(actual, target, true)?
+                        }
+                    })
+            {
+                result_failure =
+                    infer::callback_result_mismatch(self, arg, target, self.diagnostics.is_none());
+                if let Some((actual, reason)) = &result_failure
+                    && self.diagnostics.is_none()
+                {
+                    self.report_plain_callback_result(method, args, index, target, actual, reason)?;
+                    return Ok(None);
+                }
+            }
+            // A failure forced by the driver is reported where the result is converted,
+            // which the enclosing invocation does.
+            let mut forced = None;
+            if let Expr::Call(_, _, _, None, Some(site)) = arg
+                && self.forced_target_errors.contains(&site.arguments)
+                && let Some((reason, suffix)) = self.target_errors.get(&site.arguments).cloned()
+                && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                && !diagnostics[before..]
+                    .iter()
+                    .any(|d| d.offset == site.arguments)
+            {
+                forced = Some(diagnostics.len());
+                diagnostics.push(BodyDiagnostic {
+                    offset: site.arguments,
+                    kind: BodyError::Inference(reason, suffix),
+                });
+            }
+            if let (Some(method), Some(pos)) = (selected, offset)
+                && let Expr::Call(_, _, _, None, Some(site)) = arg
+                && let Some(error) = self.diagnostics.as_deref().and_then(|ds| {
+                    ds[before..].iter().position(|d| {
+                        d.offset == site.arguments
+                            && matches!(
+                                d.kind,
+                                BodyError::Inference(..)
+                                    | BodyError::TargetMismatch { .. }
+                                    | BodyError::Invocation(_)
+                                    | BodyError::RewrittenInvocation(_)
+                            )
+                    })
+                })
+            {
+                self.report_poly_applicability(
+                    owner,
+                    receiver,
+                    method,
+                    args,
+                    index,
+                    pos,
+                    before..=before + error,
+                )?;
+            }
+            if let Some(at) = forced
+                && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                && diagnostics
+                    .get(at)
+                    .is_some_and(|d| matches!(d.kind, BodyError::Inference(..)))
+            {
+                // Only an inapplicable enclosing invocation reports it.
+                diagnostics.remove(at);
+            }
+            if let Some(method) = selected
+                && let Expr::Call(_, _, _, None, Some(site)) = arg
+                && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                && matches!(diagnostics.get(before..), Some([error]) if error.offset == site.arguments && matches!(error.kind, BodyError::InferredArgument(..)))
+            {
+                let error = diagnostics.pop().unwrap();
+                let callback = method.generic()
+                    && !method.fixed_parameters
+                    && matches!(&error.kind, BodyError::InferredArgument(mismatch) if mismatch.deferred);
+                if pending_inference.is_none() || callback && !*pending_callback {
+                    *pending_inference = Some((index, method.clone(), target.clone(), error));
+                    *pending_callback = callback;
+                }
+                target.clone()
+            } else {
+                // javac infers a nested call with a stuck lambda within the enclosing
+                // inference, which fails on the bounds the lambda's result adds.
+                if let Some(method) = selected
+                    && method.generic()
+                    && !method.fixed_parameters
+                    && let Some(t) = invocation_target
+                    && let Expr::Call(_, _, inner, None, _) = arg
+                    && inner.iter().any(
+                        |arg| matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda)),
+                    )
+                    && self.diagnostics.as_deref().is_some_and(|d| {
+                        matches!(d.get(before..), Some([error]) if matches!(
+                            &error.kind,
+                            BodyError::InferredArgument(_)
+                                | BodyError::TargetMismatch { .. }
+                        ))
+                    })
+                    && let Some(infer::InvocationFailure::Target(reason)) =
+                        infer::invocation_failure(self, method, receiver_type, args, t, false)
+                    && reason.starts_with("(compiler.misc.incompatible.")
+                    && let Some(&Some(paren)) = self.call_parens.last()
+                    && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                {
+                    diagnostics[before] = BodyDiagnostic {
+                        offset: paren,
+                        kind: BodyError::Invocation(format!(
+                            "compiler.err.prob.found.req: {reason}"
+                        )),
+                    };
+                    return Ok(None);
+                }
+                if let Some(method) = selected
+                    && self.reject_by_nested_result(
+                        owner, receiver, methods, method, args, index, before, offset, check,
+                    )?
+                {
+                    return Ok(None);
+                }
+                if self.diagnostics.is_some()
+                    && (result_failure.is_some()
+                        || typed.is_err()
+                        || self.diagnostic_count() > before)
+                    && let Some(method) = selected
+                    && self.report_nested_argument_error(
+                        owner,
+                        receiver,
+                        method,
+                        args,
+                        index,
+                        target,
+                        before,
+                        result_failure,
+                    )?
+                {
+                    return Ok(None);
+                }
+                typed?
+            }
+        } else {
+            let arg_context = if matches!(context, CallContext::Evidence) {
+                CallContext::Evidence
+            } else {
+                CallContext::Infer
+            };
+            let before = self.diagnostic_count();
+            let typed = self.invocation_expr(arg, arg_context);
+            if let Some(method) = selected
+                && self.reject_by_nested_result(
+                    owner, receiver, methods, method, args, index, before, offset, check,
+                )?
+            {
+                return Ok(None);
+            }
+            if let Some(method) = selected
+                && let Some(param) = method.params.get(index)
+                && (self.diagnostics.as_deref().is_some_and(|errors| {
+                    errors[before..]
+                        .iter()
+                        .any(|e| call_argument_at(arg, e.offset))
+                }) && self.has_nested_callback(arg)
+                    || matches!(arg, Expr::New(_, new, true, _)
+                        if new.diamond.is_some_and(|site| self.diagnostics.as_deref()
+                            .is_some_and(|errors| errors[before..].iter().any(|e| e.offset == site)))))
+                && self.report_nested_argument_error(
+                    owner, receiver, method, args, index, param, before, None,
+                )?
+            {
+                return Ok(None);
+            }
+            typed?
+        }))
     }
 
     /// javac's `generateReturnConstraints` rejects the enclosing call when the nested call's
