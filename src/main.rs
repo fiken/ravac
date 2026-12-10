@@ -3137,8 +3137,7 @@ fn compile_sources(
         .as_ref()
         .map(phases::Schedule::attribute_order)
         .or_else(|| {
-            (draw_diagnostics && units.len() > 1)
-                .then(|| create_schedule(Default::default(), lint).attribute_order())
+            (units.len() > 1).then(|| create_schedule(Default::default(), lint).attribute_order())
         });
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
