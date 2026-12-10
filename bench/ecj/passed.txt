@@ -4764,6 +4764,7 @@ InterfaceMethodsTest.testBug421543
 InterfaceMethodsTest.testBug421543a
 InterfaceMethodsTest.testBug421543b
 InterfaceMethodsTest.testBug421797
+InterfaceMethodsTest.testBug437522
 InterfaceMethodsTest.testBug437522a
 InterfaceMethodsTest.testBug539743
 InterfaceMethodsTest.testDefaultNonclash
