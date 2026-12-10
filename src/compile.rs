@@ -4356,8 +4356,10 @@ impl<'a, 'p> Context<'a, 'p> {
             {
                 return Ok(Member::CapturedConstant(value, field));
             }
+            let checkpoint = self.pool.checkpoint();
             let (reference, address_type) =
                 self.field_reference(owner, scoped.receiver, field, offset)?;
+            self.drop_constant_reference(reference, field, usage, checkpoint, Some(owner));
             let mut capture = scoped.capture;
             if field.flags & STATIC == 0 {
                 let constant = usage != FieldUse::Write && field.constant.get().is_some();
@@ -4602,7 +4604,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(actual) => self.accessed_field_type(owner, actual, field, usage, offset)?,
             None => field.ty.clone(),
         };
+        let checkpoint = self.pool.checkpoint();
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;
+        let class = (!loaded).then_some(qualifier);
+        self.drop_constant_reference(reference, field, usage, checkpoint, class);
         if field.flags & STATIC != 0 {
             if loaded {
                 // javac's TransTypes coerces an intersection-typed selector to the member's owner.
@@ -4802,6 +4807,28 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(false)
     }
+    /// javac's Gen loads a constant variable without a field reference, but its
+    /// `ClassReferenceVisitor` adds the class of the qualifying type or of a simple name's owner,
+    /// for a constant expression.
+    fn drop_constant_reference(
+        &mut self,
+        reference: FieldRef<'_>,
+        field: &Field,
+        usage: FieldUse,
+        checkpoint: crate::classfile::PoolCheckpoint,
+        class: Option<&Class>,
+    ) {
+        if usage != FieldUse::Write
+            && field.constant.get().is_some()
+            && matches!(reference, FieldRef::Direct(_))
+        {
+            self.pool.discard_unused(checkpoint);
+            if let Some(class) = class {
+                self.pool.class(&class.name);
+            }
+        }
+    }
+
     fn read_field(
         &mut self,
         receiver: Option<&Expr>,
