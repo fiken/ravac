@@ -1,11 +1,11 @@
 //! Name resolution rounds over the source class headers until their supertypes settle.
 
-use super::{Declared, Session};
+use super::{Declared, Session, splittable};
 use crate::classpath::{self, Classes, Libraries};
 use crate::hash::{HashMap, HashSet};
 use crate::lint::Lint;
 use crate::syntax::{self, Declaration, ImportPrelude, ImportRoots, Result, Source};
-use crate::{console, diagnostics, map_source_files, options, parallel, splittable, types};
+use crate::{console, diagnostics, map_source_files, options, parallel, types};
 use std::cell::RefCell;
 
 /// The direct pass counts as the first name resolution round for files whose answers still hold

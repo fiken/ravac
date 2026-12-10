@@ -1,7 +1,7 @@
 //! Class files: written early by serial builds and forked children, and at the end of a clean
 //! round.
 
-use crate::Noise;
+use super::bodies::Noise;
 use crate::classpath::{Classes, Libraries};
 use crate::hash::{HashMap, HashSet};
 use crate::syntax::{Class, Result};

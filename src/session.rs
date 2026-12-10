@@ -1,5 +1,6 @@
 //! Steps of one compilation round: headers, parsing, Enter, the body loop and the report.
 
+pub mod bodies;
 pub mod enter;
 pub mod headers;
 pub mod parse;
@@ -70,6 +71,29 @@ impl<'a> Session<'a> {
         libraries.warn_forward_reference = lint.warn_forward_reference;
         libraries
     }
+}
+
+/// Conditions for both deferred bodies and parallel compilation. Deferral expects the parallel
+/// path and restarts the build without it, so the shared conditions live here.
+pub fn splittable(
+    binary: &Libraries,
+    duplicates: &[class_names::Duplicate],
+    draw_diagnostics: bool,
+    track_keys: bool,
+    this_escape: bool,
+) -> bool {
+    duplicates.is_empty()
+        && !draw_diagnostics
+        && !track_keys
+        && binary.source_output.is_none()
+        && binary.dump_modifiers.is_none()
+        && !binary.dump_lambda_deduplication
+        && !binary.preview
+        && !binary.discovering()
+        && binary.fail_complete.is_none()
+        && binary.stop.allows(crate::phases::Phase::Generate, false)
+        && !this_escape
+        && !crate::options::env().infer_debug
 }
 
 /// Places diagnostics at file positions.
