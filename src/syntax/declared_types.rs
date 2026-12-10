@@ -776,8 +776,8 @@ impl Parser<'_> {
             return Ok(None);
         }
         if let Type::Variable(name, _) = ty {
-            self.header_errors
-                .push((site.offset, DeclarationError::ClassRequired(name)));
+            // javac's TypeEnter reports it while completing the class header.
+            self.invalid_type_use(site.offset, DeclarationError::ClassRequired(name));
             return Ok(None);
         }
         if ty.declared_name().is_none() {
