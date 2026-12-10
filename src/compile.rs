@@ -3619,7 +3619,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let ty = match receiver_type.as_ref() {
             Some(actual) => self.accessed_field_type(owner, actual, field, usage, offset)?,
-            None => field.ty.clone(),
+            None => types::declared_field_type(self.classes, field).into_owned(),
         };
         let checkpoint = self.pool.checkpoint();
         let (reference, address_type) = self.field_reference(owner, qualifier, field, offset)?;

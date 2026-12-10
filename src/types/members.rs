@@ -1,12 +1,29 @@
 use super::*;
 use std::cell::OnceCell;
 
+/// A field's declared type with its type annotations. javac prints those only for source fields.
+pub(crate) fn declared_field_type<'f>(
+    classes: &Classes<'_>,
+    field: &'f Field,
+) -> std::borrow::Cow<'f, Type> {
+    if field.offset.is_none() || field.annotations.is_empty() {
+        return std::borrow::Cow::Borrowed(&field.ty);
+    }
+    std::borrow::Cow::Owned(crate::annotation::annotate_type(
+        classes,
+        &field.ty,
+        &field.annotations,
+        true,
+    ))
+}
+
 pub(crate) fn field_type(
     classes: &Classes<'_>,
     owner: &Class,
     receiver: &Type,
     field: &Field,
 ) -> Result<(Type, bool)> {
+    let declared = declared_field_type(classes, field);
     if field.flags & STATIC == 0
         && (owner.outer_instance().is_some()
             || owner.signature.as_ref().is_some_and(|s| s.starts_with('<')))
@@ -20,7 +37,7 @@ pub(crate) fn field_type(
                 Some(actual @ (Type::Parameterized(..) | Type::Member(..))) => {
                     let vars = bindings(classes, owner, &actual)?;
                     if let Some(ty) =
-                        source_instantiation(classes, || Some(&actual), &field.ty, &vars)
+                        source_instantiation(classes, || Some(&actual), &declared, &vars)
                             .or_else(|| ty(&mut signature.as_str(), &vars))
                     {
                         return Ok((ty, false));
@@ -35,7 +52,7 @@ pub(crate) fn field_type(
             }
         }
     }
-    Ok((field.ty.clone(), false))
+    Ok((declared.into_owned(), false))
 }
 
 pub(crate) struct Signature {

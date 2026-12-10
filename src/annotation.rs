@@ -37,13 +37,15 @@ pub(crate) fn annotate_type(
         if a.type_use.is_none() && !leading {
             continue;
         }
-        let type_use = classes
-            .find(&a.name)
-            .ok()
-            .flatten()
-            .and_then(|c| c.definition.as_ref())
-            .and_then(|d| d.targets.as_ref())
-            .is_some_and(|t| t.contains("TYPE_USE"));
+        // Inside a type only type annotations can stand, so javac keeps an unresolved one there.
+        let type_use = match classes.find(&a.name).ok().flatten() {
+            Some(class) => class
+                .definition
+                .as_ref()
+                .and_then(|d| d.targets.as_ref())
+                .is_some_and(|t| t.contains("TYPE_USE")),
+            None => a.type_use.is_some(),
+        };
         if !type_use {
             continue;
         }

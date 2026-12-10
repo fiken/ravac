@@ -2022,6 +2022,8 @@ pub(crate) struct TypePrinter<'a> {
     qualified: bool,
     plain: bool,
     simple: bool,
+    /// Inside a raw capture's wildcard, which javac prints with `toString`.
+    wildcard_text: bool,
 }
 
 impl<'a> TypePrinter<'a> {
@@ -2033,6 +2035,7 @@ impl<'a> TypePrinter<'a> {
             qualified: true,
             plain: false,
             simple: false,
+            wildcard_text: false,
         }
     }
 
@@ -2086,8 +2089,10 @@ impl<'a> TypePrinter<'a> {
     }
 
     pub fn print(&mut self, ty: &'a Type) -> String {
+        // javac 25's printer leaves type annotations out; `Type.toString` keeps them.
         if let Type::Object(class) | Type::Parameterized(class, _) = ty
             && !class.annotations().is_empty()
+            && (self.classes.compiler_level < 25 || self.wildcard_text)
         {
             let plain = self.print_unannotated(ty);
             return format!("{} {plain}", class.annotations().join(" "));
@@ -2194,11 +2199,10 @@ impl<'a> TypePrinter<'a> {
                 {
                     return format!("compiler.misc.captured.type: {}", i + 1);
                 }
-                format!(
-                    "compiler.misc.type.captureof: {}, {}",
-                    index + 1,
-                    self.print(&c.wildcard)
-                )
+                let outer = std::mem::replace(&mut self.wildcard_text, true);
+                let wildcard = self.print(&c.wildcard);
+                self.wildcard_text = outer;
+                format!("compiler.misc.type.captureof: {}, {wildcard}", index + 1)
             }
             Type::Intersection(bounds) => {
                 // javac's `makeIntersectionType` places Object first when the first component is an

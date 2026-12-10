@@ -629,3 +629,34 @@ public class X {
         &[],
     );
 }
+
+#[test]
+fn messages_print_type_annotations_of_source_fields_and_unresolved_annotations() {
+    let annotation = r#"package p;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) public @interface NN { int v() default 0; }
+"#;
+    let source = r#"import java.util.*;
+import p.NN;
+public class X {
+    static List<@NN String> f;
+    static @NN String g;
+    List<@NN ? extends X> w;
+    Map<@NN(v=2) String, List<@Missing Integer>> m;
+    void m(List<@Missing String> u, @Missing Set<String> s) {
+        int a = f;
+        int b = g;
+        int c = w;
+        int d = m;
+        int e = u;
+        int h = s;
+        int i = X.f;
+    }
+}
+"#;
+    compare_diagnostics(
+        "type-annotations-of-fields",
+        &[("p/NN.java", annotation), ("X.java", source)],
+        &[],
+    );
+}
