@@ -1862,6 +1862,89 @@ impl<'a> Context<'a, '_> {
             })
     }
 
+    /// javac checks a generic call returned by a lambda argument, whose stuck functional
+    /// arguments leave it partially inferred, in the enclosing call's check phase, which
+    /// reports the inner failure at its own parenthesis.
+    fn lift_returned_call_failures(
+        &mut self,
+        args: &[Expr],
+        deferred: &[std::ops::Range<usize>],
+        paren: usize,
+    ) {
+        let mut sites = vec![];
+        let mut diamonds = vec![];
+        for arg in args {
+            let Expr::Lambda(lambda) = arg else {
+                continue;
+            };
+            let mut returns = Vec::new();
+            match &lambda.body {
+                LambdaBody::Value(value) => returns.push(&value.expr),
+                LambdaBody::Block(body) => specificity::return_expressions(body, &mut returns),
+            }
+            for expr in returns {
+                if let Expr::Call(_, _, inner, None, Some(site)) = expr
+                    && inner.iter().any(|arg| match arg {
+                        Expr::Lambda(lambda) => self.deferred_lambda(lambda),
+                        Expr::MethodReference(base, name, ..) => self.inexact_reference(base, name),
+                        _ => false,
+                    })
+                {
+                    sites.push((lambda.offset, site.arguments));
+                } else if let Expr::New(_, new, true, _) = expr
+                    && let Some(site) = new.diamond
+                {
+                    diamonds.push(site);
+                }
+            }
+        }
+        let Some(diagnostics) = self.diagnostics.as_deref_mut() else {
+            return;
+        };
+        for range in deferred {
+            for error in &mut diagnostics[range.clone()] {
+                if diamonds.contains(&error.offset)
+                    && let BodyError::Invocation(message) = &error.kind
+                    && let Some(inner) = message
+                        .strip_prefix("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: ")
+                        .and_then(|rest| rest.split_once("), "))
+                        .map(|(_, inner)| &inner[..inner.len() - 1])
+                {
+                    error.kind =
+                        BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
+                    error.offset = paren;
+                    continue;
+                }
+                let BodyError::TargetMismatch { site, reason, .. } = &error.kind else {
+                    continue;
+                };
+                if !sites.contains(&(*site, error.offset)) {
+                    continue;
+                }
+                let Some(inner) = reason
+                    .strip_prefix("(compiler.misc.incompatible.ret.type.in.lambda: ")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                else {
+                    continue;
+                };
+                let Some((vars, why)) = inner
+                    .strip_prefix("(compiler.misc.infer.no.conforming.assignment.exists: ")
+                    .and_then(|rest| rest.split_once(", "))
+                else {
+                    continue;
+                };
+                if vars.split(',').any(|v| {
+                    why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                        .any(|word| word == v)
+                }) {
+                    continue;
+                }
+                error.kind = BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
+                error.offset = paren;
+            }
+        }
+    }
+
     pub(super) fn has_nested_callback(&self, arg: &Expr) -> bool {
         match arg {
             Expr::Call(_, _, args, None, _) => {
@@ -3522,6 +3605,13 @@ impl<'a> Context<'a, '_> {
                 return Err(error);
             }
         };
+        if let [method] = &methods[..]
+            && method.generic()
+            && !method.fixed_parameters
+            && let Some(paren) = self.call_parens.last().copied().flatten()
+        {
+            self.lift_returned_call_failures(args, &errors.deferred, paren);
+        }
         if !errors.deferred.is_empty()
             && let Some(diagnostics) = self.diagnostics.as_deref()
         {
@@ -4135,6 +4225,10 @@ impl<'a> Context<'a, '_> {
                 offset,
             )?
         {
+            return Ok(None);
+        }
+        // A lifted failure of a returned call already rejected the invocation.
+        if self.diagnostics.is_some() && self.diagnostic_count() > first {
             return Ok(None);
         }
         if methods.len() == 1 {

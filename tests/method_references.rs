@@ -1147,3 +1147,27 @@ fn failed_partially_inferred_arguments_of_generic_calls_report_at_the_enclosing_
         &[],
     );
 }
+
+#[test]
+fn failed_returned_calls_fail_generic_enclosing_calls() {
+    compare_diagnostics(
+        "returned-partially-inferred-calls",
+        &[(
+            "X.java",
+            r#"import java.util.AbstractMap.SimpleEntry;
+            import java.util.function.Function;
+            import java.util.stream.Stream;
+            public class X {
+                static <K, V> SimpleEntry<K,V> e(K k, V v) { return null; }
+                static void c(Stream<String> st) { st.map(p -> e(p, q -> 1)); }
+                static <R> void g(Function<String, R> fn) {}
+                static void h() { g(p -> e(p, q -> 1)); }
+                static void i() { g((String p) -> e(p, q -> 1)); }
+                static void j() { Function<String, Object> fn = p -> e(p, q -> 1); }
+                static void k() { g(p -> { return e(p, q -> 1); }); }
+                static void m(Stream<String> st) { st.map(p -> new SimpleEntry<>(p, q -> 1)); }
+            }"#,
+        )],
+        &[],
+    );
+}
