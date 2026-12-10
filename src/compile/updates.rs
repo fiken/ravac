@@ -3,6 +3,7 @@ use crate::constant::Constant;
 
 /// A part of an address that javac's `Lower.abstractLval` evaluates once: kept as code to
 /// evaluate again, or stored in a temporary.
+#[derive(Clone)]
 pub(super) enum LvalPart {
     Pure(Vec<u8>),
     Temp(usize, Type),
@@ -57,6 +58,38 @@ impl UpdateTarget<'_> {
         self.read_cast(ctx, ty, keep_address, true)
     }
 
+    /// Creates the access method that stores the field before the one that reads it, as
+    /// javac's `Lower.visitAssign` translates the left side of its rewrite first.
+    fn reserve_store(&self, ctx: &mut Context<'_, '_>) {
+        if let Self::Field {
+            index: index @ FieldRef::Bridged(..),
+            field,
+            ..
+        } = self
+        {
+            ctx.field_access_index(*index, field, true);
+        }
+    }
+
+    /// The target read through a new access method, as javac gives each translated use of a
+    /// symbol through another class its own.
+    fn reread(&self) -> Option<Self> {
+        match self {
+            Self::Field {
+                index: FieldRef::Bridged(host, owner, qualified_super, Some(site)),
+                owner: address,
+                field,
+                parts,
+            } => Some(Self::Field {
+                index: FieldRef::Bridged(host, owner, *qualified_super, Some(!site)),
+                owner: address.clone(),
+                field,
+                parts: parts.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     fn read_cast(
         &self,
         ctx: &mut Context<'_, '_>,
@@ -94,6 +127,21 @@ impl UpdateTarget<'_> {
     fn copy_result(&self, ctx: &mut Context<'_, '_>, ty: &Type) {
         let dup = if ty.width() == 2 { 0x5c } else { 0x59 };
         ctx.code.op(dup + self.address_width(), ty.width());
+    }
+
+    /// Stores the value and leaves it on the stack, as an access method returns it.
+    fn store_kept(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<()> {
+        if let Self::Field {
+            index: index @ FieldRef::Bridged(..),
+            field,
+            ..
+        } = self
+        {
+            ctx.emit_field(*index, field, true);
+            return Ok(());
+        }
+        self.copy_result(ctx, ty);
+        self.store(ctx, ty)
     }
 
     fn store(&self, ctx: &mut Context<'_, '_>, ty: &Type) -> Result<()> {
@@ -142,11 +190,13 @@ impl UpdateTarget<'_> {
 
 impl<'a> Context<'a, '_> {
     /// With `abstract_boxed`, a boxed field or array element gets its address as `LvalPart`s,
-    /// like javac's `Lower.abstractLval` for boxed updates.
+    /// like javac's `Lower.abstractLval` for boxed updates, as does a field that the operand of
+    /// a compound assignment updates.
     fn update_target(
         &mut self,
         place: &Expr,
         abstract_boxed: bool,
+        operand: Option<&Expr>,
     ) -> Result<Option<(UpdateTarget<'a>, Type)>> {
         let start = self.code.position();
         let (receiver, name) = match place {
@@ -225,7 +275,11 @@ impl<'a> Context<'a, '_> {
         }
         let owner = (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone()));
         let parts = match &owner {
-            Some(owner) if abstract_boxed && conversions::unboxed(&ty).is_some() => {
+            Some(owner)
+                if abstract_boxed
+                    && (conversions::unboxed(&ty).is_some()
+                        || operand.is_some_and(|rhs| self.updates_field(rhs, field))) =>
+            {
                 let part = match receiver {
                     None => self.code.cut_pure(start).map(LvalPart::Pure),
                     Some(receiver) => self.abstract_rval(receiver, start, owner)?,
@@ -399,7 +453,7 @@ impl<'a> Context<'a, '_> {
         site: OperatorSite,
         discard: bool,
     ) -> Result<Type> {
-        let Some((target, ty)) = self.update_target(place, true)? else {
+        let Some((target, ty)) = self.update_target(place, true, Some(rhs))? else {
             let result = self.expr(rhs)?;
             if discard {
                 self.discard(&result);
@@ -409,6 +463,64 @@ impl<'a> Context<'a, '_> {
             return Ok(result);
         };
         self.warn_lossy_compound(&ty, rhs, site.right)?;
+        // javac's `Lower.visitAssignop` passes the operand to the access method that updates
+        // the field: converted to the operator's type, or for a concatenation as is or as a
+        // string from `String.valueOf`.
+        if let UpdateTarget::Field {
+            index: FieldRef::Bridged(host, owner, qualified_super, access_site),
+            field,
+            parts: None,
+            ..
+        } = target
+            && !rhs.contains_switch()
+            && !self.updates_field(rhs, field)
+            && let Some(update) = if op == BinaryOp::Add
+                && field.ty.descriptor() == "Ljava/lang/String;"
+            {
+                Some(FieldUpdate::Concat)
+            } else {
+                self.accessed_assignop(&ty, op, rhs)
+                    .map(|(opcode, left, right)| FieldUpdate::Assign { opcode, left, right })
+            }
+        {
+            let held = if rhs.branches_on_stack() {
+                target.address(&ty)
+            } else {
+                vec![]
+            };
+            if !held.is_empty() {
+                self.code
+                    .hold_below(held.iter().cloned().map(Held::Value).collect())?;
+            }
+            let value = self.expr(rhs).and_then(|value| match &update {
+                FieldUpdate::Assign { right, .. } if value != Type::Boolean => {
+                    self.convert_at(&value, right, Some(site.right), None)
+                }
+                FieldUpdate::Concat => self.value_of_primitive(&value),
+                _ => Ok(()),
+            });
+            self.code.release(held.len());
+            value?;
+            let argument = match &update {
+                FieldUpdate::Assign { right, .. } => right.width(),
+                _ => 1,
+            };
+            let index = self.update_access_index(
+                host,
+                (owner, &field.name),
+                field,
+                (qualified_super, access_site),
+                update,
+            );
+            let instance = i32::from(field.flags & STATIC == 0);
+            self.code
+                .indexed(0xb8, index, ty.width() - instance - argument);
+            if discard {
+                self.discard(&ty);
+                return Ok(Type::Void);
+            }
+            return Ok(ty.read_type());
+        }
         if matches!(target, UpdateTarget::Local(_))
             && ty.int_subrange()
             && let Some(delta) = self.increment_constant(op, rhs)?
@@ -447,8 +559,7 @@ impl<'a> Context<'a, '_> {
             target.store(self, &ty)?;
             return Ok(Type::Void);
         }
-        target.copy_result(self, &ty);
-        target.store(self, &ty)?;
+        target.store_kept(self, &ty)?;
         if discard {
             self.discard(&ty);
             return Ok(Type::Void);
@@ -473,10 +584,12 @@ impl<'a> Context<'a, '_> {
             && let UpdateTarget::Field { field, .. } = target
             && field.ty.descriptor() != left.descriptor()
         {
+            target.reserve_store(self);
             target.read_cast(self, ty, duplicate, false)?;
             let result = self.compound_concat(field.ty.erased(), rhs, site)?;
             return self.convert_at(&result, ty, Some(site.right), None);
         }
+        target.reserve_store(self);
         target.read(self, ty, duplicate)?;
         if op == BinaryOp::Add && ty.reference() {
             self.concat_result = Some(ty.erased());
@@ -533,7 +646,8 @@ impl<'a> Context<'a, '_> {
         for part in target.parts().unwrap_or_default() {
             part.load(self)?;
         }
-        target.read(self, ty, true)?;
+        target.reserve_store(self);
+        target.reread().as_ref().unwrap_or(target).read(self, ty, true)?;
         self.convert(ty, number)?;
         match number {
             Type::Long => self.code.long(1, self.pool),
@@ -546,6 +660,92 @@ impl<'a> Context<'a, '_> {
         self.convert(number, &old)?;
         target.store(self, ty)?;
         self.code.load(value, &old)?;
+        Ok(())
+    }
+
+    /// The opcode and operand types of a compound assignment through an access method to a
+    /// primitive field.
+    fn accessed_assignop(&self, field: &Type, op: BinaryOp, rhs: &Expr) -> Option<(u8, Type, Type)> {
+        if !field.numeric() && *field != Type::Boolean {
+            return None;
+        }
+        let value = self.probe_value_type(rhs)?;
+        let value = conversions::unboxed(&value).unwrap_or(value);
+        let promote = |a: &Type, b: &Type| {
+            let kind = a.numeric_kind().max(b.numeric_kind());
+            [Type::Int, Type::Long, Type::Float, Type::Double][usize::from(kind)].clone()
+        };
+        let integral = |t: &Type| t.numeric() && t.numeric_kind() <= 1;
+        let base = match op {
+            BinaryOp::Add => 0x60,
+            BinaryOp::Sub => 0x64,
+            BinaryOp::Mul => 0x68,
+            BinaryOp::Div => 0x6c,
+            BinaryOp::Rem => 0x70,
+            BinaryOp::BitAnd => 0x7e,
+            BinaryOp::BitOr => 0x80,
+            BinaryOp::BitXor => 0x82,
+            BinaryOp::Shift(shift) => {
+                if !integral(field) || !integral(&value) {
+                    return None;
+                }
+                let left = promote(field, &Type::Int);
+                let base = match shift {
+                    Shift::Left => 0x78,
+                    Shift::Right => 0x7a,
+                    Shift::UnsignedRight => 0x7c,
+                };
+                return Some((base + left.numeric_kind(), left, promote(&value, &Type::Int)));
+            }
+        };
+        if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) {
+            // binaryAccessOperator finds the `int` operator for `boolean` too.
+            if *field == Type::Boolean && value == Type::Boolean {
+                return Some((base, Type::Int, Type::Int));
+            }
+            if !integral(field) || !integral(&value) {
+                return None;
+            }
+        } else if !field.numeric() || !value.numeric() {
+            return None;
+        }
+        let ty = promote(field, &value);
+        Some((base + ty.numeric_kind(), ty.clone(), ty))
+    }
+
+    /// javac's `AssignopDependencyScanner`: whether `expr` updates `field` by a compound
+    /// assignment or an increment.
+    fn updates_field(&self, expr: &Expr, field: &Field) -> bool {
+        expr.any_operand(&|e| {
+            let place: &Expr = match e {
+                Expr::Compound(place, ..) | Expr::Increment(place, ..) => place,
+                _ => return false,
+            };
+            match place {
+                Expr::Name(n, _) => *n == field.name && self.slot(n).is_none(),
+                Expr::Field(_, n, _) => *n == field.name,
+                _ => false,
+            }
+        })
+    }
+
+    /// javac's `Lower.makeString`: `String.valueOf` for a primitive.
+    fn value_of_primitive(&mut self, ty: &Type) -> Result<()> {
+        let parameter = match ty {
+            Type::Byte | Type::Short | Type::Int => "I",
+            Type::Long => "J",
+            Type::Float => "F",
+            Type::Double => "D",
+            Type::Boolean => "Z",
+            Type::Char => "C",
+            _ => return Ok(()),
+        };
+        let value_of = self.pool.method(
+            "java/lang/String",
+            "valueOf",
+            &format!("({parameter})Ljava/lang/String;"),
+        );
+        self.code.indexed(0xb8, value_of, 1 - ty.width());
         Ok(())
     }
 
@@ -580,7 +780,7 @@ impl<'a> Context<'a, '_> {
         operator: usize,
         discard: bool,
     ) -> Result<Type> {
-        let Some((target, ty)) = self.update_target(place, true)? else {
+        let Some((target, ty)) = self.update_target(place, true, None)? else {
             if discard {
                 return Ok(Type::Void);
             }
@@ -596,6 +796,33 @@ impl<'a> Context<'a, '_> {
             self.boxed_postfix(&target, (&ty, &number), up)?;
             if discard {
                 self.code.op(0x57, -1);
+                return Ok(Type::Void);
+            }
+            return Ok(ty);
+        }
+        if let UpdateTarget::Field {
+            index: FieldRef::Bridged(host, owner, qualified_super, access_site),
+            field,
+            parts: None,
+            ..
+        } = target
+            && ty.numeric()
+        {
+            let update = FieldUpdate::Increment {
+                opcode: if up { 0x60 } else { 0x64 },
+                post: !prefix,
+            };
+            let index = self.update_access_index(
+                host,
+                (owner, &field.name),
+                field,
+                (qualified_super, access_site),
+                update,
+            );
+            let instance = i32::from(field.flags & STATIC == 0);
+            self.code.indexed(0xb8, index, ty.width() - instance);
+            if discard {
+                self.discard(&ty);
                 return Ok(Type::Void);
             }
             return Ok(ty);
@@ -620,6 +847,7 @@ impl<'a> Context<'a, '_> {
         )? {
             return Ok(if discard { Type::Void } else { ty });
         }
+        target.reserve_store(self);
         target.read(self, &ty, true)?;
         if !prefix && !discard {
             target.copy_result(self, &ty);
@@ -636,9 +864,10 @@ impl<'a> Context<'a, '_> {
         self.convert(&number, &ty.erased())?;
         let let_expr = target.let_expr();
         if prefix && (!discard || let_expr) {
-            target.copy_result(self, &ty);
+            target.store_kept(self, &ty)?;
+        } else {
+            target.store(self, &ty)?;
         }
-        target.store(self, &ty)?;
         if discard && let_expr {
             self.discard(&ty);
         }

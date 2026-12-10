@@ -2452,6 +2452,10 @@ pub fn encode(
         .unzip();
     let (access, access_code): (Vec<_>, Vec<_>) =
         std::mem::take(&mut pool.access_methods).into_iter().unzip();
+    // `Lower` puts access methods first in the class, so Gen numbers their bootstrap methods first.
+    for code in access_code.iter().flatten() {
+        pool.note_bootstrap_uses(&code.bytes);
+    }
     if classes.compiler_level >= 24 {
         // javac 23+ runs LambdaToMethod after Lower, so lambdas follow Lower's methods.
         let (bridges, lambdas): (Vec<_>, Vec<_>) = synthetic

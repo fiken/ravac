@@ -4567,7 +4567,8 @@ impl<'a> Context<'a, '_> {
                 .bridged(self.class)
                 .then(|| self.super_call_index(target, &method))
         } else {
-            (method.access_from.name != self.class.name).then(|| self.protected_call_index(&method))
+            (method.access_from.name != self.class.name)
+                .then(|| self.protected_call_index(&method, Some(offset)))
         };
         let sam_owner = functional.descriptor.owner;
         let serial = functional

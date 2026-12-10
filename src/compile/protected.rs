@@ -47,7 +47,7 @@ impl<'a> Context<'a, '_> {
             } else {
                 host
             };
-            return Ok((FieldRef::Bridged(host, &target.name, false), host));
+            return Ok((FieldRef::Bridged(host, &target.name, false, offset), host));
         }
         self.access(owner, field.flags, &field.name)?;
         if !self
@@ -70,15 +70,32 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn emit_field(&mut self, reference: FieldRef<'_>, field: &Field, write: bool) {
         let instance = field.flags & STATIC == 0;
+        let (opcode, index) = self.field_access_index(reference, field, write);
+        let change = match (reference, write) {
+            (FieldRef::Bridged(..), true) => 0,
+            (_, true) => -field.ty.width(),
+            (_, false) => field.ty.width(),
+        };
+        self.code
+            .indexed(opcode, index, change - i32::from(instance));
+    }
+
+    pub(super) fn field_access_index(
+        &mut self,
+        reference: FieldRef<'_>,
+        field: &Field,
+        write: bool,
+    ) -> (u8, u16) {
+        let instance = field.flags & STATIC == 0;
         let opcode = match (instance, write) {
             (false, false) => 0xb2,
             (false, true) => 0xb3,
             (true, false) => 0xb4,
             (true, true) => 0xb5,
         };
-        let (opcode, index) = match reference {
+        match reference {
             FieldRef::Direct(index) => (opcode, index),
-            FieldRef::Bridged(host, target, qualified_super) => {
+            FieldRef::Bridged(host, target, qualified_super, site) => {
                 // javac's access method returns the assigned value.
                 let params = if write {
                     vec![field.ty.erased()]
@@ -94,21 +111,19 @@ impl<'a> Context<'a, '_> {
                         opcode,
                         params,
                         field.ty.erased(),
-                        qualified_super,
+                        (qualified_super, site),
+                        Default::default(),
                     ),
                 )
             }
-        };
-        let change = match (reference, write) {
-            (FieldRef::Bridged(..), true) => 0,
-            (_, true) => -field.ty.width(),
-            (_, false) => field.ty.width(),
-        };
-        self.code
-            .indexed(opcode, index, change - i32::from(instance));
+        }
     }
 
-    pub(super) fn protected_call_index(&mut self, method: &calls::Candidate<'_>) -> u16 {
+    pub(super) fn protected_call_index(
+        &mut self,
+        method: &calls::Candidate<'_>,
+        site: Option<usize>,
+    ) -> u16 {
         let is_static = method.flags & STATIC != 0;
         self.protected_index(
             method.access_from,
@@ -123,22 +138,66 @@ impl<'a> Context<'a, '_> {
             },
             method.declared_params(),
             method.ret.erased(),
-            false,
+            (false, site),
+            method.exceptions.clone(),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn protected_index(
         &mut self,
         host: &Class,
-        (owner, name): (&str, &str),
+        member: (&str, &str),
         descriptor: String,
         opcode: u8,
         args: Vec<Type>,
         ret: Type,
-        qualified_super: bool,
+        access: (bool, Option<usize>),
+        thrown: Sparse<String>,
+    ) -> u16 {
+        let signature = (descriptor, args, ret, thrown);
+        self.access_index(host, member, opcode, signature, access, None)
+    }
+
+    /// An access method that updates a field with `update`, for an instance field if `instance`.
+    pub(super) fn update_access_index(
+        &mut self,
+        host: &Class,
+        member: (&str, &str),
+        field: &Field,
+        access: (bool, Option<usize>),
+        update: FieldUpdate,
+    ) -> u16 {
+        let instance = field.flags & STATIC == 0;
+        let args = match &update {
+            FieldUpdate::Assign { right, .. } => vec![right.clone()],
+            FieldUpdate::Concat => vec![Type::Object("java/lang/Object".into())],
+            FieldUpdate::Increment { .. } => vec![],
+        };
+        self.access_index(
+            host,
+            member,
+            if instance { 0xb5 } else { 0xb3 },
+            (field.ty.descriptor(), args, field.ty.erased(), Default::default()),
+            access,
+            Some(update),
+        )
+    }
+
+    fn access_index(
+        &mut self,
+        host: &Class,
+        (owner, name): (&str, &str),
+        opcode: u8,
+        (descriptor, args, ret, thrown): (String, Vec<Type>, Type, Sparse<String>),
+        (qualified_super, site): (bool, Option<usize>),
+        update: Option<FieldUpdate>,
     ) -> u16 {
         let field = matches!(opcode, 0xb2..=0xb5);
-        let code = usize::from(matches!(opcode, 0xb3 | 0xb5)) * 2 + usize::from(qualified_super);
+        let code = update.as_ref().map_or_else(
+            || usize::from(matches!(opcode, 0xb3 | 0xb5)) * 2,
+            FieldUpdate::access_code,
+        ) + usize::from(qualified_super);
         // javac clones a symbol accessed through another class for each access, so only access
         // methods of the host's own members are shared.
         let own = owner == host.name
@@ -151,7 +210,13 @@ impl<'a> Context<'a, '_> {
                     .iter()
                     .any(|m| m.name == name && host.binary_descriptor(m) == descriptor)
             };
-        let shared = if own { 0 } else { code + 1 };
+        // A known site stands for javac's clone at each access, which code compiled more than
+        // once shares.
+        let shared = match site {
+            _ if own => String::new(),
+            Some(site) => format!("{code}@{site}"),
+            None => (code + 1).to_string(),
+        };
         let number = access_number(
             self.classes,
             host,
@@ -189,7 +254,7 @@ impl<'a> Context<'a, '_> {
                     binary_signature: None,
                     final_params: Default::default(),
                     body: vec![].into(),
-                    exceptions: Default::default(),
+                    exceptions: thrown,
                     annotations: Default::default(),
                     parameter_annotations: Default::default(),
                     override_site: None,
@@ -202,6 +267,7 @@ impl<'a> Context<'a, '_> {
                     descriptor,
                     opcode,
                     bridge,
+                    update,
                 });
                 index
             });
@@ -307,6 +373,7 @@ pub(super) fn constructor_bridge(
         descriptor,
         opcode: 0xb7,
         bridge,
+        update: None,
     });
     Ok(Some(result))
 }
@@ -314,6 +381,12 @@ pub(super) fn constructor_bridge(
 pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Result<()> {
     for call in class.protected_calls.take().into_iter().filter(|b| b.used) {
         let mut ctx = Context::new(class, classes, &call.bridge, pool);
+        if let Some(update) = &call.update {
+            ctx.update_access_body(&call, update)?;
+            let code = ctx.code;
+            pool.add_access_method(call.bridge, code);
+            continue;
+        }
         let mut slot = 0;
         let mut params = call.bridge.params.as_slice();
         if call.name == "<init>" {
@@ -360,4 +433,93 @@ pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Res
         pool.add_access_method(call.bridge, code);
     }
     Ok(())
+}
+
+impl Context<'_, '_> {
+    /// javac's `accessDef` body `return ref op= arg` or `return ref++`, as Gen compiles it.
+    fn update_access_body(&mut self, call: &ProtectedCall, update: &FieldUpdate) -> Result<()> {
+        let instance = call.opcode == 0xb5;
+        let field = call.bridge.ret.clone();
+        let width = field.width();
+        let index = self.pool.field(&call.owner, &call.name, &call.descriptor);
+        let inline = matches!(update, FieldUpdate::Concat)
+            && self.classes.concat_mode == strings::ConcatMode::Inline;
+        if inline {
+            self.start_builder();
+        }
+        if instance {
+            self.code.load(0, &call.bridge.params[0].1)?;
+            self.code.op(if inline { 0x5a } else { 0x59 }, 1);
+        }
+        self.code
+            .indexed(if instance { 0xb4 } else { 0xb2 }, index, width - i32::from(instance));
+        let stash = |ctx: &mut Self| {
+            let op = match (instance, width) {
+                (true, 1) => 0x5a,
+                (true, _) => 0x5d,
+                (false, 1) => 0x59,
+                (false, _) => 0x5c,
+            };
+            ctx.code.op(op, width);
+        };
+        match update {
+            FieldUpdate::Increment { opcode, post } => {
+                if *post {
+                    stash(self);
+                }
+                match field {
+                    Type::Long => self.code.long(1, self.pool),
+                    Type::Float => self.code.float(1., self.pool),
+                    Type::Double => self.code.double(1., self.pool),
+                    _ => self.code.integer(1, self.pool),
+                }
+                self.arithmetic(&field, &field, *opcode)?;
+                self.narrow_integer(&field);
+                if !*post {
+                    stash(self);
+                }
+            }
+            FieldUpdate::Assign {
+                opcode,
+                left,
+                right,
+            } => {
+                self.convert_numeric(&field, left);
+                self.code.load(usize::from(instance), right)?;
+                if *right == Type::Long && (0x78..=0x7d).contains(opcode) {
+                    self.code.op(0x88, -1);
+                }
+                self.code.op(*opcode, -left.width());
+                if field == Type::Boolean {
+                    // The access method finds the `int` operator, coerced to `boolean` like `byte`.
+                    self.code.op(0x91, 0);
+                } else if field != *left {
+                    self.convert_numeric(left, &field);
+                    self.narrow_integer(&field);
+                }
+                stash(self);
+            }
+            FieldUpdate::Concat if inline => {
+                let object = Type::Object("java/lang/Object".into());
+                self.append_string(&field)?;
+                self.code.load(usize::from(instance), &object)?;
+                self.append_string(&object)?;
+                self.builder_string();
+                stash(self);
+            }
+            FieldUpdate::Concat => {
+                self.code
+                    .load(usize::from(instance), &Type::Object("java/lang/Object".into()))?;
+                let string = Type::Object("java/lang/String".into());
+                self.concat_strings(&[string.clone(), string])?;
+                stash(self);
+            }
+        }
+        self.code.indexed(
+            if instance { 0xb5 } else { 0xb3 },
+            index,
+            -width - i32::from(instance),
+        );
+        self.emit_return()
+    }
 }

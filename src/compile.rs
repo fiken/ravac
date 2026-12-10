@@ -1683,8 +1683,9 @@ struct CastOperand {
 #[derive(Clone, Copy)]
 enum FieldRef<'a> {
     Direct(u16),
-    /// Through an access method on the host, for the target class, via `C.super` if set.
-    Bridged(&'a Class, &'a str, bool),
+    /// Through an access method on the host, for the target class, via `C.super` if set, for
+    /// the access at the source offset.
+    Bridged(&'a Class, &'a str, bool, Option<usize>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6170,7 +6171,8 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             Some(self.super_call_index(target, method))
         } else {
-            (method.access_from.name != self.class.name).then(|| self.protected_call_index(method))
+            (method.access_from.name != self.class.name)
+                .then(|| self.protected_call_index(method, site.map(|s| s.selector)))
         };
         let index = if let Some(index) = bridge {
             index

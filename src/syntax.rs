@@ -797,6 +797,39 @@ pub struct ProtectedCall {
     pub descriptor: String,
     pub opcode: u8,
     pub bridge: Method,
+    /// An update of the field, whose access method returns the result.
+    pub update: Option<FieldUpdate>,
+}
+
+/// javac's access codes from `PREINC` on: an update in the access method.
+#[derive(Clone)]
+pub enum FieldUpdate {
+    /// `++` or `--` with `iadd` or `isub`, returning the old value when `post`.
+    Increment { opcode: u8, post: bool },
+    /// `op=` with the operator's opcode and operand types.
+    Assign { opcode: u8, left: Type, right: Type },
+    /// `+=` on a `String` with an `Object`.
+    Concat,
+}
+
+impl FieldUpdate {
+    /// javac's `AccessCode`.
+    pub fn access_code(&self) -> usize {
+        match *self {
+            Self::Increment { opcode, post } => {
+                usize::from(opcode != 0x60) * 2 + if post { 8 } else { 4 }
+            }
+            // javac's `ishll` and the like shift by a `long`.
+            Self::Assign {
+                opcode,
+                right: Type::Long,
+                ..
+            } if (0x78..=0x7d).contains(&opcode) => usize::from(opcode - 0x78 + 37) * 2 + 12,
+            Self::Assign { opcode, .. } => usize::from(opcode - 0x60) * 2 + 12,
+            // javac's `string_add`, after `lxor`.
+            Self::Concat => (0x83 + 1 - 0x60) * 2 + 12,
+        }
+    }
 }
 
 #[derive(Default)]

@@ -579,6 +579,18 @@ impl Context<'_, '_> {
         }
     }
 
+    /// `String.valueOf` for the last of `types` and an indy concatenation of them, as in an access
+    /// method's `ref += arg`.
+    pub(super) fn concat_strings(&mut self, types: &[Type]) -> Result<()> {
+        let object = Type::Object("java/lang/Object".into());
+        self.concat_type(&object);
+        let mut call = ConcatCall::default();
+        for ty in types {
+            call.argument(ty);
+        }
+        call.emit(self)
+    }
+
     fn concat_type(&mut self, ty: &Type) -> Type {
         if ty.reference()
             && !matches!(ty, Type::Object(s) if s == STRING)
@@ -897,16 +909,27 @@ impl Context<'_, '_> {
         Type::Object(STRING.into())
     }
 
-    fn start_string(&mut self, first: &Type) -> Result<()> {
+    pub(super) fn start_builder(&mut self) {
         self.code.indexed(0xbb, self.pool.class(BUILDER), 1);
         self.code.op(0x59, 1);
         self.code
             .indexed(0xb7, self.pool.method(BUILDER, "<init>", "()V"), -1);
+    }
+
+    pub(super) fn builder_string(&mut self) {
+        let method = self
+            .pool
+            .method(BUILDER, "toString", "()Ljava/lang/String;");
+        self.code.indexed(0xb6, method, 0);
+    }
+
+    fn start_string(&mut self, first: &Type) -> Result<()> {
+        self.start_builder();
         self.code.move_receiver_below(first);
         self.append_string(first)
     }
 
-    fn append_string(&mut self, value: &Type) -> Result<()> {
+    pub(super) fn append_string(&mut self, value: &Type) -> Result<()> {
         let ty = match value {
             Type::Float => "F",
             Type::Double => "D",

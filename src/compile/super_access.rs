@@ -255,7 +255,7 @@ impl<'a> Context<'a, '_> {
             None
         };
         let reference = if let Some(host) = private_host {
-            FieldRef::Bridged(host, &owner.name, false)
+            FieldRef::Bridged(host, &owner.name, false, offset)
         } else if !target.bridged(self.class) {
             FieldRef::Direct(
                 self.pool
@@ -263,9 +263,9 @@ impl<'a> Context<'a, '_> {
             )
         } else if field.flags & STATIC != 0 {
             // Gen skips binaryQualifier for a static field in a super access method.
-            FieldRef::Bridged(target.host, &owner.name, true)
+            FieldRef::Bridged(target.host, &owner.name, true, offset)
         } else {
-            FieldRef::Bridged(target.host, &target.owner.name, true)
+            FieldRef::Bridged(target.host, &target.owner.name, true, offset)
         };
         if field.flags & STATIC != 0 && !unloaded {
             self.code.op(0x57, -1);
@@ -372,7 +372,8 @@ impl<'a> Context<'a, '_> {
             },
             method.declared_params(),
             method.ret.erased(),
-            true,
+            (true, None),
+            method.exceptions.clone(),
         )
     }
 }
