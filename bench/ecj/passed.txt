@@ -3476,6 +3476,7 @@ GenericTypeTest.test1267
 GenericTypeTest.test1268
 GenericTypeTest.test1269
 GenericTypeTest.test1270
+GenericTypeTest.test1271
 GenericTypeTest.test1272
 GenericTypeTest.test1273
 GenericTypeTest.test1274
