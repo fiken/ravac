@@ -4410,6 +4410,7 @@ GenericsRegressionTest_9.testGH4699_1
 GenericsRegressionTest_9.testGH4699_full
 GenericsRegressionTest_9.testGH4715
 GenericsRegressionTest_9.testGH4731
+GenericsRegressionTest_9.testGH4774
 GenericsRegressionTest_9.testGH4774b
 GenericsRegressionTest_9.testGH4810
 GenericsRegressionTest_9.testGH4893
