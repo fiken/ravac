@@ -1172,13 +1172,23 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         self.vars[a].lower.push(t.clone());
         let var = self.vars[a].clone();
-        for e in &var.eq {
-            self.bound_subtype(&t, e)
-                .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
-        }
-        for u in &var.upper {
-            self.bound_subtype(&t, u)
-                .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
+        // As for an equality bound, javac checks a proper bound against the proper ones
+        // first.
+        let passes: &[Option<bool>] = if proper(&t) && self.proper_first {
+            &[Some(true), Some(false)]
+        } else {
+            &[None]
+        };
+        for &pass in passes {
+            let included = |b: &Type| pass.is_none_or(|p| proper(b) == p);
+            for e in var.eq.iter().filter(|b| included(b)) {
+                self.bound_subtype(&t, e)
+                    .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
+            }
+            for u in var.upper.iter().filter(|b| included(b)) {
+                self.bound_subtype(&t, u)
+                    .or_else(|()| self.bound_error(a, Bound::Upper, Bound::Lower))?;
+            }
         }
         if let Some(b) = ivar(&t) {
             let me = Type::Variable(format!("{INFERENCE}{a}"), object().into());

@@ -3372,6 +3372,44 @@ impl<'a> Context<'a, '_> {
                         }
                         target.clone()
                     } else {
+                        // javac infers a nested call with a stuck lambda within the enclosing
+                        // inference, which fails on the bounds the lambda's result adds.
+                        if let Some(method) = selected
+                            && method.generic()
+                            && !method.fixed_parameters
+                            && let Some(t) = invocation_target
+                            && let Expr::Call(_, _, inner, None, _) = arg
+                            && inner.iter().any(|arg| {
+                                matches!(arg, Expr::Lambda(lambda) if self.deferred_lambda(lambda))
+                            })
+                            && self.diagnostics.as_deref().is_some_and(|d| {
+                                matches!(d.get(before..), Some([error]) if matches!(
+                                    &error.kind,
+                                    BodyError::InferredArgument(_)
+                                        | BodyError::TargetMismatch { .. }
+                                ))
+                            })
+                            && let Some(infer::InvocationFailure::Target(reason)) =
+                                infer::invocation_failure(
+                                    self,
+                                    method,
+                                    receiver_type,
+                                    args,
+                                    t,
+                                    false,
+                                )
+                            && reason.starts_with("(compiler.misc.incompatible.")
+                            && let Some(&Some(paren)) = self.call_parens.last()
+                            && let Some(diagnostics) = self.diagnostics.as_deref_mut()
+                        {
+                            diagnostics[before] = BodyDiagnostic {
+                                offset: paren,
+                                kind: BodyError::Invocation(format!(
+                                    "compiler.err.prob.found.req: {reason}"
+                                )),
+                            };
+                            return Ok(None);
+                        }
                         if self.diagnostics.is_some()
                             && (result_failure.is_some()
                                 || typed.is_err()
