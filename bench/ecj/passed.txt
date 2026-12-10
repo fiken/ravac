@@ -515,6 +515,7 @@ AnnotationTest.testBug371832
 AnnotationTest.testBug376429a
 AnnotationTest.testBug376429b
 AnnotationTest.testBug384663
+AnnotationTest.testBug386356_2
 AnnotationTest.testBug469584
 AnnotationTest.testBug470665
 AnnotationTest.testBug490698_comment16
@@ -3648,6 +3649,7 @@ GenericTypeTest.test1457
 GenericTypeTest.test1458
 GenericTypeTest.test1459
 GenericTypeTest.test1460
+GenericTypeTest.test1461
 GenericTypeTest.test1462
 GenericTypeTest.test1463
 GenericTypeTest.test1464
