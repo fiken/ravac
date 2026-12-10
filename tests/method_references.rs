@@ -1021,3 +1021,20 @@ class Other extends lib.Sup {}"#,
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn raw_first_parameters_are_unbound_receivers_of_parameterized_types() {
+    let output = compare_program(
+        "reference-raw-unbound-receiver",
+        r#"package demo;
+import java.util.List;
+class Main {
+    interface J { int f(List l); }
+    public static void main(String[] args) {
+        J j = List<String>::size;
+        System.out.println(j.f(List.of(1, 2)));
+    }
+}"#,
+    );
+    assert_eq!(output, b"2\n");
+}

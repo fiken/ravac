@@ -2013,7 +2013,12 @@ impl<'a> Context<'a, '_> {
         )?;
         let unbound = if static_selector {
             match params.split_first() {
-                Some((first, rest)) if assignable(self.classes, first, owner_type)? => self
+                // javac's unboundLookup tests isSubtypeUnchecked.
+                Some((first, rest))
+                    if assignable(self.classes, first, owner_type)?
+                        || conversions::unchecked_conversion(self.classes, first, owner_type)? =>
+                {
+                    self
                     .reference_search(
                         base,
                         (owner, owner_type),
@@ -2022,7 +2027,8 @@ impl<'a> Context<'a, '_> {
                         rest,
                         (true, qualified),
                         None,
-                    )?,
+                    )?
+                }
                 _ => ReferenceSearch::Failed(vec![]),
             }
         } else {
