@@ -3869,130 +3869,8 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        if !errors.deferred.is_empty()
-            && let Some(diagnostics) = self.diagnostics.as_deref()
-        {
-            let has_bound_error = || {
-                methods.iter().any(|method| {
-                    let inputs = args
-                        .iter()
-                        .zip(&actual)
-                        .map(|(expr, ty)| (Some(expr), Some(ty)));
-                    method.generic()
-                        && !method.fixed_parameters
-                        && infer::functional_bound_error(
-                            self,
-                            method,
-                            receiver_type,
-                            method.flags & VARARGS != 0,
-                            inputs,
-                        )
-                        .is_some()
-                })
-            };
-            let mut lambda_bounds = None;
-            let body_errors: Vec<_> = errors
-                .deferred
-                .iter()
-                .cloned()
-                .flatten()
-                .filter(|&index| {
-                    let error = &diagnostics[index];
-                    args.iter().any(|arg| {
-                        let Expr::Lambda(lambda) = arg else {
-                            return false;
-                        };
-                        match &error.kind {
-                            BodyError::VoidTarget(VoidTargetError::Return, Some(site)) => {
-                                *site == lambda.offset
-                            }
-                            BodyError::IncompatibleLambdaParameters(_)
-                                if error.offset == lambda.offset
-                                    && !lambda.explicit_types.is_empty() =>
-                            {
-                                true
-                            }
-                            BodyError::VoidTarget(_, Some(_)) => {
-                                lambda.statement_error == Some(error.offset)
-                            }
-                            BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
-                            // javac reports a returned functional expression's target through
-                            // the lambda's return check context.
-                            BodyError::TargetMismatch { site, order, .. }
-                                if *site == lambda.offset
-                                    && returns_functional_at(lambda, *order) =>
-                            {
-                                true
-                            }
-                            BodyError::TargetMismatch { site, .. } if *site == lambda.offset => {
-                                *lambda_bounds.get_or_insert_with(has_bound_error)
-                            }
-                            BodyError::Inference(..)
-                            | BodyError::FunctionalTarget(_)
-                            | BodyError::IncompatibleLambdaParameters(_)
-                                if (lambda.offset..=lambda.body_end).contains(&error.offset) =>
-                            {
-                                *lambda_bounds.get_or_insert_with(has_bound_error)
-                            }
-                            _ => false,
-                        }
-                    })
-                })
-                .collect();
-            let before = diagnostics.len();
-            if !body_errors.is_empty()
-                && (errors.erroneous
-                    || self.report_inapplicable(
-                        owner,
-                        receiver,
-                        check.rejected(methods),
-                        args,
-                        Some((&actual, &ArgumentErrors::default())),
-                        offset,
-                    )?)
-            {
-                let paren = self.call_parens.last().copied().flatten();
-                let diagnostics = self.diagnostics.as_deref_mut().unwrap();
-                let mut added = diagnostics.len() - before;
-                // javac attributes an implicit lambda that failed potential compatibility again
-                // for recovery, which reports its body at the parenthesis.
-                let recovered = body_errors.iter().find_map(|&i| match &diagnostics[i].kind {
-                    BodyError::VoidTarget(why, _)
-                        if args.iter().any(|arg| {
-                            matches!(arg, Expr::Lambda(l) if l.statement_error == Some(diagnostics[i].offset)
-                                && !l.params.is_empty() && l.explicit_types.is_empty())
-                        }) =>
-                    {
-                        Some(why.reason(true))
-                    }
-                    _ => None,
-                });
-                if let (Some(why), Some(paren)) = (recovered, paren)
-                    && added == 1
-                    && let BodyError::Invocation(text) = &diagnostics[before].kind
-                    && let Some((head, tail)) = text.split_once(diagnostics::IMPLICIT_VOID_LAMBDA)
-                    && head.starts_with("compiler.err.cant.apply.symbol: ")
-                {
-                    let text = match head.rfind("(compiler.misc.infer.no.conforming.assignment.exists: ") {
-                        Some(at) => format!("compiler.err.prob.found.req: {}{why}{tail}", &head[at..]),
-                        None => format!("{head}{why}{tail}"),
-                    };
-                    diagnostics.push(BodyDiagnostic {
-                        offset: paren,
-                        kind: BodyError::Invocation(text),
-                    });
-                    added += 1;
-                }
-                for i in body_errors.into_iter().rev() {
-                    diagnostics.remove(i);
-                }
-                let structures = diagnostics[first..diagnostics.len() - added]
-                    .iter()
-                    .take_while(|e| matches!(e.kind, BodyError::IncompatibleLambdaBlock))
-                    .count();
-                diagnostics[first + structures..].rotate_right(added);
-                return Ok(None);
-            }
+        if let ControlFlow::Break(selected) = self.report_deferred_body_errors(owner, receiver, methods, args, offset, check, receiver_type, &actual, &mut errors, first)? {
+            return Ok(selected);
         }
         for method in methods.iter_mut() {
             if method.name == "<init>"
@@ -4535,6 +4413,136 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+
+    /// `select_at` step 4: lambda body errors that make every candidate inapplicable, as javac reports them.
+    fn report_deferred_body_errors(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, actual: &[Type], errors: &mut ArgumentErrors, first: usize) -> Result<ControlFlow<Option<SelectedAt>>> {
+        if !errors.deferred.is_empty()
+            && let Some(diagnostics) = self.diagnostics.as_deref()
+        {
+            let has_bound_error = || {
+                methods.iter().any(|method| {
+                    let inputs = args
+                        .iter()
+                        .zip(actual)
+                        .map(|(expr, ty)| (Some(expr), Some(ty)));
+                    method.generic()
+                        && !method.fixed_parameters
+                        && infer::functional_bound_error(
+                            self,
+                            method,
+                            receiver_type,
+                            method.flags & VARARGS != 0,
+                            inputs,
+                        )
+                        .is_some()
+                })
+            };
+            let mut lambda_bounds = None;
+            let body_errors: Vec<_> = errors
+                .deferred
+                .iter()
+                .cloned()
+                .flatten()
+                .filter(|&index| {
+                    let error = &diagnostics[index];
+                    args.iter().any(|arg| {
+                        let Expr::Lambda(lambda) = arg else {
+                            return false;
+                        };
+                        match &error.kind {
+                            BodyError::VoidTarget(VoidTargetError::Return, Some(site)) => {
+                                *site == lambda.offset
+                            }
+                            BodyError::IncompatibleLambdaParameters(_)
+                                if error.offset == lambda.offset
+                                    && !lambda.explicit_types.is_empty() =>
+                            {
+                                true
+                            }
+                            BodyError::VoidTarget(_, Some(_)) => {
+                                lambda.statement_error == Some(error.offset)
+                            }
+                            BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
+                            // javac reports a returned functional expression's target through
+                            // the lambda's return check context.
+                            BodyError::TargetMismatch { site, order, .. }
+                                if *site == lambda.offset
+                                    && returns_functional_at(lambda, *order) =>
+                            {
+                                true
+                            }
+                            BodyError::TargetMismatch { site, .. } if *site == lambda.offset => {
+                                *lambda_bounds.get_or_insert_with(has_bound_error)
+                            }
+                            BodyError::Inference(..)
+                            | BodyError::FunctionalTarget(_)
+                            | BodyError::IncompatibleLambdaParameters(_)
+                                if (lambda.offset..=lambda.body_end).contains(&error.offset) =>
+                            {
+                                *lambda_bounds.get_or_insert_with(has_bound_error)
+                            }
+                            _ => false,
+                        }
+                    })
+                })
+                .collect();
+            let before = diagnostics.len();
+            if !body_errors.is_empty()
+                && (errors.erroneous
+                    || self.report_inapplicable(
+                        owner,
+                        receiver,
+                        check.rejected(methods),
+                        args,
+                        Some((actual, &ArgumentErrors::default())),
+                        offset,
+                    )?)
+            {
+                let paren = self.call_parens.last().copied().flatten();
+                let diagnostics = self.diagnostics.as_deref_mut().unwrap();
+                let mut added = diagnostics.len() - before;
+                // javac attributes an implicit lambda that failed potential compatibility again
+                // for recovery, which reports its body at the parenthesis.
+                let recovered = body_errors.iter().find_map(|&i| match &diagnostics[i].kind {
+                    BodyError::VoidTarget(why, _)
+                        if args.iter().any(|arg| {
+                            matches!(arg, Expr::Lambda(l) if l.statement_error == Some(diagnostics[i].offset)
+                                && !l.params.is_empty() && l.explicit_types.is_empty())
+                        }) =>
+                    {
+                        Some(why.reason(true))
+                    }
+                    _ => None,
+                });
+                if let (Some(why), Some(paren)) = (recovered, paren)
+                    && added == 1
+                    && let BodyError::Invocation(text) = &diagnostics[before].kind
+                    && let Some((head, tail)) = text.split_once(diagnostics::IMPLICIT_VOID_LAMBDA)
+                    && head.starts_with("compiler.err.cant.apply.symbol: ")
+                {
+                    let text = match head.rfind("(compiler.misc.infer.no.conforming.assignment.exists: ") {
+                        Some(at) => format!("compiler.err.prob.found.req: {}{why}{tail}", &head[at..]),
+                        None => format!("{head}{why}{tail}"),
+                    };
+                    diagnostics.push(BodyDiagnostic {
+                        offset: paren,
+                        kind: BodyError::Invocation(text),
+                    });
+                    added += 1;
+                }
+                for i in body_errors.into_iter().rev() {
+                    diagnostics.remove(i);
+                }
+                let structures = diagnostics[first..diagnostics.len() - added]
+                    .iter()
+                    .take_while(|e| matches!(e.kind, BodyError::IncompatibleLambdaBlock))
+                    .count();
+                diagnostics[first + structures..].rotate_right(added);
+                return Ok(ControlFlow::Break(None));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// `select_at` step 2: the most specific target when a nested call's argument type has captures.
