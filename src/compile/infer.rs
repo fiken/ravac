@@ -1,8 +1,7 @@
 //! Constraint-based type inference following JLS chapter 18.
 //!
-//! Inference variables are represented as `Type::Variable` whose name starts with
-//! `INFERENCE` followed by the variable's index. They never leave this module: every
-//! result is substituted with the resolved instantiation before it is returned.
+//! Inference variables are `Type::Inference`. They never leave this module: every result is
+//! substituted with the resolved instantiation before it is returned.
 
 use super::*;
 
@@ -24,7 +23,6 @@ mod resolve;
 use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::signature::{Bindings, formals, ty};
 
-const INFERENCE: char = '\u{1}';
 const MAX_STEPS: usize = 1_000_000;
 
 fn object() -> Type {
@@ -33,27 +31,19 @@ fn object() -> Type {
 
 /// Inference variable `index`.
 fn inference(index: usize) -> Type {
-    Type::Variable(format!("{INFERENCE}{index}"), object().into())
-}
-
-fn inference_index(name: &str) -> Option<usize> {
-    name.strip_prefix(INFERENCE)?.parse().ok()
+    Type::Inference(u32::try_from(index).expect("too many inference variables"))
 }
 
 fn ivar(t: &Type) -> Option<usize> {
     match t {
-        Type::Variable(name, _) => inference_index(name),
+        Type::Inference(index) => Some(*index as usize),
         _ => None,
     }
 }
 
 fn visit(t: &Type, f: &mut impl FnMut(usize)) {
     match t {
-        Type::Variable(..) => {
-            if let Some(i) = ivar(t) {
-                f(i);
-            }
-        }
+        Type::Inference(i) => f(*i as usize),
         Type::Array(e) | Type::Extends(e) | Type::Super(e) => visit(e, f),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().for_each(|a| visit(a, f));
@@ -86,10 +76,7 @@ pub(super) fn proper(t: &Type) -> bool {
 }
 
 fn substitute(t: &Type, values: &[Option<Type>]) -> Type {
-    map_variables(t, &|name, _| {
-        let index = inference_index(name)?;
-        values.get(index)?.clone()
-    })
+    crate::syntax::map_inference(t, &mut |index| values.get(index as usize)?.clone())
 }
 
 pub(super) fn debug() -> bool {

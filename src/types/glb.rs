@@ -87,7 +87,7 @@ pub(crate) fn glb(classes: &Classes, types: Vec<Type>) -> Type {
         _ => {
             // javac's `glbFlattened` counts classes and type variables.
             let class = |t: &Type| match t {
-                Type::Variable(..) | Type::Capture(_) => true,
+                Type::Variable(..) | Type::Inference(_) | Type::Capture(_) => true,
                 Type::Object(_) | Type::Parameterized(..) | Type::Member(..) => t
                     .class_name()
                     .and_then(|n| classes.get(&n).ok())

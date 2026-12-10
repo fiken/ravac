@@ -150,8 +150,8 @@ impl<'e> Solver<'_, '_, 'e> {
             return false;
         }
         let mut grounded = true;
-        let declared = crate::syntax::map_variable_bounds(f, &mut |name, _| {
-            let var = &self.vars[inference_index(name)?];
+        let declared = crate::syntax::map_inference(f, &mut |index| {
+            let var = &self.vars[index as usize];
             let bounds = &var.upper.list[..var.declared_upper_count.min(var.upper.list.len())];
             grounded &= bounds.iter().all(proper);
             let bound = match bounds {

@@ -103,11 +103,9 @@ pub(crate) fn subtype_check(
             {
                 return Ok(true);
             }
-            match actual {
-                Type::Variable(_, bound) => {
-                    subtype(&upper_bound(&bound.resolved(), actual), wanted)
-                }
-                _ => Ok(false),
+            match actual.variable_bound() {
+                Some(bound) => subtype(&upper_bound(&bound.resolved(), actual), wanted),
+                None => Ok(false),
             }
         }
         (Type::Capture(c), target) => subtype(&c.upper, target),
@@ -131,7 +129,8 @@ pub(crate) fn subtype_check(
         (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
         (source, Type::Super(lower)) => subtype(source, lower),
         (Type::Extends(upper), target) => subtype(upper, target),
-        (Type::Variable(_, bound), wanted) => {
+        (Type::Variable(..) | Type::Inference(_), wanted) => {
+            let bound = actual.variable_bound().expect("variable");
             let mut entry = active;
             while let Some(check) = entry {
                 if check.variable == actual && check.target == wanted {
@@ -266,13 +265,13 @@ pub(crate) fn reference_cast_in(
     if cast_assignable(classes, source, target)? || cast_assignable(classes, target, source)? {
         return Ok(true);
     }
-    if let Type::Variable(_, upper) = source {
+    if let Some(upper) = source.variable_bound() {
         return reference_cast_in(classes, &upper_bound(upper, source), target, active);
     }
     if let Type::Capture(capture) = source {
         return reference_cast_in(classes, &capture.upper, target, active);
     }
-    if let Type::Variable(_, upper) = target {
+    if let Some(upper) = target.variable_bound() {
         return reference_cast_in(classes, source, &upper_bound(upper, target), active);
     }
     if let Type::Intersection(bounds) = source {

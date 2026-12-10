@@ -322,9 +322,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     pub(super) fn named(&self, t: &Type) -> Type {
-        crate::syntax::map_variables(t, &|name, _| {
-            let i = inference_index(name)?;
-            let var = self.vars.get(i)?;
+        crate::syntax::map_inference(t, &mut |i| {
+            let var = self.vars.get(i as usize)?;
             Some(match &var.capture {
                 Some(capture) => {
                     let mut capture = capture.clone();

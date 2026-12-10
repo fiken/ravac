@@ -41,7 +41,8 @@ fn compatible_upper_bounds(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<
 
 fn relax_type_arguments(ty: &Type) -> Type {
     match ty {
-        Type::Variable(_, upper) => {
+        Type::Variable(..) | Type::Inference(_) => {
+            let upper = ty.variable_bound().expect("variable");
             relax_type_arguments(&Type::Extends(Box::new((**upper).clone())))
         }
         Type::Extends(upper) => match relax_type_arguments(upper).read_type() {
@@ -89,15 +90,15 @@ pub(super) fn argument_within_bound(
         }
         Type::Super(lower) => {
             let mut relaxed = limit;
-            while let Type::Variable(_, upper) = relaxed {
+            while let Some(upper) = relaxed.variable_bound() {
                 relaxed = upper;
             }
-            let relaxed = if matches!(limit, Type::Variable(..)) {
+            let relaxed = if matches!(limit, Type::Variable(..) | Type::Inference(_)) {
                 &relax_type_arguments(relaxed)
             } else {
                 relaxed
             };
-            if let Type::Variable(_, bound) = lower.as_ref() {
+            if let Some(bound) = lower.variable_bound() {
                 if matches!(limit, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
                     return Ok(false);
                 }
@@ -116,7 +117,11 @@ pub(super) fn plain_arguments(args: &[Type]) -> bool {
     args.iter().all(|a| {
         matches!(
             a,
-            Type::Object(_) | Type::Variable(..) | Type::Parameterized(..) | Type::Array(_)
+            Type::Object(_)
+                | Type::Variable(..)
+                | Type::Inference(_)
+                | Type::Parameterized(..)
+                | Type::Array(_)
         ) && !a.contains_capture()
             && !a.signature().contains(['*', '+', '-'])
     })

@@ -149,6 +149,10 @@ pub(crate) fn same_bounds(a: &[Type], b: &[Type]) -> bool {
 pub(crate) fn same_type(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Variable(a, _), Type::Variable(b, _)) => a == b,
+        (Type::Inference(a), Type::Inference(b)) => a == b,
+        (Type::Variable(..), Type::Inference(_)) | (Type::Inference(_), Type::Variable(..)) => {
+            false
+        }
         (Type::Wildcard, Type::Extends(t)) | (Type::Extends(t), Type::Wildcard) => {
             matches!(t.as_ref(),Type::Object(n) if n=="java/lang/Object")
         }

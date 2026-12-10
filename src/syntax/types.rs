@@ -16,6 +16,9 @@ pub enum Type {
     Array(Box<Type>),
     Object(ClassRef),
     Variable(String, VariableBound),
+    /// An inference variable (JLS 18.1.1), by index in its inference context. Behaves as a type
+    /// variable bounded by `Object` outside inference.
+    Inference(u32),
     Capture(Box<CapturedType>),
     Intersection(Vec<Type>),
     Parameterized(ClassRef, Vec<Type>),
@@ -219,6 +222,15 @@ impl std::fmt::Display for ClassRef {
     }
 }
 
+/// `Object`, the bound of an inference variable outside inference.
+fn object_bound() -> &'static VariableBound {
+    thread_local! {
+        static OBJECT: &'static VariableBound =
+            Box::leak(Box::new(Type::Object("java/lang/Object".into()).into()));
+    }
+    OBJECT.with(|object| *object)
+}
+
 pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
 
 #[derive(Clone, Default, Debug)]
@@ -412,6 +424,7 @@ impl std::hash::Hash for Type {
             Self::Array(t) | Self::Extends(t) | Self::Super(t) => t.hash(state),
             Self::Object(name) => name.hash(state),
             Self::Variable(name, _) => name.hash(state),
+            Self::Inference(index) => index.hash(state),
             Self::Capture(c) => (&c.owner, c.site, c.index, c.pass).hash(state),
             Self::Intersection(ts) => ts.hash(state),
             Self::Parameterized(name, args) => (name, args).hash(state),
@@ -555,6 +568,7 @@ impl Type {
     pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
         match self {
             Self::Variable(_, bound) => bound.class_name(),
+            Self::Inference(_) => Some("java/lang/Object".into()),
             Self::Capture(c) => c.upper.class_name(),
             Self::Intersection(bounds) => bounds[0].class_name(),
             Self::Array(_) => Some(self.descriptor().into()),
@@ -569,16 +583,28 @@ impl Type {
 
     pub fn reifiable(&self) -> bool {
         match self {
-            Self::Variable(..) | Self::Intersection(_) | Self::Capture(_) => false,
+            Self::Variable(..) | Self::Inference(_) | Self::Intersection(_) | Self::Capture(_) => {
+                false
+            }
             Self::Array(element) => element.reifiable(),
             Self::Member(outer, inner) => outer.reifiable() && inner.reifiable(),
             Self::Parameterized(_, args) => args.iter().all(Self::unbounded_wildcard),
             _ => true,
         }
     }
+    /// A type variable's bound; an inference variable's is `Object`.
+    pub(crate) fn variable_bound(&self) -> Option<&VariableBound> {
+        match self {
+            Self::Variable(_, bound) => Some(bound),
+            Self::Inference(_) => Some(object_bound()),
+            _ => None,
+        }
+    }
+
     pub fn member_lookup_bound(&self) -> &Self {
         match self {
             Self::Variable(_, bound) => bound.member_lookup_bound(),
+            Self::Inference(_) => object_bound().member_lookup_bound(),
             Self::Capture(c) => c.upper.member_lookup_bound(),
             ty => ty,
         }
@@ -709,7 +735,7 @@ impl Type {
     }
     pub(crate) fn contains_variable(&self, check: &impl Fn(&Type) -> bool) -> bool {
         match self {
-            Self::Variable(..) => check(self),
+            Self::Variable(..) | Self::Inference(_) => check(self),
             Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_variable(check),
             Self::Parameterized(_, args) | Self::Intersection(args) => {
                 args.iter().any(|t| t.contains_variable(check))
@@ -780,6 +806,7 @@ impl Type {
             Self::Error(None) | Self::None => out.push_str("Ljava/lang/Object;"),
             Self::Member(_, t) | Self::Extends(t) => t.push_descriptor(out),
             Self::Variable(_, bound) => bound.push_descriptor(out),
+            Self::Inference(_) => out.push_str("Ljava/lang/Object;"),
             Self::Capture(c) => c.upper.push_descriptor(out),
             Self::Intersection(bounds) => bounds[0].push_descriptor(out),
             Self::Super(_) | Self::Wildcard => out.push_str("Ljava/lang/Object;"),
@@ -807,6 +834,7 @@ impl Type {
         match self {
             Self::Array(element) => Self::Array(Box::new(element.erased())),
             Self::Variable(_, bound) => bound.erased(),
+            Self::Inference(_) => Self::Object("java/lang/Object".into()),
             Self::Extends(bound) => bound.erased(),
             Self::Capture(c) => c.upper.erased(),
             Self::Intersection(bounds) => bounds[0].erased(),
@@ -843,6 +871,10 @@ impl Type {
                 out.push_str(name);
                 out.push(';');
             }
+            Self::Inference(index) => {
+                use std::fmt::Write;
+                let _ = write!(out, "T\u{1}{index};");
+            }
             Self::Wildcard => out.push('*'),
             Self::Extends(t) => {
                 out.push('+');
@@ -870,6 +902,7 @@ impl Type {
             Self::Array(element) => element.signature_is_descriptor(),
             Self::Member(..)
             | Self::Variable(..)
+            | Self::Inference(_)
             | Self::Parameterized(..)
             | Self::Wildcard
             | Self::Extends(_)
@@ -881,6 +914,7 @@ impl Type {
         matches!(
             self,
             Self::Variable(..)
+                | Self::Inference(_)
                 | Self::Capture(_)
                 | Self::Intersection(_)
                 | Self::Object(_)
@@ -905,27 +939,37 @@ pub(crate) fn map_variable_bounds(
     t: &Type,
     replace: &mut impl FnMut(&str, &VariableBound) -> Option<Type>,
 ) -> Type {
+    map_leaves(t, &mut |t| match t {
+        Type::Variable(n, bound) => replace(n, bound),
+        _ => None,
+    })
+}
+
+/// Replaces inference variables; `replace` gets the index.
+pub(crate) fn map_inference(t: &Type, replace: &mut impl FnMut(u32) -> Option<Type>) -> Type {
+    map_leaves(t, &mut |t| match t {
+        Type::Inference(index) => replace(*index),
+        _ => None,
+    })
+}
+
+fn map_leaves(t: &Type, replace: &mut impl FnMut(&Type) -> Option<Type>) -> Type {
     match t {
-        Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),
+        Type::Variable(..) | Type::Inference(_) => replace(t).unwrap_or_else(|| t.clone()),
         Type::Parameterized(n, args) => Type::Parameterized(
             n.clone(),
-            args.iter()
-                .map(|t| map_variable_bounds(t, replace))
-                .collect(),
+            args.iter().map(|t| map_leaves(t, replace)).collect(),
         ),
-        Type::Intersection(bounds) => Type::Intersection(
-            bounds
-                .iter()
-                .map(|t| map_variable_bounds(t, replace))
-                .collect(),
-        ),
+        Type::Intersection(bounds) => {
+            Type::Intersection(bounds.iter().map(|t| map_leaves(t, replace)).collect())
+        }
         Type::Member(outer, inner) => Type::Member(
-            Box::new(map_variable_bounds(outer, replace)),
-            Box::new(map_variable_bounds(inner, replace)),
+            Box::new(map_leaves(outer, replace)),
+            Box::new(map_leaves(inner, replace)),
         ),
-        Type::Array(t) => map_variable_bounds(t, replace).array_of(1),
-        Type::Extends(t) => Type::Extends(Box::new(map_variable_bounds(t, replace))),
-        Type::Super(t) => Type::Super(Box::new(map_variable_bounds(t, replace))),
+        Type::Array(t) => map_leaves(t, replace).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(map_leaves(t, replace))),
+        Type::Super(t) => Type::Super(Box::new(map_leaves(t, replace))),
         _ => t.clone(),
     }
 }

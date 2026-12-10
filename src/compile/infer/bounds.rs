@@ -24,26 +24,17 @@ pub(super) struct Bounds {
     stale: bool,
 }
 
-fn plain_variable(t: &Type) -> Option<usize> {
-    let Type::Variable(_, bound) = t else {
-        return None;
-    };
-    let plain = bound.hidden_owner().is_none()
-        && matches!(&**bound, Type::Object(name) if name == "java/lang/Object");
-    ivar(t).filter(|_| plain)
-}
-
 impl Bounds {
     fn push(&mut self, t: Type) {
         if self.stale {
             self.stale = false;
             self.variables.clear();
-            let indexed: Vec<usize> = self.list.iter().filter_map(plain_variable).collect();
+            let indexed: Vec<usize> = self.list.iter().filter_map(ivar).collect();
             for i in indexed {
                 self.index(i);
             }
         }
-        if let Some(i) = plain_variable(&t) {
+        if let Some(i) = ivar(&t) {
             self.index(i);
         }
         self.list.push(t);
@@ -57,7 +48,7 @@ impl Bounds {
     }
 
     fn contains(&self, t: &Type) -> bool {
-        match plain_variable(t) {
+        match ivar(t) {
             Some(i) if !self.stale => self
                 .variables
                 .get(i / 64)

@@ -21,10 +21,12 @@ pub(crate) enum CastVariables<'a> {
 pub(crate) fn cast_projection(ty: &Type, high: bool, variables: CastVariables<'_>) -> Option<Type> {
     fn wildcard(ty: &Type, bound: Type, high: bool) -> Type {
         match (ty, high) {
-            (Type::Variable(..) | Type::Extends(_), true) => match bound.read_type() {
-                Type::Object(n) if n == "java/lang/Object" => Type::Wildcard,
-                t => Type::Extends(t.into()),
-            },
+            (Type::Variable(..) | Type::Inference(_) | Type::Extends(_), true) => {
+                match bound.read_type() {
+                    Type::Object(n) if n == "java/lang/Object" => Type::Wildcard,
+                    t => Type::Extends(t.into()),
+                }
+            }
             (Type::Super(_), false) => match bound {
                 Type::Super(t) => Type::Super(t),
                 Type::Extends(_) | Type::Wildcard => Type::Wildcard,
@@ -34,7 +36,8 @@ pub(crate) fn cast_projection(ty: &Type, high: bool, variables: CastVariables<'_
         }
     }
     match ty {
-        Type::Variable(_, bound) => {
+        Type::Variable(..) | Type::Inference(_) => {
+            let bound = ty.variable_bound().expect("variable");
             if matches!(variables, CastVariables::Preserve) {
                 return None;
             }
@@ -98,7 +101,7 @@ pub(crate) fn cast_argument_forms(arg: &Type) -> impl Iterator<Item = std::borro
 pub(crate) fn cast_argument_bounds(ty: &Type) -> (Option<&Type>, Option<&Type>) {
     match ty {
         Type::Extends(t) => (None, Some(t)),
-        Type::Variable(_, t) => (None, Some(t)),
+        Type::Variable(..) | Type::Inference(_) => (None, ty.variable_bound().map(|t| &**t)),
         Type::Super(t) => (Some(t), None),
         Type::Wildcard => (None, None),
         Type::Capture(c) => (
@@ -124,7 +127,7 @@ pub(crate) fn within_cast_bound(
     }
     // javac's notSoftSubtype casts from a type variable's upper bound; a
     // recursive bound revisiting the same pair is not disjoint.
-    if let Type::Variable(_, bound) = lower {
+    if let Some(bound) = lower.variable_bound() {
         let mut enclosing = Some(active);
         while let Some(pair) = enclosing {
             if same_type_reference(pair.variable, lower) && same_type_reference(pair.target, upper)
@@ -147,18 +150,18 @@ pub(crate) fn within_cast_bound(
     }
     // A wildcard's or captured variable's variable bound is relaxed (javac's `relaxBound`).
     if matches!(argument, Type::Extends(_) | Type::Capture(_))
-        && matches!(upper, Type::Variable(..))
+        && matches!(upper, Type::Variable(..) | Type::Inference(_))
     {
         let mut bound = std::rc::Rc::new(upper.clone());
-        while let Type::Variable(_, b) = &*bound {
+        while let Some(b) = bound.variable_bound() {
             bound = b.resolved();
         }
         let relaxed = cast_projection(&bound, true, CastVariables::Rewrite)
             .unwrap_or_else(|| (*bound).clone());
         return assignable(classes, lower, &relaxed);
     }
-    if let Type::Variable(name, _) = argument {
-        if assignable(classes, lower, &replace_variable(upper, name, lower))? {
+    if matches!(argument, Type::Variable(..) | Type::Inference(_)) {
+        if assignable(classes, lower, &replace_variable(upper, argument, lower))? {
             return Ok(true);
         }
         // relaxBound rewrites the variables of the bound to wildcards.
@@ -193,10 +196,7 @@ pub(crate) fn cast_arguments_overlap(
     }
     let (a_min, a_max) = cast_argument_bounds(a);
     let (b_min, b_max) = cast_argument_bounds(b);
-    let resolved = |t: &Type| match t {
-        Type::Variable(_, bound) => Some(bound.resolved()),
-        _ => None,
-    };
+    let resolved = |t: &Type| t.variable_bound().map(|bound| bound.resolved());
     let a_bound = resolved(a);
     let b_bound = resolved(b);
     let a_max = a_bound.as_deref().or(a_max);
@@ -284,7 +284,10 @@ pub(crate) fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<
     fn unify(pattern: &Type, actual: &Type, vars: &mut Vec<Option<Type>>) -> bool {
         match (pattern, actual) {
             // A wildcard argument fails javac's `isSubtype(res, t)` check.
-            (Type::Variable(..), Type::Wildcard | Type::Extends(_) | Type::Super(_)) => false,
+            (
+                Type::Variable(..) | Type::Inference(_),
+                Type::Wildcard | Type::Extends(_) | Type::Super(_),
+            ) => false,
             (Type::Variable(name, _), value) if name.starts_with("#sub.") => {
                 let index: usize = name["#sub.".len()..].parse().unwrap_or(usize::MAX);
                 match vars.get_mut(index) {

@@ -256,14 +256,20 @@ pub(crate) fn instance_type_in(
 }
 
 pub(crate) fn upper_bound(bound: &Type, variable: &Type) -> Type {
-    if let Type::Variable(name, _) = variable {
-        return replace_variable(bound, name, variable);
-    }
-    bound.clone()
+    replace_variable(bound, variable, variable)
 }
 
-pub(crate) fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
-    map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
+/// `bound` with the type or inference variable `variable` replaced.
+pub(crate) fn replace_variable(bound: &Type, variable: &Type, replacement: &Type) -> Type {
+    match variable {
+        Type::Variable(name, _) => {
+            map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
+        }
+        Type::Inference(index) => {
+            crate::syntax::map_inference(bound, &mut |i| (i == *index).then(|| replacement.clone()))
+        }
+        _ => bound.clone(),
+    }
 }
 
 pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
@@ -306,7 +312,7 @@ pub(crate) fn as_super_in_header(
 
 pub(crate) fn fixed_type(ty: &Type) -> bool {
     match ty {
-        Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) => false,
+        Type::Variable(..) | Type::Inference(_) | Type::Capture(_) | Type::Intersection(_) => false,
         Type::Array(t) | Type::Extends(t) | Type::Super(t) => fixed_type(t),
         Type::Parameterized(_, args) => args.iter().all(fixed_type),
         Type::Member(outer, inner) => fixed_type(outer) && fixed_type(inner),
@@ -328,7 +334,7 @@ pub(crate) fn as_super_uncached(
             pending.push((c.upper, erased));
             continue;
         }
-        if let Type::Variable(_, bound) = &t {
+        if let Some(bound) = t.variable_bound() {
             pending.push((upper_bound(bound, &t), erased));
             continue;
         }

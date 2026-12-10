@@ -101,7 +101,11 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) ->
         Type::Float => table.push(2),
         Type::Double => table.push(3),
         Type::Long => table.push(4),
-        Type::Variable(..) | Type::Intersection(_) | Type::Member(..) | Type::Capture(_) => {
+        Type::Variable(..)
+        | Type::Inference(_)
+        | Type::Intersection(_)
+        | Type::Member(..)
+        | Type::Capture(_) => {
             table.push(7);
             u2(
                 table,

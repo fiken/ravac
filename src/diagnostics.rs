@@ -2156,6 +2156,7 @@ impl<'a> TypePrinter<'a> {
                 .as_ref()
                 .and_then(|names| names.borrow().variable(name, bound).map(str::to_owned))
                 .unwrap_or_else(|| name.clone()),
+            Type::Inference(index) => format!("\u{1}{index}"),
             Type::Array(element) => format!("{}[]", self.print(element)),
             Type::Wildcard => "?".into(),
             Type::Extends(bound) => format!("? extends {}", self.print(bound)),

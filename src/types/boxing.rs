@@ -45,7 +45,8 @@ pub(crate) fn wrapper_primitive(ty: &Type) -> Option<Type> {
 pub(crate) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     match (from, to) {
         (Type::Capture(c), _) => unchecked_conversion(classes, &c.upper, to),
-        (Type::Variable(_, bound), _) => {
+        (Type::Variable(..) | Type::Inference(_), _) => {
+            let bound = from.variable_bound().expect("variable");
             unchecked_conversion(classes, &upper_bound(bound, from), to)
         }
         (Type::Array(a), Type::Array(b)) => unchecked_conversion(classes, a, b),

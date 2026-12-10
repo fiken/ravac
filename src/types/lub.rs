@@ -64,6 +64,7 @@ pub(crate) fn common_argument(
 pub(crate) fn class_bound(t: &Type) -> Type {
     match t {
         Type::Variable(_, bound) => class_bound(&upper_bound(bound, t)),
+        Type::Inference(_) => Type::Object("java/lang/Object".into()),
         Type::Capture(c) => class_bound(&c.upper),
         t => t.clone(),
     }
@@ -99,10 +100,12 @@ pub(crate) fn common_type(
         return Some(first.clone());
     }
     // Type variables count as their upper bounds; javac's `lub` can also keep a shared bound variable.
-    if inputs
-        .iter()
-        .any(|t| matches!(t, Type::Variable(..) | Type::Capture(_)))
-    {
+    if inputs.iter().any(|t| {
+        matches!(
+            t,
+            Type::Variable(..) | Type::Inference(_) | Type::Capture(_)
+        )
+    }) {
         let bounds: Vec<Type> = inputs.iter().map(class_bound).collect();
         return common_type(classes, &bounds, visiting);
     }

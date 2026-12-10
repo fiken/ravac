@@ -17,6 +17,7 @@ pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: 
     let mut base = &mut receiver;
     loop {
         match base {
+            Type::Inference(_) => return receiver,
             Type::Variable(_, bound) => match &**bound {
                 Type::Variable(..) | Type::Capture(_) | Type::Member(..) => base = bound,
                 Type::Parameterized(_, args) if has_wildcard(args) => base = bound,
