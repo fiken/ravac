@@ -912,7 +912,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     }),
                 )?;
             }
-            self.push_local(name, ty);
+            let annotations = index
+                .checked_sub(hidden)
+                .filter(|_| !synthetic && method.source_span.is_some())
+                .and_then(|i| method.parameter_annotations.get(i))
+                .filter(|a| !a.is_empty());
+            match annotations {
+                Some(annotations) => {
+                    let annotated =
+                        crate::annotation::annotate_type(self.classes, ty, annotations, true);
+                    self.push_local(name, &annotated)
+                }
+                None => self.push_local(name, ty),
+            };
             // javac gives a declared type it reports inaccessible its error type.
             if !synthetic
                 && index >= hidden
@@ -7023,6 +7035,14 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(self.push_declared_local(local, ty, initialized))
     }
     fn push_declared_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> usize {
+        let annotated;
+        let ty = if local.ty.is_some() && !local.annotations.is_empty() {
+            annotated =
+                crate::annotation::annotate_type(self.classes, ty, &local.annotations, false);
+            &annotated
+        } else {
+            ty
+        };
         let slot = self.push_local(&local.name, ty);
         if local.erroneous_type {
             self.mark_erroneous_local(self.locals.len() - 1);

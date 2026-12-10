@@ -23,6 +23,73 @@ impl Annotation {
     }
 }
 
+/// A declared type with its type annotations, placed as javac's `TypeAnnotations` places them.
+/// With `leading`, an annotation before the type goes on the innermost element type. javac puts
+/// those on a local's type only after attributing the body.
+pub(crate) fn annotate_type(
+    classes: &crate::classpath::Classes<'_>,
+    ty: &crate::syntax::Type,
+    annotations: &[Annotation],
+    leading: bool,
+) -> crate::syntax::Type {
+    let mut ty = ty.clone();
+    for a in annotations {
+        if a.type_use.is_none() && !leading {
+            continue;
+        }
+        let type_use = classes
+            .find(&a.name)
+            .ok()
+            .flatten()
+            .and_then(|c| c.definition.as_ref())
+            .and_then(|d| d.targets.as_ref())
+            .is_some_and(|t| t.contains("TYPE_USE"));
+        if !type_use {
+            continue;
+        }
+        let text: std::rc::Rc<str> = a.display(classes, None).into();
+        match &a.type_use {
+            Some(position) if position.target == TypeTarget::Declared => {
+                place_annotation(&mut ty, &position.path, text);
+            }
+            Some(_) => {}
+            None => {
+                let mut element = &mut ty;
+                while let crate::syntax::Type::Array(inner) = element {
+                    element = inner;
+                }
+                place_annotation(element, &[], text);
+            }
+        }
+    }
+    ty
+}
+
+/// Follows a class file type path (JVMS 4.7.20.2). javac prints a wildcard's annotations before
+/// its bound.
+fn place_annotation(ty: &mut crate::syntax::Type, path: &[[u8; 2]], text: std::rc::Rc<str>) {
+    use crate::syntax::Type;
+    match (path.split_first(), ty) {
+        (None, Type::Object(class) | Type::Parameterized(class, _)) => class.annotate(text),
+        (None, Type::Extends(bound) | Type::Super(bound)) => {
+            if let Type::Object(class) | Type::Parameterized(class, _) = &mut **bound {
+                class.annotate_wildcard(text);
+            }
+        }
+        (Some(([0, _], rest)), Type::Array(element)) => place_annotation(element, rest, text),
+        (Some(([1, _], rest)), Type::Member(_, inner)) => place_annotation(inner, rest, text),
+        (Some(([2, _], rest)), Type::Extends(bound) | Type::Super(bound)) => {
+            place_annotation(bound, rest, text);
+        }
+        (Some(([3, index], rest)), Type::Parameterized(_, args)) => {
+            if let Some(arg) = args.get_mut(usize::from(*index)) {
+                place_annotation(arg, rest, text);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub enum ScopingType {
     Resolved(crate::syntax::Type),
     Unresolved(String),

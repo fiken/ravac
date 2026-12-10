@@ -601,3 +601,31 @@ class Example {
         &["--diags=formatterOptions=where"],
     );
 }
+
+#[test]
+fn messages_print_type_annotations_of_locals_and_parameters() {
+    let annotation = r#"package p;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) public @interface NN { int v() default 0; }
+"#;
+    let source = r#"import java.util.List;
+import p.NN;
+public class X {
+    void m(List<@NN ? extends X> a, List<@NN(v=3) X> b, @NN String s, java.util.@NN Map<String, @NN Integer> mm) {
+        a.add(a.get(0));
+        int i = b;
+        int j = s;
+        int k = mm;
+        List<@NN ? super @NN X> c = null;
+        int q = c;
+        @NN String[] d = null;
+        int r = d[0];
+    }
+}
+"#;
+    compare_diagnostics(
+        "type-annotations-in-messages",
+        &[("p/NN.java", annotation), ("X.java", source)],
+        &[],
+    );
+}
