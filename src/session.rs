@@ -1,12 +1,13 @@
 //! Steps of one compilation round: headers, parsing, Enter, the body loop and the report.
 
+pub mod enter;
 pub mod headers;
 pub mod parse;
 pub mod write;
 
 use crate::classpath::{Classes, Libraries};
 use crate::diagnostics::{self, layout::Layout};
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::lint::{Lint, Located};
 use crate::syntax::{self, Declaration, PackageLookup, Result, unicode::Translated};
 use crate::{class_names, module};
@@ -89,6 +90,27 @@ impl<'a> Locate<'a> {
             track_keys: lint.expected.active(),
             draw_diagnostics: session.draw_diagnostics,
         }
+    }
+
+    /// Errors for preview APIs used without `--enable-preview`, once per position.
+    pub fn preview_errors(
+        &self,
+        classes: &Classes,
+        file: usize,
+        positions: &mut HashSet<(usize, usize)>,
+    ) -> Vec<Located> {
+        let mut errors = classes.preview_errors.take();
+        errors.sort_by_key(|(pos, _)| *pos);
+        errors
+            .into_iter()
+            .filter_map(move |(offset, symbol)| {
+                positions.insert((file, offset)).then(|| {
+                    let message =
+                        crate::lint::preview::disabled_message(&symbol, self.draw_diagnostics);
+                    self.at(file, offset, message)
+                })
+            })
+            .collect::<Vec<_>>()
     }
 
     pub fn at(&self, file: usize, offset: usize, msg: String) -> Located {
