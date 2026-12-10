@@ -4625,6 +4625,17 @@ impl<'a, 'p> Context<'a, 'p> {
             if loaded {
                 self.code.op(0x57, -1);
             }
+            if matches!(receiver_type, Some(Type::Capture(_)))
+                && let Some(offset) = offset
+            {
+                // javac's isAccessible(env, site) fails for a captured site.
+                let owner = crate::diagnostics::TypePrinter::new(self.classes)
+                    .qualified(true)
+                    .class_name(&declaring.name);
+                let kind = BodyError::InaccessibleEnclosingType(field.name.clone(), owner);
+                self.recover_access_error(offset, kind)?;
+                return Ok(Member::Missing);
+            }
             return self.inaccessible_field(declaring, field, offset);
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
@@ -6101,7 +6112,14 @@ impl<'a, 'p> Context<'a, 'p> {
         if (missing_access || private_on_bound)
             && let Some(site) = site
         {
-            self.recover_access_error(site.selector, self.method_access_diagnostic(&call.method))?;
+            let mut kind = self.method_access_diagnostic(&call.method);
+            // javac's isAccessible(env, site) fails for a captured site.
+            if let (Some(Type::Capture(_)), BodyError::InaccessibleMember(name, owner, _)) =
+                (&receiver_type, &kind)
+            {
+                kind = BodyError::InaccessibleEnclosingType(name.clone(), owner.clone());
+            }
+            self.recover_access_error(site.selector, kind)?;
         }
         if inaccessible {
             // javac's `AccessError` when the method matches but the receiver type is inaccessible

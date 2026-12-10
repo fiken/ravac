@@ -773,3 +773,27 @@ interface SubType<T extends BaseType & java.io.Closeable> extends BaseType {}"#,
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn private_members_through_captured_receivers_are_inaccessible_sites() {
+    compare_diagnostics(
+        "captured-private-access",
+        &[(
+            "CompilerBug.java",
+            r#"public class CompilerBug {
+                private void privateMethod() {}
+                void packagePrivateMethod() {}
+                private int privateInt = 0;
+                protected int protectedInt = 0;
+                <T extends CompilerBug> void test(T t) throws Exception {
+                    getClass().newInstance().privateMethod();
+                    getClass().newInstance().packagePrivateMethod();
+                    getClass().newInstance().privateInt = 10;
+                    getClass().newInstance().protectedInt = 10;
+                    t.privateMethod();
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

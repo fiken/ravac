@@ -2996,7 +2996,9 @@ impl<'a> Context<'a, '_> {
                         format!("<{vars}>{access_symbol}")
                     };
                 }
-                let message = if inaccessible_receiver {
+                // javac's isAccessible(env, site) fails for a captured site, whose symbol
+                // has no package.
+                let message = if inaccessible_receiver || matches!(receiver, Some(Type::Capture(_))) {
                     let location = if matches!(receiver, Some(Type::Array(_))) && name == "clone" {
                         "Array"
                     } else {
