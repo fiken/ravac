@@ -1384,7 +1384,9 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         let wrong_arity = lambda.params.len() != params.len();
-        let wrong_types = !lambda.explicit_types.is_empty() && lambda.explicit_types != params;
+        // javac's isSameType takes `?` as `? extends Object`.
+        let wrong_types = !lambda.explicit_types.is_empty()
+            && !clashes::same_types(&lambda.explicit_types, &params);
         if functional.invalid_implementation && (wrong_arity || wrong_types) {
             self.code.op(0x01, 1);
             return Ok(());

@@ -1010,3 +1010,20 @@ fn arguments_matching_free_variables_defer_to_later_lambda_failures() {
         &[],
     );
 }
+
+#[test]
+fn explicit_lambda_unbounded_wildcards_match_object_bounds() {
+    let output = compare_program(
+        "lambda-unbounded-wildcard-ground",
+        r#"package demo;
+class Main {
+    static class X<R> {}
+    interface I<T> { String m(X<? extends T> x); }
+    public static void main(String[] args) {
+        I<?> i = (X<?> x) -> "ok";
+        System.out.println(i.m(null));
+    }
+}"#,
+    );
+    assert_eq!(output, b"ok\n");
+}

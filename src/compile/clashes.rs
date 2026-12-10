@@ -127,7 +127,7 @@ fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
     }
 }
 
-fn same_types(a: &[Type], b: &[Type]) -> bool {
+pub(super) fn same_types(a: &[Type], b: &[Type]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_type(a, b))
 }
 

@@ -785,7 +785,8 @@ impl Context<'_, '_> {
             }
         }
         if lambda.params.len() != params.len()
-            || (!lambda.explicit_types.is_empty() && lambda.explicit_types != params)
+            || (!lambda.explicit_types.is_empty()
+                && !clashes::same_types(&lambda.explicit_types, &params))
         {
             // javac's ArgumentAttr checks an explicit lambda's returns before its arity.
             if explicit

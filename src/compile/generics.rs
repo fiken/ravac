@@ -1792,6 +1792,17 @@ fn target_bindings(
     target: &Type,
     values: &mut HashMap<String, TargetBounds>,
 ) -> Option<()> {
+    // javac's isSameType takes `?` as `? extends Object`.
+    if target == &Type::Wildcard
+        && let Type::Extends(bound) = pattern
+        && let Type::Variable(name, _) = bound.as_ref()
+        && let Some(name) = name.strip_prefix('#')
+    {
+        return values
+            .entry(name.into())
+            .or_default()
+            .constrain(&Type::Object("java/lang/Object".into()));
+    }
     if target == &Type::Wildcard
         || matches!(target, Type::Extends(t) | Type::Super(t) if **t == Type::Wildcard)
         || pattern == &Type::Wildcard
