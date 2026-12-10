@@ -40,13 +40,22 @@ impl<'a> Context<'a, '_> {
                 .map(|(n, _)| n.as_str())
                 .filter(|n| *n != "this" && !n.starts_with('<'))
                 .collect();
-            if self.before_super && self.classes.compiler_level >= 24 {
+            // javac 25's `Lower.freevars` also captures the variables the declaring class captured.
+            if self.classes.compiler_level >= 24 {
                 visible.extend(self.class.local_captures().map(|c| c.local.as_str()));
             }
             let (_, used) = free_variables(self.classes, class, visible)?;
             let mut bindings = Vec::new();
             for n in used {
-                let (_, ty) = self.capture_slot(&n).ok_or("missing enclosing variable")?;
+                let ty = match self.capture_slot(&n) {
+                    Some((_, ty)) => ty,
+                    None => self
+                        .class
+                        .local_captures()
+                        .find(|c| c.local == n)
+                        .map(|c| c.field.ty.clone())
+                        .ok_or("missing enclosing variable")?,
+                };
                 bindings.push(self.capture_binding(&n, &ty, format!("val${n}")));
             }
             local
@@ -98,17 +107,16 @@ impl<'a> Context<'a, '_> {
     }
 
     /// javac 21's `Lower.ownerToCopyFreeVarsFrom`: an inner member class within `local` that
-    /// extends it gets the same captured variables. javac 25 collects each class's own.
+    /// extends it gets the same captured variables. javac 25's `Lower.freevars` collects each
+    /// inner member class's own.
     fn copy_captures(&self, local: &Class) -> Result<()> {
-        if self.classes.compiler_level >= 24 {
-            return Ok(());
-        }
         let Some(bindings) = local.local.as_ref().and_then(|l| l.bindings.get()) else {
             return Ok(());
         };
         if bindings.is_empty() {
             return Ok(());
         }
+        let mut pending = vec![];
         for member in self
             .classes
             .local_groups
@@ -116,18 +124,44 @@ impl<'a> Context<'a, '_> {
             .into_iter()
             .flatten()
         {
-            if member.local.is_some()
-                || member.anonymous.is_some()
-                || member.flags & (STATIC | INTERFACE) != 0
-                || !self.local_owner_is(member, &local.name)?
-                || !self.extends_class(member, &local.name)?
+            if member.local.is_none()
+                && member.anonymous.is_none()
+                && member.flags & (STATIC | INTERFACE) == 0
+                && self.local_owner_is(member, &local.name)?
             {
-                continue;
+                pending.push(member);
             }
-            let copies = bindings
+        }
+        // A superclass's captures come first, as javac translates it first.
+        while !pending.is_empty() {
+            let ready = pending
                 .iter()
-                .map(|b| self.capture_binding(&b.local, &b.field.ty, b.field.name.clone()))
-                .collect();
+                .position(|m| {
+                    !pending
+                        .iter()
+                        .any(|p| m.parent.as_deref() == Some(p.name.as_str()))
+                })
+                .unwrap_or(0);
+            let member = pending.remove(ready);
+            let copies = if self.classes.compiler_level >= 24 {
+                let visible = bindings
+                    .iter()
+                    .filter(|b| b.field.constant.get().is_none())
+                    .map(|b| b.local.as_str())
+                    .collect();
+                let (_, used) = free_variables(self.classes, member, visible)?;
+                used.iter()
+                    .filter_map(|n| bindings.iter().find(|b| b.local == *n))
+                    .map(|b| self.capture_binding(&b.local, &b.field.ty, b.field.name.clone()))
+                    .collect()
+            } else if self.extends_class(member, &local.name)? {
+                bindings
+                    .iter()
+                    .map(|b| self.capture_binding(&b.local, &b.field.ty, b.field.name.clone()))
+                    .collect()
+            } else {
+                continue;
+            };
             let _ = member.copied_captures.set(copies);
         }
         Ok(())
@@ -193,6 +227,14 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn load_capture_argument(&mut self, owner: &Class, c: &Capture) -> Result<()> {
         let class = self.class;
+        // javac 25's Lower reads the constructor's own proxy parameter.
+        if self.classes.compiler_level >= 24
+            && self.method.name == "<init>"
+            && class.local_captures().any(|b| b.local == c.local)
+            && let Some((slot, ty)) = self.slot(&format!("<capture:{}>", c.local))
+        {
+            return self.code.load(slot, &ty);
+        }
         if let Some(binding) = class
             .copied_captures
             .get()
@@ -286,13 +328,19 @@ impl FreeNames<'_, '_> {
         }
     }
     fn constructor(&mut self, name: &str) -> Result<()> {
-        if let Some(c) = self.classes.local_groups.get(name).and_then(|g| g.last()) {
+        let modern = self.classes.compiler_level >= 24;
+        let class = match self.classes.local_groups.get(name).and_then(|g| g.last()) {
+            Some(c) => Some(*c),
+            // javac 25's `Lower.freevars` also adds a member superclass's free variables.
+            None if modern => self.classes.find(name)?,
+            None => None,
+        };
+        if let Some(c) = class {
+            let sibling = c.enclosing == self.root.enclosing
+                && c.declaring_method() == self.root.declaring_method();
             let captures: Vec<_> = c.local_captures().collect();
             for capture in captures.into_iter().rev() {
-                if c.enclosing == self.root.enclosing
-                    && c.declaring_method() == self.root.declaring_method()
-                    && self.visible.contains(capture.local.as_str())
-                {
+                if (sibling || modern) && self.visible.contains(capture.local.as_str()) {
                     self.used.insert(capture.local.clone());
                 }
             }

@@ -880,6 +880,14 @@ impl<'a> Context<'a, '_> {
                     candidates.push((c.local.clone(), ty, format!("val${name}")));
                 }
             }
+        } else if self.classes.compiler_level >= 24 {
+            // javac 25's `Lower.freevars` also captures the variables the creating class captured.
+            for c in self.class.local_captures() {
+                if !candidates.iter().any(|(n, ..)| *n == c.local) {
+                    let field = format!("val${}", c.local);
+                    candidates.push((c.local.clone(), c.field.ty.clone(), field));
+                }
+            }
         }
         for c in parent.local_captures() {
             if !candidates.iter().any(|(n, ..)| *n == c.local) {
