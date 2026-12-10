@@ -1392,6 +1392,13 @@ impl<'a> Context<'a, '_> {
                 return Err(reason);
             }
             if self.diagnostics.is_some() {
+                // javac's visitLambda attributes explicit parameters before getTargetInfo.
+                if (!lambda.explicit_types.is_empty() || !lambda.erroneous_parameters.is_empty())
+                    && let Some(&last) = lambda.parameter_offsets.last()
+                {
+                    let mut after = self.classes.attribution_after.borrow_mut();
+                    after.insert(lambda.offset, last);
+                }
                 self.attribution_error(lambda.offset, BodyError::FunctionalTarget(reason));
             } else {
                 let plain = message(false)?;
@@ -1416,9 +1423,15 @@ impl<'a> Context<'a, '_> {
                 return Err("incompatible parameter types in lambda expression".into());
             }
             if wrong_arity && !lambda.params.is_empty() && lambda.explicit_types.is_empty() {
+                // javac attributes erroneous explicit parameter types first.
+                let order = if lambda.erroneous_parameters.is_empty() {
+                    lambda.offset
+                } else {
+                    lambda.parameter_offsets.last().copied().unwrap_or(lambda.offset)
+                };
                 self.attribution_error(
                     lambda.offset,
-                    BodyError::IncompatibleLambdaParameters(lambda.offset),
+                    BodyError::IncompatibleLambdaParameters(order),
                 );
                 self.code.op(0x01, 1);
                 return Ok(());

@@ -1155,6 +1155,9 @@ pub struct Classes<'a> {
     pub plain_failure: RefCell<Option<(usize, crate::diagnostics::keys::Message)>>,
     pub preview_errors: RefCell<Vec<(usize, String)>>,
     pub plain_attr: RefCell<Vec<(usize, Option<usize>, crate::diagnostics::keys::Message)>>,
+    /// Attribution errors reported after the source position in the value, such as a lambda's
+    /// target error after its explicit parameter types.
+    pub attribution_after: RefCell<HashMap<usize, usize>>,
     pub resolution_notes: Option<Box<crate::compile::resolution::Notes>>,
     pub lambda_notes: RefCell<Vec<(usize, usize, String, Vec<Type>)>>,
     pub lower_errors: RefCell<Vec<crate::diagnostics::BodyDiagnostic>>,
@@ -1301,6 +1304,7 @@ impl<'a> Classes<'a> {
             plain_failure: Default::default(),
             preview_errors: Default::default(),
             plain_attr: Default::default(),
+            attribution_after: Default::default(),
             erasure_errors: Default::default(),
             lambda_notes: Default::default(),
             resolution_notes: None,

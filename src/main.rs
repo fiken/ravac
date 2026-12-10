@@ -3738,6 +3738,12 @@ fn compile_sources(
                 let before = match error.kind {
                     diagnostics::BodyError::RecordPattern { end, .. }
                     | diagnostics::BodyError::IncompatibleLambdaParameters(end) => end,
+                    diagnostics::BodyError::FunctionalTarget(_) => classes
+                        .attribution_after
+                        .borrow()
+                        .get(&error.offset)
+                        .copied()
+                        .unwrap_or(error.offset),
                     _ => error.offset,
                 };
                 // MemberEnter checks duplicates of local class members with their signatures.
