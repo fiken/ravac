@@ -1,4 +1,4 @@
-use super::{Code, Pool, attribute, count, u2};
+use super::{ClassGen, Code, attribute, count, u2};
 use crate::classpath::Classes;
 use crate::syntax::{Class, FINAL, Result, STATIC, SYNTHETIC};
 use indexmap::{IndexMap, IndexSet};
@@ -63,7 +63,7 @@ impl Code {
     }
 }
 
-impl Pool {
+impl ClassGen {
     pub(crate) fn retain_helper_uses(
         &mut self,
         methods: &mut [Option<Code>],
@@ -175,7 +175,7 @@ impl Helper {
     }
 
     fn encode(&self, host: &Class, classes: &Classes<'_>) -> Result<Vec<u8>> {
-        let mut pool = Pool::default();
+        let mut pool = ClassGen::default();
         let mut body = vec![];
         u2(&mut body, SYNTHETIC | 0x20);
         let this = pool.class(&self.name);

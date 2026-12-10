@@ -1,4 +1,4 @@
-use super::{Pool, attribute, count, u2};
+use super::{ClassGen, ConstantPool, attribute, count, u2};
 use crate::annotation::{Annotation, ElementDefault, Retention, TypeTarget, TypeUse, Value};
 use crate::classpath::Classes;
 use crate::syntax::Result;
@@ -176,7 +176,7 @@ fn collect(
     annotations: &[Annotation],
     site: Site<'_>,
     groups: &mut [Group; 2],
-    pool: &mut Pool,
+    pool: &mut ConstantPool,
     scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
 ) -> Result<()> {
@@ -251,7 +251,7 @@ fn collect(
         let mut payload = |attribute: Option<&str>| -> Result<Vec<u8>> {
             let mut scratch;
             let output = if retention == Retention::Source {
-                scratch = Pool::default();
+                scratch = ConstantPool::default();
                 &mut scratch
             } else {
                 if let Some(name) = attribute
@@ -436,7 +436,7 @@ impl super::Code {
     pub fn annotate_instruction(
         &mut self,
         annotations: &[Annotation],
-        pool: &mut Pool,
+        pool: &mut ClassGen,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
@@ -447,7 +447,7 @@ impl super::Code {
         &mut self,
         position: usize,
         annotations: &[Annotation],
-        pool: &mut Pool,
+        pool: &mut ClassGen,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
@@ -460,7 +460,7 @@ impl super::Code {
     pub fn annotate_catch(
         &mut self,
         alternatives: &[crate::syntax::CatchType],
-        pool: &mut Pool,
+        pool: &mut ClassGen,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
@@ -502,7 +502,7 @@ impl super::Code {
         local: &crate::syntax::LocalDecl,
         (start, slot): (usize, usize),
         target: LocalTarget,
-        pool: &mut Pool,
+        pool: &mut ClassGen,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
@@ -524,7 +524,7 @@ impl super::Code {
         &mut self,
         annotations: &[Annotation],
         site: Site<'_>,
-        pool: &mut Pool,
+        pool: &mut ClassGen,
         scope: AnnotationScope<'_>,
         classes: &Classes<'_>,
     ) -> Result<()> {
@@ -546,8 +546,8 @@ impl super::Code {
 pub(super) fn write_code_type_attributes(
     data: &mut Vec<u8>,
     types: [Vec<Vec<u8>>; 2],
-    pool: &mut Pool,
-    constants: Option<&Pool>,
+    pool: &mut ConstantPool,
+    constants: Option<&ConstantPool>,
 ) -> Result<()> {
     if types.iter().all(Vec::is_empty) {
         return Ok(());
@@ -596,7 +596,7 @@ pub(super) fn write_code_type_attributes(
 pub(super) fn encode(
     annotations: &[Annotation],
     site: Site<'_>,
-    pool: &mut Pool,
+    pool: &mut ConstantPool,
     scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
 ) -> Result<(u16, Vec<u8>)> {
@@ -655,7 +655,7 @@ pub(super) fn encode(
 
 fn encode_one(
     annotation: &Annotation,
-    pool: &mut Pool,
+    pool: &mut ConstantPool,
     scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
@@ -673,7 +673,7 @@ fn encode_one(
 
 fn encode_checked(
     annotation: &Annotation,
-    pool: &mut Pool,
+    pool: &mut ConstantPool,
     scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,
@@ -819,7 +819,7 @@ impl AnnotationScope<'_> {
 pub(super) fn encode_value(
     value: &Value,
     ty: &str,
-    pool: &mut Pool,
+    pool: &mut ConstantPool,
     scope: AnnotationScope<'_>,
     classes: &Classes<'_>,
     out: &mut Vec<u8>,

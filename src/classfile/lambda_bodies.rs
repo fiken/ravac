@@ -1,4 +1,4 @@
-use super::{Code, Pool};
+use super::{ClassGen, Code};
 use crate::syntax::{Expr, Lambda, LambdaBody, Literal, Method, Statement, Stmt, Type};
 
 #[derive(PartialEq, Eq, Hash)]
@@ -292,7 +292,7 @@ impl Tree {
     }
 }
 
-impl Pool {
+impl ClassGen {
     pub fn lambda_constant(&mut self, offset: usize, ty: &Type, value: &Literal) {
         self.lambda_bodies
             .get_or_insert_with(Default::default)

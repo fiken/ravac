@@ -1,4 +1,4 @@
-use super::{AnnotationScope, Constant, Pool, annotations, attribute, u2};
+use super::{AnnotationScope, ClassGen, Constant, ConstantPool, annotations, attribute, u2};
 use crate::classpath::{Classes, Reader, Slot, pool, text};
 use crate::syntax::{Class, FINAL, Method, Result};
 
@@ -7,7 +7,7 @@ pub(super) enum BridgeAnnotations {
     Binary(u16, Vec<u8>),
 }
 
-impl Pool {
+impl ConstantPool {
     fn binary_annotation_index(&mut self, constants: &[Slot<'_>], index: u16) -> Result<u16> {
         Ok(match constants.get(usize::from(index)) {
             Some(Slot::Utf(bytes)) => match cesu8::from_java_cesu8(bytes) {
@@ -21,7 +21,9 @@ impl Pool {
             _ => return Err("invalid annotation constant".into()),
         })
     }
+}
 
+impl ClassGen {
     pub(crate) fn copy_bridge_attributes(
         &mut self,
         bridge: &mut Method,
@@ -94,7 +96,7 @@ fn binary_attributes(
     site: usize,
     target: &Method,
     bridge: &mut Method,
-    dest: &mut Pool,
+    dest: &mut ConstantPool,
 ) -> Result<(u16, Vec<u8>)> {
     let mut r = Reader(bytes);
     r.bytes(8)?;
@@ -169,7 +171,7 @@ fn copy_list(
     r: &mut Reader<'_>,
     out: &mut Vec<u8>,
     cp: &[Slot<'_>],
-    dest: &mut Pool,
+    dest: &mut ConstantPool,
     typed: bool,
 ) -> Result<()> {
     let n = r.u2()?;

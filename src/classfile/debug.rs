@@ -1,4 +1,4 @@
-use super::{Code, Pool, Result, attribute, count, u2};
+use super::{Code, ConstantPool, Result, attribute, count, u2};
 use crate::syntax::{Class, Method, STATIC, Type};
 
 #[derive(Clone, Copy)]
@@ -268,7 +268,7 @@ impl DebugTables {
     pub(super) fn encode(
         mut self,
         len: usize,
-        pool: &mut Pool,
+        pool: &mut ConstantPool,
         coverage: bool,
     ) -> Result<(usize, Vec<u8>)> {
         let mut out = Vec::new();

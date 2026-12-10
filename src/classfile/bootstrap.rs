@@ -27,7 +27,7 @@ impl LambdaMember {
         (m.owner.clone(), m.name.clone(), m.descriptor.clone())
     }
 
-    fn index(&self, pool: &mut Pool) -> u16 {
+    fn index(&self, pool: &mut ConstantPool) -> u16 {
         let m = &self.0;
         if m.interface {
             pool.interface_method(&m.owner, &m.name, &m.descriptor)
@@ -95,7 +95,7 @@ impl From<(u16, Vec<u16>)> for Bootstrap {
     }
 }
 
-impl Pool {
+impl ConstantPool {
     pub fn lambda_member(&self, index: u16) -> Option<LambdaMember> {
         let item = |i: u16| self.items.get(usize::from(i).checked_sub(1)?);
         let utf = |i: u16| match item(i)? {

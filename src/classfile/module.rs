@@ -1,6 +1,6 @@
 //! Encodes `module-info.class` (JVMS 4.7.25).
 
-use super::{Constant, Pool, attribute, count, u2};
+use super::{Constant, ConstantPool, attribute, count, u2};
 use crate::classpath::{Classes, SystemModules};
 use crate::module::Services;
 use crate::syntax::Result;
@@ -22,7 +22,7 @@ pub(crate) struct ModuleOutput<'a> {
     pub annotations: Option<&'a crate::syntax::Class>,
 }
 
-impl Pool {
+impl ConstantPool {
     fn module(&mut self, name: &str) -> u16 {
         let index = self.utf(name);
         self.add(Constant::Module(index))
@@ -34,7 +34,11 @@ impl Pool {
     }
 }
 
-fn packages(out: &mut Vec<u8>, pool: &mut Pool, directives: &[PackageDirective]) -> Result<()> {
+fn packages(
+    out: &mut Vec<u8>,
+    pool: &mut ConstantPool,
+    directives: &[PackageDirective],
+) -> Result<()> {
     count(out, directives.len())?;
     for directive in directives {
         u2(out, pool.package(&directive.package.name));
@@ -54,7 +58,7 @@ pub(crate) fn encode_module(
     classes: &Classes<'_>,
     output: ModuleOutput<'_>,
 ) -> Result<Vec<u8>> {
-    let mut pool = Pool::default();
+    let mut pool = ConstantPool::default();
     let this = pool.class("module-info");
     let mut attributes = vec![];
     let mut attribute_count = 1;
@@ -86,7 +90,7 @@ pub(crate) fn encode_module(
     u2(&mut data, if module.open { ACC_OPEN } else { 0 });
     u2(&mut data, output.version.map_or(0, |v| pool.utf(v)));
     // Like javac, ravac records the version of each module it compiled against.
-    let version_index = |pool: &mut Pool, name: &str| {
+    let version_index = |pool: &mut ConstantPool, name: &str| {
         let version = modules.module(name).and_then(|m| m.version.as_deref());
         version.map_or(0, |v| pool.utf(v))
     };

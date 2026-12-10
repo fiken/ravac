@@ -9,6 +9,13 @@ pub(crate) mod synthetic;
 pub(crate) use debug::DebugOptions;
 mod annotations;
 mod module;
+mod pool;
+use pool::Constant;
+pub use pool::{ConstantPool, PrimitiveLabel};
+mod class_gen;
+pub use class_gen::{ClassGen, LambdaMark, PoolCheckpoint};
+/// `compile` still calls the class generator `Pool`.
+pub type Pool = ClassGen;
 use crate::classpath::Classes;
 use crate::hash::{HashMap, HashSet};
 pub(crate) use annotations::{AnnotationScope, LocalTarget};
@@ -56,38 +63,6 @@ fn count(out: &mut Vec<u8>, n: usize) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Constant {
-    Float(u32),
-    Double(u64),
-    Long(i64),
-    Reserved,
-    Utf8(std::rc::Rc<str>),
-    RawUtf8(Vec<u8>),
-    Int(i32),
-    Class(u16),
-    String(u16),
-    NameType(u16, u16),
-    Field(u16, u16),
-    Method(u16, u16),
-    InterfaceMethod(u16, u16),
-    Handle(u8, u16),
-    MethodType(u16),
-    InvokeDynamic(u16, u16),
-    Dynamic(u16, u16),
-    Module(u16),
-    Package(u16),
-}
-
-pub enum PrimitiveLabel {
-    Long(i64),
-    Float(u32),
-    Double(u64),
-    Boolean(bool),
-    /// A primitive type by its descriptor.
-    Class(String),
-}
-
 /// `LambdaMetafactory.altMetafactory` supports serialization, marker interfaces and bridges whose
 /// erasure differs from the functional method's.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
@@ -112,806 +87,6 @@ pub struct DeserializeCase {
     pub order: usize,
 }
 
-pub struct PoolCheckpoint {
-    items: usize,
-    bootstraps: usize,
-    dependents: usize,
-}
-
-/// Bitmap of constant pool indices.
-#[derive(Default)]
-struct IndexBits(Vec<u64>);
-
-impl IndexBits {
-    fn insert(&mut self, index: u16) {
-        let word = usize::from(index >> 6);
-        if word >= self.0.len() {
-            self.0.resize(word + 1, 0);
-        }
-        self.0[word] |= 1 << (index & 63);
-    }
-
-    fn remove(&mut self, index: u16) {
-        if let Some(word) = self.0.get_mut(usize::from(index >> 6)) {
-            *word &= !(1 << (index & 63));
-        }
-    }
-
-    fn contains(&self, index: u16) -> bool {
-        self.0
-            .get(usize::from(index >> 6))
-            .is_some_and(|word| word & (1 << (index & 63)) != 0)
-    }
-}
-
-pub struct LambdaMark {
-    methods: usize,
-    count: usize,
-    counted: usize,
-    per_method: HashMap<String, usize>,
-    deserialize: usize,
-}
-
-#[derive(Default)]
-pub struct Pool {
-    pub emitting: bool,
-    pub enum_map: Option<String>,
-    items: Vec<Constant>,
-    lambda_count: usize,
-    lambda_bodies: Option<Box<lambda_bodies::Bodies>>,
-    bridge_annotations: HashMap<(String, String), bridge::BridgeAnnotations>,
-    code_annotation_pool: Option<Box<Pool>>,
-    synthetic_methods: Vec<(crate::syntax::Method, Option<Code>)>,
-    access_methods: Vec<(crate::syntax::Method, Option<Code>)>,
-    lambda_methods: Vec<(crate::syntax::Method, Option<Code>, usize)>,
-    /// Names from the class-wide lambda counter with their source order.
-    counted_lambdas: Vec<(String, usize)>,
-    synthetic_bodies: HashMap<(usize, String), LambdaMember>,
-    pub long_string_reported: bool,
-    pub invalid_parameters: bool,
-    lambda_name_counts: HashMap<String, usize>,
-    pub deserialize_cases: Vec<DeserializeCase>,
-    bootstraps: indexmap::IndexSet<bootstrap::Bootstrap>,
-    indices: HashMap<Constant, u16>,
-    utf_indices: HashMap<std::rc::Rc<str>, u16>,
-    /// Utf8 entries used as descriptors or signatures.
-    descriptors: IndexBits,
-    /// Entries used only by bootstrap methods. javac writes these last.
-    bootstrap_entries: HashSet<u16>,
-    bootstrap_phase: bool,
-    /// Bootstrap methods in the order the written code first uses them.
-    bootstrap_uses: indexmap::IndexSet<u16>,
-}
-
-impl Pool {
-    /// Notes the bootstrap methods `code` uses, through `invokedynamic` and `ldc` of a dynamic
-    /// constant.
-    fn note_bootstrap_uses(&mut self, code: &[u8]) {
-        let mut pc = 0;
-        while pc < code.len() {
-            let index = match code[pc] {
-                0xba | 0x13 | 0x14 => Some(u16::from_be_bytes([code[pc + 1], code[pc + 2]])),
-                0x12 => Some(u16::from(code[pc + 1])),
-                _ => None,
-            };
-            if let Some(index) = index
-                && let Some(Constant::InvokeDynamic(bootstrap, _) | Constant::Dynamic(bootstrap, _)) =
-                    self.items.get(usize::from(index).wrapping_sub(1))
-            {
-                self.bootstrap_uses.insert(*bootstrap);
-            }
-            pc += branches::instruction_length(code, pc);
-        }
-    }
-
-    /// Like javac's `PoolWriter`, numbers bootstrap methods by first use in the written methods.
-    fn order_bootstraps(&mut self) {
-        let uses = std::mem::take(&mut self.bootstrap_uses);
-        let count = self.bootstraps.len();
-        let mut order: Vec<usize> = uses
-            .into_iter()
-            .map(usize::from)
-            .filter(|&i| i < count)
-            .collect();
-        let used: HashSet<usize> = order.iter().copied().collect();
-        order.extend((0..count).filter(|i| !used.contains(i)));
-        if order.iter().enumerate().all(|(new, &old)| new == old) {
-            return;
-        }
-        let mut renumber = vec![0u16; count];
-        for (new, &old) in order.iter().enumerate() {
-            renumber[old] = new as u16;
-        }
-        let old = std::mem::take(&mut self.bootstraps);
-        let mut slots: Vec<Option<bootstrap::Bootstrap>> = old.into_iter().map(Some).collect();
-        self.bootstraps = order.iter().map(|&i| slots[i].take().unwrap()).collect();
-        for item in &mut self.items {
-            let renumbered = match *item {
-                Constant::InvokeDynamic(b, nat) => {
-                    Constant::InvokeDynamic(renumber[usize::from(b)], nat)
-                }
-                Constant::Dynamic(b, nat) => Constant::Dynamic(renumber[usize::from(b)], nat),
-                _ => continue,
-            };
-            let old = std::mem::replace(item, renumbered.clone());
-            if let Some(index) = self.indices.remove(&old) {
-                self.indices.insert(renumbered, index);
-            }
-        }
-    }
-    fn dependent_count(&self) -> usize {
-        self.synthetic_methods.len()
-            + self.access_methods.len()
-            + self.lambda_methods.len()
-            + self.deserialize_cases.len()
-    }
-
-    pub fn checkpoint(&self) -> PoolCheckpoint {
-        PoolCheckpoint {
-            items: self.items.len(),
-            bootstraps: self.bootstraps.len(),
-            dependents: self.dependent_count(),
-        }
-    }
-
-    pub fn discard_unused(&mut self, from: PoolCheckpoint) {
-        // A synthetic method can reference constants from dead code.
-        if self.dependent_count() != from.dependents {
-            return;
-        }
-        self.bootstraps.truncate(from.bootstraps);
-        for (i, constant) in self.items.drain(from.items..).enumerate() {
-            match &constant {
-                Constant::Utf8(text) => self.utf_indices.remove(&**text),
-                other => self.indices.remove(other),
-            };
-            let index = (from.items + i + 1) as u16;
-            self.descriptors.remove(index);
-            self.bootstrap_entries.remove(&index);
-        }
-    }
-
-    pub fn emitting() -> Self {
-        Self {
-            emitting: true,
-            ..Self::default()
-        }
-    }
-    pub fn lambda_name(
-        &mut self,
-        class: &Class,
-        enclosing: &str,
-        descriptor: &str,
-        per_method: bool,
-        order: usize,
-    ) -> String {
-        let prefix = format!("lambda${enclosing}$");
-        let next = if per_method {
-            self.lambda_name_counts.entry(prefix.clone()).or_default()
-        } else {
-            &mut self.lambda_count
-        };
-        loop {
-            let name = format!("{prefix}{next}");
-            *next += 1;
-            if !class
-                .methods
-                .iter()
-                .any(|m| m.name == name && (!per_method || m.descriptor() == descriptor))
-            {
-                if !per_method {
-                    self.counted_lambdas.push((name.clone(), order));
-                }
-                return name;
-            }
-        }
-    }
-    pub fn indexed_lambda_name(&mut self, prefix: String, start: usize) -> String {
-        let next = self
-            .lambda_name_counts
-            .entry(prefix.clone())
-            .or_insert(start);
-        let name = format!("{prefix}{next}");
-        *next += 1;
-        name
-    }
-    pub fn synthetic_body(&self, key: usize, descriptor: &str) -> Option<LambdaMember> {
-        self.synthetic_bodies
-            .get(&(key, descriptor.to_owned()))
-            .cloned()
-    }
-    pub fn remember_synthetic_body(
-        &mut self,
-        key: usize,
-        descriptor: String,
-        member: LambdaMember,
-    ) {
-        self.synthetic_bodies.insert((key, descriptor), member);
-    }
-    fn pool_overflow(&self) -> bool {
-        let limit = usize::from(u16::MAX);
-        self.items.len() >= limit
-            || self
-                .code_annotation_pool
-                .as_ref()
-                .is_some_and(|p| p.items.len() >= limit)
-    }
-
-    pub fn exceeded_limit(&self) -> Option<Limit> {
-        if self.pool_overflow() {
-            return Some(Limit::Pool);
-        }
-        self.items.iter().find_map(|item| match item {
-            // CESU-8 takes at most twice as many bytes as UTF-8.
-            Constant::Utf8(s)
-                if s.len() > usize::from(u16::MAX) / 2
-                    && crate::syntax::unicode::java_utf8(s).len() > usize::from(u16::MAX) =>
-            {
-                Some(Limit::Utf8(s.chars().take(20).collect()))
-            }
-            _ => None,
-        })
-    }
-    pub fn add_synthetic(&mut self, method: crate::syntax::Method, code: Code) {
-        self.synthetic_methods.push((method, Some(code)));
-    }
-    /// Reorders the bridges, the only methods added so far, by `key`.
-    pub fn sort_bridges<K: Ord>(&mut self, mut key: impl FnMut(&crate::syntax::Method) -> K) {
-        self.synthetic_methods
-            .sort_by_cached_key(|(method, _)| key(method));
-    }
-    /// javac's `Lower` creates access methods after the lambdas.
-    pub fn add_access_method(&mut self, method: crate::syntax::Method, code: Code) {
-        self.access_methods.push((method, Some(code)));
-    }
-    pub fn lambda_mark(&self) -> LambdaMark {
-        LambdaMark {
-            methods: self.lambda_methods.len(),
-            count: self.lambda_count,
-            counted: self.counted_lambdas.len(),
-            per_method: self.lambda_name_counts.clone(),
-            deserialize: self.deserialize_cases.len(),
-        }
-    }
-    /// Drops the lambdas created since `mark`, as javac 24+ does for code `Lower` prunes.
-    pub fn drop_lambdas_since(&mut self, mark: LambdaMark) {
-        self.lambda_methods.truncate(mark.methods);
-        self.lambda_count = mark.count;
-        self.counted_lambdas.truncate(mark.counted);
-        self.lambda_name_counts = mark.per_method;
-        self.deserialize_cases.truncate(mark.deserialize);
-    }
-    pub fn add_lambda_method(&mut self, method: crate::syntax::Method, code: Code, order: usize) {
-        self.lambda_methods.push((method, Some(code), order));
-    }
-    /// Lambda methods in javac order (`LambdaToMethod` prepends them), with `$deserializeLambda$`
-    /// first.
-    pub fn finish_lambda_methods(&mut self, deserialize: Option<(crate::syntax::Method, Code)>) {
-        let lambdas = std::mem::take(&mut self.lambda_methods);
-        self.synthetic_methods
-            .extend(deserialize.map(|(method, code)| (method, Some(code))));
-        self.synthetic_methods.extend(
-            lambdas
-                .into_iter()
-                .rev()
-                .map(|(method, code, _)| (method, code)),
-        );
-    }
-    /// Renames Utf8 entries, such as access methods numbered late.
-    pub fn rename_utf8(&mut self, renames: &HashMap<String, String>) {
-        let mut renamed = vec![];
-        for (index, item) in self.items.iter_mut().enumerate() {
-            if let Constant::Utf8(text) = item
-                && let Some(name) = renames.get(&**text)
-            {
-                self.utf_indices.remove(&**text);
-                *text = name.as_str().into();
-                renamed.push((text.clone(), (index + 1) as u16));
-            }
-        }
-        for (text, index) in renamed {
-            self.utf_indices.entry(text).or_insert(index);
-        }
-    }
-
-    pub fn sort_lambdas(&mut self) {
-        self.lambda_methods.sort_by_key(|(_, _, order)| *order);
-    }
-
-    /// javac 21 numbers lambdas as its `LambdaToMethod` analyzer completes them, after their
-    /// bodies and in source order across the class's members. Ravac compiles field initializers
-    /// with each constructor, so renumber the class-wide counter by source order and list the
-    /// lambda methods to match.
-    pub fn order_lambdas(&mut self) {
-        let mut counted = std::mem::take(&mut self.counted_lambdas);
-        self.lambda_methods.sort_by_key(|(_, _, order)| *order);
-        if counted.len() < 2 {
-            return;
-        }
-        let split = |name: &str| -> Option<(String, usize)> {
-            let (prefix, number) = name.rsplit_once('$')?;
-            Some((prefix.to_owned(), number.parse().ok()?))
-        };
-        let Some(parts) = counted
-            .iter()
-            .map(|(name, _)| split(name))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
-        };
-        let mut numbers: Vec<usize> = parts.iter().map(|(_, n)| *n).collect();
-        numbers.sort_unstable();
-        let mut by_order: Vec<usize> = (0..counted.len()).collect();
-        by_order.sort_by_key(|&i| (counted[i].1, i));
-        let mut renames = HashMap::default();
-        for (&i, number) in by_order.iter().zip(numbers) {
-            let name = format!("{}${number}", parts[i].0);
-            if name != counted[i].0 {
-                renames.insert(std::mem::take(&mut counted[i].0), name);
-            }
-        }
-        for (method, ..) in &mut self.lambda_methods {
-            if let Some(name) = renames.get(&method.name) {
-                method.name = name.clone();
-            }
-        }
-        self.bootstraps = std::mem::take(&mut self.bootstraps)
-            .into_iter()
-            .map(|bootstrap| bootstrap.renamed(&renames))
-            .collect();
-        let mut renamed = vec![];
-        for (index, item) in self.items.iter_mut().enumerate() {
-            if let Constant::Utf8(text) = item
-                && let Some(name) = renames.get(&**text)
-            {
-                self.utf_indices.remove(&**text);
-                *text = name.as_str().into();
-                renamed.push((text.clone(), (index + 1) as u16));
-            }
-        }
-        self.utf_indices.extend(renamed);
-    }
-    fn add(&mut self, constant: Constant) -> u16 {
-        let constant = match constant {
-            Constant::Float(bits) if f32::from_bits(bits).is_nan() => {
-                Constant::Float(f32::NAN.to_bits())
-            }
-            Constant::Double(bits) if f64::from_bits(bits).is_nan() => {
-                Constant::Double(f64::NAN.to_bits())
-            }
-            value => value,
-        };
-        if let Some(index) = self.index_of(&constant) {
-            return index;
-        }
-        self.reserve_first();
-        self.items.push(constant.clone());
-        // write() checks the pool size before any class file is published.
-        let index = self.items.len() as u16;
-        if self.bootstrap_phase {
-            self.bootstrap_entries.insert(index);
-        }
-        if matches!(constant, Constant::Long(_) | Constant::Double(_)) {
-            self.items.push(Constant::Reserved);
-        }
-        self.remember(constant, index);
-        index
-    }
-    fn index_of(&mut self, constant: &Constant) -> Option<u16> {
-        let index = *match constant {
-            Constant::Utf8(text) => self.utf_indices.get(&**text),
-            other => self.indices.get(other),
-        }?;
-        self.used_outside_bootstrap(index);
-        Some(index)
-    }
-    fn remember(&mut self, constant: Constant, index: u16) {
-        match constant {
-            Constant::Utf8(text) => self.utf_indices.insert(text, index),
-            other => self.indices.insert(other, index),
-        };
-    }
-    fn utf(&mut self, value: &str) -> u16 {
-        // Avoid allocating a key for existing text on the most common lookup path.
-        if let Some(&index) = self.utf_indices.get(value) {
-            self.used_outside_bootstrap(index);
-            return index;
-        }
-        self.reserve_first();
-        let text: std::rc::Rc<str> = value.into();
-        self.items.push(Constant::Utf8(text.clone()));
-        let index = self.items.len() as u16;
-        if self.bootstrap_phase {
-            self.bootstrap_entries.insert(index);
-        }
-        self.utf_indices.insert(text, index);
-        index
-    }
-    fn used_outside_bootstrap(&mut self, index: u16) {
-        if !self.bootstrap_phase && !self.bootstrap_entries.is_empty() {
-            self.bootstrap_entries.remove(&index);
-        }
-    }
-    /// A typical class has about a hundred constants. Reserve space to avoid early reallocations.
-    fn reserve_first(&mut self) {
-        if self.items.is_empty() {
-            self.items.reserve(128);
-            self.utf_indices.reserve(96);
-            self.indices.reserve(48);
-        }
-    }
-    /// Classes referenced by class entries and descriptors in `range`. `bootstrap` selects entries
-    /// used only by bootstrap methods.
-    fn referenced_classes(
-        &self,
-        range: std::ops::Range<usize>,
-        bootstrap: bool,
-        out: &mut Vec<String>,
-    ) {
-        for k in range {
-            let index = (k + 1) as u16;
-            if self.bootstrap_entries.contains(&index) != bootstrap {
-                continue;
-            }
-            match &self.items[k] {
-                Constant::Class(name) => {
-                    if let Some(Constant::Utf8(name)) = self.items.get(*name as usize - 1) {
-                        if name.starts_with('[') {
-                            signature_classes(name, out);
-                        } else {
-                            out.push(name.to_string());
-                        }
-                    }
-                }
-                Constant::Utf8(text) if self.descriptors.contains(index) => {
-                    signature_classes(text, out);
-                }
-                _ => {}
-            }
-        }
-    }
-    fn descriptor(&mut self, value: &str) -> u16 {
-        let index = self.utf(value);
-        self.descriptors.insert(index);
-        index
-    }
-    pub fn class(&mut self, name: &str) -> u16 {
-        let index = self.utf(name);
-        self.add(Constant::Class(index))
-    }
-    pub fn string(&mut self, value: &str) -> u16 {
-        let index = self.utf(value);
-        self.add(Constant::String(index))
-    }
-    pub fn int(&mut self, value: i32) -> u16 {
-        self.add(Constant::Int(value))
-    }
-    fn member(&mut self, class: &str, name: &str, descriptor: &str) -> (u16, u16) {
-        let owner = self.class(class);
-        let name = self.utf(name);
-        let descriptor = self.descriptor(descriptor);
-        (owner, self.add(Constant::NameType(name, descriptor)))
-    }
-    fn member_ref(
-        &mut self,
-        owner: &str,
-        name: &str,
-        desc: &str,
-        kind: fn(u16, u16) -> Constant,
-    ) -> u16 {
-        // The member reference precedes the new constants it references.
-        let slot = self.items.len();
-        self.items.push(Constant::Reserved);
-        let (class, ty) = self.member(owner, name, desc);
-        let entry = kind(class, ty);
-        if self.items.len() == slot + 1 {
-            self.items.pop();
-            return self.add(entry);
-        }
-        let index = (slot + 1) as u16;
-        self.items[slot] = entry.clone();
-        self.remember(entry, index);
-        if self.bootstrap_phase {
-            self.bootstrap_entries.insert(index);
-        }
-        index
-    }
-    pub fn field(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        self.member_ref(owner, name, descriptor, Constant::Field)
-    }
-    pub fn method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        self.member_ref(owner, name, descriptor, Constant::Method)
-    }
-    pub fn interface_method(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
-        self.member_ref(owner, name, descriptor, Constant::InterfaceMethod)
-    }
-    fn method_type(&mut self, descriptor: &str) -> u16 {
-        let desc = self.descriptor(descriptor);
-        self.add(Constant::MethodType(desc))
-    }
-    /// A `StringConcatFactory` call site. Like javac's `PoolWriter`, the recipe and the factory
-    /// enter the pool only with the `BootstrapMethods` attribute.
-    pub fn string_concat(
-        &mut self,
-        descriptor: &str,
-        recipe: Option<(&str, Vec<String>)>,
-    ) -> Result<u16> {
-        let name = if recipe.is_some() {
-            "makeConcatWithConstants"
-        } else {
-            "makeConcat"
-        };
-        let recipe = recipe.map(|(recipe, constants)| (recipe.to_owned(), constants));
-        self.dynamic(
-            name,
-            descriptor,
-            bootstrap::Bootstrap::Concat(recipe),
-            Constant::InvokeDynamic,
-        )
-    }
-    pub fn string_template(
-        &mut self,
-        descriptor: &str,
-        fragments: Option<&[String]>,
-    ) -> Result<u16> {
-        self.bootstrap_phase = true;
-        let (name, bootstrap, args) = if let Some(fragments) = fragments {
-            (
-                "newStringTemplate",
-                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/String;)Ljava/lang/invoke/CallSite;",
-                fragments.iter().map(|s| self.string(s)).collect(),
-            )
-        } else {
-            (
-                "newLargeStringTemplate",
-                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;",
-                vec![],
-            )
-        };
-        let meta = self.method("java/lang/runtime/TemplateRuntime", name, bootstrap);
-        let handle = self.add(Constant::Handle(6, meta));
-        self.bootstrap_phase = false;
-        self.dynamic(
-            "process",
-            descriptor,
-            (handle, args),
-            Constant::InvokeDynamic,
-        )
-    }
-
-    pub fn record_method(&mut self, class: &Class, method: &crate::syntax::Method) -> Result<u16> {
-        self.bootstrap_phase = true;
-        let bootstrap = self.method("java/lang/runtime/ObjectMethods", "bootstrap", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/TypeDescriptor;Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/invoke/MethodHandle;)Ljava/lang/Object;");
-        let handle = self.add(Constant::Handle(6, bootstrap));
-        let components = class.components.as_ref().unwrap();
-        let names = components
-            .iter()
-            .map(|component| component.name.as_str())
-            .collect::<Vec<_>>()
-            .join(";");
-        let mut args = vec![self.class(&class.name), self.string(&names)];
-        for component in components {
-            let field = self.field(&class.name, &component.name, &component.ty.descriptor());
-            args.push(self.add(Constant::Handle(1, field)));
-        }
-        self.bootstrap_phase = false;
-        let descriptor = format!("(L{};{}", class.name, &method.descriptor()[1..]);
-        self.dynamic(
-            &method.name,
-            &descriptor,
-            (handle, args),
-            Constant::InvokeDynamic,
-        )
-    }
-    /// A `typeSwitch` label of javac 23+ for a primitive constant or a primitive type pattern.
-    pub fn primitive_label(&mut self, label: PrimitiveLabel) -> Result<u16> {
-        self.bootstrap_phase = true;
-        let index = match label {
-            PrimitiveLabel::Long(value) => Ok(self.add(Constant::Long(value))),
-            PrimitiveLabel::Float(bits) => Ok(self.add(Constant::Float(bits))),
-            PrimitiveLabel::Double(bits) => Ok(self.add(Constant::Double(bits))),
-            PrimitiveLabel::Boolean(value) => {
-                let bootstrap = self.method(
-                    "java/lang/invoke/ConstantBootstraps",
-                    "getStaticFinal",
-                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;",
-                );
-                let handle = self.add(Constant::Handle(6, bootstrap));
-                let name = if value { "TRUE" } else { "FALSE" };
-                self.dynamic(
-                    name,
-                    "Ljava/lang/Boolean;",
-                    (handle, vec![]),
-                    Constant::Dynamic,
-                )
-            }
-            PrimitiveLabel::Class(descriptor) => {
-                let bootstrap = self.method(
-                    "java/lang/invoke/ConstantBootstraps",
-                    "primitiveClass",
-                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Class;",
-                );
-                let handle = self.add(Constant::Handle(6, bootstrap));
-                self.dynamic(
-                    &descriptor,
-                    "Ljava/lang/Class;",
-                    (handle, vec![]),
-                    Constant::Dynamic,
-                )
-            }
-        };
-        self.bootstrap_phase = false;
-        index
-    }
-    pub fn enum_label(&mut self, owner: &str, name: &str, exact: bool) -> Result<u16> {
-        self.bootstrap_phase = true;
-        let label = if exact {
-            Ok(self.string(name))
-        } else {
-            self.enum_desc(owner, name)
-        };
-        self.bootstrap_phase = false;
-        label
-    }
-
-    pub fn enum_switch(&mut self, selector: Option<&str>, labels: Vec<u16>) -> Result<u16> {
-        match selector {
-            Some(name) => self.switch_bootstrap("enumSwitch", &format!("L{name};"), labels),
-            None => self.switch_bootstrap("typeSwitch", "Ljava/lang/Object;", labels),
-        }
-    }
-
-    /// A `SwitchBootstraps` call site taking a selector of type `selector` and the restart index.
-    pub fn switch_bootstrap(
-        &mut self,
-        method: &str,
-        selector: &str,
-        labels: Vec<u16>,
-    ) -> Result<u16> {
-        let descriptor = format!("({selector}I)I");
-        self.bootstrap_phase = true;
-        let bootstrap = self.method("java/lang/runtime/SwitchBootstraps", method, "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;");
-        let handle = self.add(Constant::Handle(6, bootstrap));
-        self.bootstrap_phase = false;
-        self.dynamic(
-            method,
-            &descriptor,
-            (handle, labels),
-            Constant::InvokeDynamic,
-        )
-    }
-
-    fn enum_desc(&mut self, owner: &str, name: &str) -> Result<u16> {
-        let invoke = self.method("java/lang/invoke/ConstantBootstraps", "invoke", "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;");
-        let invoke = self.add(Constant::Handle(6, invoke));
-        let class_desc = self.interface_method(
-            "java/lang/constant/ClassDesc",
-            "of",
-            "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;",
-        );
-        let class_desc = self.add(Constant::Handle(6, class_desc));
-        let binary_name = self.string(&owner.replace('/', "."));
-        let declaring = self.dynamic(
-            "invoke",
-            "Ljava/lang/constant/ClassDesc;",
-            (invoke, vec![class_desc, binary_name]),
-            Constant::Dynamic,
-        )?;
-        let enum_desc = self.method(
-            "java/lang/Enum$EnumDesc",
-            "of",
-            "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;",
-        );
-        let enum_desc = self.add(Constant::Handle(6, enum_desc));
-        let name = self.string(name);
-        self.dynamic(
-            "invoke",
-            "Ljava/lang/Enum$EnumDesc;",
-            (invoke, vec![enum_desc, declaring, name]),
-            Constant::Dynamic,
-        )
-    }
-
-    fn dynamic(
-        &mut self,
-        name: &str,
-        descriptor: &str,
-        bootstrap: impl Into<bootstrap::Bootstrap>,
-        kind: fn(u16, u16) -> Constant,
-    ) -> Result<u16> {
-        let (index, _) = self.bootstraps.insert_full(bootstrap.into());
-        let name = self.utf(name);
-        let desc = self.descriptor(descriptor);
-        let ty = self.add(Constant::NameType(name, desc));
-        Ok(self.add(kind(
-            u16::try_from(index).map_err(|_| "too many bootstrap methods")?,
-            ty,
-        )))
-    }
-    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
-        count(out, self.items.len() + 1)?;
-        for item in &self.items {
-            match item {
-                Constant::Utf8(s) => {
-                    out.push(1);
-                    // ASCII without NUL is already valid. Skip the bytewise check.
-                    let encoded = if s.is_ascii() && !s.as_bytes().contains(&0) {
-                        std::borrow::Cow::Borrowed(s.as_bytes())
-                    } else {
-                        crate::syntax::unicode::java_utf8(s)
-                    };
-                    count(out, encoded.len())?;
-                    out.extend_from_slice(&encoded);
-                }
-                Constant::RawUtf8(bytes) => {
-                    out.push(1);
-                    count(out, bytes.len())?;
-                    out.extend(bytes);
-                }
-                Constant::Handle(kind, index) => {
-                    out.extend([15, *kind]);
-                    u2(out, *index);
-                }
-                Constant::MethodType(index) => {
-                    out.push(16);
-                    u2(out, *index);
-                }
-                Constant::Module(index) | Constant::Package(index) => {
-                    out.push(if matches!(item, Constant::Module(_)) {
-                        19
-                    } else {
-                        20
-                    });
-                    u2(out, *index);
-                }
-                Constant::Float(v) => {
-                    out.push(4);
-                    out.extend(v.to_be_bytes());
-                }
-                Constant::Double(v) => {
-                    out.push(6);
-                    out.extend(v.to_be_bytes());
-                }
-                Constant::Reserved => continue,
-                Constant::Long(v) => {
-                    out.push(5);
-                    out.extend(v.to_be_bytes());
-                }
-                Constant::Int(v) => {
-                    out.push(3);
-                    out.extend(v.to_be_bytes());
-                }
-                Constant::Class(i) | Constant::String(i) => {
-                    out.push(if matches!(item, Constant::Class(_)) {
-                        7
-                    } else {
-                        8
-                    });
-                    u2(out, *i);
-                }
-                Constant::Field(a, b)
-                | Constant::Method(a, b)
-                | Constant::InterfaceMethod(a, b)
-                | Constant::InvokeDynamic(a, b)
-                | Constant::Dynamic(a, b)
-                | Constant::NameType(a, b) => {
-                    out.push(match item {
-                        Constant::Field(..) => 9,
-                        Constant::Method(..) => 10,
-                        Constant::InterfaceMethod(..) => 11,
-                        Constant::Dynamic(..) => 17,
-                        Constant::InvokeDynamic(..) => 18,
-                        _ => 12,
-                    });
-                    u2(out, *a);
-                    u2(out, *b);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 fn frame_type(ty: &Type) -> Type {
     match ty {
         Type::Extends(bound) => frame_type(bound),
@@ -920,7 +95,7 @@ fn frame_type(ty: &Type) -> Type {
     }
 }
 
-fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut Pool) -> Result<()> {
+fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) -> Result<()> {
     match ty {
         Type::Char | Type::Byte | Type::Short | Type::Int | Type::Boolean => table.push(1),
         Type::Float => table.push(2),
@@ -957,7 +132,7 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut Pool) -> Result<
 struct MemberOrder(Vec<u16>);
 
 impl MemberOrder {
-    fn for_outer_store(pool: &Pool, first: usize, field: u16) -> Self {
+    fn for_outer_store(pool: &ConstantPool, first: usize, field: u16) -> Self {
         let end = usize::from(field);
         if first + 1 >= end {
             return Self::default();
@@ -1105,7 +280,7 @@ pub struct Code {
 }
 
 impl Code {
-    pub fn store_outer_this(&mut self, pool: &Pool, start: usize, previous_stack: i32) {
+    pub fn store_outer_this(&mut self, pool: &ConstantPool, start: usize, previous_stack: i32) {
         self.indexed(0xb5, 0, -2);
         self.outer_this_store = Some(OuterStore {
             start,
@@ -1462,7 +637,7 @@ impl Code {
         &mut self,
         descriptor: &str,
         dimensions: usize,
-        pool: &mut Pool,
+        pool: &mut ClassGen,
     ) -> Result<()> {
         if dimensions == 1 {
             return self.new_array(descriptor, pool);
@@ -1472,7 +647,7 @@ impl Code {
         self.bytes.push(count);
         Ok(())
     }
-    pub fn clone_array(&mut self, ty: Type, pool: &mut Pool) -> Type {
+    pub fn clone_array(&mut self, ty: Type, pool: &mut ConstantPool) -> Type {
         let descriptor = ty.descriptor();
         self.indexed(
             0xb6,
@@ -1485,7 +660,7 @@ impl Code {
             Type::Object("java/lang/Object".into())
         }
     }
-    pub fn new_array(&mut self, descriptor: &str, pool: &mut Pool) -> Result<()> {
+    pub fn new_array(&mut self, descriptor: &str, pool: &mut ClassGen) -> Result<()> {
         let element = descriptor
             .strip_prefix('[')
             .ok_or("expected varargs array")?;
@@ -1565,7 +740,7 @@ impl Code {
         self.max_locals = self.max_locals.max(slot + 1);
         Ok(())
     }
-    pub fn literal(&mut self, value: &Literal, pool: &mut Pool) {
+    pub fn literal(&mut self, value: &Literal, pool: &mut ConstantPool) {
         match value {
             Literal::Float(bits) => self.float(f32::from_bits(*bits), pool),
             Literal::Double(bits) => self.double(f64::from_bits(*bits), pool),
@@ -1575,7 +750,7 @@ impl Code {
         }
     }
     /// javac's `ImmediateItem.load`.
-    pub fn float(&mut self, value: f32, pool: &mut Pool) {
+    pub fn float(&mut self, value: f32, pool: &mut ConstantPool) {
         let start = self.bytes.len();
         if value.to_bits() == 0 || value == 1.0 || value == 2.0 {
             self.op(0x0b + value as u8, 1);
@@ -1584,7 +759,7 @@ impl Code {
         }
         self.constant_push = Some((start, crate::constant::Constant::Float(value)));
     }
-    pub fn double(&mut self, value: f64, pool: &mut Pool) {
+    pub fn double(&mut self, value: f64, pool: &mut ConstantPool) {
         let start = self.bytes.len();
         if value.to_bits() == 0 || value == 1.0 {
             self.op(0x0e + value as u8, 2);
@@ -1593,7 +768,7 @@ impl Code {
         }
         self.constant_push = Some((start, crate::constant::Constant::Double(value)));
     }
-    pub fn long(&mut self, value: i64, pool: &mut Pool) {
+    pub fn long(&mut self, value: i64, pool: &mut ConstantPool) {
         let start = self.bytes.len();
         match value {
             0 | 1 => self.op(0x09 + value as u8, 2),
@@ -1606,7 +781,7 @@ impl Code {
         &mut self,
         value: crate::constant::Constant,
         ty: &Type,
-        pool: &mut Pool,
+        pool: &mut ConstantPool,
     ) -> bool {
         use crate::constant::Constant as Value;
         match value.cast(ty) {
@@ -1703,12 +878,12 @@ impl Code {
         };
         self.local(op, slot, -ty.width())
     }
-    pub fn integer(&mut self, value: i32, pool: &mut Pool) {
+    pub fn integer(&mut self, value: i32, pool: &mut ConstantPool) {
         let start = self.bytes.len();
         self.push_int(value, pool);
         self.constant_push = Some((start, crate::constant::Constant::Int(value)));
     }
-    fn push_int(&mut self, value: i32, pool: &mut Pool) {
+    fn push_int(&mut self, value: i32, pool: &mut ConstantPool) {
         match value {
             -1..=5 => self.op((3 + value) as u8, 1),
             -128..=127 => {
@@ -1926,8 +1101,8 @@ impl Code {
     }
     fn attribute(
         mut self,
-        pool: &mut Pool,
-        code_constants: Option<&Pool>,
+        pool: &mut ConstantPool,
+        code_constants: Option<&ConstantPool>,
         coverage: bool,
     ) -> Result<Vec<u8>> {
         self.compact()?;
@@ -2055,7 +1230,11 @@ impl Code {
     }
 }
 
-fn deprecated_attribute(out: &mut Vec<u8>, pool: &mut Pool, deprecated: bool) -> Result<u16> {
+fn deprecated_attribute(
+    out: &mut Vec<u8>,
+    pool: &mut ConstantPool,
+    deprecated: bool,
+) -> Result<u16> {
     if deprecated {
         attribute(out, pool.utf("Deprecated"), vec![])?;
     }
@@ -2078,7 +1257,7 @@ fn attribute(out: &mut Vec<u8>, name: u16, data: Vec<u8>) -> Result<()> {
 /// annotation and enum.
 const INNER_CLASS_FLAGS: u16 = 0x761F;
 
-fn inner_class_entry(entries: &mut Vec<u8>, pool: &mut Pool, inner: &Class) {
+fn inner_class_entry(entries: &mut Vec<u8>, pool: &mut ConstantPool, inner: &Class) {
     u2(entries, pool.class(&inner.name));
     let flags = if inner.source.is_some() {
         inner.classfile_flags()
@@ -2104,7 +1283,7 @@ fn inner_class_entry(entries: &mut Vec<u8>, pool: &mut Pool, inner: &Class) {
 /// finally bootstrap-only references.
 fn inner_class_list<'c>(
     class: &Class,
-    pool: &Pool,
+    pool: &ConstantPool,
     classes: &'c Classes<'_>,
     header_end: usize,
     outer_store: Option<usize>,
@@ -2170,7 +1349,7 @@ fn list_nested<'c>(class: &Class, classes: &'c Classes<'_>, out: &mut Vec<&'c Cl
 
 fn write_inner_classes(
     inner_classes: &mut Vec<u8>,
-    pool: &mut Pool,
+    pool: &mut ConstantPool,
     nested: Vec<&Class>,
     helper: Option<(&str, usize)>,
 ) -> Result<u16> {
@@ -2303,7 +1482,12 @@ fn signature_type(b: &[u8], i: usize, out: &mut Vec<String>) -> usize {
     }
 }
 
-fn signature(data: &mut Vec<u8>, pool: &mut Pool, sig: String, descriptor: &str) -> Result<u16> {
+fn signature(
+    data: &mut Vec<u8>,
+    pool: &mut ConstantPool,
+    sig: String,
+    descriptor: &str,
+) -> Result<u16> {
     if sig == descriptor {
         return Ok(0);
     }
@@ -2360,7 +1544,7 @@ fn supertype_signature<'a>(
     Some(sig.into())
 }
 
-fn coverage_ids(out: &mut Vec<u8>, pool: &mut Pool, source_id: i128) -> Result<u16> {
+fn coverage_ids(out: &mut Vec<u8>, pool: &mut ConstantPool, source_id: i128) -> Result<u16> {
     let compiled = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -2374,7 +1558,7 @@ fn coverage_ids(out: &mut Vec<u8>, pool: &mut Pool, source_id: i128) -> Result<u
 
 pub fn encode(
     class: &Class,
-    pool: &mut Pool,
+    pool: &mut ClassGen,
     methods: Vec<Option<Code>>,
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
@@ -2658,7 +1842,7 @@ pub fn encode(
                 || method.params.iter().any(|(n, _)| n == "<name>"));
         let total = method.params.len() + usize::from(outer_param) + capture_params;
         if (names || flagged) && total != 0 {
-            let name_index = |pool: &mut Pool, n: &str| if names { pool.utf(n) } else { 0 };
+            let name_index = |pool: &mut ConstantPool, n: &str| if names { pool.utf(n) } else { 0 };
             let mut parameters =
                 vec![u8::try_from(total).map_err(|_| "too many method parameters")?];
             if outer_param {
