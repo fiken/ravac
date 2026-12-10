@@ -57,7 +57,8 @@ fn expand(arg: OsString, args: &mut Vec<OsString>) -> Result<(), ExitCode> {
         let path = Path::new(rest);
         let contents = fs::read_to_string(path).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {
-                diagnosticln!("error: file not found: {}", path.display());
+                let key = "compiler.err.file.not.found";
+                diagnosticln!("{}", crate::messages::error_line(false, key, &[&path.display()]));
             } else {
                 diagnosticln!("error: cannot read {}: {err}", path.display());
             }
@@ -163,9 +164,9 @@ fn environment(variable: &str, options: &str) -> Result<Vec<String>, ExitCode> {
         }
     }
     if quote.is_some() {
-        diagnosticln!(
-            "error: unmatched quote in environment variable {variable}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
-        );
+        let key = "compiler.err.unmatched.quote";
+        let line = crate::messages::error_line(false, key, &[&variable]);
+        diagnosticln!("{line}\n{}", crate::messages::usage());
         return Err(ExitCode::from(2));
     }
     if !value.is_empty() {

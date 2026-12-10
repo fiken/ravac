@@ -28,6 +28,7 @@ mod syntax;
 mod types;
 mod versions;
 
+use messages::msg;
 use restart::{Outcome, Reason};
 use std::{
     fs,
@@ -179,7 +180,8 @@ fn run() -> Result<ExitCode> {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
         if versions.set("--release", name).is_err() {
             if !processing::provider_path_available(&vm) {
-                diagnosticln!("error: release version {value} not supported");
+                let key = "compiler.err.unsupported.release.version";
+                diagnosticln!("{}", messages::error_line(false, key, &[&value]));
                 return Ok(ExitCode::from(2));
             }
             if let Some(code) = versions.release_conflicts(explicit_system) {
@@ -195,13 +197,12 @@ fn run() -> Result<ExitCode> {
         processing.options.extend(&arguments[range.clone()]);
     }
     if inputs.is_empty() {
-        let message = match (draw_diagnostics, processing.accepts_class_names()) {
-            (true, true) => "- compiler.err.no.source.files.classes",
-            (true, false) => "- compiler.err.no.source.files",
-            (false, true) => "error: no source files or class names",
-            (false, false) => "error: no source files",
+        let key = if processing.accepts_class_names() {
+            "compiler.err.no.source.files.classes"
+        } else {
+            "compiler.err.no.source.files"
         };
-        diagnosticln!("{message}");
+        diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
         return Ok(ExitCode::from(2));
     }
     lint.analyzers = analyzers;
@@ -243,11 +244,9 @@ fn run() -> Result<ExitCode> {
         if !matches!(root, "" | "ALL-SYSTEM" | "ALL-MODULE-PATH")
             && !syntax::valid_qualified_name(root)
         {
-            if draw_diagnostics {
-                diagnosticln!("- compiler.err.bad.name.for.option: --add-modules, {root}");
-            } else {
-                diagnosticln!("error: bad name in value for --add-modules option: '{root}'");
-            }
+            let key = "compiler.err.bad.name.for.option";
+            let line = messages::error_line(draw_diagnostics, key, &[&"--add-modules", &root]);
+            diagnosticln!("{line}");
             invalid_roots = true;
         }
     }
@@ -257,55 +256,34 @@ fn run() -> Result<ExitCode> {
     let mut invalid = false;
     if let Some(layout) = &module_options.module_source_path {
         if let Some(name) = layout.invalid_mapping() {
-            if draw_diagnostics {
-                diagnosticln!(
-                    "- compiler.err.illegal.argument.for.option: --module-source-path, cannot set path for module {name}"
-                );
-            } else {
-                diagnosticln!(
-                    "error: illegal argument for --module-source-path: cannot set path for module {name}"
-                );
-            }
+            let key = "compiler.err.illegal.argument.for.option";
+            let detail = format!("cannot set path for module {name}");
+            let args: [&dyn std::fmt::Display; 2] = [&"--module-source-path", &detail];
+            diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &args));
             return Ok(ExitCode::from(2));
         }
-        for (present, key, message) in [
+        for (present, key) in [
             (
                 source_path_pos.is_some(),
-                "sourcepath.modulesourcepath.conflict",
-                "cannot specify both --source-path and --module-source-path",
+                "compiler.err.sourcepath.modulesourcepath.conflict",
             ),
-            (
-                !explicit_dest,
-                "no.output.dir",
-                "no class output directory specified",
-            ),
+            (!explicit_dest, "compiler.err.no.output.dir"),
         ] {
             if present {
-                if draw_diagnostics {
-                    diagnosticln!("- compiler.err.{key}");
-                } else {
-                    diagnosticln!("error: {message}");
-                }
+                diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
                 invalid = true;
             }
         }
     }
     if explicit_dest && dest.exists() && !dest.is_dir() {
-        if draw_diagnostics {
-            diagnosticln!("- compiler.err.file.not.directory: {}", dest.display());
-        } else {
-            diagnosticln!("error: not a directory: {}", dest.display());
-        }
+        let key = "compiler.err.file.not.directory";
+        let line = messages::error_line(draw_diagnostics, key, &[&dest.display()]);
+        diagnosticln!("{line}");
         invalid = true;
     }
     if processing.conflicting_paths() {
-        if draw_diagnostics {
-            diagnosticln!("- compiler.err.processorpath.no.processormodulepath");
-        } else {
-            diagnosticln!(
-                "error: illegal combination of -processorpath and --processor-module-path"
-            );
-        }
+        let key = "compiler.err.processorpath.no.processormodulepath";
+        diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
         invalid = true;
     }
     if invalid {
@@ -339,10 +317,9 @@ fn run() -> Result<ExitCode> {
     });
     if !processing.plugins.is_empty() {
         if let Some(file) = inputs.iter().find(|path| is_source(path) && !path.exists()) {
-            diagnosticln!(
-                "error: file not found: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
-                file.display()
-            );
+            let key = "compiler.err.file.not.found";
+            let line = messages::error_line(false, key, &[&file.display()]);
+            diagnosticln!("{line}\n{}", messages::usage());
             return Ok(ExitCode::from(2));
         }
         return processing.check_plugins(&dest, draw_diagnostics, &mut lint);
@@ -351,11 +328,9 @@ fn run() -> Result<ExitCode> {
     let Some(encoding) = encoding::Encoding::named(encoding_name) else {
         let sources: crate::hash::HashSet<_> = inputs.iter().collect();
         for _ in 0..sources.len().min(error_limit.0) {
-            if draw_diagnostics {
-                diagnosticln!("- compiler.err.unsupported.encoding: {encoding_name}");
-            } else {
-                diagnosticln!("error: unsupported encoding: {encoding_name}");
-            }
+            let key = "compiler.err.unsupported.encoding";
+            let line = messages::error_line(draw_diagnostics, key, &[&encoding_name]);
+            diagnosticln!("{line}");
         }
         lint.expected
             .report(Some("compiler.err.unsupported.encoding"));
@@ -409,10 +384,8 @@ fn run() -> Result<ExitCode> {
     };
     let load_module = |path: &Path| -> Result<_> {
         read_input(path)?.map_err(|_| {
-            format!(
-                "{}: unmappable character for encoding {encoding_name}",
-                path.display()
-            )
+            let key = "compiler.warn.illegal.char.for.encoding";
+            format!("{}: {}", path.display(), msg!(key, encoding_name))
         })
     };
     let mut source_texts = crate::hash::HashMap::default();

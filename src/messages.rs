@@ -289,6 +289,29 @@ pub fn prefixed(raw: bool, prefix: &str, key: &str, args: &[&dyn Display]) -> St
     }
 }
 
+/// An unpositioned error: `- key: args` when `raw`, else `error: text`.
+pub fn error_line(raw: bool, key: &str, args: &[&dyn Display]) -> String {
+    if raw {
+        format!("- {}", self::raw(key, args))
+    } else {
+        format!("error: {}", message(key, args))
+    }
+}
+
+/// An unpositioned warning: `- key: args` when `raw`, else `warning: [category] text`.
+pub fn warning_line(raw: bool, category: Option<&str>, key: &str, args: &[&dyn Display]) -> String {
+    if raw {
+        format!("- {}", self::raw(key, args))
+    } else {
+        crate::lint::warn(false, category, key, args)
+    }
+}
+
+/// javac's usage hint after an invalid command line.
+pub fn usage() -> String {
+    launcher("javac.msg.usage", &[&"javac"])
+}
+
 /// A nested `compiler.misc` diagnostic as an argument: `(key: args)` when `raw`, else its text.
 pub fn fragment(raw: bool, key: &str, args: &[&dyn Display]) -> String {
     if raw {

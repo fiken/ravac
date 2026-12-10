@@ -88,7 +88,7 @@ impl<'a> VersionOptions<'a> {
         ] {
             if present {
                 let key = "compiler.err.release.bootclasspath.conflict";
-                diagnosticln!("{}", error_line(false, key, &[&option]));
+                diagnosticln!("{}", messages::error_line(false, key, &[&option]));
                 conflict = true;
             }
         }
@@ -131,7 +131,7 @@ impl<'a> VersionOptions<'a> {
                         self.target.unwrap().1,
                     ),
                 };
-                messages.push(warning_line(raw, None, key, &[&release, &required]));
+                messages.push(messages::warning_line(raw, None, key, &[&release, &required]));
             }
             return Err(invalid);
         }
@@ -139,13 +139,13 @@ impl<'a> VersionOptions<'a> {
         if self.preview {
             if self.source.is_none() && self.release.is_none() {
                 let key = "compiler.err.preview.without.source.or.release";
-                messages.push(error_line(raw, key, &[]));
+                messages.push(messages::error_line(raw, key, &[]));
                 return Err(invalid);
             }
             let latest = self.latest;
             if source != latest {
                 let key = "compiler.err.preview.not.latest";
-                messages.push(error_line(raw, key, &[&source, &latest]));
+                messages.push(messages::error_line(raw, key, &[&source, &latest]));
                 return Err(invalid);
             }
         }
@@ -158,7 +158,7 @@ impl<'a> VersionOptions<'a> {
             }
             if lint.warning_count < lint.warning_limit.0 {
                 let key = format!("compiler.warn.{key}");
-                messages.push(warning_line(raw, Some("options"), &key, args));
+                messages.push(messages::warning_line(raw, Some("options"), &key, args));
             }
             lint.warning_count += 1;
         };
@@ -189,7 +189,7 @@ impl<'a> VersionOptions<'a> {
         for (option, version) in [("source", source), ("target", target)] {
             if version < 8 {
                 let key = format!("compiler.err.option.removed.{option}");
-                messages.push(error_line(raw, &key, &[&name(version), &8]));
+                messages.push(messages::error_line(raw, &key, &[&name(version), &8]));
                 errors = true;
             } else if version == 8 {
                 warning(messages, &format!("option.obsolete.{option}"), &[&8]);
@@ -206,7 +206,7 @@ impl<'a> VersionOptions<'a> {
             ] {
                 if present {
                     let key = "compiler.err.option.not.allowed.with.target";
-                    messages.push(error_line(raw, key, &[&option, &name(target)]));
+                    messages.push(messages::error_line(raw, key, &[&option, &name(target)]));
                     errors = true;
                 }
             }
@@ -234,20 +234,3 @@ impl<'a> VersionOptions<'a> {
     }
 }
 
-/// An unpositioned error: `- key: args` when `raw`, else `error: text`.
-fn error_line(raw: bool, key: &str, args: &[&dyn Display]) -> String {
-    if raw {
-        format!("- {}", messages::diagnostic(true, key, args))
-    } else {
-        messages::prefixed(false, "error: ", key, args)
-    }
-}
-
-/// An unpositioned warning: `- key: args` when `raw`, else `warning: [category] text`.
-fn warning_line(raw: bool, category: Option<&str>, key: &str, args: &[&dyn Display]) -> String {
-    if raw {
-        format!("- {}", messages::diagnostic(true, key, args))
-    } else {
-        crate::lint::warn(false, category, key, args)
-    }
-}

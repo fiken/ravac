@@ -1,5 +1,6 @@
 //! Command line options.
 
+use crate::messages::msg;
 use crate::syntax::Result;
 use crate::{
     arguments, classfile, classpath, compile, console, diagnostics, lint, module, phases,
@@ -286,9 +287,7 @@ impl<'a> Options<'a> {
                     .get_or_insert_with(Default::default)
                     .add(value)
                 {
-                    diagnosticln!(
-                        "error: {message}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
-                    );
+                    diagnosticln!("error: {message}\n{}", crate::messages::usage());
                     return Ok(Err(ExitCode::from(2)));
                 }
             } else if arg == "-sourcepath" || arg == "--source-path" {
@@ -451,21 +450,19 @@ impl<'a> Options<'a> {
                 };
                 if option == "--add-modules" && value.trim_matches(',').is_empty() {
                     let message = if value.is_empty() {
-                        "no value for --add-modules option".to_owned()
+                        msg!("compiler.err.no.value.for.option", option)
                     } else {
-                        format!("bad value for --add-modules option: '{value}'")
+                        msg!("compiler.err.bad.value.for.option", option, value)
                     };
-                    diagnosticln!(
-                        "error: {message}\nUsage: javac <options> <source files>\nuse --help for a list of possible options"
-                    );
+                    diagnosticln!("error: {message}\n{}", crate::messages::usage());
                     return Ok(Err(ExitCode::from(2)));
                 }
                 match option {
                     "--module-version" => {
                         if !module::valid_version(value) {
-                            diagnosticln!(
-                                "error: bad value for --module-version option: '{value}'"
-                            );
+                            let key = "compiler.err.bad.value.for.option";
+                            let args: [&dyn std::fmt::Display; 2] = [&option, &value];
+                            diagnosticln!("{}", crate::messages::error_line(false, key, &args));
                             return Ok(Err(ExitCode::from(2)));
                         }
                         module_version = Some(value.to_owned());
@@ -508,10 +505,9 @@ impl<'a> Options<'a> {
                 || arg.as_encoded_bytes().starts_with(b"-Xlint:")
                 || arg == "--disable-line-doc-comments"
             {
-                diagnosticln!(
-                    "error: invalid flag: {}\nUsage: javac <options> <source files>\nuse --help for a list of possible options",
-                    arg.to_string_lossy()
-                );
+                let flag = arg.to_string_lossy();
+                let line = crate::messages::error_line(false, "compiler.err.invalid.flag", &[&flag]);
+                diagnosticln!("{line}\n{}", crate::messages::usage());
                 return Ok(Err(ExitCode::from(2)));
             } else if arg.to_string_lossy().starts_with('-') {
                 return Err(format!(
