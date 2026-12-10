@@ -1,0 +1,40 @@
+{
+ "project": "kafka",
+ "ref": "4.2.0",
+ "modules": {
+  ":clients": {
+   "compare": {
+    "javac_classes": 2999,
+    "identical": 0,
+    "different": 2999,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 2999 class files"
+   }
+  },
+  ":streams": {
+   "compare": {
+    "javac_classes": 1010,
+    "identical": 0,
+    "different": 1010,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 1010 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/kafka/tests.log",
+  "run": 20037,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 25
+ }
+}

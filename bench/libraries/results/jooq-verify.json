@@ -1,0 +1,27 @@
+{
+ "project": "jooq",
+ "ref": "version-3.21.10",
+ "modules": {
+  "jOOQ": {
+   "compare": {
+    "javac_classes": 3160,
+    "identical": 0,
+    "different": 3160,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 3159 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/jooq/tests.log",
+  "run": 0,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0
+ }
+}

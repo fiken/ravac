@@ -1,0 +1,40 @@
+{
+ "project": "eclipse-collections",
+ "ref": "13.0.0",
+ "modules": {
+  "eclipse-collections-api": {
+   "compare": {
+    "javac_classes": 1539,
+    "identical": 0,
+    "different": 1539,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 1539 class files"
+   }
+  },
+  "eclipse-collections": {
+   "compare": {
+    "javac_classes": 3751,
+    "identical": 0,
+    "different": 3751,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 3751 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/eclipse-collections/tests.log",
+  "run": 167841,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0
+ }
+}

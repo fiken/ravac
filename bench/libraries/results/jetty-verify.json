@@ -1,0 +1,66 @@
+{
+ "project": "jetty",
+ "ref": "jetty-12.1.16",
+ "modules": {
+  "jetty-core/jetty-util": {
+   "compare": {
+    "javac_classes": 405,
+    "identical": 0,
+    "different": 405,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 404 class files"
+   }
+  },
+  "jetty-core/jetty-io": {
+   "compare": {
+    "javac_classes": 236,
+    "identical": 0,
+    "different": 236,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 235 class files"
+   }
+  },
+  "jetty-core/jetty-http": {
+   "compare": {
+    "javac_classes": 240,
+    "identical": 0,
+    "different": 240,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 239 class files"
+   }
+  },
+  "jetty-core/jetty-server": {
+   "compare": {
+    "javac_classes": 341,
+    "identical": 0,
+    "different": 341,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 340 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/jetty/tests.log",
+  "run": 15522,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 135
+ }
+}
