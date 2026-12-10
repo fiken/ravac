@@ -1,6 +1,7 @@
 mod abstracts;
 mod diagnostics;
 use super::*;
+use std::ops::ControlFlow;
 use abstracts::{AbstractArity, MethodGroups};
 
 pub type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
@@ -3768,103 +3769,12 @@ impl<'a> Context<'a, '_> {
         };
         let receiver_type = receiver.ty();
         if methods.len() > 1
-            && let Some((mut index, applicable, ambiguous)) =
+            && let Some((index, applicable, ambiguous)) =
                 self.applicable_overload(receiver_type, methods, args)?
             && (ambiguous.is_none() || !matches!(context, CallContext::ResourceClose))
         {
-            let first = self.diagnostic_count();
-            let mut reported_ambiguity = false;
-            // javac's `methodLogResolveHelper` reports nothing for erroneous arguments.
-            if let Some((previous, last)) = ambiguous
-                && !args.iter().any(|arg| self.erroneous_argument(arg))
-            {
-                // javac goes on with the method its diagnostic names first.
-                if !methods[previous].imported
-                    && methods[previous].owner.name != methods[last].owner.name
-                {
-                    index = last;
-                }
-                if infer::debug() {
-                    eprintln!(
-                        "overload {}: ambiguous (probe {})",
-                        methods[index].name, self.probing_types
-                    );
-                }
-                let (previous, last) = (methods[previous].clone(), methods[last].clone());
-                // javac reports no resolution error for erroneous argument types.
-                if !args.iter().any(|arg| matches!(arg, Expr::Erroneous(..))) {
-                    self.ambiguous_call(offset, &previous, &last, AmbiguousCall::Invocation)?;
-                    reported_ambiguity = true;
-                }
-            }
-            if self.classes.resolution_notes.is_some() {
-                let chosen = applicable.iter().position(|&i| i == index).unwrap_or(0);
-                let listed = applicable.iter().map(|&i| methods[i].clone()).collect();
-                self.preselected_overloads = Some((offset, listed, chosen));
-            }
-            let reported = self.diagnostic_count();
-            let selected = self.select_at(
-                owner,
-                receiver,
-                std::slice::from_mut(&mut methods[index]),
-                args,
-                context,
-                offset,
-                check,
-            );
-            match selected {
-                Ok(Some(call)) => return Ok(Some(call.offset(index))),
-                // javac reports the failure against the chosen overload.
-                Ok(None) if self.diagnostic_count() > first && self.probing_types => {
-                    return Ok(None);
-                }
-                // javac checks the arguments against the method it goes on with, where the typed
-                // arguments could pick the other one.
-                Ok(None)
-                    if reported_ambiguity
-                        && !self.probing_types
-                        && self.diagnostics.as_deref().is_some_and(|d| {
-                            d.len() > reported
-                                && d[reported..]
-                                    .iter()
-                                    .all(|e| !matches!(e.kind, BodyError::Invocation(_)))
-                        }) =>
-                {
-                    if infer::debug() {
-                        eprintln!("overload {}: ambiguous choice fails", methods[index].name);
-                    }
-                    return Ok(None);
-                }
-                Err(_)
-                    if reported_ambiguity
-                        && !self.probing_types
-                        && self.diagnostic_count() == reported
-                        && self.report_inapplicable(
-                            owner,
-                            receiver,
-                            RejectedCandidates::Selected(&methods[index]),
-                            args,
-                            None,
-                            offset,
-                        )?
-                        && self.diagnostic_count() > reported =>
-                {
-                    if infer::debug() {
-                        eprintln!("overload {}: ambiguous choice fails", methods[index].name);
-                    }
-                    return Ok(None);
-                }
-                _ => {}
-            }
-            if infer::debug() {
-                eprintln!(
-                    "overload {}: falls back to typed arguments",
-                    methods[index].name
-                );
-            }
-            // The selection by typed arguments reports the failure.
-            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
-                diagnostics.truncate(first);
+            if let ControlFlow::Break(selected) = self.select_preselected_overload(owner, receiver, methods, args, context, offset, check, index, applicable, ambiguous)? {
+                return Ok(selected);
             }
         }
         if methods.len() > 1
@@ -4644,6 +4554,105 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+
+    /// `select_at` step 1: the overload the JLS 15.12.2 driver picked before typing the arguments.
+    fn select_preselected_overload(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, mut index: usize, applicable: Vec<usize>, ambiguous: Option<(usize, usize)>) -> Result<ControlFlow<Option<SelectedAt>>> {
+        let first = self.diagnostic_count();
+        let mut reported_ambiguity = false;
+        // javac's `methodLogResolveHelper` reports nothing for erroneous arguments.
+        if let Some((previous, last)) = ambiguous
+            && !args.iter().any(|arg| self.erroneous_argument(arg))
+        {
+            // javac goes on with the method its diagnostic names first.
+            if !methods[previous].imported
+                && methods[previous].owner.name != methods[last].owner.name
+            {
+                index = last;
+            }
+            if infer::debug() {
+                eprintln!(
+                    "overload {}: ambiguous (probe {})",
+                    methods[index].name, self.probing_types
+                );
+            }
+            let (previous, last) = (methods[previous].clone(), methods[last].clone());
+            // javac reports no resolution error for erroneous argument types.
+            if !args.iter().any(|arg| matches!(arg, Expr::Erroneous(..))) {
+                self.ambiguous_call(offset, &previous, &last, AmbiguousCall::Invocation)?;
+                reported_ambiguity = true;
+            }
+        }
+        if self.classes.resolution_notes.is_some() {
+            let chosen = applicable.iter().position(|&i| i == index).unwrap_or(0);
+            let listed = applicable.iter().map(|&i| methods[i].clone()).collect();
+            self.preselected_overloads = Some((offset, listed, chosen));
+        }
+        let reported = self.diagnostic_count();
+        let selected = self.select_at(
+            owner,
+            receiver,
+            std::slice::from_mut(&mut methods[index]),
+            args,
+            context,
+            offset,
+            check,
+        );
+        match selected {
+            Ok(Some(call)) => return Ok(ControlFlow::Break(Some(call.offset(index)))),
+            // javac reports the failure against the chosen overload.
+            Ok(None) if self.diagnostic_count() > first && self.probing_types => {
+                return Ok(ControlFlow::Break(None));
+            }
+            // javac checks the arguments against the method it goes on with, where the typed
+            // arguments could pick the other one.
+            Ok(None)
+                if reported_ambiguity
+                    && !self.probing_types
+                    && self.diagnostics.as_deref().is_some_and(|d| {
+                        d.len() > reported
+                            && d[reported..]
+                                .iter()
+                                .all(|e| !matches!(e.kind, BodyError::Invocation(_)))
+                    }) =>
+            {
+                if infer::debug() {
+                    eprintln!("overload {}: ambiguous choice fails", methods[index].name);
+                }
+                return Ok(ControlFlow::Break(None));
+            }
+            Err(_)
+                if reported_ambiguity
+                    && !self.probing_types
+                    && self.diagnostic_count() == reported
+                    && self.report_inapplicable(
+                        owner,
+                        receiver,
+                        RejectedCandidates::Selected(&methods[index]),
+                        args,
+                        None,
+                        offset,
+                    )?
+                    && self.diagnostic_count() > reported =>
+            {
+                if infer::debug() {
+                    eprintln!("overload {}: ambiguous choice fails", methods[index].name);
+                }
+                return Ok(ControlFlow::Break(None));
+            }
+            _ => {}
+        }
+        if infer::debug() {
+            eprintln!(
+                "overload {}: falls back to typed arguments",
+                methods[index].name
+            );
+        }
+        // The selection by typed arguments reports the failure.
+        if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+            diagnostics.truncate(first);
+        }
+        Ok(ControlFlow::Continue(()))
     }
     /// JLS 15.12.2.2–.5 before any argument is typed against a candidate: the most specific
     /// of the candidates applicable in the first phase that has any. `None` leaves the choice
