@@ -1509,7 +1509,9 @@ impl Imports {
             return Ok(Self::binary_name(package, name, lookup, qualifiers)?);
         }
         if let Some(binary) = self.lexical_type(name, lookup, None)? {
-            let top_level = binary.strip_prefix(package).map(|b| b.trim_start_matches('/'))
+            let top_level = binary
+                .strip_prefix(package)
+                .map(|b| b.trim_start_matches('/'))
                 == Some(name);
             if phase == ImportPhase::Attr
                 && top_level
@@ -1730,6 +1732,22 @@ pub struct Field {
     pub name: String,
     pub ty: Type,
     pub flags: u16,
+}
+
+impl Type {
+    /// Stands for javac's error type: a class that lookups never find, named by the type's class.
+    pub(crate) fn erroneous_class(ty: &Type) -> Type {
+        let simple = ty
+            .class_name()
+            .map(|name| {
+                name.rsplit(['/', '$'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .unwrap_or_default();
+        Type::Object(format!("<erroneous>/{simple}"))
+    }
 }
 
 impl Field {
@@ -3382,6 +3400,8 @@ impl HeaderReads {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    /// Member types replaced by `Type::erroneous_class`.
+    pub erroneous_declarations: bool,
     /// Classes in entering order with the start of their body.
     pub class_bodies: Vec<(usize, String, usize)>,
     /// Types named outside bodies, by entering index of the class, offset and binary name.
@@ -6351,6 +6371,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 (Type::Void, "<init>".into(), return_offset)
             } else {
+                let type_issues = self.checks.enter_issues.len();
                 let ty = if self.take("void") {
                     Type::Void
                 } else if class.definition.is_some() {
@@ -6433,6 +6454,17 @@ impl<'a> Parser<'a> {
                     Err(err) if !self.recover_syntax_error() => return Err(err),
                     // javac's `ident()` reports the name and continues.
                     Err(_) => format!("<error:{}>", self.pos),
+                };
+                let issues = &self.checks.enter_issues[type_issues..];
+                let ty = if issues
+                    .iter()
+                    .any(missing::EnterIssue::erroneous_resolved_type)
+                    && !issues.iter().any(missing::EnterIssue::unresolved)
+                {
+                    self.checks.erroneous_declarations = true;
+                    Type::erroneous_class(&ty)
+                } else {
+                    ty
                 };
                 (ty, name, name_offset)
             };
@@ -6807,6 +6839,17 @@ impl<'a> Parser<'a> {
                     };
                     self.scoping_annotations(type_start, &parameter, &modifiers, true)?;
                     self.annotate_raw_type(type_start, &parameter, &modifiers, true)?;
+                    let issues = &self.checks.enter_issues[issues_before..];
+                    let parameter = if issues
+                        .iter()
+                        .any(missing::EnterIssue::erroneous_resolved_type)
+                        && !issues.iter().any(missing::EnterIssue::unresolved)
+                    {
+                        self.checks.erroneous_declarations = true;
+                        Type::erroneous_class(&parameter)
+                    } else {
+                        parameter
+                    };
                     let (dims, varargs) = if void_parameter && self.peek() != "..." {
                         (0, false)
                     } else {

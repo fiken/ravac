@@ -290,10 +290,16 @@ pub fn in_completion_order<'a>(
     if phase != Phase::Declaration || checks.signature_refs.is_empty() || ordered.is_empty() {
         return ordered;
     }
-    let bodies: HashMap<usize, usize> =
-        checks.class_bodies.iter().map(|(i, _, body)| (*i, *body)).collect();
-    let by_name: HashMap<&str, usize> =
-        checks.class_bodies.iter().map(|(i, name, _)| (name.as_str(), *i)).collect();
+    let bodies: HashMap<usize, usize> = checks
+        .class_bodies
+        .iter()
+        .map(|(i, _, body)| (*i, *body))
+        .collect();
+    let by_name: HashMap<&str, usize> = checks
+        .class_bodies
+        .iter()
+        .map(|(i, name, _)| (name.as_str(), *i))
+        .collect();
     let mut refs: HashMap<usize, Vec<(usize, usize)>> = HashMap::default();
     for (class, offset, name) in &checks.signature_refs {
         if let Some(&target) = by_name.get(name.as_str())
@@ -539,6 +545,13 @@ impl EnterIssue {
             return true;
         }
         false
+    }
+
+    /// A resolved type that javac's Attr turns into an error type: invalid type arguments or a
+    /// private class. Qualified access is only known after `resolve_access`.
+    pub(super) fn erroneous_resolved_type(&self) -> bool {
+        !self.annotation
+            && (self.invalid_type_tree() || matches!(self.problem, Problem::Inaccessible { .. }))
     }
 
     /// A type in the declaration itself is missing, beyond any missing annotation.

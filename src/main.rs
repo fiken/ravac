@@ -2719,9 +2719,10 @@ fn compile_sources(
             let mut imports = std::mem::take(&mut import_errors);
             for (file, &slot) in import_slots.take().iter().enumerate().rev() {
                 // javac checks the imports of files without classes after all classes.
-                let classless = units.iter().zip(&origins).all(|(unit, &origin)| {
-                    origin != file || unit.name.ends_with("package-info")
-                });
+                let classless = units
+                    .iter()
+                    .zip(&origins)
+                    .all(|(unit, &origin)| origin != file || unit.name.ends_with("package-info"));
                 if classless {
                     continue;
                 }
@@ -2833,6 +2834,10 @@ fn compile_sources(
             }
             classes.recover_missing = true;
         }
+    }
+    // javac's error types for members declared with an invalid or inaccessible type.
+    if source_checks.iter().any(|c| c.erroneous_declarations) {
+        classes.recover_missing = true;
     }
     if diagnostics.is_empty() && errors.is_empty() && !import_errors.is_empty() {
         recoverable = true;
