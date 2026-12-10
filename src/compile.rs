@@ -1558,6 +1558,7 @@ pub fn compile_shared<'a>(
     let owners = hierarchy::bridge_search_order(class, classes);
     pool.sort_bridges(|bridge| hierarchy::bridge_rank(&owners, bridge));
     if classes.compiler_level < 24 {
+        protected::number_lambda_accesses(class, classes, &mut pool);
         pool.order_lambdas();
     } else {
         // javac 23+ runs LambdaToMethod after Lower, over the members in source order.

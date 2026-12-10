@@ -439,33 +439,70 @@ impl<'a> Context<'a, '_> {
             outer.entries.extend(frame.entries);
             return;
         }
-        let mut renames = HashMap::default();
-        for (key, host, placeholder) in frame.entries {
-            let Ok(host) = self.classes.get(&host) else {
-                continue;
-            };
-            let number = access_number(self.classes, host, key);
-            let mut bridges = host.protected_calls.borrow_mut();
-            let taken: Vec<usize> = bridges
-                .iter()
-                .filter(|b| b.order.0 == number)
-                .map(|b| b.order.1)
-                .collect();
-            for bridge in bridges.iter_mut().filter(|b| b.order.0 == placeholder) {
-                let code = bridge.order.1;
-                let name = format!("access${number}{}{}", code / 10, code % 10);
-                renames.insert(bridge.bridge.name.clone(), name.clone());
-                bridge.bridge.name = name;
-                bridge.order.0 = number;
-                bridge.sequence = next_sequence(self.classes);
-                if taken.contains(&code) {
-                    bridge.used = false;
-                }
+        number_accesses(self.classes, self.pool, frame.entries);
+    }
+
+    /// Holds back the numbers of access methods in a lambda body: javac 21 appends lambda
+    /// methods to the class, so `Lower` reaches them last.
+    pub(super) fn defer_lambda_accesses(&mut self) {
+        if self.classes.compiler_level < 24 && self.pool.emitting {
+            self.access_frames.push(AccessFrame::default());
+        }
+    }
+
+    /// Ends the frame [`Self::defer_lambda_accesses`] pushed above `depth` frames.
+    pub(super) fn finish_lambda_accesses(&mut self, depth: usize) {
+        if self.classes.compiler_level < 24 && self.pool.emitting {
+            while self.access_frames.len() > depth + 1 {
+                self.number_receiver_accesses();
+            }
+            if let Some(frame) = self.access_frames.pop() {
+                let mut lambdas = self.classes.lambda_accesses.borrow_mut();
+                lambdas
+                    .entry(self.class.name.clone())
+                    .or_default()
+                    .push(frame.entries);
             }
         }
-        if !renames.is_empty() {
-            self.pool.rename_utf8(&renames);
+    }
+}
+
+/// Numbers the access methods of the class's lambda bodies in javac 21's order: it prepends
+/// each lambda method once its body is translated.
+pub(super) fn number_lambda_accesses(class: &Class, classes: &Classes<'_>, pool: &mut Pool) {
+    let lambdas = classes.lambda_accesses.borrow_mut().remove(&class.name);
+    for entries in lambdas.into_iter().flatten().rev() {
+        number_accesses(classes, pool, entries);
+    }
+}
+
+fn number_accesses(classes: &Classes<'_>, pool: &mut Pool, entries: Vec<(String, String, usize)>) {
+    let mut renames = HashMap::default();
+    for (key, host, placeholder) in entries {
+        let Ok(host) = classes.get(&host) else {
+            continue;
+        };
+        let number = access_number(classes, host, key);
+        let mut bridges = host.protected_calls.borrow_mut();
+        let taken: Vec<usize> = bridges
+            .iter()
+            .filter(|b| b.order.0 == number)
+            .map(|b| b.order.1)
+            .collect();
+        for bridge in bridges.iter_mut().filter(|b| b.order.0 == placeholder) {
+            let code = bridge.order.1;
+            let name = format!("access${number}{}{}", code / 10, code % 10);
+            renames.insert(bridge.bridge.name.clone(), name.clone());
+            bridge.bridge.name = name;
+            bridge.order.0 = number;
+            bridge.sequence = next_sequence(classes);
+            if taken.contains(&code) {
+                bridge.used = false;
+            }
         }
+    }
+    if !renames.is_empty() {
+        pool.rename_utf8(&renames);
     }
 }
 

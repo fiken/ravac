@@ -1134,6 +1134,8 @@ pub struct Classes<'a> {
     pub access_numbers: RefCell<HashMap<String, Vec<String>>>,
     pub access_placeholders: std::cell::Cell<usize>,
     pub access_sequence: std::cell::Cell<usize>,
+    /// Access methods first used in each class's lambda bodies, by lambda.
+    pub lambda_accesses: RefCell<HashMap<String, Vec<Vec<(String, String, usize)>>>>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
@@ -1296,6 +1298,7 @@ impl<'a> Classes<'a> {
             access_numbers: Default::default(),
             access_placeholders: Default::default(),
             access_sequence: Default::default(),
+            lambda_accesses: Default::default(),
             local_groups: Default::default(),
             local_hosts: Default::default(),
             local_outputs: Default::default(),

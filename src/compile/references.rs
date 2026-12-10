@@ -1611,6 +1611,7 @@ impl<'a> Context<'a, '_> {
         inner.lambda_throws = lambda_throws.as_deref();
         inner.lambda_site = Some(lambda.offset);
         inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
+        inner.defer_lambda_accesses();
         inner.lambda_argument = argument;
         if self.classes.lint_try {
             for (name, _) in &method.params[..capture_count] {
@@ -1788,6 +1789,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         inner.finish_record_region(record_scope, false)?;
+        inner.finish_lambda_accesses(0);
         if let (Some(errors), Some(uncaught)) = (&mut inner.diagnostics, inner.uncaught.take()) {
             errors.append(uncaught);
         }
@@ -4562,6 +4564,9 @@ impl<'a> Context<'a, '_> {
             }
         }
         let is_static = method.flags & STATIC != 0;
+        // javac turns such a reference into a lambda.
+        let depth = self.access_frames.len();
+        self.defer_lambda_accesses();
         let bridge = if let Some(target) = super_target {
             target
                 .bridged(self.class)
@@ -4570,6 +4575,7 @@ impl<'a> Context<'a, '_> {
             (method.access_from.name != self.class.name)
                 .then(|| self.protected_call_index(&method, Some(offset)))
         };
+        self.finish_lambda_accesses(depth);
         let sam_owner = functional.descriptor.owner;
         let serial = functional
             .serializable()
