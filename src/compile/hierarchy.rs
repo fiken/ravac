@@ -145,9 +145,22 @@ pub(crate) fn check_inheritance(
         } else {
             // Attr checks local and anonymous classes with their bodies.
             if root.local.is_none() && root.anonymous.is_none() {
+                let mut found = vec![];
                 check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
-                    report(file, offset, msg)
+                    found.push((offset, msg))
                 })?;
+                // javac's Attr goes on after a final superclass.
+                let final_only = found.iter().all(|(_, msg)| {
+                    msg.starts_with("compiler.err.cant.inherit.from.final")
+                        || msg.starts_with("cannot inherit from final")
+                });
+                for (offset, msg) in found {
+                    if final_only {
+                        recovered.push((file, offset, msg));
+                    } else {
+                        report(file, offset, msg);
+                    }
+                }
             } else {
                 check_supertype_kinds(root, sites, classes, raw, |offset, msg| {
                     local.push((file, offset, msg))

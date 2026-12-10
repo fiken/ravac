@@ -1041,11 +1041,14 @@ pub fn compile_shared<'a>(
         if local_header && parent.flags & 0x0200 != 0 {
             return Ok(None);
         }
-        // With missing types, javac reports a final superclass and attributes the class.
-        if diagnostics.is_none()
-            || !local_header && (!classes.recover_missing || parent.flags & 0x0200 != 0)
+        // javac reports a final superclass and attributes the class.
+        if diagnostics.is_none() && classes.recover_missing
+            || !local_header && parent.flags & 0x0200 != 0
         {
             return Err(format!("invalid superclass {}", parent.name));
+        }
+        if diagnostics.is_none() {
+            return Ok(None);
         }
     }
     let interfaces = hierarchy::interfaces(class, &supers, classes)?;
@@ -2331,6 +2334,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     first => first.and_then(|s| s.offset),
                 };
                 let explicit_super = matches!(body.first().map(|s| &s.kind), Some(Stmt::Super(..)));
+                let this_call = matches!(body.first().map(|s| &s.kind), Some(Stmt::This(..)));
                 let access_site = match body.first().map(|s| &s.kind) {
                     Some(Stmt::This(args) | Stmt::Super(_, args)) => Some(args.offset),
                     _ => self
@@ -2418,249 +2422,265 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.code.op(0x2a, 1);
                     ("()V".into(), 0)
                 } else {
-                    let owner = self.classes.get(owner_name)?;
-                    // Enter reported an inaccessible superclass. javac treats it as erroneous and
-                    // skips constructor lookup.
-                    if !self.type_accessible(owner)? {
-                        if self.diagnostics.is_none() && !self.classes.entered_with_errors {
-                            return Err(format!("inaccessible superclass '{owner_name}'"));
+                    'call: {
+                        let owner = self.classes.get(owner_name)?;
+                        // Enter reported an inaccessible superclass. javac treats it as erroneous and
+                        // skips constructor lookup.
+                        if !self.type_accessible(owner)? {
+                            if self.diagnostics.is_none() && !self.classes.entered_with_errors {
+                                return Err(format!("inaccessible superclass '{owner_name}'"));
+                            }
+                            return Ok(None);
                         }
-                        return Ok(None);
-                    }
-                    if self.classes.compiler_level >= 24
-                        && self.class.local_crosses_static(owner, false)
-                    {
-                        self.case_error(
-                            if explicit_super {
+                        if self.classes.compiler_level >= 24
+                            && self.class.local_crosses_static(owner, false)
+                        {
+                            self.case_error(
+                                if explicit_super {
+                                    constructor_site
+                                } else {
+                                    access_site
+                                }
+                                .unwrap_or_default(),
+                                BodyError::LocalInStatic(
+                                    owner.local.as_ref().unwrap().name.clone(),
+                                ),
+                            )?;
+                            return Ok(None);
+                        }
+                        let implicit_outer = if qualifier.is_none()
+                            && let Some(required) = owner.outer_instance()
+                        {
+                            let site = if explicit_super {
                                 constructor_site
                             } else {
                                 access_site
                             }
-                            .unwrap_or_default(),
-                            BodyError::LocalInStatic(owner.local.as_ref().unwrap().name.clone()),
-                        )?;
-                        return Ok(None);
-                    }
-                    let implicit_outer = if qualifier.is_none()
-                        && let Some(required) = owner.outer_instance()
-                    {
-                        let site = if explicit_super {
-                            constructor_site
+                            .unwrap_or_default();
+                            match self.enclosing_instance_from(owner, true)? {
+                                None => {
+                                    self.attribution_error(
+                                        site,
+                                        BodyError::EnclosingInstanceRequired(owner_name.to_owned()),
+                                    );
+                                    return Ok(None);
+                                }
+                                Some((_, true)) => {
+                                    self.non_static_variable("this", Some(site))?;
+                                    return Ok(None);
+                                }
+                                Some(_) if self.class.flags & STATIC != 0 => {
+                                    self.classes.lower_errors.borrow_mut().push(BodyDiagnostic {
+                                        offset: access_site.unwrap_or_default(),
+                                        kind: BodyError::NoEnclosingInstance(required.to_owned()),
+                                    });
+                                    None
+                                }
+                                Some((scope, false)) => Some(scope),
+                            }
                         } else {
-                            access_site
-                        }
-                        .unwrap_or_default();
-                        match self.enclosing_instance_from(owner, true)? {
-                            None => {
-                                self.attribution_error(
-                                    site,
-                                    BodyError::EnclosingInstanceRequired(owner_name.to_owned()),
+                            None
+                        };
+                        let receiver = self.lexical_instance_type(self.class)?;
+                        let qualified_outer = if let Some(base) = qualifier
+                            && owner.outer_instance().is_none()
+                            && self.diagnostics.is_some()
+                        {
+                            self.attribution_error(
+                                constructor_site.unwrap_or_default(),
+                                BodyError::IllegalQualifiedSuper(owner.name.clone()),
+                            );
+                            // javac attributes the qualifier against the superclass type.
+                            let site = generics::as_super(self.classes, &receiver, &owner.name)?
+                                .unwrap_or_else(|| Type::Object(owner.name.clone()));
+                            if let Some(at) = erasure::read_site(base) {
+                                let depth = self.code.stack_depth();
+                                self.checked_assignment_at(base, &site, Some(at))?;
+                                while self.code.stack_depth() > depth {
+                                    self.code.op(0x57, -1);
+                                }
+                            } else {
+                                self.diagnose_argument_expressions(
+                                    std::slice::from_ref(base),
+                                    false,
                                 );
-                                return Ok(None);
                             }
-                            Some((_, true)) => {
-                                self.non_static_variable("this", Some(site))?;
-                                return Ok(None);
-                            }
-                            Some(_) if self.class.flags & STATIC != 0 => {
-                                self.classes.lower_errors.borrow_mut().push(BodyDiagnostic {
-                                    offset: access_site.unwrap_or_default(),
-                                    kind: BodyError::NoEnclosingInstance(required.to_owned()),
-                                });
-                                None
-                            }
-                            Some((scope, false)) => Some(scope),
-                        }
-                    } else {
-                        None
-                    };
-                    let receiver = self.lexical_instance_type(self.class)?;
-                    let qualified_outer = if let Some(base) = qualifier
-                        && owner.outer_instance().is_none()
-                        && self.diagnostics.is_some()
-                    {
-                        self.attribution_error(
-                            constructor_site.unwrap_or_default(),
-                            BodyError::IllegalQualifiedSuper(owner.name.clone()),
-                        );
-                        // javac attributes the qualifier against the superclass type.
-                        let site = generics::as_super(self.classes, &receiver, &owner.name)?
-                            .unwrap_or_else(|| Type::Object(owner.name.clone()));
-                        if let Some(at) = erasure::read_site(base) {
-                            let depth = self.code.stack_depth();
-                            self.checked_assignment_at(base, &site, Some(at))?;
-                            while self.code.stack_depth() > depth {
-                                self.code.op(0x57, -1);
-                            }
-                        } else {
-                            self.diagnose_argument_expressions(std::slice::from_ref(base), false);
-                        }
-                        None
-                    } else if let Some(base) = qualifier {
-                        let outer = owner.outer_instance().ok_or_else(|| {
-                            format!("{} does not take an enclosing instance", owner.name)
-                        })?;
-                        let required =
-                            match generics::as_super(self.classes, &receiver, &owner.name)? {
-                                Some(Type::Member(enclosing, _)) => *enclosing,
-                                _ => Type::Object(outer.to_owned()),
-                            };
-                        let qualify = |this: &mut Self| -> Result<()> {
-                            // javac attributes the qualifier against the enclosing type.
-                            if this.diagnostics.is_some()
-                                && let Some(at) = erasure::read_site(base)
-                            {
-                                let actual =
-                                    this.deferring_read(base, |s| s.target_expr(base, &required))?;
-                                this.coerce_erased_read(base, &required)?;
-                                let actual =
-                                    generics::capture_conversion(this.classes, actual, base);
-                                this.convert_assignment_at(&actual, &required, base, Some(at))?;
-                                this.check_not_null(None);
-                                return Ok(());
-                            }
-                            let context = CallContext::standalone(base);
-                            let actual = this.invocation_expr(base, context)?;
-                            if actual.class_name().is_none() {
-                                return Err("a superclass constructor qualifier requires an \
+                            None
+                        } else if let Some(base) = qualifier {
+                            let outer = owner.outer_instance().ok_or_else(|| {
+                                format!("{} does not take an enclosing instance", owner.name)
+                            })?;
+                            let required =
+                                match generics::as_super(self.classes, &receiver, &owner.name)? {
+                                    Some(Type::Member(enclosing, _)) => *enclosing,
+                                    _ => Type::Object(outer.to_owned()),
+                                };
+                            let qualify = |this: &mut Self| -> Result<()> {
+                                // javac attributes the qualifier against the enclosing type.
+                                if this.diagnostics.is_some()
+                                    && let Some(at) = erasure::read_site(base)
+                                {
+                                    let actual = this
+                                        .deferring_read(base, |s| s.target_expr(base, &required))?;
+                                    this.coerce_erased_read(base, &required)?;
+                                    let actual =
+                                        generics::capture_conversion(this.classes, actual, base);
+                                    this.convert_assignment_at(&actual, &required, base, Some(at))?;
+                                    this.check_not_null(None);
+                                    return Ok(());
+                                }
+                                let context = CallContext::standalone(base);
+                                let actual = this.invocation_expr(base, context)?;
+                                if actual.class_name().is_none() {
+                                    return Err("a superclass constructor qualifier requires an \
                                             enclosing object"
-                                    .into());
+                                        .into());
+                                }
+                                this.convert(&actual, &required)?;
+                                // Attr.makeNullCheck skips a `new` instance.
+                                if !matches!(
+                                    base,
+                                    Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+                                ) {
+                                    this.check_not_null(None);
+                                }
+                                Ok(())
+                            };
+                            // Lower passes the qualifier as the first argument, after `this`.
+                            if base.contains_switch() || args.iter().any(Expr::contains_switch) {
+                                qualify(&mut self)?;
+                                let slot = self.declare("<super qualifier>", &required)?;
+                                self.code.store(slot, &required)?;
+                                Some((Err(slot), required))
+                            } else {
+                                let (result, code) = self.nested_code_ahead(1, qualify);
+                                result?;
+                                Some((Ok(code), required))
                             }
-                            this.convert(&actual, &required)?;
-                            // Attr.makeNullCheck skips a `new` instance.
-                            if !matches!(
-                                base,
-                                Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
-                            ) {
-                                this.check_not_null(None);
-                            }
-                            Ok(())
-                        };
-                        // Lower passes the qualifier as the first argument, after `this`.
-                        if base.contains_switch() || args.iter().any(Expr::contains_switch) {
-                            qualify(&mut self)?;
-                            let slot = self.declare("<super qualifier>", &required)?;
-                            self.code.store(slot, &required)?;
-                            Some((Err(slot), required))
                         } else {
-                            let (result, code) = self.nested_code_ahead(1, qualify);
-                            result?;
-                            Some((Ok(code), required))
-                        }
-                    } else {
-                        None
-                    };
-                    let Some(mut candidates) = self.constructor_candidates(
-                        owner,
-                        Some(&receiver),
-                        args,
-                        explicit,
-                        if explicit.is_some() {
-                            constructor_site
-                        } else {
-                            access_site
-                        },
-                        calls::ConstructorUse::Super,
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    let mut saved = SavedCallArguments::default();
-                    let input_args = args;
-                    let args = if args.iter().any(Expr::branches) {
-                        let Some(params) =
-                            self.with_argument_positions((positions, call_paren), |this| {
-                                this.branch_parameters(
-                                    owner,
-                                    calls::ReceiverType::Lexical(Some(&receiver)),
-                                    &mut candidates,
-                                    args,
-                                    (constructor_site, last_arg),
-                                    None,
-                                    None,
-                                )
-                            })?
-                        else {
-                            return Ok(None);
+                            None
                         };
-                        let storage = if args.iter().any(Expr::contains_switch) {
-                            ArgumentStorage::Locals
-                        } else {
-                            ArgumentStorage::Buffers
-                        };
-                        saved = self.save_call_arguments(args, &params, storage)?;
-                        saved.names.as_slice()
-                    } else {
-                        args
-                    };
-                    self.code.op(0x2a, 1);
-                    let mut below = vec![Held::UninitializedThis];
-                    if let Some((qualifier, ty)) = qualified_outer {
-                        match qualifier {
-                            Ok(code) => self.append_qualifier(code, &below)?,
-                            Err(slot) => self.code.load(slot, &ty)?,
-                        }
-                        below.push(Held::Value(ty));
-                    } else if let Some(scope) = implicit_outer {
-                        self.load_lexical_this(scope)?;
-                        below.push(Held::Value(Type::Object(scope.name.clone())));
-                    } else if owner.outer_instance().is_some() {
-                        self.code.op(0x01, 1);
-                        below.push(Held::Value(Type::Null));
-                    }
-                    let Some(mut call) =
-                        self.with_argument_positions((positions, call_paren), |this| {
-                            this.select(
-                                owner,
-                                calls::ReceiverType::Lexical(Some(&receiver)),
-                                &mut candidates,
-                                args,
-                                CallContext::Infer,
-                                constructor_site.or(access_site),
-                                calls::ArgumentCheck::Invocation {
-                                    originals: Some(input_args),
-                                    unchecked: saved.unchecked,
-                                    explicit: None,
-                                },
-                            )
-                        })?
-                    else {
-                        return Ok(None);
-                    };
-                    if last_arg.is_some() {
-                        self.source_call(access_site, &call, &Type::Void);
-                    }
-                    let method = call.method;
-                    call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
-                    call.warn_identity(&self, explicit, positions.unwrap_or_default());
-                    call.warn_unsafe_varargs(&self, args, positions.unwrap_or_default());
-                    if self.pool.emitting
-                        && let (Some(at), Some(end), Some(positions)) =
-                            (access_site, call_end, positions)
-                        && (!call.errors.invalid_value() && !saved.errors.invalid_value()
-                            || call.recovered_names())
-                    {
-                        call.report_warnings(self.classes, at, end, positions);
-                    }
-                    let offset = constructor_site
-                        .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
-                    if self.pool.emitting {
-                        crate::lint::api::method(
-                            self.classes,
-                            self.class,
+                        let Some(mut candidates) = self.constructor_candidates(
                             owner,
-                            method,
-                            if last_arg.is_some() {
+                            Some(&receiver),
+                            args,
+                            explicit,
+                            if explicit.is_some() {
                                 constructor_site
                             } else {
                                 access_site
                             },
-                            None,
-                        );
+                            calls::ConstructorUse::Super,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        let mut saved = SavedCallArguments::default();
+                        let input_args = args;
+                        let args = if args.iter().any(Expr::branches) {
+                            let Some(params) =
+                                self.with_argument_positions((positions, call_paren), |this| {
+                                    this.branch_parameters(
+                                        owner,
+                                        calls::ReceiverType::Lexical(Some(&receiver)),
+                                        &mut candidates,
+                                        args,
+                                        (constructor_site, last_arg),
+                                        None,
+                                        None,
+                                    )
+                                })?
+                            else {
+                                return Ok(None);
+                            };
+                            let storage = if args.iter().any(Expr::contains_switch) {
+                                ArgumentStorage::Locals
+                            } else {
+                                ArgumentStorage::Buffers
+                            };
+                            saved = self.save_call_arguments(args, &params, storage)?;
+                            saved.names.as_slice()
+                        } else {
+                            args
+                        };
+                        self.code.op(0x2a, 1);
+                        let mut below = vec![Held::UninitializedThis];
+                        if let Some((qualifier, ty)) = qualified_outer {
+                            match qualifier {
+                                Ok(code) => self.append_qualifier(code, &below)?,
+                                Err(slot) => self.code.load(slot, &ty)?,
+                            }
+                            below.push(Held::Value(ty));
+                        } else if let Some(scope) = implicit_outer {
+                            self.load_lexical_this(scope)?;
+                            below.push(Held::Value(Type::Object(scope.name.clone())));
+                        } else if owner.outer_instance().is_some() {
+                            self.code.op(0x01, 1);
+                            below.push(Held::Value(Type::Null));
+                        }
+                        let Some(mut call) =
+                            self.with_argument_positions((positions, call_paren), |this| {
+                                this.select(
+                                    owner,
+                                    calls::ReceiverType::Lexical(Some(&receiver)),
+                                    &mut candidates,
+                                    args,
+                                    CallContext::Infer,
+                                    // javac reports an implicit `super()` at the constructor body.
+                                    if explicit_super || this_call {
+                                        constructor_site.or(access_site)
+                                    } else {
+                                        access_site
+                                    },
+                                    calls::ArgumentCheck::Invocation {
+                                        originals: Some(input_args),
+                                        unchecked: saved.unchecked,
+                                        explicit: None,
+                                    },
+                                )
+                            })?
+                        else {
+                            // javac attributes the rest of the body after a failed `super(...)`.
+                            if self.diagnostics.is_none() || this_call {
+                                return Ok(None);
+                            }
+                            break 'call (String::from("()V"), below.len() as i32 - 1);
+                        };
+                        if last_arg.is_some() {
+                            self.source_call(access_site, &call, &Type::Void);
+                        }
+                        let method = call.method;
+                        call.check_varargs_access(&mut self, access_site, None, &saved.types)?;
+                        call.warn_identity(&self, explicit, positions.unwrap_or_default());
+                        call.warn_unsafe_varargs(&self, args, positions.unwrap_or_default());
+                        if self.pool.emitting
+                            && let (Some(at), Some(end), Some(positions)) =
+                                (access_site, call_end, positions)
+                            && (!call.errors.invalid_value() && !saved.errors.invalid_value()
+                                || call.recovered_names())
+                        {
+                            call.report_warnings(self.classes, at, end, positions);
+                        }
+                        let offset = constructor_site
+                            .or_else(|| self.class.hierarchy_sites.as_ref().map(|s| s.declaration));
+                        if self.pool.emitting {
+                            crate::lint::api::method(
+                                self.classes,
+                                self.class,
+                                owner,
+                                method,
+                                if last_arg.is_some() {
+                                    constructor_site
+                                } else {
+                                    access_site
+                                },
+                                None,
+                            );
+                        }
+                        call.stack_arguments(std::mem::take(&mut saved.code), below);
+                        call.emit_arguments(&mut self, offset, last_arg)?;
+                        self.constructor_call(owner, method)?
                     }
-                    call.stack_arguments(std::mem::take(&mut saved.code), below);
-                    call.emit_arguments(&mut self, offset, last_arg)?;
-                    self.constructor_call(owner, method)?
                 };
                 self.truncate_locals(scope);
                 self.before_super = false;
