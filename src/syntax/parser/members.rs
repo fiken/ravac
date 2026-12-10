@@ -500,7 +500,7 @@ impl<'a> Parser<'a> {
                     Ok(name) => name,
                     Err(err) if !self.recover_syntax_error() => return Err(err),
                     // javac's `ident()` reports the name and continues.
-                    Err(_) => format!("<error:{}>", self.pos),
+                    Err(_) => error_name(self.pos),
                 };
                 let issues = &self.checks.enter_issues[type_issues..];
                 let ty = if issues
@@ -775,9 +775,7 @@ impl<'a> Parser<'a> {
                     } else {
                         match self.name() {
                             Ok(name) => name,
-                            Err(_) if self.recover_syntax_error() => {
-                                format!("<error:{}>", self.pos)
-                            }
+                            Err(_) if self.recover_syntax_error() => error_name(self.pos),
                             Err(err) => return Err(err),
                         }
                     };
@@ -1001,14 +999,14 @@ impl<'a> Parser<'a> {
                             self.previous_end(),
                             DeclarationError::MissingIdentifier,
                         );
-                        format!("<error:{}>", self.pos)
+                        error_name(self.pos)
                     } else {
                         match self.name() {
                             Ok(name) => name,
                             // javac's `ident()` reports the name and continues.
                             Err(_) if self.recover_syntax_error() => {
                                 recovered_name = true;
-                                format!("<error:{}>", self.pos)
+                                error_name(self.pos)
                             }
                             Err(err) => return Err(err),
                         }

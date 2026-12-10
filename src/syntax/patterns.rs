@@ -391,7 +391,7 @@ impl Parser<'_> {
             if !missing_type {
                 self.expected_after_token(DeclarationError::MissingBindingName);
             }
-            format!("<error:{}>", self.pos)
+            error_name(self.pos)
         } else {
             self.name()?
         };

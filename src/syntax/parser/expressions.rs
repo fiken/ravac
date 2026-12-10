@@ -179,7 +179,7 @@ impl<'a> Parser<'a> {
         if !explicit && self.words[start + 1].1 == "." {
             self.report_syntax_error(self.words[start].0, DeclarationError::MissingBindingName);
             self.declared_prefix(&mut vec![])?;
-            return Ok(Some(format!("<error:{start}>")));
+            return Ok(Some(error_name(start)));
         }
         let name = self.binding_name()?;
         if self.peek() == "." {
@@ -301,7 +301,7 @@ impl<'a> Parser<'a> {
                     }
                     let name = self.pos;
                     let parameter = if missing_name {
-                        Some(format!("<error:{name}>"))
+                        Some(error_name(name))
                     } else {
                         self.lambda_binding_name(explicit)?
                     };
@@ -320,7 +320,7 @@ impl<'a> Parser<'a> {
                         }
                         kind = LambdaParameterKind::Implicit;
                     }
-                    let parameter = parameter.unwrap_or_else(|| format!("<error:{name}>"));
+                    let parameter = parameter.unwrap_or_else(|| error_name(name));
                     parameter_offsets.push(self.words[name].0);
                     parameter_type_offsets.push(
                         self.words[if kind == LambdaParameterKind::Var {

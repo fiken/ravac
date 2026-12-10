@@ -582,20 +582,20 @@ impl<'a> Parser<'a> {
         let name_offset = self.words[self.pos].0;
         let name = if self.peek() == ")" {
             self.expected_after_token(DeclarationError::MissingBindingName);
-            format!("<error:{}>", self.pos)
+            error_name(self.pos)
         } else if !identifier(self.peek()) && self.peek() != "_" && !self.peek().is_empty() {
             let here = self.words[self.pos].0;
             self.set_error_end(here);
             let error = DeclarationError::Expected(vec!["<identifier>".into()]);
             self.report_syntax_error_at(self.previous_end(), here, error);
-            format!("<error:{}>", self.pos)
+            error_name(self.pos)
         } else {
             self.binding_name()?
         };
         if alternatives.len() > 1
             && self.peek() == "["
-            && !name.starts_with("<unnamed:")
-            && !name.starts_with("<error:")
+            && !is_unnamed_name(&name)
+            && !is_error_name(&name)
             && let Some(lub) = self.alternatives_lub(&alternatives)?
         {
             // javac checks the array of the union's lub as the parameter type.
@@ -611,7 +611,7 @@ impl<'a> Parser<'a> {
         }
         if let Some((ty, mut pending)) = single.take().filter(|_| alternatives.len() == 1) {
             if self.peek() == "["
-                && !name.starts_with("<unnamed:")
+                && !is_unnamed_name(&name)
                 && matches!(
                     ty,
                     Type::Object(_) | Type::Parameterized(..) | Type::Array(_)
@@ -632,7 +632,7 @@ impl<'a> Parser<'a> {
         self.variable_annotations(&alternatives[0].annotations, &name, "PARAMETER", true);
         let type_offset = catch_type;
         self.local_variable_issues(modifier_issues, first_issue, type_offset, name_offset);
-        if (name.starts_with("<unnamed:") || name.starts_with("<error:")) && self.peek() == "[" {
+        if (is_unnamed_name(&name) || is_error_name(&name)) && self.peek() == "[" {
             self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
         }
         if !self.take(")") {
@@ -1442,7 +1442,7 @@ impl<'a> Parser<'a> {
             Ok(name) => name,
             // With modifiers javac declares a variable and continues after `ident()`.
             Err(_) if modified && !self.peek().is_empty() && self.recover_syntax_error() => {
-                format!("<error:{}>", self.pos)
+                error_name(self.pos)
             }
             Err(err) => return Err(err),
         };
@@ -1587,7 +1587,7 @@ impl<'a> Parser<'a> {
             }
             let begin = self.words[self.pos].0;
             if self.peek() != "="
-                && local.name.starts_with("<unnamed:")
+                && is_unnamed_name(&local.name)
                 && self.release >= self.source.compiler_release.min(22)
             {
                 self.report_syntax_error(
@@ -1655,7 +1655,7 @@ impl<'a> Parser<'a> {
             let name = match self.binding_name() {
                 Ok(name) => name,
                 // javac's `ident()` reports the name and the declarator goes on.
-                Err(_) if self.recover_syntax_error() => format!("<error:{}>", self.pos),
+                Err(_) if self.recover_syntax_error() => error_name(self.pos),
                 Err(error) => return Err(error),
             };
             local = LocalDecl {

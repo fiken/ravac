@@ -157,7 +157,7 @@ impl Parser<'_> {
                 Ok(name) => (name, false),
                 // javac's `ident()` reports the name and continues.
                 Err(_) if !identifier(self.peek()) && self.recover_syntax_error() => {
-                    (format!("<error:{}>", self.pos), true)
+                    (error_name(self.pos), true)
                 }
                 Err(err) => return Err(err),
             };

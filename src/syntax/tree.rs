@@ -2,6 +2,24 @@
 
 use super::*;
 
+/// The name javac's parser gives a missing identifier (`names.error`), unique per token.
+pub fn error_name(pos: usize) -> String {
+    format!("<error:{pos}>")
+}
+
+/// The name of an unnamed variable `_`, unique per token.
+pub fn unnamed_name(pos: usize) -> String {
+    format!("<unnamed:{pos}>")
+}
+
+pub fn is_error_name(name: &str) -> bool {
+    name.starts_with("<error:")
+}
+
+pub fn is_unnamed_name(name: &str) -> bool {
+    name.starts_with("<unnamed:")
+}
+
 pub const PUBLIC: u16 = 1;
 pub const PRIVATE: u16 = 2;
 pub const PROTECTED: u16 = 4;

@@ -865,7 +865,7 @@ impl Context<'_, '_> {
         if lint_resource
             && let Some(used) = self.resource_uses.remove(name)
             && !used.get()
-            && !name.starts_with("<unnamed:")
+            && !is_unnamed_name(&name)
         {
             self.classes
                 .warnings

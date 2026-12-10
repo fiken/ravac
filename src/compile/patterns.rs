@@ -840,8 +840,7 @@ impl<'a> Context<'a, '_> {
                     }
                     Pattern::Bind(..) if i < accessors.len() => printer.print(&accessors[i].2),
                     Pattern::Bind(local, _)
-                        if self.classes.compiler_level >= 22
-                            && local.name.starts_with("<error:") =>
+                        if self.classes.compiler_level >= 22 && is_error_name(&local.name) =>
                     {
                         "<any>".into()
                     }

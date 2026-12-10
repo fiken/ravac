@@ -322,7 +322,7 @@ impl<'a> Parser<'a> {
                 DeclarationError::KeywordAsIdentifier(keyword),
             ));
             self.pos += 1;
-            return Ok(format!("<error:{}>", self.pos).into());
+            return Ok(error_name(self.pos).into());
         }
         if !identifier(name) {
             return Err(self.expected(&["<identifier>"]));
@@ -415,7 +415,7 @@ impl<'a> Parser<'a> {
                     DeclarationError::UnderscoreBrackets,
                 ));
             }
-            Ok(format!("<unnamed:{}>", self.pos))
+            Ok(unnamed_name(self.pos))
         } else {
             let name = self.name()?;
             self.note_initializer_name(&name);
