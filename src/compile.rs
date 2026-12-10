@@ -7016,6 +7016,10 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn missing_member_class(&self, receiver: &Type, kind: &str, member: &str) -> String {
+        // javac's intersection class symbol has no name to locate.
+        if matches!(receiver, Type::Intersection(_)) {
+            return format!("compiler.err.cant.resolve: kindname.class, {member}, , ");
+        }
         format!(
             "compiler.err.cant.resolve.location: kindname.class, {member}, , , (compiler.misc.location: kindname.{kind}, {}, null)",
             crate::diagnostics::print_types(self.classes, std::slice::from_ref(receiver))
@@ -7129,6 +7133,20 @@ impl<'a, 'p> Context<'a, 'p> {
                 let owner = self.object(receiver.clone())?;
                 site_class = Some(owner);
                 found = self.classes.member_type(&owner.name, member)?;
+                if let Type::Intersection(parts) = &receiver {
+                    for part in parts {
+                        if found.is_none()
+                            && let Some(name) = part.class_name()
+                        {
+                            found = self.classes.member_type(&name, member)?;
+                        }
+                    }
+                    // javac selects the class from the intersection's tree, which has no symbol.
+                    if found.is_some() {
+                        let error = BodyError::MemberTypeQualifier("value");
+                        self.ordered_attribution_error(*base_site, name_site, error);
+                    }
+                }
                 found.is_none().then(|| {
                     let kind = if owner.flags & INTERFACE != 0 {
                         "interface"
