@@ -852,7 +852,11 @@ impl ModuleUnit {
         let mut report = findings.report(lint.expected.active(), false);
         report.warnings.extend(service_warnings);
         // javac's `checkModuleName` goes from the last name component to the first.
-        let components: Vec<_> = declaration.name.split('.').zip(&declaration.name_positions).collect();
+        let components: Vec<_> = declaration
+            .name
+            .split('.')
+            .zip(&declaration.name_positions)
+            .collect();
         let poor = components.iter().rev().filter(|(name, offset)| {
             name.ends_with(|c: char| c.is_ascii_digit())
                 && lint.enabled(Category::Module, true)

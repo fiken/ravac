@@ -272,7 +272,10 @@ fn check_uses(
             validation.push((site.validation_order(), false, group.offset, message));
             if let Some(source) = host.and_then(|c| c.source.as_ref()) {
                 let dropped = group.dropped.iter().copied();
-                source.invalid_repeated_annotations.borrow_mut().extend(dropped);
+                source
+                    .invalid_repeated_annotations
+                    .borrow_mut()
+                    .extend(dropped);
             }
             if let Some(at) = site.validated.filter(|_| site.depth > 0) {
                 anchor(group.offset, at);

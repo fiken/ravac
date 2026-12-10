@@ -4609,6 +4609,16 @@ fn group_ends(
     let standalone = |i: usize| {
         units[i].anonymous.is_none() && !classes.local_hosts.contains_key(units[i].name.as_str())
     };
+    // A local class, or a member class inside one.
+    let in_local = |mut i: usize| loop {
+        if units[i].local.is_some() || units[i].anonymous.is_some() {
+            return true;
+        }
+        match units[i].enclosing.as_deref().and_then(|e| index.get(e)) {
+            Some(&j) => i = j,
+            None => return false,
+        }
+    };
     let mut ends = vec![None; sequence.len()];
     for (p, &i) in sequence.iter().enumerate() {
         if units[i].enclosing.is_some() {
@@ -4619,7 +4629,7 @@ fn group_ends(
             if !standalone(j) {
                 continue;
             }
-            if units[j].local.is_none() || outermost(j) != i {
+            if !in_local(j) || outermost(j) != i {
                 break;
             }
             end = q;

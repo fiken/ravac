@@ -495,10 +495,17 @@ impl<'a> Context<'a, '_> {
         {
             // javac's `visitAssignop` only requires the result to be castable to the variable.
             if self.pool.emitting && conversions::unchecked_cast(self, &result, ty)? {
-                self.classes.warnings.borrow_mut().push(crate::lint::Warning {
-                    offset: site.right,
-                    kind: crate::lint::WarningKind::Cast(result.clone(), ty.clone(), site.right),
-                });
+                self.classes
+                    .warnings
+                    .borrow_mut()
+                    .push(crate::lint::Warning {
+                        offset: site.right,
+                        kind: crate::lint::WarningKind::Cast(
+                            result.clone(),
+                            ty.clone(),
+                            site.right,
+                        ),
+                    });
             }
             if !self.needless_checkcast(&result, ty)?
                 && let Some(name) = ty.erased().class_name()
