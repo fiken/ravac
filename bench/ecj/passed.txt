@@ -4381,6 +4381,7 @@ GenericsRegressionTest_9.testGH1560
 GenericsRegressionTest_9.testGH1560_2
 GenericsRegressionTest_9.testGH1591
 GenericsRegressionTest_9.testGH2817
+GenericsRegressionTest_9.testGH3351
 GenericsRegressionTest_9.testGH3367
 GenericsRegressionTest_9.testGH3457
 GenericsRegressionTest_9.testGH3457b
