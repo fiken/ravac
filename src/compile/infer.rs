@@ -1215,8 +1215,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         let (a, first, second) = self.failure?;
         let var = &self.vars[a];
+        let captured = self.instantiated_captures();
+        let instances: Vec<(Type, Type)> = self
+            .vars
+            .iter()
+            .zip(&captured)
+            .filter_map(|(var, value)| Some((var.eq.first()?.clone(), value.clone()?)))
+            .collect();
         let list = |kind: Bound| {
-            let mut shown = Vec::new();
+            let mut shown: Vec<Type> = Vec::new();
             for bound in var.diagnostic_bounds(kind, declared_first) {
                 if let Some(i) = ivar(bound)
                     && self.vars[i].capture.is_some()
@@ -1227,18 +1234,32 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 {
                     continue;
                 }
+                // A bare capture keeps its own name.
+                let bare = matches!(bound, Type::Capture(_))
+                    || ivar(bound).is_some_and(|i| self.vars[i].capture.is_some());
+                let instantiated = if bare {
+                    bound.clone()
+                } else {
+                    replace_types(&substitute(bound, &captured), &instances)
+                };
+                if instantiated != *bound {
+                    if !shown.contains(&instantiated) {
+                        shown.push(instantiated);
+                    }
+                    continue;
+                }
                 if self.trace.is_some() {
-                    shown.push(bound);
+                    shown.push(bound.clone());
                     continue;
                 }
                 let bound = ivar(bound)
                     .and_then(|i| self.vars[i].eq.iter().find(|t| proper(t)))
                     .unwrap_or(bound);
-                if !shown.contains(&bound) {
-                    shown.push(bound);
+                if !shown.contains(bound) {
+                    shown.push(bound.clone());
                 }
             }
-            shown.into_iter().map(|b| self.named(b)).collect::<Vec<_>>()
+            shown.iter().map(|b| self.named(b)).collect::<Vec<_>>()
         };
         let first_bounds = list(first);
         let second_bounds = if first != second {
@@ -1464,6 +1485,35 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// `t` as javac prints it, with inference variables named after their type parameters.
+    /// javac shows a capture variable of a nested result in a type argument, bounded from
+    /// above by variables its arguments instantiated, by that bound.
+    fn instantiated_captures(&self) -> Vec<Option<Type>> {
+        let known: Vec<Option<Type>> = self
+            .vars
+            .iter()
+            .map(|var| var.eq.iter().find(|t| proper(t)).cloned())
+            .collect();
+        self.vars
+            .iter()
+            .map(|var| {
+                if var.capture.is_none()
+                    || !var.eq.iter().all(|t| matches!(t, Type::Capture(_)))
+                    || !var.lower.is_empty()
+                {
+                    return None;
+                }
+                if var.upper.iter().all(proper) {
+                    return None;
+                }
+                let upper: Vec<Type> = var.upper.iter().map(|t| substitute(t, &known)).collect();
+                if !upper.iter().all(proper) {
+                    return None;
+                }
+                generics::glb(self.classes, upper)
+            })
+            .collect()
+    }
+
     fn named(&self, t: &Type) -> Type {
         crate::syntax::map_variables(t, &|name, _| {
             let i: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
@@ -6878,6 +6928,26 @@ fn captured_by(t: &Type, arg: &Expr) -> bool {
 /// The capture site of a method reference's return type, inside its qualifier's allocation.
 pub(super) fn reference_result_site(base: &Expr) -> usize {
     std::ptr::from_ref(base) as usize + std::mem::size_of::<Expr>() - 1
+}
+
+fn replace_types(t: &Type, pairs: &[(Type, Type)]) -> Type {
+    if let Some((_, to)) = pairs.iter().find(|(from, _)| from == t) {
+        return to.clone();
+    }
+    match t {
+        Type::Parameterized(name, args) => Type::Parameterized(
+            name.clone(),
+            args.iter().map(|a| replace_types(a, pairs)).collect(),
+        ),
+        Type::Member(outer, inner) => Type::Member(
+            replace_types(outer, pairs).into(),
+            replace_types(inner, pairs).into(),
+        ),
+        Type::Array(e) => Type::Array(replace_types(e, pairs).into()),
+        Type::Extends(b) => Type::Extends(replace_types(b, pairs).into()),
+        Type::Super(b) => Type::Super(replace_types(b, pairs).into()),
+        _ => t.clone(),
+    }
 }
 
 pub(super) fn uncapture(t: &Type, arg: &Expr) -> Type {
