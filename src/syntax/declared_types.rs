@@ -1894,6 +1894,7 @@ impl Parser<'_> {
         }
         loop {
             let issues = self.checks.enter_issues.len();
+            let start = self.words[self.pos].0;
             let mut annotations = self.type_annotations(TypeTarget::Declared)?;
             let mut offset = self.words[self.pos].0;
             let ty = if self.take("?") {
@@ -1934,7 +1935,13 @@ impl Parser<'_> {
             if self.type_applications.is_some() {
                 positions.push(offset);
             }
-            let ty = self.reference_argument(offset, ty);
+            // javac reports at the annotated type, which starts with its annotations.
+            let site = if annotations.is_empty() {
+                offset
+            } else {
+                start
+            };
+            let ty = self.reference_argument(site, ty);
             if !annotations.is_empty() {
                 let index = u8::try_from(args.len())
                     .map_err(|_| "type argument index exceeds JVM limit")?;
