@@ -1,0 +1,686 @@
+//! The `Type` model: variables, captures and the operations on types.
+
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Float,
+    Double,
+    Char,
+    Byte,
+    Short,
+    Long,
+    Boolean,
+    Int,
+    Void,
+    Array(Box<Type>),
+    Object(String),
+    Variable(String, VariableBound),
+    Capture(Box<CapturedType>),
+    Intersection(Vec<Type>),
+    Parameterized(String, Vec<Type>),
+    Member(Box<Type>, Box<Type>),
+    Wildcard,
+    Extends(Box<Type>),
+    Super(Box<Type>),
+    Null,
+}
+
+pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
+
+#[derive(Clone, Default, Debug)]
+pub(crate) struct VariableDeclaration {
+    resolved: std::cell::OnceCell<std::rc::Weak<Type>>,
+    owner: Option<Rc<str>>,
+    pub(super) hidden: bool,
+    incomplete: bool,
+}
+
+impl VariableDeclaration {
+    pub(crate) fn incomplete(owner: Option<Rc<str>>) -> Rc<Self> {
+        Rc::new(Self {
+            owner,
+            incomplete: true,
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn lexical(owner: Rc<str>, hidden: bool) -> Rc<Self> {
+        Rc::new(Self {
+            owner: Some(owner),
+            hidden,
+            ..Self::default()
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VariableBound {
+    upper: Rc<Type>,
+    pub(super) declaration: Option<Rc<VariableDeclaration>>,
+}
+
+impl From<Type> for VariableBound {
+    fn from(upper: Type) -> Self {
+        Self {
+            upper: Rc::new(upper),
+            declaration: None,
+        }
+    }
+}
+
+impl VariableBound {
+    pub(crate) fn incomplete(&self) -> bool {
+        self.declaration.as_ref().is_some_and(|d| d.incomplete)
+    }
+
+    pub(crate) fn recursive(upper: Type, link: Rc<VariableDeclaration>) -> Self {
+        Self {
+            upper: Rc::new(upper),
+            declaration: Some(link),
+        }
+    }
+
+    pub(crate) fn complete(upper: Type, link: Option<Rc<VariableDeclaration>>) -> Self {
+        let bound = Self {
+            upper: Rc::new(upper),
+            declaration: link,
+        };
+        if let Some(link) = &bound.declaration {
+            let _ = link.resolved.set(Rc::downgrade(&bound.upper));
+        }
+        bound
+    }
+
+    pub(crate) fn same_declaration(&self, other: &Self) -> bool {
+        matches!((&self.declaration, &other.declaration), (Some(a), Some(b)) if Rc::ptr_eq(a,b))
+    }
+
+    pub(crate) fn lexical_owner(&self) -> Option<&str> {
+        self.declaration.as_ref()?.owner.as_deref()
+    }
+
+    pub(crate) fn same_lexical_owner(&self, other: &Self) -> Option<bool> {
+        Some(
+            self.declaration.as_ref()?.owner.as_ref()?
+                == other.declaration.as_ref()?.owner.as_ref()?,
+        )
+    }
+
+    pub(crate) fn hidden_owner(&self) -> Option<&str> {
+        self.declaration
+            .as_ref()
+            .filter(|d| d.hidden)?
+            .owner
+            .as_deref()
+    }
+
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        self.hidden_owner() == other.hidden_owner()
+    }
+
+    pub fn resolved(&self) -> Rc<Type> {
+        self.declaration
+            .as_ref()
+            .and_then(|link| link.resolved.get()?.upgrade())
+            .unwrap_or_else(|| self.upper.clone())
+    }
+}
+
+impl PartialEq for VariableBound {
+    fn eq(&self, other: &Self) -> bool {
+        self.upper == other.upper && self.same_scope(other)
+    }
+}
+
+impl Eq for VariableBound {}
+
+impl std::ops::Deref for VariableBound {
+    type Target = Type;
+    fn deref(&self) -> &Type {
+        &self.upper
+    }
+}
+
+impl std::ops::DerefMut for VariableBound {
+    fn deref_mut(&mut self) -> &mut Type {
+        Rc::make_mut(&mut self.upper)
+    }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub enum CapturePass {
+    Checked,
+    Speculative,
+    Applicability(usize),
+}
+
+// The address in `Applicability` differs between runs, and messages must not.
+impl std::fmt::Debug for CapturePass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Checked => "Checked",
+            Self::Speculative => "Speculative",
+            Self::Applicability(_) => "Applicability",
+        })
+    }
+}
+
+#[derive(Clone, Eq)]
+pub struct CapturedType {
+    pub pass: CapturePass,
+    pub owner: String,
+    pub site: usize,
+    pub index: usize,
+    pub wildcard: Type,
+    pub upper: Type,
+}
+
+// `site` is an address, left out for the same reason.
+impl std::fmt::Debug for CapturedType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturedType")
+            .field("pass", &self.pass)
+            .field("owner", &self.owner)
+            .field("index", &self.index)
+            .field("wildcard", &self.wildcard)
+            .field("upper", &self.upper)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::hash::Hash for Type {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Array(t) | Self::Extends(t) | Self::Super(t) => t.hash(state),
+            Self::Object(name) | Self::Variable(name, _) => name.hash(state),
+            Self::Capture(c) => (&c.owner, c.site, c.index, c.pass).hash(state),
+            Self::Intersection(ts) => ts.hash(state),
+            Self::Parameterized(name, args) => (name, args).hash(state),
+            Self::Member(outer, inner) => (outer, inner).hash(state),
+            _ => {}
+        }
+    }
+}
+
+impl PartialEq for CapturedType {
+    fn eq(&self, other: &Self) -> bool {
+        self.pass == other.pass
+            && self.site == other.site
+            && self.index == other.index
+            && self.owner == other.owner
+            && self.wildcard == other.wildcard
+    }
+}
+
+impl Type {
+    pub fn from_bounds(mut bounds: Vec<Type>) -> Self {
+        match bounds.len() {
+            0 => Self::Object("java/lang/Object".into()),
+            1 => bounds.pop().unwrap(),
+            _ => Self::Intersection(bounds),
+        }
+    }
+
+    pub fn intersection_bounds(&self) -> Option<&[Type]> {
+        match self {
+            Self::Intersection(bounds) => Some(bounds),
+            Self::Variable(_, bound) => bound.intersection_bounds(),
+            Self::Capture(c) => c.upper.intersection_bounds(),
+            _ => None,
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        match self {
+            Self::Long | Self::Double => 2,
+            Self::Void => 0,
+            _ => 1,
+        }
+    }
+    pub fn numeric_kind(&self) -> u8 {
+        match self {
+            Self::Double => 3,
+            Self::Float => 2,
+            Self::Long => 1,
+            _ => 0,
+        }
+    }
+    /// `byte`, `short`, `char` or `int`.
+    pub fn int_subrange(&self) -> bool {
+        matches!(self, Self::Char | Self::Byte | Self::Short | Self::Int)
+    }
+    pub fn numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Char
+                | Self::Byte
+                | Self::Short
+                | Self::Int
+                | Self::Long
+                | Self::Float
+                | Self::Double
+        )
+    }
+
+    pub(crate) fn erroneous(&self, missing: &impl Fn(&str) -> Result<bool>) -> Result<bool> {
+        match self {
+            Self::Object(name) => missing(name),
+            Self::Parameterized(name, args) => {
+                if missing(name)? {
+                    return Ok(true);
+                }
+                for arg in args {
+                    if arg.erroneous(missing)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Self::Member(owner, member) => {
+                Ok(owner.erroneous(missing)? || member.erroneous(missing)?)
+            }
+            Self::Array(ty) => ty.erroneous(missing),
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn direct_arguments(&self) -> &[Type] {
+        match self {
+            Self::Member(_, leaf) => leaf.direct_arguments(),
+            Self::Parameterized(_, args) => args,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn direct_wildcard(&self) -> Option<&Type> {
+        self.direct_arguments()
+            .iter()
+            .find(|arg| matches!(arg, Self::Wildcard | Self::Extends(_) | Self::Super(_)))
+    }
+
+    pub fn declared_name(&self) -> Option<&str> {
+        match self {
+            Self::Member(_, inner) => inner.declared_name(),
+            Self::Object(name) | Self::Parameterized(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn class_name(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Variable(_, bound) => bound.class_name(),
+            Self::Capture(c) => c.upper.class_name(),
+            Self::Intersection(bounds) => bounds[0].class_name(),
+            Self::Array(_) => Some(self.descriptor().into()),
+            _ => self.declared_name().map(Into::into),
+        }
+    }
+    pub fn unbounded_wildcard(&self) -> bool {
+        matches!(self, Self::Wildcard)
+            || matches!(self, Self::Extends(bound) if matches!(&**bound, Self::Object(name) if name == "java/lang/Object"))
+    }
+
+    pub fn reifiable(&self) -> bool {
+        match self {
+            Self::Variable(..) | Self::Intersection(_) | Self::Capture(_) => false,
+            Self::Array(element) => element.reifiable(),
+            Self::Member(outer, inner) => outer.reifiable() && inner.reifiable(),
+            Self::Parameterized(_, args) => args.iter().all(Self::unbounded_wildcard),
+            _ => true,
+        }
+    }
+    pub fn member_lookup_bound(&self) -> &Self {
+        match self {
+            Self::Variable(_, bound) => bound.member_lookup_bound(),
+            Self::Capture(c) => c.upper.member_lookup_bound(),
+            ty => ty,
+        }
+    }
+
+    pub fn capture_upper_bound(&self) -> &Self {
+        match self {
+            Self::Capture(c) => c.upper.capture_upper_bound(),
+            t => t,
+        }
+    }
+
+    pub fn read_type(self) -> Self {
+        match self {
+            Self::Extends(bound) => *bound,
+            Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
+            other => other,
+        }
+    }
+    pub(super) fn with_dimensions(self, n: usize) -> Result<Type> {
+        if n > 255 {
+            return Err("array exceeds JVM dimension limit".into());
+        }
+        Ok(self.array_of(n))
+    }
+    pub fn array_of(self, dimensions: usize) -> Self {
+        (0..dimensions).fold(self, |t, _| Self::Array(Box::new(t)))
+    }
+    pub(crate) fn denotable(&self) -> bool {
+        match self {
+            Self::Variable(name, _) if name.starts_with(FRESH_VARIABLE) => false,
+            Self::Intersection(_) | Self::Capture(_) => false,
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.denotable(),
+            Self::Member(owner, member) => owner.denotable() && member.denotable(),
+            Self::Parameterized(_, args) => args.iter().all(Self::denotable),
+            _ => true,
+        }
+    }
+
+    pub fn upward_projection(&self) -> Option<Type> {
+        self.project(true, &mut Vec::new()).ok().flatten()
+    }
+
+    // An unchanged projection is None; a downward projection can also be undefined.
+    fn project(
+        &self,
+        upwards: bool,
+        visiting: &mut Vec<String>,
+    ) -> std::result::Result<Option<Type>, ()> {
+        let projected = match self {
+            Self::Variable(name, bound) if name.starts_with(FRESH_VARIABLE) => {
+                if !upwards {
+                    return Err(());
+                }
+                if visiting.contains(name) {
+                    return Ok(Some(Self::Object("java/lang/Object".into())));
+                }
+                visiting.push(name.clone());
+                let upper = bound.resolved();
+                let result = upper.project(true, visiting);
+                visiting.pop();
+                Some(result?.unwrap_or_else(|| (*upper).clone()))
+            }
+            Self::Capture(c) => {
+                let bound = if upwards {
+                    &c.upper
+                } else if let Self::Super(lower) = &c.wildcard {
+                    lower
+                } else {
+                    return Err(());
+                };
+                Some(
+                    bound
+                        .project(upwards, visiting)?
+                        .unwrap_or_else(|| bound.clone()),
+                )
+            }
+            Self::Member(outer, inner) => {
+                let owner = outer.project(upwards, visiting)?;
+                let local = inner.project(upwards, visiting)?;
+                (owner.is_some() || local.is_some()).then(|| {
+                    Self::Member(
+                        Box::new(owner.unwrap_or_else(|| (**outer).clone())),
+                        Box::new(local.unwrap_or_else(|| (**inner).clone())),
+                    )
+                })
+            }
+            Self::Intersection(bounds) => {
+                let mut projected = None;
+                for (i, bound) in bounds.iter().enumerate() {
+                    if let Some(value) = bound.project(upwards, visiting)? {
+                        projected.get_or_insert_with(|| bounds.clone())[i] = value;
+                    }
+                }
+                projected.map(Self::Intersection)
+            }
+            Self::Array(t) => t
+                .project(upwards, visiting)?
+                .map(|element| element.array_of(1)),
+            Self::Parameterized(name, args) => {
+                let mut projected = None;
+                for (i, arg) in args.iter().enumerate() {
+                    let replacement = match arg {
+                        Self::Variable(name, _) if visiting.contains(name) => Some(Self::Wildcard),
+                        Self::Extends(t) => t
+                            .project(upwards, visiting)?
+                            .map(|ty| Self::Extends(ty.into())),
+                        Self::Super(t) => match t.project(!upwards, visiting) {
+                            Ok(t) => t.map(|ty| Self::Super(ty.into())),
+                            Err(()) => Some(Self::Wildcard),
+                        },
+                        Self::Capture(c) if upwards => Some(c.wildcard.clone()),
+                        t => match t.project(upwards, visiting)? {
+                            None => None,
+                            Some(t) if upwards => Some(Self::Extends(t.into())),
+                            Some(_) => return Err(()),
+                        },
+                    };
+                    if let Some(ty) = replacement {
+                        projected.get_or_insert_with(|| args.clone())[i] = ty;
+                    }
+                }
+                projected.map(|args| Self::Parameterized(name.clone(), args))
+            }
+            _ => None,
+        };
+        Ok(projected)
+    }
+    pub(crate) fn contains_variable(&self, check: &impl Fn(&Type) -> bool) -> bool {
+        match self {
+            Self::Variable(..) => check(self),
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_variable(check),
+            Self::Parameterized(_, args) | Self::Intersection(args) => {
+                args.iter().any(|t| t.contains_variable(check))
+            }
+            Self::Member(owner, inner) => {
+                owner.contains_variable(check) || inner.contains_variable(check)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_hidden_owner(&self) -> bool {
+        self.contains_variable(&|v| matches!(v, Self::Variable(_, b) if b.hidden_owner().is_some()))
+    }
+
+    pub(crate) fn contains_capture(&self) -> bool {
+        match self {
+            Self::Capture(_) => true,
+            Self::Variable(_, t) => t.contains_capture(),
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.contains_capture(),
+            Self::Member(owner, t) => owner.contains_capture() || t.contains_capture(),
+            Self::Intersection(ts) | Self::Parameterized(_, ts) => {
+                ts.iter().any(Self::contains_capture)
+            }
+            _ => false,
+        }
+    }
+    pub fn captures_from(&self, expr: &Expr) -> bool {
+        match self {
+            Self::Member(outer, inner) => outer.captures_from(expr) || inner.captures_from(expr),
+            Self::Capture(c) => c.site == std::ptr::from_ref(expr) as usize,
+            Self::Parameterized(_, args) | Self::Intersection(args) => {
+                args.iter().any(|t| t.captures_from(expr))
+            }
+            Self::Array(t) | Self::Super(t) | Self::Extends(t) => t.captures_from(expr),
+            _ => false,
+        }
+    }
+    pub fn descriptor(&self) -> String {
+        let mut out = String::new();
+        self.push_descriptor(&mut out);
+        out
+    }
+
+    pub fn push_descriptor(&self, out: &mut String) {
+        match self {
+            Self::Boolean => out.push('Z'),
+            Self::Char => out.push('C'),
+            Self::Byte => out.push('B'),
+            Self::Short => out.push('S'),
+            Self::Int => out.push('I'),
+            Self::Long => out.push('J'),
+            Self::Float => out.push('F'),
+            Self::Double => out.push('D'),
+            Self::Void => out.push('V'),
+            Self::Array(element) => {
+                out.push('[');
+                element.push_descriptor(out);
+            }
+            Self::Object(name) | Self::Parameterized(name, _) => {
+                out.reserve(name.len() + 2);
+                out.push('L');
+                out.push_str(name);
+                out.push(';');
+            }
+            Self::Null => out.push_str("null"),
+            Self::Member(_, t) | Self::Extends(t) => t.push_descriptor(out),
+            Self::Variable(_, bound) => bound.push_descriptor(out),
+            Self::Capture(c) => c.upper.push_descriptor(out),
+            Self::Intersection(bounds) => bounds[0].push_descriptor(out),
+            Self::Super(_) | Self::Wildcard => out.push_str("Ljava/lang/Object;"),
+        }
+    }
+
+    pub fn runtime_class_type(&self) -> Self {
+        Self::Parameterized(
+            "java/lang/Class".into(),
+            vec![Self::Extends(Box::new(self.erased()))],
+        )
+    }
+    pub fn erased(&self) -> Self {
+        match self {
+            Self::Array(element) => Self::Array(Box::new(element.erased())),
+            Self::Variable(_, bound) => bound.erased(),
+            Self::Extends(bound) => bound.erased(),
+            Self::Capture(c) => c.upper.erased(),
+            Self::Intersection(bounds) => bounds[0].erased(),
+            Self::Member(_, inner) => inner.erased(),
+            Self::Parameterized(name, _) => Self::Object(name.clone()),
+            Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
+            other => other.clone(),
+        }
+    }
+    pub fn signature(&self) -> String {
+        let mut out = String::new();
+        self.push_signature(&mut out);
+        out
+    }
+
+    pub fn push_signature(&self, out: &mut String) {
+        match self {
+            Self::Member(outer, inner) => {
+                outer.push_signature(out);
+                out.pop();
+                out.push('.');
+                let start = out.len();
+                inner.push_signature(out);
+                let prefix = outer.class_name().unwrap().len() + 2;
+                out.replace_range(start..start + prefix, "");
+            }
+            Self::Array(element) => {
+                out.push('[');
+                element.push_signature(out);
+            }
+            Self::Variable(name, _) => {
+                out.push('T');
+                out.push_str(name);
+                out.push(';');
+            }
+            Self::Wildcard => out.push('*'),
+            Self::Extends(t) => {
+                out.push('+');
+                t.push_signature(out);
+            }
+            Self::Super(t) => {
+                out.push('-');
+                t.push_signature(out);
+            }
+            Self::Parameterized(name, args) => {
+                out.push('L');
+                out.push_str(name);
+                out.push('<');
+                for arg in args {
+                    arg.push_signature(out);
+                }
+                out.push_str(">;");
+            }
+            _ => self.push_descriptor(out),
+        }
+    }
+    /// Whether `signature` equals `descriptor`.
+    pub fn signature_is_descriptor(&self) -> bool {
+        match self {
+            Self::Array(element) => element.signature_is_descriptor(),
+            Self::Member(..)
+            | Self::Variable(..)
+            | Self::Parameterized(..)
+            | Self::Wildcard
+            | Self::Extends(_)
+            | Self::Super(_) => false,
+            _ => true,
+        }
+    }
+    pub fn reference(&self) -> bool {
+        matches!(
+            self,
+            Self::Variable(..)
+                | Self::Capture(_)
+                | Self::Intersection(_)
+                | Self::Object(_)
+                | Self::Member(..)
+                | Self::Parameterized(..)
+                | Self::Array(_)
+                | Self::Null
+                | Self::Extends(_)
+                | Self::Super(_)
+                | Self::Wildcard
+        )
+    }
+}
+
+impl Type {
+    /// Stands for javac's error type: a class that lookups never find, named by the type's class.
+    pub(crate) fn erroneous_class(ty: &Type) -> Type {
+        let simple = ty
+            .class_name()
+            .map(|name| {
+                name.rsplit(['/', '$'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .unwrap_or_default();
+        Type::Object(format!("<erroneous>/{simple}"))
+    }
+}
+
+pub(crate) fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
+    map_variable_bounds(t, &mut |name, bound| replace(name, bound))
+}
+
+pub(crate) fn map_variable_bounds(
+    t: &Type,
+    replace: &mut impl FnMut(&str, &VariableBound) -> Option<Type>,
+) -> Type {
+    match t {
+        Type::Variable(n, bound) => replace(n, bound).unwrap_or_else(|| t.clone()),
+        Type::Parameterized(n, args) => Type::Parameterized(
+            n.clone(),
+            args.iter()
+                .map(|t| map_variable_bounds(t, replace))
+                .collect(),
+        ),
+        Type::Intersection(bounds) => Type::Intersection(
+            bounds
+                .iter()
+                .map(|t| map_variable_bounds(t, replace))
+                .collect(),
+        ),
+        Type::Member(outer, inner) => Type::Member(
+            Box::new(map_variable_bounds(outer, replace)),
+            Box::new(map_variable_bounds(inner, replace)),
+        ),
+        Type::Array(t) => map_variable_bounds(t, replace).array_of(1),
+        Type::Extends(t) => Type::Extends(Box::new(map_variable_bounds(t, replace))),
+        Type::Super(t) => Type::Super(Box::new(map_variable_bounds(t, replace))),
+        _ => t.clone(),
+    }
+}
