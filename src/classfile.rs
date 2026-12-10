@@ -376,6 +376,10 @@ impl Pool {
     /// bodies and in source order across the class's members. Ravac compiles field initializers
     /// with each constructor, so renumber the class-wide counter by source order and list the
     /// lambda methods to match.
+    pub fn sort_lambdas(&mut self) {
+        self.lambda_methods.sort_by_key(|(_, _, order)| *order);
+    }
+
     pub fn order_lambdas(&mut self) {
         let mut counted = std::mem::take(&mut self.counted_lambdas);
         self.lambda_methods.sort_by_key(|(_, _, order)| *order);

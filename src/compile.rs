@@ -1509,6 +1509,9 @@ pub fn compile_shared<'a>(
     pool.sort_bridges(|bridge| hierarchy::bridge_rank(&owners, bridge));
     if classes.compiler_level < 24 {
         pool.order_lambdas();
+    } else {
+        // javac 23+ runs LambdaToMethod after Lower, over the members in source order.
+        pool.sort_lambdas();
     }
     let deserialize = serialization::deserialize_method(&mut pool)?;
     pool.finish_lambda_methods(deserialize);
