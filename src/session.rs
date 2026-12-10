@@ -4,6 +4,7 @@ pub mod bodies;
 pub mod enter;
 pub mod headers;
 pub mod parse;
+pub mod report;
 pub mod write;
 
 use crate::classpath::{Classes, Libraries};

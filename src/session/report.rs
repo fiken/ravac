@@ -1,0 +1,439 @@
+//! The round's report: ordering and printing diagnostics, then handing clean class files to the
+//! write step.
+
+use super::bodies::Bodies;
+use super::write::Outputs;
+use super::{Locate, Session};
+use crate::classpath::Classes;
+use crate::hash::HashSet;
+use crate::lint::{self, Lint};
+use crate::phases::{self, Phase};
+use crate::restart::{Outcome, Reason};
+use crate::syntax::{self, Class, Result, Source};
+use crate::{compile, console, diagnostics, module, output};
+use std::ops::ControlFlow;
+use std::process::ExitCode;
+
+/// A clean round's class files, and tables kept until the process exits.
+pub struct Finished<'c, 'd> {
+    pub outputs: Outputs<'c, 'd>,
+    pub deferred_bodies: Vec<Vec<syntax::DeferredBody>>,
+    pub source_checks: Vec<syntax::SourceChecks>,
+    pub warnings: Vec<lint::SourceWarnings>,
+    pub plain_types: HashSet<String>,
+}
+
+impl<'c, 'd> Bodies<'c, 'd> {
+    /// Orders and prints the round's diagnostics. Breaks with the outcome unless the class files
+    /// are ready to write.
+    pub fn report(
+        self,
+        session: &Session<'d>,
+        units: &'c [Class],
+        origins: &[usize],
+        classes: &'c Classes<'_>,
+        module: Option<&module::Checked<'_>>,
+        emit_descriptor: bool,
+        printable: &[Source<'_>],
+        locate: &Locate<'_>,
+        lint: &mut Lint,
+    ) -> Result<ControlFlow<Outcome, Finished<'c, 'd>>> {
+        let Session {
+            inputs,
+            texts,
+            binary,
+            dest,
+            emit_count,
+            draw_diagnostics,
+            ..
+        } = *session;
+        let located = |file: usize, offset: usize, msg: String| locate.at(file, offset, msg);
+        let module_report = module.map(|m| &m.report);
+        let exports = session
+            .module
+            .map(|m| m.unit.declaration.exports.as_slice());
+        let Self {
+            mut warnings,
+            source_checks,
+            mut errors,
+            mut diagnostics,
+            attr_checks,
+            mut header_errors,
+            checked_targets,
+            target_warnings,
+            entered_issues,
+            plain_types,
+            before_attr,
+            has_bound_errors,
+            body_start,
+            grouped_names,
+            deferred_bodies,
+            after_parse_werror,
+            schedule,
+            scheduled_flow,
+            resolution_notes,
+            flow_ends,
+            escape_hosts,
+            mut erasure_errors,
+            lower_errors,
+            outputs:
+                Outputs {
+                    mut compiled,
+                    stream,
+                    prepared,
+                    split,
+                },
+        } = self;
+        lint::retain_first_source_features(&mut diagnostics, &warnings, &classes);
+        if binary.discovering() {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
+        }
+        // javac detects synthetic field conflicts in Lower, which runs only without earlier errors.
+        if schedule.is_none()
+            && binary.stop.allows(Phase::Lower, false)
+            && diagnostics.is_empty()
+            && errors.is_empty()
+            && header_errors.is_empty()
+        {
+            for (class, &file) in units.iter().zip(origins) {
+                if file < emit_count
+                    && let Some((offset, message)) =
+                        compile::synthetic_conflict(class, &classes, draw_diagnostics)?
+                {
+                    diagnostics.push(located(file, offset, message));
+                }
+            }
+        }
+        if !header_errors.is_empty() {
+            // javac validates a header type's arguments before its qualifier.
+            header_errors.sort_by_key(|(group, h)| (h.0, *group));
+            let mut headers = header_errors.into_iter().peekable();
+            for body in diagnostics.split_off(body_start) {
+                while let Some((_, header)) =
+                    headers.next_if(|(group, h)| (h.0, *group) <= (body.0, body.1))
+                {
+                    diagnostics.push(header);
+                }
+                diagnostics.push(body);
+            }
+            diagnostics.extend(headers.map(|(_, h)| h));
+        }
+        let attribution = (diagnostics.len() > body_start).then(|| {
+            let order = lint::AttributionOrder::new(&warnings, &classes);
+            order.order_body_errors(&mut diagnostics, body_start, &flow_ends, binary.stop);
+            order
+        });
+        if let Some(calls) = &classes.this_escape {
+            let count = emit_count.min(warnings.len());
+            lint::this_escape::check(
+                &units,
+                &origins,
+                &classes,
+                &calls.borrow(),
+                &mut warnings[..count],
+                &escape_hosts,
+                |file, class| {
+                    let package = class.name.rsplit_once('/').map_or("", |(p, _)| p);
+                    if let Some(exports) = exports {
+                        let dotted = package.replace('/', ".");
+                        exports.iter().any(|e| e.package.name == dotted)
+                    } else {
+                        binary
+                            .patch_exports(&inputs[file])
+                            .is_none_or(|p| p.contains(package))
+                    }
+                },
+            );
+        }
+        if !classes.primitive_pattern_classes.borrow().is_empty() {
+            if let Some(schedule) = &schedule {
+                schedule.mark_preview_classes(&classes);
+            } else {
+                phases::Schedule::new(
+                    Default::default(),
+                    binary.stop,
+                    &units,
+                    &origins,
+                    emit_count,
+                    lint,
+                    draw_diagnostics,
+                )
+                .mark_preview_classes(&classes);
+            }
+        }
+        let before_parens = diagnostics.len();
+        for (file, source) in grouped_names {
+            if file >= emit_count {
+                continue;
+            }
+            for (&name, group) in &source.name_parens {
+                if group.used_as_type.get() {
+                    for &offset in &group.openings {
+                        let (_, _, message) = located(
+                            file,
+                            offset,
+                            diagnostics::DeclarationError::ParenthesizedQualifier
+                                .message(draw_diagnostics),
+                        );
+                        diagnostics.push((file, name, message));
+                    }
+                }
+            }
+        }
+        let has_paren_errors = diagnostics.len() != before_parens;
+        let module_errors = module_report.map_or(0, module::Report::error_count);
+        let before = lint.warning_count;
+        classes.report_annotation_members(draw_diagnostics, lint);
+        classes.report_unknown_targets(
+            checked_targets,
+            &[],
+            &units,
+            &origins,
+            draw_diagnostics,
+            lint,
+        )?;
+        binary.report_preview_classes(draw_diagnostics, lint, |message| {
+            diagnostics.push((0, 0, message.into()))
+        });
+        if lint.werror
+            && module_errors == 0
+            && (target_warnings || lint.warning_count > before)
+            && diagnostics.is_empty()
+            && errors.is_empty()
+        {
+            diagnostics.push((
+                0,
+                0,
+                diagnostics::keys::Message::from(
+                    lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                )
+                .with_raw(lint::warnings_error(true)),
+            ));
+        }
+        let mut report = lint.report(
+            &mut warnings,
+            inputs,
+            texts,
+            &classes,
+            draw_diagnostics,
+            schedule.is_some(),
+            attribution,
+        );
+        // When attribution continues after -Werror, Enter warnings precede positioned body warnings.
+        report.warnings.splice(
+            ..0,
+            after_parse_werror
+                .into_iter()
+                .map(|message| (0, 0, message.into())),
+        );
+        if schedule.is_none()
+            && lint.werror
+            && module_errors == 0
+            && errors.is_empty()
+            && let Some((file, pos, _)) = report.warnings.iter().find(|(_, _, msg)| !msg.is_note())
+        {
+            let end = warnings[*file]
+                .top_levels
+                .iter()
+                .find(|(_, span)| span.contains(pos))
+                .and_then(|(name, _)| classes.find(name).ok().flatten())
+                .and_then(|c| c.hierarchy_sites.as_ref())
+                .map_or(*pos, |s| s.end);
+            if !diagnostics.iter().any(|(f, p, _)| (*f, *p) <= (*file, end)) {
+                diagnostics.push((
+                    *file,
+                    end.saturating_add(1),
+                    diagnostics::keys::Message::from(
+                        lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                    )
+                    .with_raw(lint::warnings_error(true)),
+                ));
+            }
+        }
+        let count = report.warnings.len();
+        for (name, output) in classes.local_outputs.take() {
+            compiled.push((classes.get(&name)?, output));
+        }
+        if schedule.is_none()
+            && binary.stop.allows(
+                Phase::TransTypes,
+                module_errors != 0 || !diagnostics.is_empty() || !errors.is_empty(),
+            )
+        {
+            let first_host = erasure_errors.first().map(|&(host, _)| host);
+            diagnostics.extend(
+                erasure_errors
+                    .drain(..)
+                    .filter(|&(host, _)| {
+                        Some(host) == first_host || binary.stop.allows(Phase::TransTypes, true)
+                    })
+                    .map(|(_, error)| error),
+            );
+        }
+        let leading_warnings = if report.before_errors.is_empty() || diagnostics.is_empty() {
+            Vec::new()
+        } else {
+            report
+                .warnings
+                .extract_if(.., |(file, pos, _)| {
+                    report.before_errors.contains(&(*file, *pos))
+                })
+                .collect()
+        };
+        let source_output = binary.source_output.as_ref().map(|options| {
+            output::source::Output::new(options, inputs, texts, &printable, draw_diagnostics)
+        });
+        if let Some(mut schedule) = schedule {
+            let entered = before_attr.min(diagnostics.len());
+            let leading = lint.preview.leading_errors.min(entered);
+            schedule.entered(diagnostics.drain(..leading).collect());
+            lint.preview.flush_warnings();
+            schedule.entered(diagnostics.drain(..entered - leading).collect());
+            schedule.messages(
+                erasure_errors.into_iter().map(|(_, error)| error).collect(),
+                &warnings,
+                Phase::TransTypes,
+                true,
+            );
+            schedule.messages(lower_errors, &warnings, Phase::Lower, true);
+            schedule.messages(leading_warnings, &warnings, Phase::Attr, false);
+            compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
+            schedule.messages(diagnostics, &warnings, Phase::Attr, true);
+            schedule.messages(scheduled_flow, &warnings, Phase::Flow, true);
+            let listener_warnings = report
+                .listeners
+                .iter()
+                .filter(|((_, _, m), _)| !m.is_error() && !m.is_note())
+                .count();
+            lint.warning_count -=
+                count + report.flow_warnings.len() + report.warn_warnings.len() + listener_warnings;
+            schedule.listeners(report.listeners, &warnings);
+            schedule.messages(report.warnings, &warnings, Phase::Attr, false);
+            schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
+            schedule.messages(report.warn_warnings, &warnings, Phase::Warn, false);
+            if let Some(report) = module_report {
+                report.print(lint);
+            }
+            let (errors_seen, warnings_seen) = schedule.publish(
+                compiled,
+                &classes,
+                dest,
+                module_errors,
+                source_output.as_ref(),
+            )?;
+            lint.error_count = errors_seen;
+            lint.warning_count += warnings_seen;
+            for message in errors {
+                if lint.error_count < lint.error_limit.0 {
+                    diagnosticln!("{}", console::ravac_error(&message));
+                }
+                lint.error_count += 1;
+            }
+            for note in report.notes {
+                diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
+            }
+            if lint.error_count != 0 {
+                return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
+            }
+            if let Some(module) = module.filter(|_| emit_descriptor) {
+                output::write_files(&[module.class_file(binary, &classes, dest)?])?;
+            }
+            return Ok(ControlFlow::Break(Outcome::Done(ExitCode::SUCCESS)));
+        }
+        let attr_start = if (count > 0 || has_bound_errors) && before_attr > 0 {
+            let early = &mut diagnostics[..before_attr];
+            early.sort_by_key(|(file, pos, _)| (attr_checks.contains(&(*file, *pos)), *file, *pos));
+            early.partition_point(|(file, pos, _)| !attr_checks.contains(&(*file, *pos)))
+        } else {
+            0
+        };
+        let error_count = diagnostics.len() + errors.len() + module_errors;
+        let has_located_errors = !diagnostics.is_empty() || module_errors != 0;
+        for (_, _, msg) in &diagnostics {
+            lint.expected.report(msg.key.as_deref());
+        }
+        if error_count > lint.error_limit.0 {
+            if count > 0 || has_bound_errors || has_paren_errors {
+                diagnostics[attr_start..]
+                    .sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
+            }
+            diagnostics.truncate(lint.error_limit.0);
+            errors.truncate(lint.error_limit.0 - diagnostics.len());
+        }
+        let attr_start = attr_start.min(diagnostics.len());
+        if count > 0 {
+            diagnostics.splice(attr_start..attr_start, leading_warnings);
+            diagnostics.extend(report.warnings);
+        }
+        if count > 0 || has_bound_errors || has_paren_errors {
+            diagnostics[attr_start..]
+                .sort_by_key(|(file, offset, msg)| (*file, *offset, msg.attribution_key()));
+        }
+        // javac checks the module declaration after class headers and before bodies.
+        let module_position = entered_issues.min(diagnostics.len());
+        if !resolution_notes.is_empty() {
+            lint.expected.report(Some(compile::resolution::KEY));
+        }
+        compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
+        let leading = lint.preview.leading_errors.min(entered_issues);
+        for (i, (_, _, message)) in diagnostics.iter().enumerate() {
+            if i == leading {
+                lint.preview.flush_warnings();
+            }
+            if let Some(report) = module_report.filter(|_| i == module_position) {
+                report.print(lint);
+            }
+            diagnosticln!("{message}");
+        }
+        lint.preview.flush_warnings();
+        if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
+            report.print(lint);
+        }
+        if draw_diagnostics && has_located_errors {
+            for message in &errors {
+                diagnosticln!("{message}");
+            }
+        } else if draw_diagnostics && !errors.is_empty() {
+            diagnosticln!("ravac: {}", errors.join("\n"));
+        } else {
+            for message in &errors {
+                diagnosticln!("{}", console::ravac_error(message));
+            }
+        }
+        for note in report.notes {
+            diagnosticln!("{}", lint.unpositioned(&note, draw_diagnostics));
+        }
+        if classes.compressed_diagnostics.get() {
+            lint.expected.report(Some("compiler.note.compressed.diags"));
+            diagnosticln!(
+                "{}",
+                if draw_diagnostics {
+                    "- compiler.note.compressed.diags"
+                } else {
+                    "Note: Some messages have been simplified; recompile with -Xdiags:verbose to get full output"
+                }
+            );
+        }
+        if error_count > 0 {
+            if has_located_errors || error_count > lint.error_limit.0 {
+                lint.error_count = error_count;
+            }
+            return Ok(ControlFlow::Break(Outcome::Done(ExitCode::FAILURE)));
+        }
+        if !binary.stop.allows(Phase::Generate, false) {
+            return Ok(ControlFlow::Break(Outcome::Done(ExitCode::SUCCESS)));
+        }
+        Ok(ControlFlow::Continue(Finished {
+            outputs: Outputs {
+                compiled,
+                stream,
+                prepared,
+                split,
+            },
+            deferred_bodies,
+            source_checks,
+            warnings,
+            plain_types,
+        }))
+    }
+}
