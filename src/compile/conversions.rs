@@ -468,8 +468,8 @@ impl Context<'_, '_> {
             }
             let result = expect(self.classes, from, to);
             let result = match result {
-                Ok(()) if forced => Err(format!(
-                    "incompatible types: {}",
+                Ok(()) if forced => Err(msg!(
+                    "compiler.err.prob.found.req",
                     self.target_errors[&offset.unwrap()].0
                 )),
                 result => result,

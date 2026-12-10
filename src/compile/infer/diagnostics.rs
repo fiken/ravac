@@ -90,28 +90,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             Bound::Lower => "lower",
         };
         if plain {
+            use crate::messages::text;
             let mut printer = printer.plain();
-            let label = |kind| {
-                if kind == Bound::Eq {
-                    "equality"
-                } else {
-                    key(kind)
-                }
-            };
-            let mut text = format!(
-                "inference variable {} has incompatible bounds\n{} bounds: {}",
-                var.name,
-                label(first),
-                printer.print_types(&first_bounds)
-            );
-            if first != second {
-                text.push_str(&format!(
-                    "\n{} bounds: {}",
-                    label(second),
-                    printer.print_types(&second_bounds)
-                ));
+            let first_types = printer.print_types(&first_bounds);
+            if first == second {
+                let key = format!("compiler.misc.incompatible.{}.bounds", key(first));
+                return Some(text(&key, &[&var.name, &first_types]));
             }
-            return Some(text);
+            let bounds = |kind, types: &str| {
+                text(&format!("compiler.misc.{}.bounds", key(kind)), &[&types])
+            };
+            let first_bounds = bounds(first, &first_types);
+            let second_bounds = bounds(second, &printer.print_types(&second_bounds));
+            let key = "compiler.misc.incompatible.bounds";
+            return Some(text(key, &[&var.name, &first_bounds, &second_bounds]));
         }
         Some(if first == second {
             format!(
@@ -263,10 +255,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
             if plain {
                 let mut printer = printer.plain();
-                return format!(
-                    "inferred type does not conform to upper bound(s)\ninferred: {}\nupper bound(s): {}",
-                    printer.print(value),
-                    printer.print_types(&upper)
+                return crate::messages::text(
+                    "compiler.misc.inferred.do.not.conform.to.upper.bounds",
+                    &[&printer.print(value), &printer.print_types(&upper)],
                 );
             }
             return format!(
@@ -277,10 +268,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         if plain {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
-            return format!(
-                "{} cannot be converted to {}",
-                printer.print(&self.named(result)),
-                printer.print(target)
+            return crate::messages::text(
+                "compiler.misc.inconvertible.types",
+                &[&printer.print(&self.named(result)), &printer.print(target)],
             );
         }
         let vars = variable_names(&self.vars);

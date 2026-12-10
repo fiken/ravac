@@ -517,15 +517,11 @@ impl<'a> Context<'a, '_> {
                 // After the errors of attributing the type.
                 self.record_pattern_error(offset, open, raw())?;
             } else if self.pool.emitting {
-                let reason = invalid.as_ref().map_or_else(
-                    || "var is not allowed".into(),
-                    |name| format!("{name} is not a record"),
-                );
-                self.classes.plain_attr_error(
-                    offset,
-                    format!("deconstruction patterns can only be applied to records, {reason}"),
-                    raw,
-                );
+                let message = match &invalid {
+                    Some(name) => msg!("compiler.err.deconstruction.pattern.only.records", name),
+                    None => msg!("compiler.err.deconstruction.pattern.var.not.allowed"),
+                };
+                self.classes.plain_attr_error(offset, message, raw);
             }
         }
         Ok(())

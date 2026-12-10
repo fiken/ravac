@@ -66,7 +66,7 @@ impl<'a> Context<'a, '_> {
             {
                 interfaces.push(class);
             } else if class.name != "java/lang/Object" {
-                return Err("intersection type is not a functional interface".into());
+                return Err(msg!("compiler.misc.not.a.functional.intf", "intersection type"));
             }
         }
         Ok(interfaces)
@@ -80,7 +80,7 @@ impl<'a> Context<'a, '_> {
         let references::AbstractMethods::One(owner, method) =
             references::joint_abstract_methods(self.classes, interfaces)?
         else {
-            return Err("intersection type is not a functional interface".into());
+            return Err(msg!("compiler.misc.not.a.functional.intf", "intersection type"));
         };
         let (owner, method) =
             references::descriptor_symbol(self.classes, bounds, interfaces, method)?
@@ -108,7 +108,7 @@ impl<'a> Context<'a, '_> {
             return self.intersection_descriptor(bounds, &self.intersection_interfaces(bounds)?);
         }
         if matches!(target, Type::Variable(..) | Type::Capture(_)) {
-            return Err("a type variable is not a functional interface".into());
+            return Err(msg!("compiler.misc.not.a.functional.intf", "a type variable"));
         }
         if self.classes.erroneous_type(target)? {
             return Err("erroneous functional interface".into());

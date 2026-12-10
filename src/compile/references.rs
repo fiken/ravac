@@ -496,7 +496,7 @@ impl<'a> Context<'a, '_> {
         if interface.flags & (INTERFACE | ANNOTATION) != INTERFACE
             || matches!(interface.sealing, Sealing::Sealed(_))
         {
-            return Err(format!("{} is not a functional interface", interface.name));
+            return Err(msg!("compiler.misc.not.a.functional.intf", interface.name));
         }
         let key = std::ptr::from_ref(interface) as usize;
         let bound = self.classes.hierarchy_bound();
@@ -1124,9 +1124,9 @@ impl<'a> Context<'a, '_> {
                 sam,
                 &declared,
             );
-            format!(
-                "incompatible types: invalid functional descriptor for lambda expression\n    method {function} in interface {symbol} is generic{clauses}"
-            )
+            let interface = crate::messages::kind(false, "interface");
+            let target = msg!("compiler.misc.invalid.generic.lambda.target", function, interface, symbol);
+            format!("{}{clauses}", msg!("compiler.err.prob.found.req", target))
         })
     }
 
@@ -1461,7 +1461,7 @@ impl<'a> Context<'a, '_> {
         let invalid_params = wrong_arity || wrong_types;
         if invalid_params {
             if self.probing_types || (!self.pool.emitting && self.diagnostics.is_none()) {
-                return Err("incompatible parameter types in lambda expression".into());
+                return Err(msg!("compiler.misc.incompatible.arg.types.in.lambda"));
             }
             if wrong_arity && !lambda.params.is_empty() && lambda.explicit_types.is_empty() {
                 // javac attributes erroneous explicit parameter types first.
@@ -2512,9 +2512,11 @@ impl<'a> Context<'a, '_> {
             &printed,
         ) {
             Ok(Some(message)) => match message.plain {
-                Some(plain) => ReferenceError::Plain(format!(
-                    "incompatible types: invalid method reference\n    {plain}"
-                )),
+                Some(plain) => {
+                    let method = crate::messages::kind(false, "method");
+                    let reference = msg!("compiler.misc.invalid.mref", method, plain);
+                    ReferenceError::Plain(msg!("compiler.err.prob.found.req", reference))
+                }
                 None => ReferenceError::Invalid(format!(
                     "(compiler.misc.invalid.mref: kindname.method, (compiler.misc.{}))",
                     message.text

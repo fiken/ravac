@@ -941,8 +941,9 @@ pub fn compile_shared<'a>(
     {
         let Some(errors) = diagnostics.as_deref_mut() else {
             return Err(format!(
-                "{}: Unexpected @FunctionalInterface annotation",
-                classes.qualified_name(&class.name)
+                "{}: {}",
+                classes.qualified_name(&class.name),
+                msg!("compiler.err.bad.functional.intf.anno")
             ));
         };
         let offset = annotation
@@ -1027,7 +1028,7 @@ pub fn compile_shared<'a>(
     }
     for offset in cyclic_constructor_sites(&delegates) {
         let Some(errors) = diagnostics.as_deref_mut() else {
-            return Err("recursive constructor invocation".into());
+            return Err(msg!("compiler.err.recursive.ctor.invocation"));
         };
         errors.push(BodyDiagnostic {
             offset: offset.unwrap_or_default(),

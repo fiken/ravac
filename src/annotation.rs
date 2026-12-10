@@ -1,3 +1,4 @@
+use crate::messages::{diag, frag};
 use crate::hash::{HashMap, HashSet};
 mod display;
 mod repeatable;
@@ -509,12 +510,9 @@ fn check_uses(
                 validated,
                 validated.0,
                 site.offset,
-                if raw {
-                    format!(
-                        "compiler.err.bad.functional.intf.anno.1: (compiler.misc.not.a.functional.intf: {target})"
-                    )
-                } else {
-                    format!("Unexpected @FunctionalInterface annotation: {target} is not a functional interface")
+                {
+                    let reason = frag!(raw, "compiler.misc.not.a.functional.intf", target);
+                    diag!(raw, "compiler.err.bad.functional.intf.anno.1", reason)
                 },
             ));
         }

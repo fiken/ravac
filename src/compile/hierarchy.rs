@@ -1334,7 +1334,7 @@ pub(super) fn overrides<'a>(
                 continue;
             }
             if prior.flags & FINAL != 0 {
-                return Err(format!("cannot override final method {}", prior.name));
+                return Err(format!("overrides final method {}", prior.name));
             }
             if !compatible {
                 return Err(format!(

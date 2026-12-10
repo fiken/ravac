@@ -126,10 +126,8 @@ impl Context<'_, '_> {
             .plain()
             .print(&event.ty);
         self.flow_issue(event.offset, kind, || match &event.resource {
-            Some(local) => format!(
-                "unreported exception {plain}; must be caught or declared to be thrown\n  exception thrown from implicit call to close() on resource variable '{local}'"
-            ),
-            None => format!("unreported exception {plain}; must be caught or declared to be thrown"),
+            Some(local) => msg!("compiler.err.unreported.exception.implicit.close", plain, local),
+            None => msg!("compiler.err.unreported.exception.need.to.catch.or.throw", plain),
         })
     }
     fn anonymous_initializer_escape(&self, name: &str, event: &Thrown) -> Result<Option<bool>> {

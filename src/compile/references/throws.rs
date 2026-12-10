@@ -120,19 +120,26 @@ impl<'a> Context<'a, '_> {
                 );
                 let printed = crate::diagnostics::TypePrinter::new(self.classes).print(exception);
                 let exception = printed.rsplit(':').next().unwrap();
+                let anonymous = msg!("compiler.misc.anonymous.class", format!("{class}$"));
+                let plain_relation =
+                    msg!("compiler.misc.cant.implement", name, anonymous, parent, interface);
                 if unchecked {
                     self.classes.warnings.borrow_mut().push(crate::lint::Warning {
                         offset,
                         kind: crate::lint::WarningKind::FunctionalThrows {
                             diagnostic: format!("compiler.warn.override.unchecked.thrown: {relation}, {exception}"),
-                            description: format!("warning: {name} declares unchecked override of throws clause in {interface} with {exception}"),
+                            description: crate::lint::warn(
+                                false,
+                                None,
+                                "compiler.warn.override.unchecked.thrown",
+                                &[&plain_relation, &exception],
+                            ),
                         },
                     });
                 } else {
                     if self.diagnostics.is_none() && !self.probing_types {
-                        let message = format!(
-                            "{name} cannot implement {parent} in {interface}: overridden method does not throw {exception}"
-                        );
+                        let key = "compiler.err.override.meth.doesnt.throw";
+                        let message = msg!(key, plain_relation, exception);
                         return Err(self.classes.plain_error(offset, message, || {
                             "compiler.err.override.meth.doesnt.throw".into()
                         }));

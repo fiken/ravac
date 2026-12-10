@@ -576,7 +576,7 @@ impl Context<'_, '_> {
         let component = &owner
             .components
             .as_deref()
-            .ok_or("merged source is not a record")?[check.component];
+            .ok_or("merged source has no record components")?[check.component];
         let descriptor = format!("(){}", component.ty.descriptor());
         self.code.load(source, &source_ty)?;
         let start = self.code.position();
