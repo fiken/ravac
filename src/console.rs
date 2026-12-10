@@ -66,7 +66,7 @@ pub fn text(value: &str) -> Cow<'_, str> {
 }
 
 pub fn usage() {
-    print!("{}{}", text(crate::USAGE), separator());
+    print!("{}{}", text(crate::options::USAGE), separator());
 }
 
 static HELD: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);

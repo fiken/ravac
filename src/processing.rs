@@ -47,7 +47,7 @@ impl<'a> Processing<'a> {
                 self.processor_module_path |= option == "--processor-module-path";
                 self.requested |= option != "-s";
                 self.options.push(arg);
-                self.options.push(args.next().ok_or(crate::USAGE)?);
+                self.options.push(args.next().ok_or(crate::options::USAGE)?);
             }
             s if s.starts_with("-Xplugin:") => self.plugins.push(&s["-Xplugin:".len()..]),
             "-Xprint" => {
