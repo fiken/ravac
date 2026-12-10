@@ -3098,8 +3098,11 @@ fn compile_sources(
         if let Some((_, i)) = owner {
             let declaration = void_parameters
                 .get(&(file, offset))
-                .copied()
-                .or_else(|| member_enter.borrow().get(&(file, offset)).copied());
+                .map(|&start| (start, false))
+                .or_else(|| {
+                    let member_enter = member_enter.borrow();
+                    member_enter.get(&(file, offset)).map(|&start| (start, true))
+                });
             pending.push((i, declaration, entry));
         } else {
             attr_checks.insert((file, offset));
@@ -3271,8 +3274,8 @@ fn compile_sources(
             |(owner, declaration, (_, offset, _))| {
                 *owner == i
                     && declaration
-                        .filter(|_| !by_offset)
-                        .map_or(*offset < before, |start| start <= before)
+                        .filter(|&(_, member_enter)| !(by_offset && member_enter))
+                        .map_or(*offset < before, |(start, _)| start <= before)
             },
         );
         pending = rest;
