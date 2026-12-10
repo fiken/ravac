@@ -189,12 +189,15 @@ pub fn attribute(
 ) -> crate::syntax::Result<Vec<(usize, usize, usize)>> {
     let hosts = hosts(checks, units, origins);
     // javac annotates packages of files without classes once all classes are complete.
-    let classless = |file: usize| {
-        units
-            .iter()
-            .zip(origins)
-            .all(|(unit, &origin)| origin != file || unit.name.ends_with("package-info"))
-    };
+    let mut has_class = vec![false; checks.len()];
+    for (unit, &origin) in units.iter().zip(origins) {
+        if !unit.name.ends_with("package-info")
+            && let Some(has) = has_class.get_mut(origin)
+        {
+            *has = true;
+        }
+    }
+    let classless = |file: usize| !has_class[file];
     let mut order: Vec<_> = if body {
         (0..checks.len()).collect()
     } else {

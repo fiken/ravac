@@ -1244,6 +1244,8 @@ pub struct Classes<'a> {
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
+    /// Packages of `headers`, with and without their subpackages, for `headers.len()` entries.
+    source_packages: RefCell<(usize, SourcePackages)>,
     header_order: HashMap<String, [usize; 3]>,
     local_members: FrozenMap<String, Box<(String, u16)>>,
     missing_member_types: Layered<HashMap<String, HashSet<String>>>,
@@ -1367,6 +1369,7 @@ impl<'a> Classes<'a> {
             compact_method_diagnostics: _,
             warn_forward_reference: _,
             headers: _,
+            source_packages: _,
             header_order: _,
             local_members: _,
             missing_member_types: _,
@@ -1474,6 +1477,7 @@ impl<'a> Classes<'a> {
             warn_forward_reference: false,
             warnings: Default::default(),
             headers: HashMap::default(),
+            source_packages: Default::default(),
             header_order: HashMap::default(),
             local_members: FrozenMap::default(),
             missing_member_types: Layered::default(),
@@ -2085,17 +2089,41 @@ impl<'a> Classes<'a> {
 
     /// Whether a source class is in the package or a subpackage. javac marks these packages as
     /// existing in Enter; others exist only once completed.
+    fn source_package(&self, package: &str, include_subpackages: bool) -> bool {
+        let mut cache = self.source_packages.borrow_mut();
+        if cache.0 != self.headers.len() {
+            let mut packages = SourcePackages::default();
+            for name in self.headers.keys() {
+                let mut prefix = name.as_str();
+                let mut direct = true;
+                while let Some((outer, _)) = prefix.rsplit_once('/') {
+                    if direct {
+                        packages.direct.insert(outer.to_owned());
+                        direct = false;
+                    }
+                    if !packages.nested.insert(outer.to_owned()) {
+                        break;
+                    }
+                    prefix = outer;
+                }
+            }
+            *cache = (self.headers.len(), packages);
+        }
+        let packages = &cache.1;
+        if include_subpackages {
+            packages.nested.contains(package)
+        } else {
+            packages.direct.contains(package)
+        }
+    }
+
     pub fn has_source_package(&self, package: &str) -> bool {
-        let prefix = format!("{package}/");
-        self.headers.keys().any(|name| name.starts_with(&prefix))
+        self.source_package(package, true)
     }
 
     pub fn has_package(&self, package: &str, include_subpackages: bool) -> Result<bool> {
         let prefix = format!("{package}/");
-        if self.headers.keys().any(|name| {
-            name.strip_prefix(&prefix)
-                .is_some_and(|tail| include_subpackages || !tail.contains('/'))
-        }) {
+        if self.source_package(package, include_subpackages) {
             return Ok(true);
         }
         let mut path = self.path.borrow_mut();
@@ -2779,6 +2807,12 @@ impl<'a> Classes<'a> {
 
 /// Addresses of the interface and functional method, and the bridge descriptors.
 pub(crate) type KnownBridges = ([usize; 2], Vec<String>);
+
+#[derive(Default)]
+struct SourcePackages {
+    direct: HashSet<String>,
+    nested: HashSet<String>,
+}
 
 /// Two-layer table. A forked child adds entries to its own layer to avoid writing to inherited
 /// tables.
