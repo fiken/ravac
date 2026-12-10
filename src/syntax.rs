@@ -7498,7 +7498,9 @@ impl<'a> Parser<'a> {
         }
         if class_strict {
             for method in &mut class.methods {
-                if method.flags & ABSTRACT == 0 {
+                // javac's Lower adds `$values` after MemberEnter set the class's strictfp.
+                let lowered = method.flags & 0x1000 != 0 && method.name.starts_with("$values");
+                if method.flags & ABSTRACT == 0 && !lowered {
                     method.flags |= STRICTFP;
                 }
             }
