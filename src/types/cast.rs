@@ -401,7 +401,7 @@ fn as_sub_quantified(
             (Type::Member(o, i), Type::Member(p, j)) => {
                 adapt(classes, o, p, vars)? && adapt(classes, i, j, vars)?
             }
-            (Type::Array(x), Type::Array(y)) => adapt(classes, x, y, vars)?,
+            (Type::Array(x, _), Type::Array(y, _)) => adapt(classes, x, y, vars)?,
             (Type::Extends(x), y) => adapt(classes, x, &upper(y), vars)?,
             (Type::Super(x), Type::Super(y)) => adapt(classes, x, y, vars)?,
             _ => true,
