@@ -10564,6 +10564,10 @@ impl<'a> Parser<'a> {
                 }
             }
         };
+        // Issues of javac's annotated qualifier type: where they start and whether the type is
+        // missing.
+        let mut annotated_qualifier: Option<(usize, bool)> = None;
+        let mut qualifier_dots = vec![];
         while !illegal {
             if self.peek() == "@" && self.annotated_index(self.pos) {
                 let annotation = self.words[self.pos].0;
@@ -10594,6 +10598,7 @@ impl<'a> Parser<'a> {
             if !self.take(".") {
                 break;
             }
+            qualifier_dots.push(self.pos - 1);
             let grouped = self.last_group == Some((start, self.pos - 1));
             let base_site = if grouped { start } else { *offset };
             *offset = self.words[self.pos - 1].0;
@@ -10659,9 +10664,19 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let type_start = self.words[self.pos].0;
+                let uses = self.checks.annotations.len();
                 let mut annotations = self.type_annotations(TypeTarget::New)?;
                 let name_site = self.words[self.pos].0;
                 let member = self.name()?;
+                // javac's Attr validates no annotations on a missing member class.
+                if !annotations.is_empty()
+                    && let Expr::New(Type::Object(class), ..) = &expr
+                    && matches!((self.lookup.member)(class, &member), Ok(None))
+                {
+                    for site in &mut self.checks.annotations[uses..] {
+                        site.erroneous_qualifier = true;
+                    }
+                }
                 let angle = self.words[self.pos].0;
                 let mut type_positions = vec![];
                 let types = if self.take("<") {
@@ -10741,13 +10756,47 @@ impl<'a> Parser<'a> {
             let after = self.after_annotations(self.pos);
             if self.peek() == "@"
                 && self.statement_start == Some(start)
-                && expr.qualified_name()
+                && (expr.qualified_name()
+                    || annotated_qualifier.is_some_and(|(_, missing)| missing))
                 && identifier(self.words.get(after).map_or("", |w| w.1))
                 && self.words.get(after + 1).is_some_and(|w| w.1 == ".")
             {
                 // Validate the type annotations. A type name used as a qualifier has no class file
                 // location.
+                let issues = self.checks.enter_issues.len();
                 self.type_annotations(TypeTarget::Declared)?;
+                // javac's Attr.visitAnnotatedType attributes the annotations of the outer type
+                // before the annotated type it selects from, and then that type.
+                let group: Vec<_> = self.checks.enter_issues.drain(issues..).collect();
+                let chain = *annotated_qualifier.get_or_insert((issues, false));
+                let at = chain.0.min(self.checks.enter_issues.len());
+                self.checks.enter_issues.splice(
+                    at..at,
+                    group.into_iter().map(|mut issue| {
+                        issue.anchor = Some(start);
+                        issue
+                    }),
+                );
+                fn path(expr: &Expr) -> Option<String> {
+                    match expr {
+                        Expr::Name(name, _) => Some(name.clone()),
+                        Expr::Field(owner, name, _) => Some(format!("{}/{name}", path(owner)?)),
+                        _ => None,
+                    }
+                }
+                if !chain.1
+                    && let Some(path) = path(&expr)
+                {
+                    let name = format!("{path}/{}", self.peek());
+                    let before = self.checks.enter_issues.len();
+                    self.named_type(first, &name, &qualifier_dots, None)?;
+                    if self.checks.enter_issues.len() > before {
+                        for issue in &mut self.checks.enter_issues[before..] {
+                            issue.anchor = Some(start);
+                        }
+                        annotated_qualifier = Some((chain.0, true));
+                    }
+                }
             }
             let types = if self.take("<") {
                 match self.invocation_types(TypeTarget::Invocation) {
