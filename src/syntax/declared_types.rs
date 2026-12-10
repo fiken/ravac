@@ -871,9 +871,15 @@ impl Parser<'_> {
         let ((ty, site), applications) =
             self.with_type_applications(self.locate_bounds, |p| p.located_bound(out, target))?;
         if matches!(ty, Type::Parameterized(..) | Type::Member(..)) {
+            let offset = site.application.unwrap_or(site.offset);
             self.checks.header_types.push(HeaderType {
                 ty: ty.clone(),
-                offset: site.application.unwrap_or(site.offset),
+                offset,
+                anchor: if matches!(target, TypeTarget::Supertype(_)) {
+                    self.supertype_anchor
+                } else {
+                    offset
+                },
                 applications,
             });
         }
@@ -1312,6 +1318,20 @@ impl Parser<'_> {
                     .any(|(_, e)| e.syntax())
                 {
                     self.declaration_errors[checks.declarations..].rotate_right(count);
+                    let validated = DeclarationError::validator;
+                    let errors = &self.declaration_errors[checks.declarations..];
+                    if let Some(first) = errors
+                        .iter()
+                        .filter(|(_, e)| validated(e))
+                        .map(|&(offset, _)| offset)
+                        .min()
+                    {
+                        for &(offset, ref e) in errors {
+                            if validated(e) {
+                                self.validator_anchors.insert(offset, first);
+                            }
+                        }
+                    }
                 }
                 // Check.Validator visits the member arguments before the enclosing type.
                 let count = self.raw_validations.len() - argument_validations;

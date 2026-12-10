@@ -1959,12 +1959,7 @@ fn compile_sources(
                         void_parameters.insert((i, anchor), declaration);
                     }
                     // javac's `Check.Validator` runs while attributing the declaration.
-                    if matches!(
-                        issue,
-                        diagnostics::DeclarationError::StaticMemberOfParameterizedType
-                            | diagnostics::DeclarationError::RawEnclosingType
-                            | diagnostics::DeclarationError::MissingMemberArguments
-                    ) {
+                    if issue.validator() {
                         validator_errors.insert((i, anchor));
                     }
                     if issue.semantic() {

@@ -406,6 +406,16 @@ impl DeclarationError {
     }
 
     /// Errors from javac's semantic checks.
+    /// Errors of javac's `Check.Validator`, reported while attributing the declaration.
+    pub fn validator(&self) -> bool {
+        matches!(
+            self,
+            Self::RawEnclosingType
+                | Self::MissingMemberArguments
+                | Self::StaticMemberOfParameterizedType
+        )
+    }
+
     pub fn semantic(&self) -> bool {
         matches!(
             self,

@@ -3414,6 +3414,8 @@ pub enum InvalidTypeBound {
 pub struct HeaderType {
     pub ty: Type,
     pub offset: usize,
+    /// javac validates supertypes when it starts attributing their class.
+    pub anchor: usize,
     pub applications: Vec<TypeApplication>,
 }
 
@@ -3605,6 +3607,9 @@ struct Parser<'a> {
     raw_validations: Vec<usize>,
     locate_bounds: bool,
     header_context: Option<(String, HeaderPart)>,
+    supertype_anchor: usize,
+    /// Validator errors of one type share its first error's position, so they keep their order.
+    validator_anchors: HashMap<usize, usize>,
     /// javac accepts `var` in a nested record pattern during parsing and rejects it during
     /// attribution.
     allow_restricted_type: bool,
@@ -3980,6 +3985,8 @@ impl<'a> Source<'a> {
             raw_validations: Vec::new(),
             locate_bounds: false,
             header_context: None,
+            supertype_anchor: 0,
+            validator_anchors: HashMap::default(),
             allow_restricted_type: false,
             restricted_names: RestrictedNames::Tree,
             allow_yield_statement: self.release >= 14,
@@ -4142,6 +4149,7 @@ impl<'a> Source<'a> {
         fit(&mut warnings.events);
         fit(&mut warnings.identity_types);
         fit(&mut warnings.top_levels);
+        let validator_anchors = std::mem::take(&mut parser.validator_anchors);
         for (offset, error) in parser
             .header_errors
             .into_iter()
@@ -4163,7 +4171,9 @@ impl<'a> Source<'a> {
                 })
             });
             let anchor = match error {
-                DeclarationError::RawEnclosingType | DeclarationError::MissingMemberArguments => {
+                DeclarationError::RawEnclosingType
+                | DeclarationError::MissingMemberArguments
+                | DeclarationError::StaticMemberOfParameterizedType => {
                     // javac validates a class header before attributing its members.
                     let header = result.as_ref().ok().and_then(|classes| {
                         classes
@@ -4179,7 +4189,9 @@ impl<'a> Source<'a> {
                             .max()
                     });
                     header.unwrap_or_else(|| {
-                        warnings.raw_order.get(&offset).copied().unwrap_or(offset)
+                        validator_anchors.get(&offset).copied().unwrap_or_else(|| {
+                            warnings.raw_order.get(&offset).copied().unwrap_or(offset)
+                        })
                     })
                 }
                 _ => self.diagnostic_anchor(offset, &error),
@@ -5531,6 +5543,7 @@ impl<'a> Parser<'a> {
             start: self.words[self.pos].0,
             ..Default::default()
         };
+        self.supertype_anchor = sites.declaration;
         if flags & STRICTFP != 0 {
             self.strictfp_warning(self.words[self.pos].0);
             flags &= !STRICTFP;
@@ -10352,6 +10365,7 @@ impl<'a> Parser<'a> {
             Expr::Null
         } else if self.take("new") {
             'creator: {
+                let validations = self.declaration_errors.len();
                 let mut array_argument_site = None;
                 let constructor_issues = self.checks.enter_issues.len();
                 let constructor_types = match self.type_arguments_end(self.pos) {
@@ -10502,6 +10516,13 @@ impl<'a> Parser<'a> {
                     &checks,
                     invalid,
                 )?;
+                // javac validates the created type before reporting the creation's errors.
+                for &(offset, ref error) in &self.declaration_errors[validations..] {
+                    if error.validator() {
+                        self.validator_anchors
+                            .insert(offset, start.saturating_sub(1));
+                    }
+                }
                 if !invalid || unresolved {
                     self.scoping_annotations(type_start, &ty, &annotations, false)?;
                 }

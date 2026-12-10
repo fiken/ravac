@@ -84,7 +84,7 @@ pub(crate) fn check_header_types(
 ) {
     let mut errors = Vec::new();
     for header in headers {
-        let mut report = |offset, message| report(header.offset, offset, message);
+        let mut report = |offset, message| report(header.anchor, offset, message);
         let checked = validate_type(
             &header.ty,
             classes,
