@@ -1,6 +1,7 @@
 use super::Entry;
 use crate::classformat::{Reader, Slot, pool, text};
 use crate::hash::{HashMap, HashSet};
+use crate::messages::{self, diag, frag, msg};
 use crate::syntax::Result;
 use std::collections::BTreeSet;
 
@@ -254,7 +255,7 @@ impl SystemModules {
                 _ if system.iter().chain(&located).any(|d| d.name == root) => {
                     pending.push(root.into())
                 }
-                _ => return Err(format!("module not found: {root}")),
+                _ => return Err(msg!("compiler.err.module.not.found", root)),
             }
         }
         let mut descriptors: HashMap<_, _> =
@@ -310,11 +311,8 @@ impl SystemModules {
             .collect();
         if !incubating.is_empty() {
             let names = incubating.into_iter().collect::<Vec<_>>().join(",");
-            warnings.insert(if raw {
-                format!("- compiler.warn.incubating.modules: {names}")
-            } else {
-                format!("warning: using incubating module(s): {names}")
-            });
+            let key = "compiler.warn.incubating.modules";
+            warnings.insert(messages::warning_line(raw, None, key, &[&names]));
         }
         let own = reader.unwrap_or("ALL-UNNAMED");
         let patch_exports = options
@@ -363,11 +361,9 @@ impl SystemModules {
                 )
                 .filter(|m| !resolved.contains(*m));
             for module in missing {
-                warnings.insert(if raw {
-                    format!("- compiler.warn.module.for.option.not.found: --add-exports, {module}")
-                } else {
-                    format!("warning: module name in --add-exports option not found: {module}")
-                });
+                let key = "compiler.warn.module.for.option.not.found";
+                let args: [&dyn std::fmt::Display; 2] = [&"--add-exports", &module];
+                warnings.insert(messages::warning_line(raw, None, key, &args));
             }
             if owner == "java.base" && package == "jdk.internal.javac" {
                 internal_annotation_readers.extend(targets.split(',').map(str::to_owned));
@@ -564,30 +560,23 @@ impl SystemModules {
     pub fn inaccessible_package(&self, package: &str, raw: bool) -> Option<String> {
         let (owner, reason) = self.hidden.get(package)?;
         let package = package.replace('/', ".");
-        if raw && let Some(reader) = &self.reader {
-            let detail = match reason {
-                Hidden::NotRead => format!("does.not.read: {reader}, {package}, {owner}"),
-                Hidden::NotExportedTo => {
-                    format!("not.exported.to.module: {package}, {owner}, {reader}")
-                }
-                Hidden::NotExported => format!("not.exported: {package}, {owner}"),
-            };
-            return Some(format!(
-                "compiler.err.package.not.visible: {package}, (compiler.misc.not.def.access.{detail})"
-            ));
-        }
-        let headline = format!("package {package} in module {owner} is not visible");
-        Some(match (&self.reader, reason) {
-            (None, _) => headline,
-            (Some(_), Hidden::NotExported) => format!(
-                "{headline}\n  (package {package} is declared in module {owner}, which does not export it)"
-            ),
-            (Some(reader), Hidden::NotExportedTo) => format!(
-                "{headline}\n  (package {package} is declared in module {owner}, which does not export it to module {reader})"
-            ),
-            (Some(reader), Hidden::NotRead) => format!(
-                "{headline}\n  (package {package} is declared in module {owner}, but module {reader} does not read it)"
-            ),
-        })
+        let key = |detail: &str| format!("compiler.misc.not.def.access.{detail}");
+        let detail = match (&self.reader, reason) {
+            (Some(reader), Hidden::NotRead) => {
+                frag!(raw, &key("does.not.read"), reader, package, owner)
+            }
+            (Some(reader), Hidden::NotExportedTo) => {
+                frag!(raw, &key("not.exported.to.module"), package, owner, reader)
+            }
+            (Some(_), Hidden::NotExported) => frag!(raw, &key("not.exported"), package, owner),
+            (None, Hidden::NotRead) => frag!(raw, &key("does.not.read.from.unnamed"), package, owner),
+            (None, Hidden::NotExportedTo) => {
+                frag!(raw, &key("not.exported.to.module.from.unnamed"), package, owner)
+            }
+            (None, Hidden::NotExported) => {
+                frag!(raw, &key("not.exported.from.unnamed"), package, owner)
+            }
+        };
+        Some(diag!(raw, "compiler.err.package.not.visible", package, detail))
     }
 }

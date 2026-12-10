@@ -140,9 +140,8 @@ impl Classes<'_> {
                 "compiler.err.cant.access: {name}, (compiler.misc.bad.class.file.header: {file}.class, ({cause}))"
             )
         } else {
-            format!(
-                "cannot access {name}\n  bad class file: {path}\n    {cause}\n    Please remove or make sure it appears in the correct subdirectory of the classpath."
-            )
+            let header = crate::messages::msg!("compiler.misc.bad.class.file.header", path, cause);
+            crate::messages::msg!("compiler.err.cant.access", name, header)
         }
     }
 }

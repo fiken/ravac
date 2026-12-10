@@ -1,5 +1,5 @@
 //! Class-file diagnostics when the output directory contains an unreadable module descriptor.
-use crate::messages::diag;
+use crate::messages::{self, diag, msg};
 use crate::classformat::{Reader, read_pool};
 use std::path::Path;
 
@@ -19,25 +19,20 @@ impl Cause {
             (Self::Magic, _) => diag!(raw, "compiler.misc.illegal.start.of.class.file"),
             (Self::SuperClass, _) => diag!(raw, "compiler.misc.module.info.invalid.super.class"),
             (Self::OldVersion(major, minor), _) => diag!(raw, "compiler.misc.anachronistic.module.info", major, minor),
-            (Self::WrongVersion(major, minor, max), true) => {
-                format!("compiler.misc.wrong.version: {major}, {minor}, {max}, 0")
+            (Self::WrongVersion(major, minor, max), _) => {
+                diag!(raw, "compiler.misc.wrong.version", major, minor, max, 0)
             }
-            (Self::WrongVersion(major, minor, max), false) => {
-                format!("class file has wrong version {major}.{minor}, should be {max}.0")
+            (Self::PoolIndex(index, size), _) => {
+                let file = if raw {
+                    "module-info.class".into()
+                } else {
+                    path.display().to_string()
+                };
+                diag!(raw, "compiler.misc.bad.const.pool.index", file, index, size)
             }
-            (Self::PoolIndex(index, size), true) => {
-                format!("compiler.misc.bad.const.pool.index: module-info.class, {index}, {size}")
-            }
-            (Self::PoolIndex(index, size), false) => format!(
-                "bad constant pool index in {}\n      index {index} is not within pool size {size}.",
-                path.display()
-            ),
             (Self::PoolTag(tag, offset), _) => diag!(raw, "compiler.misc.unexpected.const.pool.tag.at", tag, offset),
-            (Self::NameMismatch(name), true) => {
-                format!("compiler.misc.module.name.mismatch: {name}, <error>")
-            }
-            (Self::NameMismatch(name), false) => {
-                format!("module name {name} does not match expected name <error>")
+            (Self::NameMismatch(name), _) => {
+                diag!(raw, "compiler.misc.module.name.mismatch", name, "<error>")
             }
         }
     }
@@ -50,10 +45,8 @@ pub(super) fn diagnostic(bytes: &[u8], path: &Path, latest: u8, raw: bool) -> Op
             "- compiler.err.cant.access: <error>.module-info, (compiler.misc.bad.class.file.header: module-info.class, ({reason}))"
         )
     } else {
-        format!(
-            "error: cannot access module-info\n  bad class file: {}\n    {reason}\n    Please remove or make sure it appears in the correct subdirectory of the classpath.",
-            path.display()
-        )
+        let header = msg!("compiler.misc.bad.class.file.header", path.display(), reason);
+        messages::error_line(false, "compiler.err.cant.access", &[&"module-info", &header])
     })
 }
 

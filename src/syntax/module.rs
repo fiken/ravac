@@ -83,25 +83,30 @@ impl ModuleSyntaxError {
         match (self, raw) {
             (Self::Expected(token), _) => diag!(raw, "compiler.err.expected", token),
             (Self::ExpectedIdentifier, true) => "compiler.err.expected: token.identifier".into(),
-            (Self::ExpectedIdentifier, false) => "<identifier> expected".into(),
+            (Self::ExpectedIdentifier, false) => {
+                let token = crate::messages::text("compiler.misc.token.identifier", &[]);
+                crate::messages::msg!("compiler.err.expected", token)
+            }
             (Self::EndOfInput, true) => "compiler.err.expected: token.end-of-input".into(),
-            (Self::EndOfInput, false) => "reached end of file while parsing".into(),
+            (Self::EndOfInput, false) => crate::messages::msg!("compiler.err.premature.eof"),
             (Self::PrematureEnd, _) => diag!(raw, "compiler.err.premature.eof"),
             (Self::PackageDeclaration, _) => diag!(raw, "compiler.err.no.pkg.in.module-info.java"),
             (Self::TransitiveBaseFeature(release), true) => format!(
                 "compiler.err.feature.not.supported.in.source.plural: (compiler.misc.feature.java.base.transitive), {release}, 25"
             ),
             (Self::TransitiveBaseFeature(release), false) => {
-                format!("transitive requires for java.base is not supported in -source {release}")
+                let feature = crate::messages::msg!("compiler.misc.feature.java.base.transitive");
+                let key = "compiler.err.feature.not.supported.in.source.plural";
+                crate::messages::msg!(key, feature, release, 25)
             }
             (Self::BaseModifier(true), true) => {
                 "compiler.err.modifier.not.allowed.here: transitive".into()
             }
             (Self::BaseModifier(false), true) => "compiler.err.mod.not.allowed.here: static".into(),
-            (Self::BaseModifier(transitive), false) => format!(
-                "modifier {} not allowed here",
-                if *transitive { "transitive" } else { "static" }
-            ),
+            (Self::BaseModifier(transitive), false) => {
+                let modifier = if *transitive { "transitive" } else { "static" };
+                crate::messages::msg!("compiler.err.mod.not.allowed.here", modifier)
+            }
             (Self::InvalidDirective, _) => diag!(raw, "compiler.err.invalid.module.directive"),
             (Self::RepeatedModifier, _) => diag!(raw, "compiler.err.repeated.modifier"),
             (Self::Import, _) => {

@@ -225,7 +225,7 @@ impl Classes<'_> {
                 Ok(format!("compiler.misc.bad.class.file.header: {basename}, ({cause})"))
             } else {
                 let path = entry.map_or_else(|| file.clone(), |e| e.classfile_path(&file));
-                Ok(format!("bad class file: {path}\n    {cause}\n    Please remove or make sure it appears in the correct subdirectory of the classpath."))
+                Ok(crate::messages::msg!("compiler.misc.bad.class.file.header", path, cause))
             }
         });
         detail.ok().flatten().unwrap_or_else(|| error.into())
@@ -282,16 +282,13 @@ impl Classes<'_> {
                         format!("{file}.class:-:-: {key}: {owner}, {name}{reason}")
                     } else {
                         let simple = owner.rsplit('.').next().unwrap();
-                        let reason = reason.map_or_else(String::new, |r| format!(": {r}"));
-                        let category = if self.compiler_level >= 25 {
-                            "[classfile] "
-                        } else {
-                            ""
-                        };
-                        format!(
-                            "{}: warning: {category}Cannot find annotation method '{name}()' in type '{simple}'{reason}",
-                            binary.path
-                        )
+                        let category = (self.compiler_level >= 25).then_some("classfile");
+                        let mut args: Vec<&dyn std::fmt::Display> = vec![&simple, name];
+                        if let Some(reason) = &reason {
+                            args.push(reason);
+                        }
+                        let warning = crate::lint::warn(false, category, key, &args);
+                        format!("{}: {warning}", binary.path)
                     };
                     lint.preview.warnings.push(message);
                 }

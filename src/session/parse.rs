@@ -216,11 +216,12 @@ impl<'s> Parsed<'s> {
                                     && std::mem::replace(annotated, true)
                                 {
                                     let offset = group[index].annotations[0].offset.unwrap_or(0);
-                                    let message = if draw_diagnostics {
-                                        format!("compiler.err.already.annotated: kindname.package, {name}")
-                                    } else {
-                                        format!("package {name} has already been annotated")
-                                    };
+                                    let message = crate::messages::diag!(
+                                        draw_diagnostics,
+                                        "compiler.err.already.annotated",
+                                        crate::messages::kind(draw_diagnostics, "package"),
+                                        name
+                                    );
                                     enter_errors.push(located(i, offset, message));
                                     group.remove(index);
                                 }
@@ -314,17 +315,13 @@ impl<'s> Parsed<'s> {
                     ));
                 }
                 if let Some(offset) = source.package_offset() {
-                    let msg = match (compiler_release >= 25, draw_diagnostics) {
-                        (true, true) => {
-                            "compiler.err.implicit.class.should.not.have.package.declaration"
-                        }
-                        (true, false) => "compact source file should not have package declaration",
-                        (false, true) => {
-                            "compiler.err.unnamed.class.should.not.have.package.declaration"
-                        }
-                        (false, false) => "unnamed class should not have package declaration",
+                    let key = if compiler_release >= 25 {
+                        "compiler.err.implicit.class.should.not.have.package.declaration"
+                    } else {
+                        "compiler.err.unnamed.class.should.not.have.package.declaration"
                     };
-                    diagnostics.push(located(i, offset, msg.into()));
+                    let msg = crate::messages::diag!(draw_diagnostics, key);
+                    diagnostics.push(located(i, offset, msg));
                 }
             }
             match parsed {
@@ -342,20 +339,12 @@ impl<'s> Parsed<'s> {
                             && (!lint.werror || lint.preview.warnings.is_empty())
                             && !top.methods.iter().any(syntax::Method::launchable_main)
                         {
-                            let msg = match (release >= 25, draw_diagnostics) {
-                                (true, true) => {
-                                    "compiler.err.implicit.class.does.not.have.main.method"
-                                }
-                                (true, false) => {
-                                    "compact source file does not have main method in the form of void main() or void main(String[] args)"
-                                }
-                                (false, true) => {
-                                    "compiler.err.unnamed.class.does.not.have.main.method"
-                                }
-                                (false, false) => {
-                                    "unnamed class does not have main method in the form of void main() or void main(String[] args)"
-                                }
+                            let key = if release >= 25 {
+                                "compiler.err.implicit.class.does.not.have.main.method"
+                            } else {
+                                "compiler.err.unnamed.class.does.not.have.main.method"
                             };
+                            let msg = crate::messages::diag!(draw_diagnostics, key);
                             let pos = if release >= 25 {
                                 top.hierarchy_sites.as_ref().unwrap().declaration
                             } else {

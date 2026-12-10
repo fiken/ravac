@@ -1,5 +1,6 @@
 use super::{ModuleUnit, Report, SOURCE};
 use crate::hash::HashMap;
+use crate::messages::{diag, frag, msg};
 use crate::syntax::{Result, Source, unicode::Translated};
 use std::env;
 use std::path::{Path, PathBuf};
@@ -17,13 +18,11 @@ fn canonical(path: &Path) -> PathBuf {
 impl ModuleSourcePath {
     pub fn add(&mut self, value: &str) -> Result<()> {
         if value.is_empty() {
-            return Err("no value for --module-source-path option".into());
+            return Err(msg!("compiler.err.no.value.for.option", "--module-source-path"));
         }
         if let Some((name, paths)) = value.split_once('=') {
             if self.modules.iter().any(|(m, _)| m == name) {
-                return Err(format!(
-                    "--module-source-path specified more than once for module {name}"
-                ));
+                return Err(msg!("compiler.err.repeated.value.for.module.source.path", name));
             }
             if name.is_empty() || paths.is_empty() || paths.contains('*') {
                 return Err(format!("invalid module-specific source path: {value}"));
@@ -34,9 +33,7 @@ impl ModuleSourcePath {
             ));
         } else {
             if self.patterns.is_some() {
-                return Err(
-                    "--module-source-path specified more than once with a pattern argument".into(),
-                );
+                return Err(msg!("compiler.err.multiple.values.for.module.source.path"));
             }
             let mut patterns = Vec::new();
             for path in env::split_paths(value) {
@@ -151,35 +148,22 @@ impl ModuleSourcePath {
             let owner = self.owner(&path);
             let roots = owner.as_deref().map(|n| self.roots(n)).unwrap_or_default();
             let issue = if descriptor && (header.is_none() || source.ordinary_module_source()) {
-                Some(("expected.module", "module declaration expected"))
+                Some("expected.module")
             } else if descriptor
                 && !roots
                     .iter()
                     .any(|root| canonical(&root.join(SOURCE)) == canonical(&path))
             {
-                Some((
-                    "module.not.found.on.module.source.path",
-                    "module not found on module source path",
-                ))
+                Some("module.not.found.on.module.source.path")
             } else if owner.is_none() {
-                Some((
-                    "not.in.module.on.module.source.path",
-                    "not in a module on the module source path",
-                ))
+                Some("not.in.module.on.module.source.path")
             } else if !descriptor && header == Some(false) {
-                Some((
-                    "unnamed.pkg.not.allowed.named.modules",
-                    "unnamed package is not allowed in named modules",
-                ))
+                Some("unnamed.pkg.not.allowed.named.modules")
             } else {
                 None
             };
-            if let Some((key, message)) = issue {
-                let message = if raw {
-                    format!("compiler.err.{key}")
-                } else {
-                    message.into()
-                };
+            if let Some(key) = issue {
+                let message = diag!(raw, &format!("compiler.err.{key}"));
                 report
                     .errors
                     .push(super::located(&path, text, source.start(), &message, raw));
@@ -221,11 +205,8 @@ impl Selection {
     pub fn check(&self, unit: Option<&ModuleUnit>, raw: bool) -> Report {
         let name = &self.name;
         let Some(unit) = unit else {
-            return Report::failure(if raw {
-                format!("- compiler.err.module.not.found: {name}")
-            } else {
-                format!("error: module not found: {name}")
-            });
+            let key = "compiler.err.module.not.found";
+            return Report::failure(crate::messages::error_line(raw, key, &[name]));
         };
         if unit.name() == name {
             return Report::default();
@@ -250,13 +231,10 @@ impl Selection {
         let mut report = Report::failure(message);
         let name = &self.name;
         if !self.explicit {
-            let message = if raw {
-                format!(
-                    "- compiler.err.cant.access: {name}.module-info, (compiler.misc.cant.resolve.modules)"
-                )
-            } else {
-                format!("error: cannot access {name}.module-info\n  cannot resolve modules")
-            };
+            let symbol = format!("{name}.module-info");
+            let reason = frag!(raw, "compiler.misc.cant.resolve.modules");
+            let key = "compiler.err.cant.access";
+            let message = crate::messages::error_line(raw, key, &[&symbol, &reason]);
             report.errors.push(message);
         }
         report

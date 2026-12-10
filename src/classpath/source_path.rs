@@ -1,3 +1,4 @@
+use crate::messages::msg;
 use super::{ArchiveIndex, Entry, EntryKind};
 use crate::hash::{HashMap, HashSet};
 use crate::syntax::Result;
@@ -25,10 +26,9 @@ impl BadSource {
                 "compiler.err.cant.access: {name}, (compiler.misc.bad.source.file.header: {simple}.java, (compiler.misc.file.doesnt.contain.class: {name}))"
             )
         } else {
-            format!(
-                "cannot access {simple}\n  bad source file: {}\n    file does not contain class {name}\n    Please remove or make sure it appears in the correct subdirectory of the sourcepath.",
-                self.path
-            )
+            let cause = msg!("compiler.misc.file.doesnt.contain.class", name);
+            let header = msg!("compiler.misc.bad.source.file.header", self.path, cause);
+            msg!("compiler.err.cant.access", simple, header)
         }
     }
 }
