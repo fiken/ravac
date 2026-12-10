@@ -12650,6 +12650,7 @@ TryStatement17Test.test029
 TryStatement17Test.test030
 TryStatement17Test.test031
 TryStatement17Test.test032
+TryStatement17Test.testBug391092
 TryStatement17Test.testBug404146
 TryStatement17Test.testBug488569_001
 TryStatement17Test.testBug488569_001#2
