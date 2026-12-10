@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 from common import RESULTS, ROOT, WORK, argfile, java_home, load_record, manifest, module_dir, record_path
@@ -140,6 +141,7 @@ def main():
     defaults, projects = manifest()
     javac = str(java_home() / "bin/javac")
     jdk = [str(java_home()), (java_home() / "release").read_text()]
+    failed = []
     for name in args.projects or projects:
         project = projects[name]
         report, records, outs = {"project": name, "ref": project["ref"], "modules": {}}, [], []
@@ -176,11 +178,17 @@ def main():
             print(f"{name}/{module}: {c['identical']}/{c['javac_classes']} identical, "
                   f"{c['different']} different, {len(c['only_javac'])} missing, "
                   f"{len(c['only_ravac'])} extra; JVM verify {'ok' if m['jvm_verify']['ok'] else 'FAILED'}")
+            if not m["jvm_verify"]["ok"]:
+                failed.append(f"{name}/{module}")
         if "tests" in report:
             t = report["tests"]
             print(f"{name}: tests run {t['run']}, failures {t['failures']}, errors {t['errors']}, "
                   f"skipped {t['skipped']}, build {'ok' if t['build_ok'] else 'FAILED'}"
                   + (" (same class files as an earlier verified run)" if reuse else ""))
+            if not t["build_ok"] or t["failures"] or t["errors"]:
+                failed.append(name)
+    if failed:
+        sys.exit(f"FAILED: {', '.join(failed)}")
 
 
 if __name__ == "__main__":

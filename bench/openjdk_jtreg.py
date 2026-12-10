@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
+import re
 import shutil
 import signal
 import subprocess
@@ -42,6 +44,38 @@ def outcomes(results, log):
             invoked[state] += 1
         reasons[reason.split(":")[0]] += 1
     return counts, reasons, invoked, sorted(passed)
+
+
+def jdk_major(home):
+    return int(re.search(r'^JAVA_VERSION="(\d+)', (home / "release").read_text(), re.M).group(1))
+
+
+def lost_tests(baseline, results, tests):
+    """Baseline tests under the selected paths that did not pass, with their outcome."""
+    outcome = dict(line.split(None, 1) for line in results.read_text().splitlines())
+    selected = [posixpath.normpath(posixpath.join("tools/javac", str(t))) for t in tests or ["."]]
+    lost = []
+    for name in baseline.read_text().split():
+        if not any(name == s or name.startswith((s + "/", s + "#")) for s in selected):
+            continue
+        state = outcome.get(name, "Not run")
+        if not state.startswith("Passed"):
+            lost.append((name, state))
+    return lost
+
+
+def check_baseline(args, home, results, code=0):
+    """Exit code: 1 if a baseline test was lost, else 0. Without a baseline, jtreg's own code, which
+    is nonzero on full runs because `@ignore` tests count as errors."""
+    baseline = args.baseline or Path(__file__).resolve().parent / f"openjdk-{jdk_major(home)}-passed.txt"
+    if not baseline.is_file():
+        print(f"no baseline at {baseline}")
+        return code
+    lost = lost_tests(baseline, results, args.tests)
+    print(f"lost against {baseline}: {len(lost)}")
+    for name, state in lost:
+        print("  LOST", name, state)
+    return 1 if lost else 0
 
 
 def build_shim():
@@ -87,6 +121,9 @@ def run(args):
     home = Path(os.environ["JAVA_HOME"]).resolve()
     suite = args.checkout.resolve() / "test/langtools/tools/javac"
     work = args.output.resolve()
+    results = work / "report/text/summary.txt"
+    if args.recheck:
+        return check_baseline(args, home, results)
     work.mkdir(parents=True, exist_ok=False)
     jdk = work / "jdk"
     if args.java_flags is None:
@@ -121,7 +158,6 @@ def run(args):
         except ProcessLookupError:
             pass
         jtreg.wait()
-    results = work / "report/text/summary.txt"
     if results.is_file():
         counts, reasons, invoked, passed = outcomes(results, work / "calls.jsonl")
         summary = {
@@ -139,6 +175,7 @@ def run(args):
                                "stored": sum(c.get("stored", False) for c in calls)}
         (work / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         (work / "passed.txt").write_text("".join(name + "\n" for name in passed))
+        code = check_baseline(args, home, results, code)
     return code
 
 
@@ -146,7 +183,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--jtreg", type=Path, required=True, help="jtreg.jar")
+    parser.add_argument("--jtreg", type=Path, help="jtreg.jar")
     parser.add_argument("--ravac", type=Path, default=Path(__file__).resolve().parents[1] / "target/release/ravac")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--run-ignored", action="store_true", help="also run tests marked @ignore")
@@ -157,4 +194,11 @@ if __name__ == "__main__":
                         help="run every test JVM")
     parser.add_argument("--java-flags", help="JVM flags for test JVMs that set no -XX options; default: C1 "
                         "only and a cached CDS archive of javac, which halves a cold run; \"\" for none")
-    sys.exit(run(parser.parse_args()))
+    parser.add_argument("--baseline", type=Path, help="passed list that must not shrink; default: "
+                        "bench/openjdk-N-passed.txt for the JDK in JAVA_HOME")
+    parser.add_argument("--recheck", action="store_true",
+                        help="check an existing results directory against the baseline without running jtreg")
+    args = parser.parse_args()
+    if not args.jtreg and not args.recheck:
+        parser.error("--jtreg is required")
+    sys.exit(run(args))
