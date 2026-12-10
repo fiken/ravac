@@ -278,6 +278,72 @@ pub fn in_order(issues: &[EnterIssue], phase: Phase) -> Vec<&EnterIssue> {
     ordered
 }
 
+/// Declaration issues as javac completes classes: a class named in another class's member
+/// signatures completes its header there, and its members after that class's members.
+pub fn in_completion_order<'a>(
+    checks: &'a super::SourceChecks,
+    phase: Phase,
+) -> Vec<&'a EnterIssue> {
+    let ordered = in_order(&checks.enter_issues, phase);
+    if phase != Phase::Declaration || checks.signature_refs.is_empty() || ordered.is_empty() {
+        return ordered;
+    }
+    let bodies: HashMap<usize, usize> =
+        checks.class_bodies.iter().map(|(i, _, body)| (*i, *body)).collect();
+    let by_name: HashMap<&str, usize> =
+        checks.class_bodies.iter().map(|(i, name, _)| (name.as_str(), *i)).collect();
+    let mut refs: HashMap<usize, Vec<(usize, usize)>> = HashMap::default();
+    for (class, offset, name) in &checks.signature_refs {
+        if let (Some(&target), Some(&body)) = (by_name.get(name.as_str()), bodies.get(class))
+            && target != *class
+            && *offset >= body
+        {
+            refs.entry(*class).or_default().push((*offset, target));
+        }
+    }
+    if refs.is_empty() {
+        return ordered;
+    }
+    let mut classes: Vec<usize> = ordered.iter().map(|i| i.class).collect();
+    classes.dedup();
+    let mut issues: HashMap<usize, Vec<&'a EnterIssue>> = HashMap::default();
+    for issue in &ordered {
+        issues.entry(issue.class).or_default().push(issue);
+    }
+    let in_header = |issue: &EnterIssue| bodies.get(&issue.class).is_none_or(|&b| issue.offset < b);
+    let mut done = HashSet::default();
+    let mut out = Vec::with_capacity(ordered.len());
+    let header = |c: usize, out: &mut Vec<&'a EnterIssue>| {
+        out.extend(issues.get(&c).into_iter().flatten().filter(|i| in_header(i)));
+    };
+    for &first in &classes {
+        if !done.insert(first) {
+            continue;
+        }
+        header(first, &mut out);
+        let mut todo = std::collections::VecDeque::from([first]);
+        while let Some(class) = todo.pop_front() {
+            let mut pending: Vec<_> = refs.get(&class).cloned().unwrap_or_default();
+            pending.sort_unstable();
+            let mut pending = pending.into_iter().peekable();
+            let mut trigger = |before: usize, out: &mut Vec<&'a EnterIssue>, todo: &mut std::collections::VecDeque<usize>| {
+                while let Some((_, target)) = pending.next_if(|&(offset, _)| offset < before) {
+                    if done.insert(target) {
+                        header(target, out);
+                        todo.push_front(target);
+                    }
+                }
+            };
+            for issue in issues.get(&class).into_iter().flatten().filter(|i| !in_header(i)) {
+                trigger(issue.offset, &mut out, &mut todo);
+                out.push(issue);
+            }
+            trigger(usize::MAX, &mut out, &mut todo);
+        }
+    }
+    out
+}
+
 pub(crate) fn member_type_message(
     classes: &Classes,
     owner: &str,
@@ -799,6 +865,12 @@ impl Parser<'_> {
             }
             Err(TypeLookupError::Other(error)) => return Err(error),
         };
+        if found && self.import_phase() == ImportPhase::Enter {
+            let class = self.class_order.last().copied().unwrap_or(0);
+            self.checks
+                .signature_refs
+                .push((class, self.words[start].0, binary.clone()));
+        }
         if found {
             let site = dots
                 .last()

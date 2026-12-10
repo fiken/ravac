@@ -2646,7 +2646,7 @@ fn compile_sources(
                     let mut slot = None;
                     let begin = diagnostics.len();
                     let mut file_anchored = false;
-                    for issue in syntax::missing::in_order(&checks.enter_issues, phase) {
+                    for issue in syntax::missing::in_completion_order(checks, phase) {
                         if slot.is_none() && !issue.in_first_class() {
                             slot = Some(diagnostics.len());
                         }

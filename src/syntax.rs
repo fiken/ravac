@@ -3382,6 +3382,10 @@ impl HeaderReads {
 
 #[derive(Default)]
 pub struct SourceChecks {
+    /// Classes in entering order with the start of their body.
+    pub class_bodies: Vec<(usize, String, usize)>,
+    /// Types named outside bodies, by entering index of the class, offset and binary name.
+    pub signature_refs: Vec<(usize, usize, String)>,
     pub header_reads: Option<HeaderReads>,
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
@@ -5944,6 +5948,11 @@ impl<'a> Parser<'a> {
     }
 
     fn members(&mut self, class: Class, simple: &str) -> Result<Class> {
+        if let Some(&index) = self.class_order.last() {
+            self.checks
+                .class_bodies
+                .push((index, class.name.clone(), self.words[self.pos].0));
+        }
         let outer = (self.class_lambdas, self.in_local_class);
         self.class_lambdas = self.lambda_names.len();
         self.in_local_class |= class.local.is_some() || class.anonymous.is_some();
