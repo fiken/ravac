@@ -3791,6 +3791,7 @@ GenericsRegressionTest.test434118
 GenericsRegressionTest.test438246
 GenericsRegressionTest.test440019
 GenericsRegressionTest.test440019_c9
+GenericsRegressionTest.test443596
 GenericsRegressionTest.test444024
 GenericsRegressionTest.test444334
 GenericsRegressionTest.test446223
@@ -13111,6 +13112,7 @@ UseOfUnderscoreTest.testReportsUnicodeEscapeUnderscoreInstanceMemberAsError
 ValueBasedAnnotationTests.testBug571507_001
 ValueBasedAnnotationTests.testBug571507_002
 ValueBasedAnnotationTests.testBug571507_003
+VarargsTest._test443596
 VarargsTest.test001
 VarargsTest.test001#2
 VarargsTest.test002
