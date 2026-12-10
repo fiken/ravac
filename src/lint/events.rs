@@ -7,7 +7,7 @@ use super::{Warning, WarningKind};
 pub(crate) struct Writer(Vec<u8>);
 
 impl Writer {
-    fn number(&mut self, value: usize) {
+    pub(super) fn number(&mut self, value: usize) {
         self.0.extend((value as u64).to_le_bytes());
     }
 
@@ -28,7 +28,7 @@ impl Writer {
 pub(crate) struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
-    fn number(&mut self) -> Option<usize> {
+    pub(super) fn number(&mut self) -> Option<usize> {
         let (head, rest) = self.0.split_first_chunk::<8>()?;
         self.0 = rest;
         usize::try_from(u64::from_le_bytes(*head)).ok()
@@ -85,6 +85,16 @@ pub(crate) fn encode(events: &[Warning], unchecked_notes: bool) -> Option<Vec<u8
                 usage.encode(&mut out);
                 continue;
             }
+            WarningKind::RawType(name, annotations) if annotations.is_empty() => {
+                out.0.push(17);
+                out.text(name);
+                continue;
+            }
+            WarningKind::Serial(diagnostic) => {
+                out.0.push(16);
+                diagnostic.encode(&mut out);
+                continue;
+            }
             WarningKind::DanglingDocComment(scope) => (1, Some(*scope)),
             WarningKind::MissingDeprecatedAnnotation(end) => (2, Some(*end)),
             WarningKind::ExplicitClose => (3, None),
@@ -131,6 +141,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
             13 => WarningKind::RedundantDiamond,
             14 => WarningKind::RedundantLocalType,
             15 => WarningKind::UncheckedNote(input.number()?),
+            16 => WarningKind::Serial(super::serial::Diagnostic::decode(&mut input)?),
+            17 => WarningKind::RawType(input.text()?, Vec::new()),
             _ => return None,
         };
         events.push(Warning { offset, kind });

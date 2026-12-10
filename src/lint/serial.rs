@@ -134,12 +134,30 @@ impl AccessScope {
 pub(crate) struct Diagnostic {
     pub(super) class_end: usize,
     pub(super) member: usize,
-    key: &'static str,
+    key: Box<str>,
     arguments: String,
     description: String,
 }
 
 impl Diagnostic {
+    pub(super) fn encode(&self, out: &mut super::events::Writer) {
+        out.number(self.class_end);
+        out.number(self.member);
+        out.text(&self.key);
+        out.text(&self.arguments);
+        out.text(&self.description);
+    }
+
+    pub(super) fn decode(input: &mut super::events::Reader<'_>) -> Option<Self> {
+        Some(Self {
+            class_end: input.number()?,
+            member: input.number()?,
+            key: input.text()?.into(),
+            arguments: input.text()?,
+            description: input.text()?,
+        })
+    }
+
     pub(super) fn message(&self, raw: bool) -> String {
         if raw {
             let separator = if self.arguments.is_empty() { "" } else { ": " };
@@ -244,7 +262,7 @@ impl Checker<'_> {
             kind: WarningKind::Serial(Diagnostic {
                 class_end: self.class_end,
                 member: self.member,
-                key,
+                key: key.into(),
                 arguments: arguments.join(", "),
                 description,
             }),
