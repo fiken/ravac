@@ -152,6 +152,7 @@ AnnotationTest.test002
 AnnotationTest.test003
 AnnotationTest.test003#2
 AnnotationTest.test004
+AnnotationTest.test005
 AnnotationTest.test006
 AnnotationTest.test007
 AnnotationTest.test008
@@ -233,6 +234,8 @@ AnnotationTest.test066
 AnnotationTest.test067
 AnnotationTest.test068
 AnnotationTest.test069
+AnnotationTest.test070
+AnnotationTest.test071
 AnnotationTest.test072
 AnnotationTest.test073
 AnnotationTest.test074
@@ -281,6 +284,7 @@ AnnotationTest.test111
 AnnotationTest.test112
 AnnotationTest.test113
 AnnotationTest.test114
+AnnotationTest.test115
 AnnotationTest.test116
 AnnotationTest.test117
 AnnotationTest.test118
@@ -1562,6 +1566,7 @@ EnumTest.test014
 EnumTest.test015
 EnumTest.test016
 EnumTest.test017
+EnumTest.test018
 EnumTest.test019
 EnumTest.test020
 EnumTest.test021
@@ -1608,6 +1613,7 @@ EnumTest.test061
 EnumTest.test062
 EnumTest.test063
 EnumTest.test064
+EnumTest.test065
 EnumTest.test066
 EnumTest.test067
 EnumTest.test068
@@ -1957,6 +1963,7 @@ FlowAnalysisTest.testBug506315
 FlowAnalysisTest.testBug537804_comment0
 FlowAnalysisTest.testBug537804_comment5
 FlowAnalysisTest.testBug548318_001
+FlowAnalysisTest.testBug548318_002
 FlowAnalysisTest.testBug548318_003
 FlowAnalysisTest.testBug548318_004
 FlowAnalysisTest.testBug548318_005
@@ -2027,6 +2034,7 @@ ForeachStatementTest.test002
 ForeachStatementTest.test003
 ForeachStatementTest.test004
 ForeachStatementTest.test005
+ForeachStatementTest.test006
 ForeachStatementTest.test007
 ForeachStatementTest.test008
 ForeachStatementTest.test009
@@ -4375,6 +4383,7 @@ InitializationTests.test318020f
 InitializationTests.test318020g
 InitializationTests.test318020h
 InitializationTests.test318020i
+InitializationTests.test318020j
 InitializationTests.test318020k
 InitializationTests.test325567
 InitializationTests.testBug324178b
@@ -4398,6 +4407,8 @@ InitializationTests.testIssue5593_static_negative
 InitializationTests.testIssue5644
 InnerClass15Test.test001
 InnerClass15Test.test0010
+InnerClass15Test.test0011
+InnerClass15Test.test0012
 InnerClass15Test.test0013
 InnerClass15Test.test0014
 InnerClass15Test.test002
@@ -4406,6 +4417,8 @@ InnerClass15Test.test004
 InnerClass15Test.test005
 InnerClass15Test.test006
 InnerClass15Test.test007
+InnerClass15Test.test008
+InnerClass15Test.test009
 InnerClass15Test.testBug520874a
 InnerClass15Test.testBug520874b
 InnerClass15Test.testBug520874c
@@ -5753,6 +5766,7 @@ LambdaExpressionsTest.testGH5743_methodRefToInheritedPublicMethodOfPackagePrivat
 LambdaExpressionsTest.testGHIssue1048
 LambdaExpressionsTest.testGHIssue1054
 LambdaExpressionsTest.testGHIssue1054_2
+LambdaExpressionsTest.testGHIssue2096
 LambdaExpressionsTest.testGHIssue2302
 LambdaExpressionsTest.testGHIssue625
 LambdaExpressionsTest.testGHIssue975
@@ -5969,6 +5983,7 @@ LocalEnumTest.test014
 LocalEnumTest.test015
 LocalEnumTest.test016
 LocalEnumTest.test017
+LocalEnumTest.test018
 LocalEnumTest.test019
 LocalEnumTest.test020
 LocalEnumTest.test021
@@ -6012,6 +6027,7 @@ LocalEnumTest.test061
 LocalEnumTest.test062
 LocalEnumTest.test063
 LocalEnumTest.test064
+LocalEnumTest.test065
 LocalEnumTest.test066
 LocalEnumTest.test067
 LocalEnumTest.test068
@@ -6066,6 +6082,7 @@ LocalEnumTest.test121
 LocalEnumTest.test122
 LocalEnumTest.test123
 LocalEnumTest.test124
+LocalEnumTest.test125
 LocalEnumTest.test126
 LocalEnumTest.test127
 LocalEnumTest.test128
@@ -9588,6 +9605,7 @@ ProblemTypeAndMethodTest.test025
 ProblemTypeAndMethodTest.test025#2
 ProblemTypeAndMethodTest.test026
 ProblemTypeAndMethodTest.test027
+ProblemTypeAndMethodTest.test028
 ProblemTypeAndMethodTest.test029
 ProblemTypeAndMethodTest.test030
 ProblemTypeAndMethodTest.test030#2
@@ -10104,6 +10122,8 @@ RecordsRestrictedClassTest.testBug550750_020
 RecordsRestrictedClassTest.testBug550750_022
 RecordsRestrictedClassTest.testBug550750_023
 RecordsRestrictedClassTest.testBug550750_024
+RecordsRestrictedClassTest.testBug550750_025
+RecordsRestrictedClassTest.testBug550750_026
 RecordsRestrictedClassTest.testBug550750_027
 RecordsRestrictedClassTest.testBug550750_028
 RecordsRestrictedClassTest.testBug550750_029
@@ -10557,6 +10577,7 @@ RepeatableAnnotationTest.test037
 RepeatableAnnotationTest.test038
 RepeatableAnnotationTest.test039
 RepeatableAnnotationTest.test040
+RepeatableAnnotationTest.testBadContainerType
 RepeatableAnnotationTest.testDeprecation
 RepeatableAnnotationTest.testDeprecation2
 RepeatableAnnotationTest.testRepeatableWithContaining1
@@ -12458,6 +12479,7 @@ TextBlockTest.testIssue544_4
 TryStatement17Test.test001
 TryStatement17Test.test002
 TryStatement17Test.test003
+TryStatement17Test.test004
 TryStatement17Test.test005
 TryStatement17Test.test006
 TryStatement17Test.test007
@@ -12474,6 +12496,7 @@ TryStatement17Test.test018
 TryStatement17Test.test019
 TryStatement17Test.test020
 TryStatement17Test.test021
+TryStatement17Test.test022
 TryStatement17Test.test023
 TryStatement17Test.test024
 TryStatement17Test.test024a
