@@ -1863,17 +1863,19 @@ impl<'a> Context<'a, '_> {
     }
 
     /// javac checks a generic call returned by a lambda argument, whose stuck functional
-    /// arguments leave it partially inferred, in the enclosing call's check phase, which
-    /// reports the inner failure at its own parenthesis.
+    /// arguments leave it partially inferred, in the enclosing call's check phase. A generic
+    /// enclosing call reports the inner failure at its own parenthesis (`paren`); otherwise the
+    /// failure is returned for a `cant.apply.symbol` after the inner error.
     fn lift_returned_call_failures(
         &mut self,
         args: &[Expr],
         deferred: &[std::ops::Range<usize>],
-        paren: usize,
-    ) {
+        paren: Option<usize>,
+    ) -> Option<(usize, String)> {
+        let mut failed = None;
         let mut sites = vec![];
         let mut diamonds = vec![];
-        for arg in args {
+        for (index, arg) in args.iter().enumerate() {
             let Expr::Lambda(lambda) = arg else {
                 continue;
             };
@@ -1890,27 +1892,31 @@ impl<'a> Context<'a, '_> {
                         _ => false,
                     })
                 {
-                    sites.push((lambda.offset, site.arguments));
+                    sites.push((lambda.offset, site.arguments, index));
                 } else if let Expr::New(_, new, true, _) = expr
                     && let Some(site) = new.diamond
                 {
-                    diamonds.push(site);
+                    diamonds.push((site, index));
                 }
             }
         }
         let Some(diagnostics) = self.diagnostics.as_deref_mut() else {
-            return;
+            return None;
         };
         for range in deferred {
             let mut lifted = vec![];
             for (index, error) in diagnostics[range.clone()].iter_mut().enumerate() {
-                if diamonds.contains(&error.offset)
+                if let Some(&(_, arg)) = diamonds.iter().find(|(site, _)| *site == error.offset)
                     && let BodyError::Invocation(message) = &error.kind
                     && let Some(inner) = message
                         .strip_prefix("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: ")
                         .and_then(|rest| rest.split_once("), "))
                         .map(|(_, inner)| &inner[..inner.len() - 1])
                 {
+                    let Some(paren) = paren else {
+                        failed.get_or_insert((arg, message["compiler.err.prob.found.req: ".len()..].to_string()));
+                        continue;
+                    };
                     error.kind =
                         BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
                     error.offset = paren;
@@ -1920,9 +1926,11 @@ impl<'a> Context<'a, '_> {
                 let BodyError::TargetMismatch { site, reason, .. } = &error.kind else {
                     continue;
                 };
-                if !sites.contains(&(*site, error.offset)) {
+                let Some(&(_, _, arg)) =
+                    sites.iter().find(|&&(at, inner, _)| (at, inner) == (*site, error.offset))
+                else {
                     continue;
-                }
+                };
                 let Some(inner) = reason
                     .strip_prefix("(compiler.misc.incompatible.ret.type.in.lambda: ")
                     .and_then(|rest| rest.strip_suffix(')'))
@@ -1941,9 +1949,12 @@ impl<'a> Context<'a, '_> {
                 }) {
                     continue;
                 }
+                failed.get_or_insert((arg, inner.to_string()));
                 error.kind = BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
-                error.offset = paren;
-                lifted.push(index);
+                if let Some(paren) = paren {
+                    error.offset = paren;
+                    lifted.push(index);
+                }
             }
             // javac reports the enclosing call after attributing the lambda bodies.
             let errors = &mut diagnostics[range.clone()];
@@ -1951,6 +1962,7 @@ impl<'a> Context<'a, '_> {
                 errors[index - moved..].rotate_left(1);
             }
         }
+        failed
     }
 
     pub(super) fn has_nested_callback(&self, arg: &Expr) -> bool {
@@ -3614,11 +3626,22 @@ impl<'a> Context<'a, '_> {
             }
         };
         if let [method] = &methods[..]
-            && method.generic()
             && !method.fixed_parameters
-            && let Some(paren) = self.call_parens.last().copied().flatten()
         {
-            self.lift_returned_call_failures(args, &errors.deferred, paren);
+            if method.generic() {
+                if let Some(paren) = self.call_parens.last().copied().flatten() {
+                    self.lift_returned_call_failures(args, &errors.deferred, Some(paren));
+                }
+            } else if let Some((index, reason)) =
+                self.lift_returned_call_failures(args, &errors.deferred, None)
+                && let Some(position) = self.call_parens.last().copied().flatten().or(offset)
+            {
+                let end = self.diagnostic_count();
+                self.report_returned_failure(owner, receiver, method, args, index, &reason, position)?;
+                if self.diagnostic_count() > end {
+                    return Ok(None);
+                }
+            }
         }
         if !errors.deferred.is_empty()
             && let Some(diagnostics) = self.diagnostics.as_deref()

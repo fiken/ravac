@@ -1192,3 +1192,25 @@ fn lifted_returned_diamond_failures_follow_lambda_body_errors() {
         &[],
     );
 }
+
+#[test]
+fn failed_returned_calls_make_non_generic_enclosing_calls_inapplicable() {
+    compare_diagnostics(
+        "returned-partially-inferred-calls-non-generic",
+        &[(
+            "Y.java",
+            r#"import java.util.AbstractMap.SimpleEntry;
+import java.util.function.Function;
+public class Y {
+    static <K, V> SimpleEntry<K,V> e(K k, V v) { return null; }
+    void f(Function<String, Object> fn) {}
+    void f2(Function<String, Object> fn, int x) {}
+    void h(Y y) { y.f(p -> e(p, q -> 1)); this.f(p -> { return e(p, q -> 1); }); }
+    void i() { f2(p -> new SimpleEntry<>(p, q -> 1), 1); }
+    void j() { f(p -> e(p, 1)); f(p -> e(p, (Function<String, String>) q -> q)); }
+}
+"#,
+        )],
+        &[],
+    );
+}
