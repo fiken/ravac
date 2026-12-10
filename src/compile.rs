@@ -2,6 +2,7 @@ mod analyzers;
 mod anonymous;
 mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
+use crate::messages::{diag, frag, msg};
 mod calls;
 mod class;
 pub use calls::MethodOwners as SharedLookups;
@@ -147,11 +148,7 @@ fn validate_type(
         }
         let member = classes.get(&inner_name)?;
         if member.outer_instance() != outer.class_name().as_deref() {
-            return Err(format!(
-                "{} is not an inner class of {}",
-                member.name,
-                outer.signature()
-            ));
+            return Err(msg!("compiler.err.illegal.qual.not.icls", member.name));
         }
         inner
     } else {
@@ -990,7 +987,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.flow_issue(
                     method.source_span.as_deref().map(|s| s.end),
                     BodyError::MissingReturn,
-                    || "missing return statement".into(),
+                    || msg!("compiler.err.missing.ret.stmt"),
                 )?;
                 self.close_scoped_locals(parameter_scope)?;
                 return Ok(None);
@@ -1097,12 +1094,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 offset: Some(offset),
             }) = body.first()
             {
-                let message = if self.diagnostics.is_some() {
-                    "compiler.err.no.superclass: java.lang.Object"
-                } else {
-                    "java.lang.Object has no superclass."
-                };
-                self.case_error(*offset, BodyError::MethodDeclaration(message.into()))?;
+                let raw = self.diagnostics.is_some();
+                let message = diag!(raw, "compiler.err.no.superclass", "java.lang.Object");
+                self.case_error(*offset, BodyError::MethodDeclaration(message))?;
                 body = &body[1..];
             }
         } else if self.class.is_enum_declaration() && !delegating {
@@ -2842,9 +2836,10 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let printed = printer.print(self.declared_variable_type(expr).unwrap_or(ty));
             if !raw {
-                return format!(
-                    "cannot find symbol\n  symbol:   variable {name}\n  location: variable {var} of type {printed}"
-                );
+                let variable = crate::messages::kind(false, "variable");
+                let location = msg!("compiler.misc.location.1", variable, var, printed);
+                let key = "compiler.err.cant.resolve.location";
+                return msg!(key, variable, name, "", "", location);
             }
             return format!(
                 "compiler.err.cant.resolve.location: {key}, (compiler.misc.location.1: kindname.variable, {var}, {printed})"
@@ -4090,12 +4085,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 let failure = candidates[0].capture_mismatch.as_ref().unwrap();
                 let mut printer = crate::diagnostics::TypePrinter::new(self.classes).plain();
-                let detail = format!(
-                    "{} cannot be converted to {}",
+                let detail = msg!(
+                    "compiler.misc.inconvertible.types",
                     printer.print(&failure.actual),
                     printer.print(&failure.formal)
                 );
-                let text = format!("incompatible types: {detail}");
+                let text = msg!("compiler.err.prob.found.req", detail);
                 if let Some(pos) = self.argument_position(failure.index).or(offset)
                     && !self.probing_types
                 {
@@ -6740,7 +6735,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 method,
                 &actual,
             )
-            .ok_or_else(|| format!("cannot infer type arguments for {}", owner.name));
+            .ok_or_else(|| msg!("compiler.err.cant.apply.diamond", owner.name));
         }
         Ok(inferred.unwrap_or_else(|| Type::Object(owner.name.clone().into())))
     }
@@ -7648,7 +7643,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn unreachable_statement(&mut self, offset: Option<usize>) -> Result<()> {
         self.flow_issue(offset, BodyError::UnreachableStatement, || {
-            "unreachable statement".into()
+            msg!("compiler.err.unreachable.stmt")
         })
     }
     fn statements(&mut self, statements: &[Statement]) -> Result<bool> {
@@ -9419,14 +9414,10 @@ pub fn synthetic_conflict(
             let name = &field.name;
             return Ok(Some((
                 offset,
-                if raw {
-                    format!(
-                        "compiler.err.cannot.generate.class: {location}, (compiler.misc.synthetic.name.conflict: {name}, {location})"
-                    )
-                } else {
-                    format!(
-                        "error while generating class {location}: the symbol {name} conflicts with a compiler-synthesized symbol in {location}"
-                    )
+                {
+                    let conflict =
+                        frag!(raw, "compiler.misc.synthetic.name.conflict", name, location);
+                    diag!(raw, "compiler.err.cannot.generate.class", location, conflict)
                 },
             )));
         }
