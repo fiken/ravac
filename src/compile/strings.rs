@@ -842,8 +842,22 @@ impl Context<'_, '_> {
         compound: &Option<(Type, usize)>,
     ) -> Result<Type> {
         let builder = Type::Object(BUILDER.into());
-        for (expr, site) in terms {
+        let mut terms = terms.peekable();
+        while let Some((expr, site)) = terms.next() {
             operator = site.operator;
+            // javac's parser folds adjacent string literals (`JavacParser.foldStrings`).
+            if let Expr::String(first) = expr
+                && let Some((Expr::String(_), _)) = terms.peek()
+            {
+                let mut text = first.clone();
+                while let Some((Expr::String(next), _)) = terms.peek() {
+                    text.push_str(next);
+                    terms.next();
+                }
+                self.emit_string(&text);
+                self.append_string(&Type::Object(STRING.into()))?;
+                continue;
+            }
             let ty = if expr.branches() {
                 self.code.hold_below(vec![Held::Value(builder.clone())])?;
                 let ty = self.string_operand(expr, site.right, compound);
