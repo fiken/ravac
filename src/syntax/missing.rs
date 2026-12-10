@@ -549,7 +549,9 @@ impl EnterIssue {
                     (false, true) => format!(
                         "compiler.err.already.defined: kindname.record.component, {name}, kindname.{kind}, {symbol}"
                     ),
-                    (true, false) => format!("method {name}() is already defined in {kind} {symbol}"),
+                    (true, false) => {
+                        format!("method {name}() is already defined in {kind} {symbol}")
+                    }
                     (false, false) => {
                         format!("record component {name} is already defined in {kind} {symbol}")
                     }

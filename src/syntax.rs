@@ -1349,7 +1349,12 @@ impl Imports {
             .map(String::as_str)
             .collect();
         members.sort_unstable();
-        let mut owners: Vec<_> = self.file.static_wildcards.iter().map(String::as_str).collect();
+        let mut owners: Vec<_> = self
+            .file
+            .static_wildcards
+            .iter()
+            .map(String::as_str)
+            .collect();
         for member in members {
             if !owners.contains(&member) {
                 owners.push(member);
@@ -9938,14 +9943,20 @@ impl<'a> Parser<'a> {
                 if invalid_target {
                     Expr::Erroneous(start, Box::new([value]))
                 } else {
+                    // javac's position of a parenthesized operand is its `(`.
+                    let grouped = self.last_group == Some((operand_start, self.pos));
                     Expr::ReferenceCast(
                         ty,
                         Box::new(value),
                         CastSite {
                             end: self.previous_end(),
                             cast: start,
-                            operand: operand_offset,
-                            grouped: self.last_group == Some((operand_start, self.pos)),
+                            operand: if grouped {
+                                operand_start
+                            } else {
+                                operand_offset
+                            },
+                            grouped,
                         },
                         annotations.into_boxed_slice(),
                     )
