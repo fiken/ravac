@@ -4760,7 +4760,6 @@ InstanceofPrimaryPatternTest.testIssue3897_3
 InstanceofPrimaryPatternTest.testIssue3897_4
 InstanceofPrimaryPatternTest.testIssue3897_5
 InterfaceMethodsTest._testBridge03
-InterfaceMethodsTest._testBridge04
 InterfaceMethodsTest.test400977
 InterfaceMethodsTest.test406619
 InterfaceMethodsTest.test422731
