@@ -84,8 +84,7 @@ pub(in crate::compile) fn override_clash(
         origin,
         site: receiver.clone(),
     };
-    let mut members = vec![];
-    finder.closure(origin, &mut vec![], &mut members);
+    let mut members = finder.members();
     if sym.name.starts_with('<') {
         return None;
     }
@@ -498,31 +497,17 @@ impl<'a> Finder<'a, '_> {
             })
     }
 
-    /// `Types.membersClosure` order: own members, the superclass closure, then the interfaces'
-    /// closures from last to first.
-    fn closure(&self, c: &'a Class, active: &mut Vec<String>, out: &mut Vec<Symbol<'a>>) {
-        if active.contains(&c.name) || active.len() > 64 {
-            return;
-        }
-        active.push(c.name.clone());
-        out.extend(c.methods.iter().rev().map(|m| (c, m)));
-        if let Some(parent) = c.parent.as_deref().and_then(|p| self.find(p)) {
-            self.closure(parent, active, out);
-        } else if interface(c)
-            && let Some(object) = self.find("java/lang/Object")
-        {
-            self.closure(object, active, out);
-        }
-        for i in c.interfaces.iter().rev().filter_map(|i| self.find(i)) {
-            self.closure(i, active, out);
-        }
-        active.pop();
+    /// Members in `Types.membersClosure` order.
+    fn members(&self) -> Vec<Symbol<'a>> {
+        types::members_closure(self.classes, self.origin)
+            .into_iter()
+            .flat_map(|c| c.methods.iter().rev().map(move |m| (c, m)))
+            .collect()
     }
 
     /// `Types.interfaceCandidates`.
     fn interface_candidates(&self, abs: Symbol<'a>) -> Vec<Symbol<'a>> {
-        let mut members = vec![];
-        self.closure(self.origin, &mut vec![], &mut members);
+        let members = self.members();
         let mut candidates: Vec<Symbol<'a>> = vec![];
         for s in members {
             if s.1.name != abs.1.name

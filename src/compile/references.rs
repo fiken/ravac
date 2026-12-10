@@ -230,18 +230,10 @@ pub(super) fn descriptor_symbol<'a>(
     interfaces: &[&'a Class],
     method: &Method,
 ) -> Result<Option<(&'a Class, &'a Method)>> {
-    fn closure<'c>(class: &'c Class, classes: &'c Classes<'c>, out: &mut Vec<&'c Class>) {
-        out.push(class);
-        for name in class.interfaces.iter().rev() {
-            if let Ok(interface) = classes.get(name) {
-                closure(interface, classes, out);
-            }
-        }
-    }
-    let mut visited = vec![];
-    for interface in interfaces.iter().rev() {
-        closure(interface, classes, &mut visited);
-    }
+    let visited = interfaces
+        .iter()
+        .rev()
+        .flat_map(|interface| types::members_closure(classes, interface));
     let mut abstracts: Vec<(&'a Class, &'a Method, Type)> = vec![];
     for class in visited {
         let Some(found) = class.methods.iter().find(|m| {
@@ -291,23 +283,6 @@ fn functional_closure<'a>(
     classes: &'a Classes<'a>,
     interfaces: &[&'a Class],
 ) -> Result<Vec<(&'a Class, Type)>> {
-    // javac's `membersClosure` visits own members, then superinterfaces recursively in reverse
-    // order.
-    fn visit<'c>(
-        class: &'c Class,
-        receiver: &Type,
-        classes: &'c Classes<'c>,
-        closure: &mut Vec<(&'c Class, Type)>,
-    ) -> Result<()> {
-        if closure.iter().any(|(c, _)| c.name == class.name) {
-            return Ok(());
-        }
-        closure.push((class, receiver.clone()));
-        for name in class.interfaces.iter().rev() {
-            visit(classes.get(name)?, receiver, classes, closure)?;
-        }
-        Ok(())
-    }
     let mut closure: Vec<(&'a Class, Type)> = vec![];
     for &interface in interfaces.iter().rev() {
         let mut receiver = types::instance_type(classes, interface)?;
@@ -319,7 +294,13 @@ fn functional_closure<'a>(
                 ))
             });
         }
-        visit(interface, &receiver, classes, &mut closure)?;
+        for class in types::members_closure(classes, interface) {
+            if class.name != "java/lang/Object"
+                && !closure.iter().any(|(c, _)| c.name == class.name)
+            {
+                closure.push((class, receiver.clone()));
+            }
+        }
     }
     Ok(closure)
 }
