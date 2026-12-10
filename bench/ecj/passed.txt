@@ -4512,6 +4512,8 @@ InnerEmulationTest.test023
 InnerEmulationTest.test024
 InnerEmulationTest.test025
 InnerEmulationTest.test026
+InnerEmulationTest.test027
+InnerEmulationTest.test028
 InnerEmulationTest.test029
 InnerEmulationTest.test030
 InnerEmulationTest.test031
