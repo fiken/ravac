@@ -127,6 +127,36 @@ pub(super) struct Qualifier<'q> {
 }
 
 impl<'a> Context<'a, '_> {
+    /// javac selects the superclass constructor without the arguments that are not pertinent to
+    /// applicability, then checks them against the anonymous class's own constructor.
+    fn anonymous_constructor_mismatch(&mut self, first: usize, parent: &Class, args: &[Expr]) {
+        let deferred = args.iter().any(|arg| {
+            matches!(arg, Expr::Lambda(_) | Expr::MethodReference(..))
+                && !infer::pertinent_result(self, arg)
+        });
+        if !deferred {
+            return;
+        }
+        let simple = parent.name.rsplit(['/', '$']).next().unwrap_or_default();
+        let qualified = self.classes.qualified_name(&parent.name);
+        let prefix = format!("compiler.err.cant.apply.symbol: kindname.constructor, {simple}, ");
+        let location = format!(", kindname.class, {qualified}, (");
+        let Some(errors) = self.diagnostics.as_deref_mut() else {
+            return;
+        };
+        for error in &mut errors[first..] {
+            if let BodyError::Invocation(message) = &mut error.kind
+                && let Some(rest) = message.strip_prefix(&prefix)
+                && (rest.contains(".in.lambda:") || rest.contains(".in.mref:"))
+                && let Some((types, reason)) = rest.split_once(&location)
+            {
+                *message = format!(
+                    "compiler.err.cant.apply.symbol: kindname.constructor, , {types}, kindname.class, compiler.misc.anonymous.class: {qualified}, ({reason}"
+                );
+            }
+        }
+    }
+
     pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
         Capture {
             erroneous: self.erroneous_local(local),
@@ -486,9 +516,14 @@ impl<'a> Context<'a, '_> {
                 && !self.probing_types
                 && self.pool.emitting)
                 .then(|| candidates.clone());
+            let first = self.diagnostic_count();
+            let single = candidates.len() == 1;
             let Some((method, actual)) =
                 self.allocation_arguments(binary, parent, receiver, &mut candidates, args, outer)?
             else {
+                if single {
+                    self.anonymous_constructor_mismatch(first, parent, &args.values);
+                }
                 check_enclosing(self)?;
                 return Ok(Type::Object(binary.into()));
             };
