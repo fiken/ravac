@@ -11785,7 +11785,12 @@ impl<'a, 'p> Context<'a, 'p> {
                     (_, None) => return Err("missing return value".into()),
                     (_, Some(expr)) if self.inferred_returns.is_some() => {
                         let actual = self.probe_return(&expr.expr)?;
-                        self.convert(&actual, ty)?;
+                        // A void result bounds the return type like an expression body's.
+                        if actual == Type::Void {
+                            self.code.op(0x01, 1);
+                        } else {
+                            self.convert(&actual, ty)?;
+                        }
                     }
                     (_, Some(expr)) => {
                         let first = self.diagnostic_count();
