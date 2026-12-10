@@ -8904,7 +8904,10 @@ impl<'a> Parser<'a> {
         if self.checks.enter_issues.len() == first_issue {
             return false;
         }
-        let end = self.words[self.end_of_name_at(type_token)].0;
+        // Any missing type up to the variable's name, type arguments included.
+        let end = self.words[self.end_of_name_at(type_token)]
+            .0
+            .max(self.words[self.pos - 1].0);
         let mut erroneous = false;
         for issue in &mut self.checks.enter_issues[first_issue..] {
             erroneous |= issue.recover_local_type(end);
@@ -8994,8 +8997,24 @@ impl<'a> Parser<'a> {
             } else {
                 local.name_offset
             };
+            let init_issues = self.checks.enter_issues.len();
             let init =
                 self.with_annotation_scan(Some(anchor), |p| p.local_initializer(&mut local))?;
+            // Attr skips a method reference whose target type is erroneous.
+            if local.erroneous_type
+                && init.as_ref().is_some_and(|i| {
+                    matches!(
+                        i.expr,
+                        Expr::ArrayConstructor(..) | Expr::MethodReference(..)
+                    )
+                })
+            {
+                let mut index = 0;
+                self.checks.enter_issues.retain(|issue| {
+                    index += 1;
+                    index <= init_issues || issue.phase != missing::Phase::Body
+                });
+            }
             self.attach_doc_comments(docs, local.name_offset);
             if let Some(span) = &mut local.identity_span {
                 span.end = self.words[self.pos].0;
@@ -10642,6 +10661,12 @@ impl<'a> Parser<'a> {
                 if name == "<init>"
                     && let Expr::TypeQualifier(array @ Type::Array(_), site) = expr
                 {
+                    // javac attributes the rest of the body with an erroneous array type.
+                    for issue in &mut self.checks.enter_issues[primary_issues..] {
+                        if issue.phase == missing::Phase::Body {
+                            issue.recover_missing_type();
+                        }
+                    }
                     expr =
                         Expr::ArrayConstructor(array, site, types.annotations.into_boxed_slice());
                 } else if !matches!(expr, Expr::Erroneous(..)) {
