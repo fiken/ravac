@@ -105,6 +105,23 @@ pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
     }
 }
 
+/// javac's `glbFlattened` gives two unrelated classes an error type, whose members are
+/// erroneous without further errors.
+pub(super) fn erroneous_glb(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
+    let Type::Intersection(bounds) = ty else {
+        return Ok(false);
+    };
+    let mut found = 0;
+    for bound in bounds {
+        if let Type::Object(name) | Type::Parameterized(name, _) = bound
+            && classes.get(name)?.flags & INTERFACE == 0
+        {
+            found += 1;
+        }
+    }
+    Ok(found > 1)
+}
+
 /// The type javac's `visitIndexed` gives a read array element: uncaptured. Method arguments
 /// are still captured by `MethodResultInfo.check`.
 pub(super) fn capture_value(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {

@@ -337,6 +337,12 @@ fn subtype_check(
                 _ => Ok(false),
             }
         }
+        // javac's error type is a subtype of every reference type.
+        (Type::Capture(c), target)
+            if target.reference() && generics::erroneous_glb(classes, &c.upper)? =>
+        {
+            Ok(true)
+        }
         (Type::Capture(c), target) => subtype(&c.upper, target),
         (source, Type::Intersection(bounds)) => {
             for bound in bounds {
@@ -4535,6 +4541,10 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn discard_missing_receiver(&mut self, expr: &Expr, ty: &Type) -> Result<bool> {
         if self.discard_failed_value(expr, ty) {
+            return Ok(true);
+        }
+        if generics::erroneous_glb(self.classes, ty.member_lookup_bound())? {
+            self.code.op(0x57, -1);
             return Ok(true);
         }
         if !self.classes.recover_missing || matches!(ty, Type::Array(_)) {
