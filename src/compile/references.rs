@@ -3482,13 +3482,20 @@ impl<'a> Context<'a, '_> {
         }
         self.record_unchecked(array, &result, Some(offset), None, argument)?;
         check_type(array, self.classes)?;
+        // javac 25's `MemberReferenceToLambda` takes the descriptor's parameter type; javac 21
+        // takes the implementation's `int`.
+        let length = if self.classes.compiler_level >= 24 {
+            params[0].erased()
+        } else {
+            Type::Int
+        };
         let method = Method {
             deprecated: false,
             binary_metadata: None,
             source_span: None,
             name: "lambda$".into(),
             flags: PRIVATE | STATIC | 0x1000 | (self.method.flags & STRICTFP),
-            params: vec![("length".into(), Type::Int)],
+            params: vec![("length".into(), length.clone())],
             // javac's lambda has the erased function descriptor's return type.
             ret: result.erased(),
             annotations: Default::default(),
@@ -3501,7 +3508,14 @@ impl<'a> Context<'a, '_> {
         };
         let mut code = Code::default();
         code.mark_line(self.class.source.as_ref().and_then(|s| s.line(offset)));
-        code.local(0x15, 0, 1)?;
+        code.load(0, &length)?;
+        if let Some(primitive) = conversions::wrapper_primitive(&length) {
+            let (owner, name) = conversions::wrapper(&primitive).ok_or("expected a wrapper")?;
+            let unbox = self
+                .pool
+                .method(owner, name, &format!("(){}", primitive.descriptor()));
+            code.indexed(0xb6, unbox, 0);
+        }
         code.max_locals = 1;
         code.new_array(&array.descriptor(), self.pool)?;
         if result == Type::Void {
@@ -3847,6 +3861,17 @@ impl<'a> Context<'a, '_> {
         let mut inputs = captures.to_vec();
         let mut erased = sam.params.iter().map(|(_, t)| t.erased());
         let mut described = params.iter();
+        // javac 25's `MemberReferenceToLambda` takes the descriptor's parameter types.
+        if self.classes.compiler_level >= 24 {
+            let fixed = params.len().min(
+                usize::from(unbound) + method.params.len() - usize::from(expand),
+            );
+            inputs.extend(params[..fixed].iter().map(Type::erased));
+            if expand && let Some(Type::Array(element)) = method.params.last().map(Type::erased) {
+                inputs.extend(params[fixed..].iter().map(|_| (*element).clone()));
+            }
+            return inputs;
+        }
         if unbound {
             inputs.extend(erased.next());
             described.next();
