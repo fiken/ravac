@@ -1105,9 +1105,9 @@ impl Lint {
         self.warning_limit
             .report_count(self.warning_count, "warning");
         self.error_limit
-            .report_truncation(self.error_count, "error", "-Xmaxerrs");
+            .report_truncation(self.error_count, "error");
         self.warning_limit
-            .report_truncation(self.warning_count, "warning", "-Xmaxwarns");
+            .report_truncation(self.warning_count, "warning");
     }
 
     /// Whether only default categories are enabled.

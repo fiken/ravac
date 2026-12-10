@@ -4,7 +4,7 @@ mod bad_class;
 use bad_class::{BadClassFile, BadMember};
 mod header_order;
 pub(crate) use header_order::header_uses;
-mod image;
+pub(crate) mod image;
 mod module_error;
 mod module_path;
 mod modules;
@@ -155,7 +155,7 @@ enum EntryKind {
     Jmod,
     /// One module of the runtime image `lib/modules`.
     Image {
-        image: Rc<image::Image>,
+        image: &'static image::Image,
         module: String,
         packages: HashSet<String>,
     },
@@ -3634,7 +3634,10 @@ pub(crate) fn compiled_module(
 fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
     let path = home.join("lib/modules");
     if path.is_file() {
-        let image = Rc::new(image::Image::open(&path)?);
+        let image = match image::java_home() {
+            Some(shared) if shared.path() == path => shared,
+            _ => &*Box::leak(Box::new(image::Image::open(&path)?)),
+        };
         return Ok(image
             .contents()?
             .into_iter()
@@ -3642,7 +3645,7 @@ fn platform_entries(home: &Path) -> Result<Vec<Entry>> {
                 path: image.path().to_owned(),
                 module_path_name: None,
                 kind: EntryKind::Image {
-                    image: image.clone(),
+                    image,
                     module,
                     packages,
                 },

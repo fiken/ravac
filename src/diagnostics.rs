@@ -54,23 +54,29 @@ impl DiagnosticLimit {
     pub fn report_count(self, total: usize, label: &str) {
         let shown = total.min(self.0);
         if shown > 0 {
+            let key = if label == "warning" { "warn" } else { label };
+            let plural = if shown == 1 { "" } else { ".plural" };
             if crate::options::env().platform_message_keys {
-                let key = if label == "warning" { "warn" } else { label };
-                diagnosticln!(
-                    "compiler.misc.count.{key}{}",
-                    if shown == 1 { "" } else { ".plural" }
-                );
+                diagnosticln!("compiler.misc.count.{key}{plural}");
             } else {
-                diagnosticln!("{shown} {label}{}", if shown == 1 { "" } else { "s" });
+                diagnosticln!(
+                    "{}",
+                    crate::messages::text(&format!("compiler.misc.count.{key}{plural}"), &[&shown])
+                );
             }
         }
     }
 
-    pub fn report_truncation(self, total: usize, label: &str, option: &str) {
+    pub fn report_truncation(self, total: usize, label: &str) {
         let shown = total.min(self.0);
         if shown < total {
+            let key = if label == "warning" { "warn" } else { label };
             diagnosticln!(
-                "only showing the first {shown} {label}s, of {total} total; use {option} if you would like to see more"
+                "{}",
+                crate::messages::text(
+                    &format!("compiler.misc.count.{key}.recompile"),
+                    &[&shown, &total]
+                )
             );
         }
     }

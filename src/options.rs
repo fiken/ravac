@@ -126,7 +126,7 @@ impl<'a> Options<'a> {
     ) -> Result<std::result::Result<Self, ExitCode>> {
         let mut release_options = vec![];
         let mut class_operands = vec![];
-        if arguments.iter().any(|a| a == "-XDrawDiagnostics") {
+        if arguments.iter().any(|a| a == "-XDrawDiagnostics") || !crate::messages::available() {
             console::set_raw();
         }
         let mut args = arguments.iter();
@@ -136,7 +136,7 @@ impl<'a> Options<'a> {
         let mut print_source = false;
         let mut dest = PathBuf::from(".");
         let mut inputs = vec![];
-        let mut draw_diagnostics = false;
+        let mut draw_diagnostics = console::raw();
         let mut lint = lint::Lint::default();
         lint.layout = Some(diagnostics::layout::Layout::javac());
         let mut emit_parameters = false;

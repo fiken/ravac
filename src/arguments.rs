@@ -22,6 +22,7 @@ pub(super) fn read() -> Result<(Vec<OsString>, Vec<OsString>), ExitCode> {
         }
     }
     crate::console::configure(&vm);
+    crate::messages::configure(&vm);
     if compiler.is_empty() {
         crate::console::usage();
         return Err(ExitCode::from(2));

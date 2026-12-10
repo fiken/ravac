@@ -14,6 +14,7 @@ mod encoding;
 mod hash;
 mod late;
 mod lint;
+mod messages;
 mod module;
 mod options;
 mod output;

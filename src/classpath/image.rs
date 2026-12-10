@@ -23,7 +23,7 @@ const ATTRIBUTE_OFFSET: u8 = 5;
 const ATTRIBUTE_COMPRESSED: u8 = 6;
 const ATTRIBUTE_UNCOMPRESSED: u8 = 7;
 
-pub(super) struct Image {
+pub(crate) struct Image {
     path: PathBuf,
     file: File,
     redirect: Vec<i32>,
@@ -75,8 +75,19 @@ fn hash(name: &[u8], seed: u32) -> u32 {
     h & 0x7fff_ffff
 }
 
+/// The image of the JDK in `JAVA_HOME`, opened once for the class path and the messages.
+pub(crate) fn java_home() -> Option<&'static Image> {
+    static IMAGE: std::sync::OnceLock<Option<Image>> = std::sync::OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            let home = PathBuf::from(std::env::var_os("JAVA_HOME")?);
+            Image::open(&home.join("lib/modules")).ok()
+        })
+        .as_ref()
+}
+
 impl Image {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let error = |e: std::io::Error| format!("{}: {e}", path.display());
         let file = File::open(path).map_err(error)?;
         let mut header = [0; HEADER];
@@ -145,7 +156,7 @@ impl Image {
         })
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -215,11 +226,11 @@ impl Image {
         Ok(self.matches(&location, module, member)?.then_some(location))
     }
 
-    pub(super) fn contains(&self, module: &str, member: &str) -> Result<bool> {
+    pub(crate) fn contains(&self, module: &str, member: &str) -> Result<bool> {
         Ok(self.find(module, member)?.is_some())
     }
 
-    pub(super) fn read(&self, module: &str, member: &str) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read(&self, module: &str, member: &str) -> Result<Option<Vec<u8>>> {
         let Some(location) = self.find(module, member)? else {
             return Ok(None);
         };
