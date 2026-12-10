@@ -2198,6 +2198,9 @@ pub enum Stmt {
     EnumValues(String),
     EnumValueOf,
     RecordObjectMethod,
+    /// javac's `if ($assertionsDisabled) ;` that loads an interface's assertion status, held
+    /// in a synthetic class, as the interface initializes.
+    AssertionStatus,
     ForEach(Box<LocalDecl>, LocatedExpr, Vec<Statement>),
     Throw(Expr),
     Labeled(String, bool, Vec<Statement>),
@@ -7315,7 +7318,10 @@ impl<'a> Parser<'a> {
             }
             enums::lower(&mut class, enum_body.constants, &mut static_init)?;
         }
-        if std::mem::replace(&mut self.has_assertion, enclosing_assertion) {
+        let asserts = std::mem::replace(&mut self.has_assertion, enclosing_assertion);
+        if asserts && is_interface {
+            static_init.insert(0, Stmt::AssertionStatus.at(class_start));
+        } else if asserts {
             let top = self
                 .imports
                 .lexical_owners
@@ -7336,7 +7342,7 @@ impl<'a> Parser<'a> {
                 binary_signature: None,
                 name: ASSERTIONS_DISABLED.into(),
                 ty: Type::Boolean,
-                flags: STATIC | FINAL | 0x1000 | if is_interface { PUBLIC } else { 0 },
+                flags: STATIC | FINAL | 0x1000,
                 initializer: None,
                 annotations: Default::default(),
                 deprecated: false,

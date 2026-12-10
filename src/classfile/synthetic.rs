@@ -23,6 +23,9 @@ pub(crate) struct Helper {
     pub name: String,
     enums: IndexMap<String, MappedEnum>,
     constructor_tag: bool,
+    /// javac's `Lower.assertionsDisabledClass`: holds `$assertionsDisabled` for interfaces, set
+    /// up at the first `assert`.
+    assertions: Option<usize>,
 }
 
 struct MappedEnum {
@@ -127,11 +130,16 @@ impl Helper {
             name,
             enums: Default::default(),
             constructor_tag: false,
+            assertions: None,
         }
     }
 
     pub(super) fn used(&self) -> bool {
-        self.constructor_tag || self.has_enum_map()
+        self.constructor_tag || self.has_enum_map() || self.assertions.is_some()
+    }
+
+    pub fn hold_assertion_status(&mut self, site: usize) {
+        self.assertions.get_or_insert(site);
     }
 
     pub(super) fn has_enum_map(&self) -> bool {
@@ -180,14 +188,31 @@ impl Helper {
             .filter_map(|(owner, e)| Some((e.first_use?, owner, e)))
             .collect();
         active.sort_unstable_by_key(|&(offset, _, _)| std::cmp::Reverse(offset));
-        count(&mut body, active.len())?;
+        count(&mut body, active.len() + usize::from(self.assertions.is_some()))?;
         let mut code = Code::default();
         if classes.debug.lines {
-            code.mark_line(
-                active
-                    .last()
-                    .and_then(|(offset, _, _)| host.source.as_ref()?.line(offset.start)),
-            );
+            let first = match self.assertions {
+                Some(site) => Some(site),
+                None => active.last().map(|(offset, _, _)| offset.start),
+            };
+            code.mark_line(first.and_then(|offset| host.source.as_ref()?.line(offset)));
+        }
+        if self.assertions.is_some() {
+            u2(&mut body, STATIC | FINAL | SYNTHETIC);
+            u2(&mut body, pool.utf(crate::syntax::ASSERTIONS_DISABLED));
+            u2(&mut body, pool.utf("Z"));
+            u2(&mut body, 0);
+            code.ldc(pool.class(&host.name));
+            let status = pool.method("java/lang/Class", "desiredAssertionStatus", "()Z");
+            code.indexed(0xb6, status, 0);
+            let enabled = code.jump(0x9a, -1);
+            code.op(0x04, 1);
+            let done = code.jump(0xa7, -1);
+            code.land(enabled, vec![])?;
+            code.op(0x03, 1);
+            code.land_value(done, &crate::syntax::Type::Boolean, vec![])?;
+            let flag = pool.field(&self.name, crate::syntax::ASSERTIONS_DISABLED, "Z");
+            code.indexed(0xb3, flag, -1);
         }
         // Lower prepends each map's field and initializer, so the initializers run from the last
         // map, while the fields keep the order javac entered them.
@@ -229,8 +254,9 @@ impl Helper {
             u2(&mut body, descriptor);
             u2(&mut body, 0);
         }
-        u2(&mut body, u16::from(!active.is_empty()));
-        if !active.is_empty() {
+        let initialized = !active.is_empty() || self.assertions.is_some();
+        u2(&mut body, u16::from(initialized));
+        if initialized {
             code.op(0xb1, 0);
             u2(&mut body, STATIC);
             u2(&mut body, pool.utf("<clinit>"));

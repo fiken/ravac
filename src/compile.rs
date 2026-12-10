@@ -10557,6 +10557,27 @@ impl<'a, 'p> Context<'a, 'p> {
         result
     }
 
+    /// The `$assertionsDisabled` field: in the class, or for an interface in javac's synthetic
+    /// class, which the first `assert` at `site` sets up.
+    fn assertion_flag(&mut self, site: Option<usize>) -> Result<u16> {
+        if self.class.flags & INTERFACE == 0 {
+            return Ok(self.pool.field(&self.class.name, ASSERTIONS_DISABLED, "Z"));
+        }
+        let host = self.classes.nest_host(self.class)?;
+        let mut helpers = self.classes.synthetic_helpers.borrow_mut();
+        let helper = helpers
+            .entry(host.name.clone())
+            .or_insert_with(|| crate::classfile::synthetic::Helper::new(host, self.classes));
+        if self.pool.emitting
+            && let Some(site) = site
+        {
+            helper.hold_assertion_status(site);
+        }
+        let name = helper.name.clone();
+        drop(helpers);
+        Ok(self.pool.field(&name, ASSERTIONS_DISABLED, "Z"))
+    }
+
     fn compile_statement_inner(&mut self, stmt: &Statement) -> Result<bool> {
         self.source_line(stmt.offset);
         match &stmt.kind {
@@ -10566,7 +10587,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Assert(condition, detail) => {
                 let scope = self.locals.len();
                 let before = self.finals.clone();
-                let flag = self.pool.field(&self.class.name, ASSERTIONS_DISABLED, "Z");
+                let flag = self.assertion_flag(stmt.offset)?;
                 self.code.indexed(0xb2, flag, 1);
                 let disabled = self.code.jump(0x9a, -1);
                 let success = self.condition_jumps(condition, true)?;
@@ -10743,6 +10764,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::EnumValueOf => {
                 self.return_enum_value_of();
                 return Ok(false);
+            }
+            Stmt::AssertionStatus => {
+                let flag = self.assertion_flag(None)?;
+                self.code.indexed(0xb2, flag, 1);
+                let next = self.code.jump(0x99, -1);
+                self.code.land(next, self.frame_locals())?;
             }
             Stmt::ForEach(local, iterable, body) => {
                 let before = std::mem::replace(&mut self.conditional, true);
