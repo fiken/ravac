@@ -323,7 +323,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     pub(super) fn named(&self, t: &Type) -> Type {
         crate::syntax::map_variables(t, &|name, _| {
-            let i: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
+            let i = inference_index(name)?;
             let var = self.vars.get(i)?;
             Some(match &var.capture {
                 Some(capture) => {
@@ -1556,7 +1556,7 @@ pub(in crate::compile) fn nested_capture_error(
         let names = (0..outer)
             .chain(captures.clone())
             .chain(outer..captures.start)
-            .map(|i| check.named(&Type::Variable(format!("{INFERENCE}{i}"), object().into())))
+            .map(|i| check.named(&inference(i)))
             .collect::<Vec<_>>();
         for c in &mut check.vars[captures] {
             c.capture.as_mut()?.pass = crate::syntax::CapturePass::Applicability(
@@ -1684,7 +1684,7 @@ fn capture_mismatch_at_arity(
     }
     let variables = variables
         .into_iter()
-        .map(|i| solver.named(&Type::Variable(format!("{INFERENCE}{i}"), object().into())))
+        .map(|i| solver.named(&inference(i)))
         .collect::<Vec<_>>();
     Some(CaptureMismatch {
         index,

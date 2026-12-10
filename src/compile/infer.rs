@@ -31,9 +31,18 @@ fn object() -> Type {
     Type::Object("java/lang/Object".into())
 }
 
+/// Inference variable `index`.
+fn inference(index: usize) -> Type {
+    Type::Variable(format!("{INFERENCE}{index}"), object().into())
+}
+
+fn inference_index(name: &str) -> Option<usize> {
+    name.strip_prefix(INFERENCE)?.parse().ok()
+}
+
 fn ivar(t: &Type) -> Option<usize> {
     match t {
-        Type::Variable(name, _) => name.strip_prefix(INFERENCE)?.parse().ok(),
+        Type::Variable(name, _) => inference_index(name),
         _ => None,
     }
 }
@@ -78,7 +87,7 @@ pub(super) fn proper(t: &Type) -> bool {
 
 fn substitute(t: &Type, values: &[Option<Type>]) -> Type {
     map_variables(t, &|name, _| {
-        let index: usize = name.strip_prefix(INFERENCE)?.parse().ok()?;
+        let index = inference_index(name)?;
         values.get(index)?.clone()
     })
 }
@@ -233,7 +242,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         for (i, (name, _)) in formals.iter().enumerate() {
             vars.insert(
                 name,
-                Type::Variable(format!("{INFERENCE}{}", first + i), object().into()),
+                inference(first + i),
             );
             self.vars.push(
                 Var {
@@ -283,7 +292,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         for i in vars {
             for j in 0..self.vars[i].declared_upper_count {
                 if let Some(upper) = ivar(&self.vars[i].upper[j]) {
-                    let variable = Type::Variable(format!("{INFERENCE}{i}"), object().into());
+                    let variable = inference(i);
                     self.add_lower(upper, variable).ok()?;
                 }
             }

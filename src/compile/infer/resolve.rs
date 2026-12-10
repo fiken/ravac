@@ -481,7 +481,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             };
             for &r in &remaining.clone() {
                 let var = self.vars[r].clone();
-                let me = || Type::Variable(format!("{INFERENCE}{r}"), object().into());
+                let me = || inference(r);
                 for e in var.eq.iter().filter(|t| resolved(t)) {
                     let s = substitute(e, &values);
                     if s != *e && self.equal(&me(), &s).is_err() {

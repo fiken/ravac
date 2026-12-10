@@ -1105,7 +1105,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if all.len() < 2 || self.vars[all.clone()].iter().any(|v| v.capture.is_some()) {
             return;
         }
-        let me = |a: usize| Type::Variable(format!("{INFERENCE}{a}"), object().into());
+        let me = |a: usize| inference(a);
         let mut reached = vec![false; self.vars.len()];
         while let Some(a) = pending.pop() {
             if !all.contains(&a) || std::mem::replace(&mut reached[a], true) {
@@ -1294,7 +1294,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 continue;
             };
             let a = self.vars.len();
-            let var = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            let var = inference(a);
             let mut capture = Var {
                 capture: Some(c.clone()),
                 ..Var::default()
@@ -1402,14 +1402,11 @@ impl<'e> Solver<'_, '_, 'e> {
         let replace = |t: &Type| {
             map_variables(t, &|name, _| {
                 let i = found.iter().position(|(n, _)| n == name)?;
-                Some(Type::Variable(
-                    format!("{INFERENCE}{}", first + i),
-                    object().into(),
-                ))
+                Some(inference(first + i))
             })
         };
         for (i, (_, bound)) in found.iter().enumerate() {
-            let var = Type::Variable(format!("{INFERENCE}{}", first + i), object().into());
+            let var = inference(first + i);
             self.subtype(&var, &replace(bound)).ok()?;
         }
         Some(replace(t))

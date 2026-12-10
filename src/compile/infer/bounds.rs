@@ -202,7 +202,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let Some(b) = ivar(t).filter(|&b| self.vars[b].capture.is_none()) else {
             return Some(Ok(()));
         };
-        let captured = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+        let captured = inference(a);
         Some(match kind {
             Bound::Eq => self.add_eq(b, captured),
             Bound::Upper => self.add_lower(b, captured),
@@ -277,7 +277,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if let Some(b) = ivar(&t) {
             self.add_eq(
                 b,
-                Type::Variable(format!("{INFERENCE}{a}"), object().into()),
+                inference(a),
             )?;
         }
         Ok(())
@@ -406,7 +406,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         if let Some(b) = ivar(&t) {
-            let me = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            let me = inference(a);
             if !self.vars[b].lower.contains(&me) {
                 self.add_lower(b, me)?;
             }
@@ -459,7 +459,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         if let Some(b) = ivar(&t) {
-            let me = Type::Variable(format!("{INFERENCE}{a}"), object().into());
+            let me = inference(a);
             if !self.vars[b].upper.contains(&me) {
                 self.add_upper(b, me)?;
             }

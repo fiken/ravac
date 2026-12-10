@@ -294,7 +294,7 @@ impl<'e> Solver<'_, '_, 'e> {
             (0..record.first + record.vars.len())
                 .map(|i| {
                     (i >= record.first).then(|| {
-                        Type::Variable(format!("{INFERENCE}{}", shift(i)), object().into())
+                        inference(shift(i))
                     })
                 })
                 .collect()
