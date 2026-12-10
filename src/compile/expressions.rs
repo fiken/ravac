@@ -5,21 +5,7 @@ use super::*;
 impl<'a, 'p> Context<'a, 'p> {
     pub(super) fn unfolded_expr(&mut self, expr: &Expr) -> Result<Type> {
         match expr {
-            Expr::TemplateProcessor { receiver, .. } => {
-                let actual = self.materialized_expr(receiver)?;
-                match generics::as_super(
-                    self.classes,
-                    &actual,
-                    "java/lang/StringTemplate$Processor",
-                )? {
-                    Some(ty @ Type::Parameterized(..)) => Ok(ty),
-                    Some(_) => Err("template processor type cannot be raw".into()),
-                    None => Err(
-                        "template processor must implement java.lang.StringTemplate.Processor"
-                            .into(),
-                    ),
-                }
-            }
+            Expr::TemplateProcessor { receiver, .. } => self.template_processor(receiver),
             Expr::TemplateLiteral(fragments, values) => self.template_literal(fragments, values),
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
             Expr::MemberNew(base, new) => self.member_new(base, new, None),
@@ -34,194 +20,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Expr::NewArray(ty, lengths, annotations) => {
-                self.code.annotate_instruction(
-                    annotations,
-                    self.pool,
-                    AnnotationScope::new(self.class, self.method.flags),
-                    self.classes,
-                )?;
-                check_type(ty, self.classes)?;
-                let spill = lengths.iter().skip(1).any(|n| n.expr.branches());
-                let stacked = spill && !lengths.iter().any(|n| n.expr.contains_switch());
-                let spill = spill && !stacked;
-                let scope = self.locals.len();
-                let first_slot = self.local_slots();
-                for (i, length) in lengths.iter().enumerate() {
-                    if stacked && i > 0 {
-                        self.code.hold_below(vec![Held::Value(Type::Int); i])?;
-                    }
-                    let value = self.located_assignment(length, &Type::Int);
-                    if stacked && i > 0 {
-                        self.code.release(i);
-                    }
-                    value?;
-                    if spill {
-                        let slot = self
-                            .declare(&format!("<dimension:{}>", self.locals.len()), &Type::Int)?;
-                        self.code.store(slot, &Type::Int)?;
-                    }
-                }
-                if spill {
-                    for slot in first_slot..first_slot + lengths.len() {
-                        self.code.load(slot, &Type::Int)?;
-                    }
-                    self.truncate_locals(scope);
-                }
-                self.code
-                    .allocate_array(&ty.descriptor(), lengths.len(), self.pool)?;
-                Ok(ty.clone())
+                self.new_array_expr(ty, lengths, annotations)
             }
             Expr::Switch(s) => self.switch_value(s, YieldContext::Standalone),
             Expr::ArrayInit(ty, values, annotations, offset, _, starts) => {
-                self.code.annotate_instruction(
-                    annotations,
-                    self.pool,
-                    AnnotationScope::new(self.class, self.method.flags),
-                    self.classes,
-                )?;
-                check_type(ty, self.classes)?;
-                if !matches!(ty, Type::Array(_)) {
-                    self.illegal_initializer(Some(ty), values, *offset);
-                    self.failed_value_site = Some(*offset);
-                    self.code.default_value(ty);
-                    return Ok(ty.clone());
-                }
-                self.array_initializer(ty, values, starts, Some(*offset))?;
-                Ok(ty.clone())
+                self.array_init(ty, values, annotations, *offset, starts)
             }
-            Expr::ClassLiteral(ty, _) => {
-                check_type(ty, self.classes)?;
-                let argument = if let Some(name) = ty.class_name() {
-                    self.code.ldc(self.pool.class(&name));
-                    ty.clone()
-                } else {
-                    let wrapper = if *ty == Type::Void {
-                        "java/lang/Void"
-                    } else {
-                        conversions::wrapper(ty)
-                            .ok_or("unsupported class literal")?
-                            .0
-                    };
-                    let field = self.pool.field(wrapper, "TYPE", "Ljava/lang/Class;");
-                    self.code.indexed(0xb2, field, 1);
-                    Type::Object(wrapper.into())
-                };
-                Ok(Type::Parameterized(
-                    "java/lang/Class".into(),
-                    vec![argument],
-                ))
-            }
+            Expr::ClassLiteral(ty, _) => self.class_literal(ty),
             Expr::ReferenceCast(ty, value, site, annotations) => {
-                let target = self.cast_target.take();
-                if ty.reference() {
-                    self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
-                    self.check_intersection_implementation(ty, site.cast, site.operand)?;
-                }
-                if let Some(offset) = value.functional_site() {
-                    if matches!(ty, Type::Intersection(_))
-                        && self.report_functional_target(ty, offset, None)?
-                    {
-                        return Ok(ty.clone());
-                    }
-                    self.early_lambda = false;
-                    self.checked_expr(value, ty)?;
-                    // javac 25 types the lambda it makes of a method reference with the cast's
-                    // intersection, which needs no casts.
-                    let typed = self.classes.compiler_level >= 24
-                        && matches!(**value, Expr::MethodReference(..))
-                        && self.early_lambda;
-                    if let Type::Intersection(bounds) = ty {
-                        let class =
-                            Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone());
-                        if !reference_cast(self.classes, &class, ty)? {
-                            if self.report_mismatch(&class, ty, Some(site.operand)) {
-                                return Ok(ty.clone());
-                            }
-                            return Err(format!("invalid cast from {class:?} to {ty:?}"));
-                        }
-                        if !typed {
-                            self.intersection_casts(&class, bounds, target.as_ref())?;
-                        }
-                    }
-                    self.instruction_annotations(annotations)?;
-                    return Ok(ty.clone());
-                }
-                if ty.numeric()
-                    && let Expr::Switch(switch) = value.as_ref()
-                    && !site.grouped
-                    && site.operand == switch.offset
-                    && let Some(own) = self.coerced_switch_type(switch, ty)?
-                {
-                    self.switch_value(switch, YieldContext::Coerce(ty.clone(), own))?;
-                    self.instruction_annotations(annotations)?;
-                    return Ok(ty.clone());
-                }
-                let (actual, erased) = self.cast_operand(value, ty, *site, annotations)?;
-                if ty.numeric() || *ty == Type::Boolean {
-                    if self.discard_failed_value(value, &actual) {
-                        self.code.default_value(ty);
-                        return Ok(ty.clone());
-                    }
-                    if actual.numeric() && ty.numeric() {
-                        self.convert_numeric(&actual, ty);
-                        // Gen's `coerce` keeps a value of the same type code.
-                        if actual != *ty {
-                            self.narrow_integer(ty);
-                        }
-                    } else if actual == *ty
-                        || conversions::unboxed(&actual)
-                            .is_some_and(|p| assignable(self.classes, &p, ty).unwrap_or(false))
-                    {
-                        self.convert(&actual, ty)?;
-                    } else {
-                        let (name, _) = conversions::wrapper(ty).unwrap();
-                        let boxed = Type::Object(name.into());
-                        if actual == Type::Null || !reference_cast(self.classes, &actual, &boxed)? {
-                            if self.report_mismatch(&actual, ty, Some(site.operand)) {
-                                return Ok(ty.clone());
-                            }
-                            return Err(format!("invalid cast from {actual:?} to {ty:?}"));
-                        }
-                        self.checkcast(&boxed)?;
-                        self.convert(&boxed, ty)?;
-                    }
-                    self.instruction_annotations(annotations)?;
-                    return Ok(ty.clone());
-                }
-                let name = ty.class_name().ok_or("expected reference cast")?;
-                if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
-                    self.convert(&actual, ty)?;
-                    self.instruction_annotations(annotations)?;
-                    return Ok(ty.clone());
-                }
-                if !reference_cast(self.classes, &actual, ty)? {
-                    let captured = generics::capture_value(self.classes, actual.clone(), value);
-                    if self.report_mismatch(&captured, ty, Some(site.operand)) {
-                        // javac's failed cast has an erroneous type.
-                        self.failed_value_site = Some(site.cast);
-                        return Ok(ty.clone());
-                    }
-                    return Err(format!("invalid cast from {actual:?} to {ty:?}"));
-                }
-                self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
-                if self.pool.emitting && conversions::unchecked_cast(self, &actual, ty)? {
-                    let from = generics::capture_value(self.classes, actual.clone(), value);
-                    self.classes
-                        .warnings
-                        .borrow_mut()
-                        .push(crate::lint::Warning {
-                            offset: site.operand,
-                            kind: crate::lint::WarningKind::Cast(from, ty.clone(), site.end),
-                        });
-                }
-                self.instruction_annotations(annotations)?;
-                let stack = erased.unwrap_or_else(|| actual.clone());
-                if let Type::Intersection(bounds) = ty {
-                    self.intersection_casts(&stack, bounds, target.as_ref())?;
-                } else if !self.needless_checkcast(&stack, ty)? {
-                    self.code.indexed(0xc0, self.pool.class(&name), 0);
-                }
-                Ok(ty.clone())
+                self.reference_cast_expr(ty, value, site, annotations)
             }
             Expr::EnumNew(args) => self.construct(&self.class.name, args, true, None, None, None),
             Expr::Boolean(v) => {
@@ -276,102 +83,17 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x01, 1);
                 self.lexical_instance_type(self.class)
             }
-            Expr::EnclosingThis(name, offset) => {
-                let class = self.classes.get(name)?;
-                let error = if class.name != self.class.name && !self.class.lexically_within(class)
-                {
-                    Some(BodyError::NotEnclosingClass(name.clone()))
-                } else if (class.name == self.class.name && self.before_super)
-                    || (self.classes.compiler_level >= 24 && self.uninitialized_receiver(class)?)
-                {
-                    Some(BodyError::BeforeConstructor("this".into()))
-                } else {
-                    None
-                };
-                if let Some(error) = error {
-                    self.case_error(*offset, error)?;
-                    self.code.op(0x01, 1);
-                } else if !self.try_load_lexical_this(class, Some(*offset))? {
-                    self.non_static_variable("this", Some(*offset))?;
-                    self.code.op(0x01, 1);
-                }
-                self.lexical_instance_type(class)
-            }
+            Expr::EnclosingThis(name, offset) => self.enclosing_this(name, *offset),
             Expr::Name(name, _)
             | Expr::ScopedName(name, ..)
-            | Expr::StaticTypeVariable(name, _) => {
-                if self.slot(name).is_none() && self.inferring_reference(name)? {
-                    self.failed_value_site = expr.member_offset();
-                    self.code.op(0x01, 1);
-                    return Ok(Type::Null);
-                }
-                if self.initializing.as_ref() == Some(name) {
-                    return Err(format!("local '{name}' used in its initializer"));
-                }
-                if let Some((slot, ty)) = self.slot(name) {
-                    if self.classes.lint_try
-                        && expr.member_offset().is_some()
-                        && let Some(used) = self.resource_uses.get(name)
-                    {
-                        used.set(true);
-                    }
-                    if self.finals.unassigned.remove(name) {
-                        self.assignment_error(
-                            AssignmentError::Uninitialized,
-                            name,
-                            expr.member_offset(),
-                        )?;
-                    } else if let Some(sites) = self.lambda_inputs.get_mut(name) {
-                        sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));
-                    }
-                    self.guard_reference(name, expr.member_offset())?;
-                    if name.starts_with(STACKED_ARGUMENT) {
-                        return Ok(ty);
-                    }
-                    // javac's `Gen.genExpr` loads a constant variable's value.
-                    if let Some(value) = self.local_constants.get(name) {
-                        self.code.literal(value, self.pool);
-                        return Ok(ty);
-                    }
-                    self.code.load(slot, &ty)?;
-                    if self.erroneous_local(name) {
-                        self.failed_value_site = expr.member_offset();
-                        return Ok(Type::Null);
-                    }
-                    return Ok(ty);
-                }
-                if (self.before_super
-                    || self.classes.compiler_level >= 24 && self.method.name == "<init>")
-                    && let Some(c) = self.class.local_captures().find(|c| c.local == *name)
-                    && let Some((slot, ty)) = self.slot(&format!("<capture:{name}>"))
-                {
-                    self.capture_access(c, expr.member_offset(), false, true);
-                    self.code.load(slot, &ty)?;
-                    return Ok(ty);
-                }
-                self.read_field(None, name, expr.member_offset())
-            }
+            | Expr::StaticTypeVariable(name, _) => self.name_expr(expr, name),
             Expr::TypeQualifier(..) => Err("type qualifier requires a method reference".into()),
             Expr::Field(base, name, _) => self.read_field(Some(base), name, expr.member_offset()),
             Expr::Null => {
                 self.code.op(0x01, 1);
                 Ok(Type::Null)
             }
-            Expr::InvalidWrite(target, rhs, site) => {
-                if !self.probing_types {
-                    let ty = self.expr(target)?;
-                    self.discard(&ty);
-                    if !self.failed_value(target) {
-                        self.case_error(site.left, BodyError::ExpectedVariable)?;
-                    }
-                    if let Some(r) = rhs {
-                        self.check_erroneous_initializer(r)?;
-                    }
-                }
-                self.failed_value_site = Some(site.operator);
-                self.code.default_value(&Type::Null);
-                Ok(Type::Null)
-            }
+            Expr::InvalidWrite(target, rhs, site) => self.invalid_write(target, rhs, site),
             Expr::Erroneous(offset, operands) => {
                 self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
@@ -390,19 +112,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 CallContext::Infer,
             ),
             Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
-                let (offset, kind) = match expr {
-                    Expr::Lambda(lambda) => (lambda.offset, "lambda"),
-                    Expr::MethodReference(_, _, offset, _)
-                    | Expr::ArrayConstructor(_, offset, ..) => (*offset, "mref"),
-                    _ => unreachable!(),
-                };
-                if self.diagnostics.is_none() || self.probing_types {
-                    return Err("method reference requires a target interface".into());
-                }
-                self.case_error(offset, BodyError::UnexpectedFunctional(kind))?;
-                self.failed_value_site = Some(offset);
-                self.code.op(0x01, 1);
-                Ok(Type::Object("java/lang/Object".into()))
+                self.standalone_functional(expr)
             }
             Expr::Conditional(c, y, n, offsets) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Standalone)
@@ -476,5 +186,333 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.binary_value(lhs, *op, rhs, *site, false)
             }
         }
+    }
+
+    fn template_processor(&mut self, receiver: &Expr) -> Result<Type> {
+        let actual = self.materialized_expr(receiver)?;
+        match generics::as_super(self.classes, &actual, "java/lang/StringTemplate$Processor")? {
+            Some(ty @ Type::Parameterized(..)) => Ok(ty),
+            Some(_) => Err("template processor type cannot be raw".into()),
+            None => {
+                Err("template processor must implement java.lang.StringTemplate.Processor".into())
+            }
+        }
+    }
+
+    fn new_array_expr(
+        &mut self,
+        ty: &Type,
+        lengths: &[LocatedExpr],
+        annotations: &[Annotation],
+    ) -> Result<Type> {
+        self.code.annotate_instruction(
+            annotations,
+            self.pool,
+            AnnotationScope::new(self.class, self.method.flags),
+            self.classes,
+        )?;
+        check_type(ty, self.classes)?;
+        let spill = lengths.iter().skip(1).any(|n| n.expr.branches());
+        let stacked = spill && !lengths.iter().any(|n| n.expr.contains_switch());
+        let spill = spill && !stacked;
+        let scope = self.locals.len();
+        let first_slot = self.local_slots();
+        for (i, length) in lengths.iter().enumerate() {
+            if stacked && i > 0 {
+                self.code.hold_below(vec![Held::Value(Type::Int); i])?;
+            }
+            let value = self.located_assignment(length, &Type::Int);
+            if stacked && i > 0 {
+                self.code.release(i);
+            }
+            value?;
+            if spill {
+                let slot =
+                    self.declare(&format!("<dimension:{}>", self.locals.len()), &Type::Int)?;
+                self.code.store(slot, &Type::Int)?;
+            }
+        }
+        if spill {
+            for slot in first_slot..first_slot + lengths.len() {
+                self.code.load(slot, &Type::Int)?;
+            }
+            self.truncate_locals(scope);
+        }
+        self.code
+            .allocate_array(&ty.descriptor(), lengths.len(), self.pool)?;
+        Ok(ty.clone())
+    }
+
+    fn array_init(
+        &mut self,
+        ty: &Type,
+        values: &[Expr],
+        annotations: &[Annotation],
+        offset: usize,
+        starts: &[usize],
+    ) -> Result<Type> {
+        self.code.annotate_instruction(
+            annotations,
+            self.pool,
+            AnnotationScope::new(self.class, self.method.flags),
+            self.classes,
+        )?;
+        check_type(ty, self.classes)?;
+        if !matches!(ty, Type::Array(_)) {
+            self.illegal_initializer(Some(ty), values, offset);
+            self.failed_value_site = Some(offset);
+            self.code.default_value(ty);
+            return Ok(ty.clone());
+        }
+        self.array_initializer(ty, values, starts, Some(offset))?;
+        Ok(ty.clone())
+    }
+
+    fn class_literal(&mut self, ty: &Type) -> Result<Type> {
+        check_type(ty, self.classes)?;
+        let argument = if let Some(name) = ty.class_name() {
+            self.code.ldc(self.pool.class(&name));
+            ty.clone()
+        } else {
+            let wrapper = if *ty == Type::Void {
+                "java/lang/Void"
+            } else {
+                conversions::wrapper(ty)
+                    .ok_or("unsupported class literal")?
+                    .0
+            };
+            let field = self.pool.field(wrapper, "TYPE", "Ljava/lang/Class;");
+            self.code.indexed(0xb2, field, 1);
+            Type::Object(wrapper.into())
+        };
+        Ok(Type::Parameterized(
+            "java/lang/Class".into(),
+            vec![argument],
+        ))
+    }
+
+    fn reference_cast_expr(
+        &mut self,
+        ty: &Type,
+        value: &Expr,
+        site: &CastSite,
+        annotations: &[Annotation],
+    ) -> Result<Type> {
+        let target = self.cast_target.take();
+        if ty.reference() {
+            self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
+            self.check_intersection_implementation(ty, site.cast, site.operand)?;
+        }
+        if let Some(offset) = value.functional_site() {
+            if matches!(ty, Type::Intersection(_))
+                && self.report_functional_target(ty, offset, None)?
+            {
+                return Ok(ty.clone());
+            }
+            self.early_lambda = false;
+            self.checked_expr(value, ty)?;
+            // javac 25 types the lambda it makes of a method reference with the cast's
+            // intersection, which needs no casts.
+            let typed = self.classes.compiler_level >= 24
+                && matches!(*value, Expr::MethodReference(..))
+                && self.early_lambda;
+            if let Type::Intersection(bounds) = ty {
+                let class = Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone());
+                if !reference_cast(self.classes, &class, ty)? {
+                    if self.report_mismatch(&class, ty, Some(site.operand)) {
+                        return Ok(ty.clone());
+                    }
+                    return Err(format!("invalid cast from {class:?} to {ty:?}"));
+                }
+                if !typed {
+                    self.intersection_casts(&class, bounds, target.as_ref())?;
+                }
+            }
+            self.instruction_annotations(annotations)?;
+            return Ok(ty.clone());
+        }
+        if ty.numeric()
+            && let Expr::Switch(switch) = value
+            && !site.grouped
+            && site.operand == switch.offset
+            && let Some(own) = self.coerced_switch_type(switch, ty)?
+        {
+            self.switch_value(switch, YieldContext::Coerce(ty.clone(), own))?;
+            self.instruction_annotations(annotations)?;
+            return Ok(ty.clone());
+        }
+        let (actual, erased) = self.cast_operand(value, ty, *site, annotations)?;
+        if ty.numeric() || *ty == Type::Boolean {
+            if self.discard_failed_value(value, &actual) {
+                self.code.default_value(ty);
+                return Ok(ty.clone());
+            }
+            if actual.numeric() && ty.numeric() {
+                self.convert_numeric(&actual, ty);
+                // Gen's `coerce` keeps a value of the same type code.
+                if actual != *ty {
+                    self.narrow_integer(ty);
+                }
+            } else if actual == *ty
+                || conversions::unboxed(&actual)
+                    .is_some_and(|p| assignable(self.classes, &p, ty).unwrap_or(false))
+            {
+                self.convert(&actual, ty)?;
+            } else {
+                let (name, _) = conversions::wrapper(ty).unwrap();
+                let boxed = Type::Object(name.into());
+                if actual == Type::Null || !reference_cast(self.classes, &actual, &boxed)? {
+                    if self.report_mismatch(&actual, ty, Some(site.operand)) {
+                        return Ok(ty.clone());
+                    }
+                    return Err(format!("invalid cast from {actual:?} to {ty:?}"));
+                }
+                self.checkcast(&boxed)?;
+                self.convert(&boxed, ty)?;
+            }
+            self.instruction_annotations(annotations)?;
+            return Ok(ty.clone());
+        }
+        let name = ty.class_name().ok_or("expected reference cast")?;
+        if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
+            self.convert(&actual, ty)?;
+            self.instruction_annotations(annotations)?;
+            return Ok(ty.clone());
+        }
+        if !reference_cast(self.classes, &actual, ty)? {
+            let captured = generics::capture_value(self.classes, actual.clone(), value);
+            if self.report_mismatch(&captured, ty, Some(site.operand)) {
+                // javac's failed cast has an erroneous type.
+                self.failed_value_site = Some(site.cast);
+                return Ok(ty.clone());
+            }
+            return Err(format!("invalid cast from {actual:?} to {ty:?}"));
+        }
+        self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
+        if self.pool.emitting && conversions::unchecked_cast(self, &actual, ty)? {
+            let from = generics::capture_value(self.classes, actual.clone(), value);
+            self.classes
+                .warnings
+                .borrow_mut()
+                .push(crate::lint::Warning {
+                    offset: site.operand,
+                    kind: crate::lint::WarningKind::Cast(from, ty.clone(), site.end),
+                });
+        }
+        self.instruction_annotations(annotations)?;
+        let stack = erased.unwrap_or_else(|| actual.clone());
+        if let Type::Intersection(bounds) = ty {
+            self.intersection_casts(&stack, bounds, target.as_ref())?;
+        } else if !self.needless_checkcast(&stack, ty)? {
+            self.code.indexed(0xc0, self.pool.class(&name), 0);
+        }
+        Ok(ty.clone())
+    }
+
+    fn enclosing_this(&mut self, name: &String, offset: usize) -> Result<Type> {
+        let class = self.classes.get(name)?;
+        let error = if class.name != self.class.name && !self.class.lexically_within(class) {
+            Some(BodyError::NotEnclosingClass(name.clone()))
+        } else if (class.name == self.class.name && self.before_super)
+            || (self.classes.compiler_level >= 24 && self.uninitialized_receiver(class)?)
+        {
+            Some(BodyError::BeforeConstructor("this".into()))
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            self.case_error(offset, error)?;
+            self.code.op(0x01, 1);
+        } else if !self.try_load_lexical_this(class, Some(offset))? {
+            self.non_static_variable("this", Some(offset))?;
+            self.code.op(0x01, 1);
+        }
+        self.lexical_instance_type(class)
+    }
+
+    fn name_expr(&mut self, expr: &Expr, name: &String) -> Result<Type> {
+        if self.slot(name).is_none() && self.inferring_reference(name)? {
+            self.failed_value_site = expr.member_offset();
+            self.code.op(0x01, 1);
+            return Ok(Type::Null);
+        }
+        if self.initializing.as_ref() == Some(name) {
+            return Err(format!("local '{name}' used in its initializer"));
+        }
+        if let Some((slot, ty)) = self.slot(name) {
+            if self.classes.lint_try
+                && expr.member_offset().is_some()
+                && let Some(used) = self.resource_uses.get(name)
+            {
+                used.set(true);
+            }
+            if self.finals.unassigned.remove(name) {
+                self.assignment_error(AssignmentError::Uninitialized, name, expr.member_offset())?;
+            } else if let Some(sites) = self.lambda_inputs.get_mut(name) {
+                sites.extend(expr.member_offset().map(|p| (p, CaptureKind::Lambda)));
+            }
+            self.guard_reference(name, expr.member_offset())?;
+            if name.starts_with(STACKED_ARGUMENT) {
+                return Ok(ty);
+            }
+            // javac's `Gen.genExpr` loads a constant variable's value.
+            if let Some(value) = self.local_constants.get(name) {
+                self.code.literal(value, self.pool);
+                return Ok(ty);
+            }
+            self.code.load(slot, &ty)?;
+            if self.erroneous_local(name) {
+                self.failed_value_site = expr.member_offset();
+                return Ok(Type::Null);
+            }
+            return Ok(ty);
+        }
+        if (self.before_super || self.classes.compiler_level >= 24 && self.method.name == "<init>")
+            && let Some(c) = self.class.local_captures().find(|c| c.local == *name)
+            && let Some((slot, ty)) = self.slot(&format!("<capture:{name}>"))
+        {
+            self.capture_access(c, expr.member_offset(), false, true);
+            self.code.load(slot, &ty)?;
+            return Ok(ty);
+        }
+        self.read_field(None, name, expr.member_offset())
+    }
+
+    fn invalid_write(
+        &mut self,
+        target: &Expr,
+        rhs: &Option<Box<Expr>>,
+        site: &OperatorSite,
+    ) -> Result<Type> {
+        if !self.probing_types {
+            let ty = self.expr(target)?;
+            self.discard(&ty);
+            if !self.failed_value(target) {
+                self.case_error(site.left, BodyError::ExpectedVariable)?;
+            }
+            if let Some(r) = rhs {
+                self.check_erroneous_initializer(r)?;
+            }
+        }
+        self.failed_value_site = Some(site.operator);
+        self.code.default_value(&Type::Null);
+        Ok(Type::Null)
+    }
+
+    fn standalone_functional(&mut self, expr: &Expr) -> Result<Type> {
+        let (offset, kind) = match expr {
+            Expr::Lambda(lambda) => (lambda.offset, "lambda"),
+            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, ..) => {
+                (*offset, "mref")
+            }
+            _ => unreachable!(),
+        };
+        if self.diagnostics.is_none() || self.probing_types {
+            return Err("method reference requires a target interface".into());
+        }
+        self.case_error(offset, BodyError::UnexpectedFunctional(kind))?;
+        self.failed_value_site = Some(offset);
+        self.code.op(0x01, 1);
+        Ok(Type::Object("java/lang/Object".into()))
     }
 }
