@@ -787,6 +787,28 @@ impl Context<'_, '_> {
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty() && lambda.explicit_types != params)
         {
+            // javac's ArgumentAttr checks an explicit lambda's returns before its arity.
+            if explicit
+                && result != Type::Void
+                && let LambdaBody::Value(value) = &lambda.body
+                && let Some(offset) = value.offset
+            {
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                for (n, t) in lambda.params.iter().zip(&lambda.explicit_types) {
+                    probe.declare(n, t)?;
+                }
+                // A void body against an inference variable fails only at incorporation.
+                if let Ok(from) = probe.target_expr(&value.expr, &result)
+                    && from != Type::Void
+                    && let Some(why) = self.conversion_reason(&from, &result)?
+                {
+                    *site = MismatchSite::LambdaResult(offset);
+                    return Ok(Some(format!(
+                        "(compiler.misc.incompatible.ret.type.in.lambda: {why})"
+                    )));
+                }
+            }
             *site = MismatchSite::Branch(lambda.offset);
             return Ok(Some(
                 "(compiler.misc.incompatible.arg.types.in.lambda)".into(),

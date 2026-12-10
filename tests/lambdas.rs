@@ -932,3 +932,34 @@ public class X {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn explicit_lambda_returns_are_checked_before_arity() {
+    compare_diagnostics(
+        "lambda-return-before-arity",
+        &[(
+            "X.java",
+            r#"interface I { void foo(); }
+            interface K { String foo(String s); }
+            interface L { String foo(String s, int i); }
+            public class X {
+                static void k(K k) {}
+                static void m(K k) {}
+                static void m(L l) {}
+                static void o(I i) {}
+                static void o(K k) {}
+                static <U> void g(java.util.function.BiFunction<String, String, U> f) {}
+                void t() {
+                    k(() -> 10);
+                    m((String s) -> 10);
+                    k((int i, int j) -> 10);
+                    k(() -> "");
+                    o(() -> 10);
+                    g(() -> 10);
+                    g(() -> System.out.println());
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
