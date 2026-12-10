@@ -1189,7 +1189,9 @@ impl<'a> Context<'a, '_> {
     }
 
     fn lambda_needs_receiver(&self, lambda: &Lambda) -> Result<bool> {
-        if lambda.names.contains("this") {
+        if lambda.names.contains("this")
+            || self.classes.compiler_level < 24 && lambda.names.contains("<local class>")
+        {
             return Ok(true);
         }
         for name in &lambda.names {

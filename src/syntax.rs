@@ -8029,9 +8029,9 @@ impl<'a> Parser<'a> {
             self.static_type_variables
                 .extend(self.type_variables.drain().map(|(name, _)| name));
         } else {
-            // Like javac's `LambdaToMethod`, local classes make enclosing lambdas instance lambdas.
+            // javac 22 and earlier make lambdas declaring a local class instance lambdas.
             for names in &mut self.lambda_names[self.class_lambdas..] {
-                names.insert("this".into());
+                names.insert("<local class>".into());
             }
         }
         let enclosing_member = self.enclosing_member();

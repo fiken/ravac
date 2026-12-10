@@ -16,7 +16,12 @@ impl<'a> Context<'a, '_> {
                 .get_or_init(|| self.class.outer_instance().map(str::to_owned))
                 .is_some();
         }
-        !self.before_super && self.slot("this").is_some()
+        // javac 25 decides on `this` capture after Lower, so a static lambda can declare it.
+        !self.before_super
+            && (self.slot("this").is_some()
+                || self.classes.compiler_level >= 24
+                    && self.lambda_site.is_some()
+                    && self.lexical_method.flags & STATIC == 0)
     }
 
     pub(super) fn prepare_local_class(&mut self, name: &str) -> Result<()> {
