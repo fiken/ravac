@@ -775,7 +775,7 @@ impl Context<'_, '_> {
             Some(_) => {
                 let failed = self.failed_value_site;
                 let ty = self.expr(init)?;
-                if ty == Type::Null {
+                if ty == Type::Null || matches!(ty, Type::Error(_)) {
                     // An erroneous initializer gives the variable javac's error type.
                     if self.failed_value_site == failed && !erroneous_value(init, &ty) {
                         return Err("cannot infer resource type from null".into());

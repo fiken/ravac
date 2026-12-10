@@ -328,16 +328,17 @@ fn value_site(expr: &Expr) -> Option<usize> {
 }
 
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
-    *ty == Type::Null
-        && (matches!(
-            expr,
-            Expr::Call(..)
-                | Expr::New(..)
-                | Expr::Anonymous(..)
-                | Expr::MemberNew(..)
-                | Expr::Index(..)
-                | Expr::Erroneous(..)
-        ) || expr.member_offset().is_some())
+    matches!(ty, Type::Error(_))
+        || *ty == Type::Null
+            && (matches!(
+                expr,
+                Expr::Call(..)
+                    | Expr::New(..)
+                    | Expr::Anonymous(..)
+                    | Expr::MemberNew(..)
+                    | Expr::Index(..)
+                    | Expr::Erroneous(..)
+            ) || expr.member_offset().is_some())
 }
 
 fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
@@ -3180,6 +3181,11 @@ impl<'a, 'p> Context<'a, 'p> {
         value_site(expr) == Some(failed)
     }
 
+    /// Whether a value computed after `failed` was saved has javac's error type.
+    fn failed_since(&self, ty: &Type, failed: Option<usize>) -> bool {
+        matches!(ty, Type::Error(_)) || *ty == Type::Null && self.failed_value_site != failed
+    }
+
     fn discard_failed_value(&mut self, expr: &Expr, ty: &Type) -> bool {
         if self.failed_value(expr) {
             if ty.width() > 0 {
@@ -3855,7 +3861,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.classes.find(&name)?.is_none()
         {
             self.failed_value_site = site;
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         }
         Ok(ty)
     }
@@ -3869,7 +3875,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if matches!(member, Member::Missing) {
             self.failed_value_site = offset;
             self.code.default_value(&Type::Null);
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         }
         if let Member::CapturedConstant(value, field) = member {
             self.emit_literal(value);
@@ -3884,7 +3890,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if c.erroneous {
                 self.emit_field(index, field, false);
                 self.failed_value_site = offset;
-                return Ok(Type::Null);
+                return Ok(Type::Error(None));
             }
         }
         self.check_initializer_read(field, offset, receiver.is_some())?;
@@ -5751,7 +5757,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.diagnose_argument_expressions(&args.values, false);
             self.failed_value_site = Some(*type_site);
             self.code.default_value(&Type::Null);
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         }
         let argument_error = if !self.probing_types
             && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
@@ -5826,7 +5832,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.failed_value_site = Some(*type_site);
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         };
         let inner = self.classes.get(&binary)?;
         if inner.outer_instance().is_none() {
@@ -7287,6 +7293,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let array = self.expr(base)?;
         let element = match &array {
             Type::Array(element) => element.as_ref(),
+            Type::Error(_) => {
+                self.discard(&array);
+                self.checked_expr(index, &Type::Int)?;
+                self.discard(&Type::Int);
+                return Ok(None);
+            }
             Type::Null if self.discard_failed_value(base, &array) => {
                 self.checked_expr(index, &Type::Int)?;
                 self.discard(&Type::Int);
@@ -7435,7 +7447,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             self.code.default_value(&Type::Null);
                         }
                         self.failed_value_site = site;
-                        return Ok(Type::Null);
+                        return Ok(Type::Error(None));
                     }
                     self.located_assignment(rhs, &ty)?;
                     self.guard_assignment(lhs)?;
@@ -8046,7 +8058,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             array = c.upper.clone();
         }
-        let mut erroneous = array == Type::Null && self.failed_value_site != failed;
+        let mut erroneous = self.failed_since(&array, failed);
         // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.
         if !erroneous
             && let Some(site) = iterable.offset

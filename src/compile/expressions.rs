@@ -16,7 +16,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 } else {
                     self.failed_value_site = Some(*site);
                     self.code.default_value(&Type::Null);
-                    Ok(Type::Null)
+                    Ok(Type::Error(None))
                 }
             }
             Expr::NewArray(ty, lengths, annotations) => {
@@ -98,7 +98,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.diagnose_argument_expressions(operands, false);
                 self.failed_value_site = Some(*offset);
                 self.code.op(0x01, 1);
-                Ok(Type::Null)
+                Ok(Type::Error(None))
             }
             Expr::New(owner, args, diamond, annotations) => {
                 self.new_object(owner, args, diamond.then_some(&Type::Wildcard), annotations)
@@ -432,7 +432,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.slot(name).is_none() && self.inferring_reference(name)? {
             self.failed_value_site = expr.member_offset();
             self.code.op(0x01, 1);
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         }
         if self.initializing.as_ref() == Some(name) {
             return Err(format!("local '{name}' used in its initializer"));
@@ -461,7 +461,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.load(slot, &ty)?;
             if self.erroneous_local(name) {
                 self.failed_value_site = expr.member_offset();
-                return Ok(Type::Null);
+                return Ok(Type::Error(None));
             }
             return Ok(ty);
         }
@@ -494,7 +494,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.failed_value_site = Some(site.operator);
         self.code.default_value(&Type::Null);
-        Ok(Type::Null)
+        Ok(Type::Error(None))
     }
 
     fn standalone_functional(&mut self, expr: &Expr) -> Result<Type> {

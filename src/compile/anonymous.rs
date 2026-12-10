@@ -240,7 +240,7 @@ impl<'a> Context<'a, '_> {
             }
             self.failed_value_site = Some(args.offset);
             self.code.op(0x01, 1);
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         }
         if !anon.diamond
             && let Some(ty) = anon.generic_parent.get()

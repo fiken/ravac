@@ -725,7 +725,7 @@ impl Context<'_, '_> {
                 let failed = self.failed_value_site;
                 let ty = self.expr(expr)?;
                 self.discard(&ty);
-                let erroneous = ty == Type::Null && self.failed_value_site != failed;
+                let erroneous = self.failed_since(&ty, failed);
                 let enum_constant = matches!(&ty, Type::Object(name)
                     if self.classes.get(name)?.flags & ENUM != 0);
                 if !erroneous && !enum_constant && self.constant(expr)?.is_none() {
@@ -2646,7 +2646,7 @@ impl Context<'_, '_> {
         let mut ty = self.materialized_expr(&switch.selector)?;
         let outer_string_result = std::mem::replace(&mut self.string_switch_result, deferred);
         let outer_string_declared = self.string_switch_declared.take();
-        let erroneous = ty == Type::Null && self.failed_value_site != failed;
+        let erroneous = self.failed_since(&ty, failed);
         // The unresolved selector type was already reported. Like javac's error type, the switch
         // covers everything.
         let unresolved = !self.classes.resolved_type(&ty)?;

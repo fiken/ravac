@@ -908,7 +908,7 @@ impl<'a> Context<'a, '_> {
             }
             self.failed_value_site = Some(operator);
             self.code.op(0x01, 1);
-            return Ok(Type::Null);
+            return Ok(Type::Error(None));
         };
         if !prefix
             && let Some(number) = types::unboxed(&ty)

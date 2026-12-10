@@ -46,7 +46,7 @@ impl Context<'_, '_> {
                 self.coerce_erased_read(expr, &ty)?;
                 // A value that already produced an error has javac's error type and produces no
                 // further error.
-                let erroneous = ty == Type::Null && self.failed_value_site != failed;
+                let erroneous = self.failed_since(&ty, failed);
                 let reason = match ty {
                     _ if reported.get() || erroneous => None,
                     Type::Null => Some("local.cant.infer.null"),
