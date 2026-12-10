@@ -171,7 +171,6 @@ impl<'c, 'd> Bodies<'c, 'd> {
             && errors.is_empty()
             && member_errors.is_empty()
             && header_errors.is_empty()
-            && binary.source_level >= 9
             && classes.resolution_notes.is_none()
             && classes.simple_names.is_none()
             && classes.qualified_parents.is_none()
@@ -311,13 +310,20 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let unchecked_notes = !lint.enabled(lint::Category::Unchecked, false);
+        // Before Java 9, carried deprecation warnings (as for overrides in nested classes) print in
+        // another order than serial compilation.
+        let carries_deprecation = binary.source_level >= 9;
         // Mark the file dirty if anything besides its lint warnings changed, or if its warnings cannot
         // be sent. The parent recompiles it, so the child discards the diagnostics.
         macro_rules! settle {
             ($file:expr, $before:expr) => {
                 if let Some((events, before)) = $before {
                     let added = &warnings[$file].events[events..];
-                    let carried = (before == noise!($file))
+                    let sendable = carries_deprecation
+                        || !added
+                            .iter()
+                            .any(|w| matches!(w.kind, lint::WarningKind::Deprecated(_)));
+                    let carried = (sendable && before == noise!($file))
                         .then(|| lint::events::encode(added, unchecked_notes))
                         .flatten();
                     match carried {
