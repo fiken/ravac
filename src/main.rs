@@ -3696,6 +3696,18 @@ fn compile_sources(
             }
         }
         flush(&mut diagnostics, &mut reported_positions, i, usize::MAX);
+        // javac attributes a local class at its declaration in the host's body.
+        if class.local.is_some()
+            && let Some(sites) = &class.hierarchy_sites
+            && diagnostics.len() > before_class
+        {
+            let at = diagnostics[class_start.min(before_class)..before_class]
+                .iter()
+                .position(|(f, offset, _)| *f == file && *offset > sites.start)
+                .map_or(before_class, |p| class_start.min(before_class) + p);
+            let moved = diagnostics.len() - before_class;
+            diagnostics[at..].rotate_right(moved);
+        }
         nested_class_errors |= class.enclosing.is_some() && diagnostics.len() > before_class;
         settle!(file, before);
         if let Some(top) = group_ends[position] {
