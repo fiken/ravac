@@ -155,8 +155,19 @@ pub fn resolve_access(issues: &mut Vec<EnterIssue>, classes: &Classes) -> Result
             context,
         } = &issue.problem
             && !matches!(location, Location::BinaryName { .. })
+            && !context.is_empty()
         {
-            for owner in context.iter().rev() {
+            // javac's findMemberType finds an inherited private member type of a qualifier too.
+            let owners: Vec<String> = match location {
+                Location::Enclosing(Some(qualifier)) => qualifier
+                    .class_name()
+                    .map(|n| n.into_owned())
+                    .into_iter()
+                    .collect(),
+                Location::Class(owner) => vec![owner.clone()],
+                _ => context.iter().rev().cloned().collect(),
+            };
+            for owner in &owners {
                 if let Some(member) = inherited_member(classes, owner, name)? {
                     let class = classes.get(&member)?;
                     if !accessible(classes, class, context, package_of(&context[0]))? {
@@ -1212,7 +1223,8 @@ impl Parser<'_> {
 
     pub(super) fn missing_member_type(&mut self, offset: usize, name: &str, qualifier: &Type) {
         let location = Location::Enclosing(Some(qualifier.clone()));
-        self.record_missing_type(offset, name, location, vec![]);
+        let context = self.imports.lexical_owners.clone();
+        self.record_missing_type(offset, name, location, context);
     }
 
     pub(super) fn missing_annotated_qualifier(
@@ -1363,7 +1375,7 @@ impl Parser<'_> {
         }
         let context = if matches!(
             location,
-            Location::Enclosing(_) | Location::BinaryName { .. }
+            Location::Enclosing(_) | Location::BinaryName { .. } | Location::Class(_)
         ) {
             self.imports.lexical_owners.clone()
         } else {
