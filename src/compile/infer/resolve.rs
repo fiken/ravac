@@ -355,8 +355,21 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                             .copied()
                             .find(|&a| self.vars[a].capture.is_some())
                     })
-                    // javac instantiates a throws variable equal to another one through it.
-                    .or_else(|| remaining.iter().copied().find(|&a| !self.vars[a].throws))
+                    // javac instantiates a throws variable equal to another one through it, and a
+                    // dependency cycle before the variables that depend on it (JLS 18.4).
+                    .or_else(|| {
+                        let free = |&a: &usize| !self.vars[a].throws;
+                        remaining
+                            .iter()
+                            .copied()
+                            .filter(free)
+                            .find(|&a| {
+                                self.cycle(a, &remaining)
+                                    .iter()
+                                    .all(|&d| d == a || self.depends_on(d, a))
+                            })
+                            .or_else(|| remaining.iter().copied().find(free))
+                    })
                     .unwrap_or(remaining[0]);
                 vec![pick]
             } else {

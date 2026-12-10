@@ -1047,3 +1047,31 @@ fn diamonds_with_stuck_lambdas_fail_in_the_check_phase() {
         &[],
     );
 }
+
+#[test]
+fn nested_diamond_cycles_resolve_before_their_dependents_in_overloads() {
+    compare_diagnostics(
+        "nested-diamond-overload-cycle",
+        &[(
+            "A.java",
+            r#"interface PS<KI, VI> { }
+interface FPS<KI, VI> { }
+class CK<A, B> { }
+class SJ<KL, KR> implements PS<CK<KR, KL>, KL> { SJ(KR g) { } }
+class Params<KI, VI> {
+    Params(PS<KI, VI> p) { }
+    Params(FPS<KI, VI> p) { }
+}
+class Node<K, V> { Node(Params<K, V> p) { } }
+class A<K, KO> {
+    static <X, Y> Params<X, Y> id(Params<X, Y> p) { return null; }
+    void m(KO g) {
+        Params<CK<KO, K>, K> p = id(new Params<>(new SJ<>(g)));
+        Node<CK<KO, K>, K> n = new Node<>(new Params<>(new SJ<>(g)));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
