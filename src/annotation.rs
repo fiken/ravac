@@ -420,8 +420,12 @@ fn check_uses(
             && let Some(placement) = placement
             && let Some(error) = placement.check(def, &site.name, false, raw, classes)
         {
-            // javac validates type annotations in bodies after attributing their class.
-            let anchored = site.validated.filter(|_| site.depth > 0);
+            // javac validates type annotations in bodies after attributing their class, and
+            // declaration annotations of locals when it attributes the declaration.
+            let anchored = site
+                .validated
+                .or((!site.type_position).then_some(site.offset))
+                .filter(|_| site.depth > 0);
             if let Some(at) = anchored {
                 anchor(site.offset, at);
             }
