@@ -967,6 +967,79 @@ impl Context<'_, '_> {
         self.generic_lambda_reason(formal, sam, &inputs, &result)
     }
 
+    fn uninferred_mismatch(
+        &self,
+        method: &Candidate,
+        receiver: Option<&Type>,
+        args: &[Argument],
+    ) -> Option<infer::UninferredMismatch> {
+        let args: Vec<_> = args
+            .iter()
+            .map(|arg| Some((arg.expr?, arg.ty.as_ref())))
+            .collect::<Option<_>>()?;
+        infer::uninferred_argument_mismatch(self, method, receiver, &args)
+    }
+
+    /// javac's `cant.apply.symbols` text when every candidate fails as `uninferred_mismatch`.
+    fn plain_uninferred<'a>(
+        &'a self,
+        kind: &str,
+        name: &str,
+        arguments: &[Argument],
+        candidates: &[(Declaration<'a>, infer::UninferredMismatch)],
+    ) -> Option<String> {
+        let classes = self.classes;
+        let caller = Declaration(self.class, Some(self.lexical_method));
+        let actual: Vec<&Type> = arguments
+            .iter()
+            .map(|arg| arg.ty.as_ref())
+            .collect::<Option<_>>()?;
+        let mut clauses = WhereClauses::default();
+        clauses.simple_names = true;
+        for ty in &actual {
+            clauses.visit(classes, ty, caller);
+        }
+        let mut shown = Vec::with_capacity(candidates.len());
+        for (index, (declared, failure)) in candidates.iter().enumerate() {
+            clauses.formals(classes, *declared);
+            let mut variables = Vec::with_capacity(failure.variables.len());
+            for (i, variable) in failure.variables.iter().enumerate() {
+                let (_, owner, method) =
+                    failure.methods.iter().find(|(vars, ..)| vars.contains(&i))?;
+                let owner = classes.get(owner).ok()?;
+                let scope = Declaration(owner, Some(owner.methods.get(*method)?));
+                clauses.variable(classes, variable, scope);
+                variables.push((variable, scope));
+            }
+            let formal = clauses.plain_fresh(classes, &failure.formal, index, *declared);
+            shown.push((variables, formal));
+        }
+        let print = |ty: &Type| clauses.plain_print(classes, ty, caller);
+        let arguments = actual.iter().map(|ty| print(ty)).collect::<Vec<_>>();
+        let mut text = format!("no suitable {kind} found for {name}({})", arguments.join(","));
+        for ((declared, failure), (variables, formal)) in candidates.iter().zip(&shown) {
+            let owner = TypePrinter::new(classes).simple().class_name(&declared.0.name);
+            let symbol = clauses.plain_symbol(classes, *declared, name);
+            let variables = variables
+                .iter()
+                .map(|(variable, scope)| {
+                    clauses
+                        .plain_name(variable, *scope)
+                        .unwrap_or_else(|| variable.to_string())
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let mismatch = if failure.varargs { "varargs" } else { "argument" };
+            text.push_str(&format!(
+                "\n    {kind} {owner}.{symbol} is not applicable\n      (cannot infer type-variable(s) {variables}\n        ({mismatch} mismatch; {} cannot be converted to {}))",
+                arguments[failure.index],
+                clauses.plain_print(classes, formal, *declared),
+            ));
+        }
+        text.push_str(&clauses.render_plain(classes));
+        Some(text)
+    }
+
     fn applicability_reason<'a>(
         &'a self,
         method: &Candidate,
@@ -1090,6 +1163,29 @@ impl Context<'_, '_> {
                 deferred,
                 mismatch: deferred.then(|| (MismatchSite::Parens, reason.clone())),
                 reason,
+            }));
+        }
+        if let Some(failure) = self.uninferred_mismatch(method, receiver, args) {
+            let mut p = TypePrinter::new(self.classes);
+            let detail = format!(
+                "(compiler.misc.inconvertible.types: {}, {})",
+                p.print(args[failure.index].ty.as_ref().unwrap()),
+                p.print(&failure.formal)
+            );
+            let key = if failure.varargs {
+                "varargs.argument.mismatch"
+            } else {
+                "no.conforming.assignment.exists"
+            };
+            return Ok(Some(Inapplicable {
+                reason: format!(
+                    "(compiler.misc.infer.{key}: {}, {detail})",
+                    failure.variables.join(",")
+                ),
+                arity: false,
+                deferred: false,
+                mismatch: (!failure.varargs)
+                    .then(|| (MismatchSite::Argument(failure.index), detail)),
             }));
         }
         let mut parameters: Vec<_> = args.iter().zip(params).enumerate().collect();
@@ -2272,10 +2368,24 @@ impl<'a> Context<'a, '_> {
             }
         }
         if self.diagnostics.is_none() {
-            if self.pool.emitting
-                && (matches!(candidates, RejectedCandidates::Explicit(..))
-                    || matches!(candidates, RejectedCandidates::Overloads(ms) if ms.iter().any(|m| m.capture_mismatch.is_some())))
-            {
+            let uninferred = |methods: &[Candidate<'a>]| {
+                known.is_some_and(|known| {
+                    let args: Vec<_> = args.iter().zip(known).map(|(e, t)| (e, Some(t))).collect();
+                    let receiver = receiver.ty();
+                    methods.iter().any(|m| {
+                        infer::uninferred_argument_mismatch(self, m, receiver, &args).is_some()
+                    })
+                })
+            };
+            let plain = self.pool.emitting
+                && match candidates {
+                    RejectedCandidates::Explicit(..) => true,
+                    RejectedCandidates::Overloads(methods) => {
+                        methods.iter().any(|m| m.capture_mismatch.is_some()) || uninferred(methods)
+                    }
+                    _ => false,
+                };
+            if plain {
                 let Some(arguments) = self.diagnostic_arguments(args, known, pos) else {
                     return Ok(false);
                 };
@@ -3043,6 +3153,7 @@ impl<'a> Context<'a, '_> {
         };
         let mut details = Vec::new();
         let mut plain_details = Vec::new();
+        let mut uninferred = Vec::new();
         let types: Option<Vec<Type>> = arguments.iter().map(|a| a.ty.clone()).collect();
         let mut last_strict_access = false;
         let mut deferred_access = false;
@@ -3301,6 +3412,11 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                 reason.reason
             );
             if self.diagnostics.is_none()
+                && let Some(failure) = self.uninferred_mismatch(m, receiver, arguments)
+            {
+                uninferred.push((Declaration(m.owner, Some(m.method)), failure));
+            }
+            if self.diagnostics.is_none()
                 && (explicit.is_some() || reason.arity || failed_capture_candidate)
                 && plain_reason.is_none()
             {
@@ -3357,7 +3473,9 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
             message.compressed |= compressed;
             return Ok(Some(message));
         }
-        let plain = if plain_details.len() == details.len() && !compressed {
+        let plain = if uninferred.len() == details.len() && !compressed {
+            self.plain_uninferred(kind, name, arguments, &uninferred)
+        } else if plain_details.len() == details.len() && !compressed {
             let actual = if arguments.is_empty() {
                 "no arguments".into()
             } else {

@@ -298,6 +298,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     lifted_calls: Option<std::rc::Rc<LiftedCall>>,
     /// Reducing a type argument containment, where javac allows no unchecked conversion.
     containment: bool,
+    /// The methods whose type parameters the variables stand for, when a diagnostic names them.
+    origins: Option<Vec<(std::ops::Range<usize>, Declaration<'c>)>>,
 }
 
 struct LiftedCall {
@@ -416,6 +418,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             jls: false,
             lifted_calls: None,
             containment: false,
+            origins: None,
         }
     }
 
@@ -2076,14 +2079,19 @@ impl<'e> Solver<'_, '_, 'e> {
             owner.erroneous_formals(Some(method)),
             &generics::ScopedBounds::method(self.classes, owner, method, receiver),
         )?;
-        if let Some(trace) = &mut self.trace
-            && (self.classes.where_clauses || self.classes.disambiguate_tvars)
+        let traced = self.trace.is_some()
+            && (self.classes.where_clauses || self.classes.disambiguate_tvars);
+        if (traced || self.origins.is_some())
             && let Some(owner) = self.classes.find(&owner.name).ok().flatten()
             && let Some(method) = owner.methods.iter().find(|m| std::ptr::eq(*m, method))
         {
-            trace
-                .methods
-                .push((first..self.vars.len(), Declaration(owner, Some(method))));
+            let entry = (first..self.vars.len(), Declaration(owner, Some(method)));
+            if let Some(origins) = &mut self.origins {
+                origins.push(entry.clone());
+            }
+            if traced && let Some(trace) = &mut self.trace {
+                trace.methods.push(entry);
+            }
         }
         let (parameters, result) = signature.strip_prefix('(')?.split_once(')')?;
         let mut rest = parameters;
@@ -2863,6 +2871,167 @@ pub(super) fn inferred_argument_error(
             deferred,
         })
     })
+}
+
+/// An argument that no longer fits its parameter after javac's `instantiateAsUninferredVars`.
+pub(super) struct UninferredMismatch {
+    pub index: usize,
+    pub varargs: bool,
+    pub variables: Vec<String>,
+    /// Variable ranges with the owner and index of the method declaring them.
+    pub methods: Vec<(std::ops::Range<usize>, String, usize)>,
+    pub formal: Type,
+}
+
+/// javac gives up on a dependency cycle it cannot resolve, instantiates its variables by their
+/// upper bounds alone (a fresh type variable where those mention the cycle) and then checks
+/// the standalone arguments against the instantiated parameters.
+pub(super) fn uninferred_argument_mismatch(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[(&Expr, Option<&Type>)],
+) -> Option<UninferredMismatch> {
+    if method.fixed_parameters
+        || !method.generic()
+        || !args
+            .iter()
+            .any(|(arg, _)| matches!(arg, Expr::Call(_, _, _, None, _)))
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.origins = Some(vec![]);
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    let hidden = generics::hidden_parameters(method.owner, method);
+    let args = args.get(hidden..)?;
+    let varargs = method.flags & VARARGS != 0;
+    let fixed = params.len().checked_sub(usize::from(varargs))?;
+    let element = match params.last() {
+        Some(Type::Array(element)) if varargs => Some(&**element),
+        _ => None,
+    };
+    if args.len() < fixed || !varargs && args.len() != fixed {
+        return None;
+    }
+    let formal = |i: usize| if i < fixed { params.get(i) } else { element };
+    for (i, (arg, _)) in args.iter().enumerate() {
+        let first = solver.deferred.len();
+        if poly(arg) {
+            solver.operand(ctx, arg, formal(i)?)?;
+        } else {
+            solver.lifted_argument(ctx, arg, formal(i)?)?;
+        }
+        for pending in &mut solver.deferred[first..] {
+            if pending.variables.is_empty() {
+                pending.variables = 0..own;
+                pending.varargs = i >= fixed;
+            }
+        }
+    }
+    solver.reduce_deferred(ctx);
+    if solver.clone().solve().is_some() {
+        return None;
+    }
+    let all: Vec<usize> = (0..solver.vars.len()).collect();
+    if all.iter().any(|&a| {
+        let var = &solver.vars[a];
+        var.capture.is_some() || !var.eq.is_empty() || solver.cycle(a, &all).len() != all.len()
+    }) {
+        return None;
+    }
+    let free = |t: &Type| {
+        let mut found = false;
+        visit(t, &mut |_| found = true);
+        found
+    };
+    let (fresh, ground): (Vec<usize>, Vec<usize>) = all
+        .iter()
+        .partition(|&&a| solver.vars[a].upper.iter().any(free));
+    for a in ground {
+        let upper = solver.vars[a].upper.to_vec();
+        let value = if upper.is_empty() {
+            object()
+        } else {
+            generics::glb(ctx.classes, upper)?
+        };
+        solver.vars[a].eq.push(value);
+    }
+    solver.fresh_prefix = Some(format!("{}uninferred.", crate::syntax::FRESH_VARIABLE).into());
+    let mut values: Vec<Option<Type>> = solver
+        .vars
+        .iter()
+        .map(|var| var.eq.first().cloned())
+        .collect();
+    for (a, value) in solver.fresh_variables(&fresh)? {
+        values[a] = Some(value);
+    }
+    let methods: Vec<_> = solver
+        .origins
+        .iter()
+        .flatten()
+        .filter_map(|(variables, Declaration(owner, method))| {
+            let method = (*method)?;
+            let index = owner.methods.iter().position(|m| std::ptr::eq(m, method))?;
+            Some((variables.clone(), owner.name.clone(), index))
+        })
+        .collect();
+    args.iter().enumerate().find_map(|(i, (arg, actual))| {
+        if poly(arg) || matches!(arg, Expr::Call(_, _, _, None, _)) {
+            return None;
+        }
+        let formal = substitute(formal(i)?, &values);
+        (!javac_subtype(ctx.classes, (*actual)?, &formal)?).then(|| UninferredMismatch {
+            index: i + hidden,
+            varargs: i >= fixed,
+            variables: solver.vars.iter().map(|var| var.name.clone()).collect(),
+            methods: methods.clone(),
+            formal,
+        })
+    })
+}
+
+/// javac's `isSubtype` for the instantiated parameter of `uninferred_argument_mismatch`: it
+/// reaches a capture variable with a lower bound only through that bound, also from a type
+/// variable bounded by the capture variable itself. `None` where the types have another shape.
+fn javac_subtype(classes: &Classes<'_>, s: &Type, t: &Type) -> Option<bool> {
+    if s == t {
+        return Some(true);
+    }
+    match (s, t) {
+        (Type::Parameterized(..), Type::Parameterized(name, formals)) => {
+            let Type::Parameterized(_, actuals) = generics::as_super(classes, s, name).ok()??
+            else {
+                return None;
+            };
+            for (actual, formal) in actuals.iter().zip(formals) {
+                let contained = match formal {
+                    Type::Super(lower)
+                        if !matches!(actual, Type::Wildcard | Type::Extends(_) | Type::Super(_)) =>
+                    {
+                        javac_subtype(classes, lower, actual)?
+                    }
+                    formal if formal == actual => true,
+                    _ => return None,
+                };
+                if !contained {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        (_, Type::Capture(c)) if matches!(c.wildcard, Type::Super(_)) => {
+            let Type::Super(lower) = &c.wildcard else {
+                unreachable!()
+            };
+            javac_subtype(classes, s, lower)
+        }
+        (Type::Variable(name, bound), _) if name.starts_with(crate::syntax::FRESH_VARIABLE) => {
+            javac_subtype(classes, bound, t)
+        }
+        _ => assignable(classes, s, t).ok(),
+    }
 }
 
 // A target that already holds the capture of this call's wildcard result.
@@ -4710,7 +4879,8 @@ impl<'e> Solver<'_, '_, 'e> {
     /// same call in the same scope; renumbered when other variables precede them.
     fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<(Type, usize)> {
         let scoped_variables = ctx.locals.iter().any(|(_, ty)| !proper(ty));
-        if scoped_variables {
+        // A replayed lift does not record the origins of its variables.
+        if scoped_variables || self.origins.is_some() {
             return self.lift_call_method(ctx, call, |_| true);
         }
         let key = ctx.memo_key(

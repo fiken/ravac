@@ -1573,3 +1573,24 @@ fn conditionals_not_pertinent_to_applicability_check_potential_compatibility() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn arguments_are_rechecked_against_uninferred_variables() {
+    let overloads = r#"class T {
+    interface Predicate<A> {}
+    static <A> Predicate<A> in(Predicate<? extends A> arg) { return null; }
+    static <A> Predicate<A> and(Predicate<? super A>... arg) { return null; }
+    static <A> Predicate<A> and(Predicate<? super A> a, Predicate<? super A> b) { return null; }
+    static <A> Predicate<A> both(Predicate<? super A> a, Predicate<? super A> b) { return null; }
+    <E> void check(Predicate<? super E> lower, Predicate<?> any) {
+        and(lower, in(any));
+        both(lower, in(any));
+        and(lower, lower);
+        both(in(lower), lower);
+    }
+}
+"#;
+    for flags in [&[][..], &["-Xdiags:compact"]] {
+        compare_diagnostics("uninferred-recheck", &[("T.java", overloads)], flags);
+    }
+}

@@ -1925,7 +1925,8 @@ pub fn display_method_symbol(
                 method.params.iter().map(|(_, t)| t.clone()).collect(),
             )
         });
-    format_method_symbol(classes, method, name, &prefix, &params, qualified)
+    let printer = TypePrinter::new(classes).qualified(qualified);
+    format_method_symbol(classes, method, name, &prefix, &params, printer)
 }
 
 /// Class type parameters precede constructor type parameters, as in javac's synthetic diamond
@@ -1965,7 +1966,7 @@ pub fn diamond_constructor_symbol(
         (true, false) => format!("<{own}>"),
         (false, false) => format!("<{class_formals},{own}>"),
     };
-    format_method_symbol(classes, method, name, &prefix, &params, true)
+    format_method_symbol(classes, method, name, &prefix, &params, TypePrinter::new(classes))
 }
 
 pub fn instantiated_method_symbol(
@@ -1980,20 +1981,18 @@ pub fn instantiated_method_symbol(
         .and_then(crate::signature::warning_parameters)
         .map(|(prefix, _)| prefix)
         .unwrap_or_default();
-    format_method_symbol(classes, method, name, &prefix, params, true)
+    format_method_symbol(classes, method, name, &prefix, params, TypePrinter::new(classes))
 }
 
-fn format_method_symbol(
+fn format_method_symbol<'a>(
     classes: &Classes<'_>,
     method: &crate::syntax::Method,
     name: &str,
     prefix: &str,
-    params: &[Type],
-    qualified: bool,
+    params: &'a [Type],
+    mut printer: TypePrinter<'a>,
 ) -> String {
-    let mut params = TypePrinter::new(classes)
-        .qualified(qualified)
-        .print_types(params);
+    let mut params = printer.print_types(params);
     if method.flags & crate::syntax::VARARGS != 0 && params.ends_with("[]") {
         params.truncate(params.len() - 2);
         params.push_str("...");
@@ -2021,6 +2020,7 @@ pub(crate) struct TypePrinter<'a> {
     captures: Vec<&'a CapturedType>,
     qualified: bool,
     plain: bool,
+    simple: bool,
 }
 
 impl<'a> TypePrinter<'a> {
@@ -2030,6 +2030,7 @@ impl<'a> TypePrinter<'a> {
             captures: Vec::new(),
             qualified: true,
             plain: false,
+            simple: false,
         }
     }
 
@@ -2047,13 +2048,22 @@ impl<'a> TypePrinter<'a> {
         self
     }
 
+    /// `plain` with the class names of javac's rich formatter, for a message in which no two
+    /// classes share a simple name.
+    pub(crate) fn simple(mut self) -> Self {
+        self.simple = true;
+        self.plain()
+    }
+
     pub fn qualified(mut self, enabled: bool) -> Self {
         self.qualified = enabled;
         self
     }
 
     pub(crate) fn class_name(&self, binary: &str) -> String {
-        if self.qualified
+        if self.simple {
+            names::SimpleNames::new(true).display(self.classes, binary)
+        } else if self.qualified
             && let Some(names) = &self.classes.simple_names
         {
             names.borrow().display(self.classes, binary)

@@ -178,14 +178,25 @@ impl std::ops::DerefMut for VariableBound {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum CapturePass {
     Checked,
     Speculative,
     Applicability(usize),
 }
 
-#[derive(Clone, Debug, Eq)]
+// The address in `Applicability` differs between runs, and messages must not.
+impl std::fmt::Debug for CapturePass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Checked => "Checked",
+            Self::Speculative => "Speculative",
+            Self::Applicability(_) => "Applicability",
+        })
+    }
+}
+
+#[derive(Clone, Eq)]
 pub struct CapturedType {
     pub pass: CapturePass,
     pub owner: String,
@@ -193,6 +204,19 @@ pub struct CapturedType {
     pub index: usize,
     pub wildcard: Type,
     pub upper: Type,
+}
+
+// `site` is an address, left out for the same reason.
+impl std::fmt::Debug for CapturedType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturedType")
+            .field("pass", &self.pass)
+            .field("owner", &self.owner)
+            .field("index", &self.index)
+            .field("wildcard", &self.wildcard)
+            .field("upper", &self.upper)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::hash::Hash for Type {
@@ -11352,5 +11376,27 @@ impl<'a> Parser<'a> {
             .check_write(target_site);
         }
         Ok(expr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_print_without_addresses() {
+        let capture = |site, pass| {
+            Type::Capture(Box::new(CapturedType {
+                pass,
+                owner: "java/util/List".into(),
+                site,
+                index: 0,
+                wildcard: Type::Wildcard,
+                upper: Type::Object("java/lang/Object".into()),
+            }))
+        };
+        let first = format!("{:?}", capture(0x1234_5678, CapturePass::Applicability(0x1111)));
+        let second = format!("{:?}", capture(0x8765_4321, CapturePass::Applicability(0x2222)));
+        assert_eq!(first, second);
     }
 }

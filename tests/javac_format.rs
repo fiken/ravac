@@ -46,6 +46,35 @@ class D { void m() { foo(); } }
 }
 
 #[test]
+fn overloads_failing_after_uninferred_variables_match_javac() {
+    let w = Workspace::new("javac-format-uninferred");
+    let source = r#"public final class X {
+    static interface Predicate<T> { boolean test(T object); }
+    public static <T> Predicate<T> in(Predicate<? extends T> arg) { return null; }
+    public static <T> Predicate<T> and(Predicate<? super T>... arg) { return null; }
+    public static <T> Predicate<T> and(Predicate<? super T> arg0, Predicate<? super T> arg1) { return null; }
+    static class FilteredCollection<E> {
+        Predicate<? super E> predicate;
+        public void error(Predicate<?> arg) { and(predicate, in(arg)); }
+    }
+}
+"#;
+    std::fs::write(w.0.join("X.java"), source).unwrap();
+    let stderr = |mut command: std::process::Command| {
+        let output = command
+            .current_dir(&w.0)
+            .args(["--release", "21", "-d", "out", "X.java"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let ours = stderr(ravac());
+    assert_eq!(ours, stderr(jdk("javac")));
+    assert!(ours.contains("T#3 extends CAP#1"), "{ours}");
+}
+
+#[test]
 fn unpositioned_errors_start_with_error() {
     let w = Workspace::new("javac-format-unpositioned");
     std::fs::write(w.0.join("A.java"), "/*").unwrap();

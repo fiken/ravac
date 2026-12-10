@@ -140,10 +140,26 @@ impl<'a> Declaration<'a> {
     }
 }
 
+/// Where a type variable of a where clause comes from.
+#[derive(Clone)]
+enum Origin<'a> {
+    Declared(Declaration<'a>),
+    /// A type variable javac's inference made up, under a name unique to the message.
+    Fresh(String),
+}
+
+impl Origin<'_> {
+    fn declared(&self, scope: Declaration<'_>) -> bool {
+        matches!(self, Self::Declared(declaration) if declaration.same(scope))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct WhereClauses<'a> {
-    variables: Vec<(String, Type, Declaration<'a>)>,
+    variables: Vec<(String, Type, Origin<'a>)>,
     captures: Vec<CapturedType>,
+    /// Print class names in the plain format as javac's rich formatter does.
+    pub(crate) simple_names: bool,
 }
 
 impl<'a> WhereClauses<'a> {
@@ -208,11 +224,12 @@ impl<'a> WhereClauses<'a> {
         if self
             .variables
             .iter()
-            .any(|(n, _, s)| n == name && s.same(scope))
+            .any(|(n, _, s)| n == name && s.declared(scope))
         {
             return;
         }
-        self.variables.push((name.into(), (*bound).clone(), scope));
+        self.variables
+            .push((name.into(), (*bound).clone(), Origin::Declared(scope)));
         if let Some(method) = scope.1 {
             self.formals(classes, scope);
             for (_, param) in &method.params {
@@ -233,7 +250,7 @@ impl<'a> WhereClauses<'a> {
 
     fn ordinal(&self, index: usize) -> Option<usize> {
         let name = &self.variables[index].0;
-        let count = |entries: &[(String, Type, Declaration)]| {
+        let count = |entries: &[(String, Type, Origin)]| {
             entries.iter().filter(|(n, _, _)| n == name).count()
         };
         (count(&self.variables) > 1).then(|| count(&self.variables[..=index]))
@@ -252,7 +269,7 @@ impl<'a> WhereClauses<'a> {
         let i = self
             .variables
             .iter()
-            .position(|(n, _, owner)| n == name && owner.same(scope))?;
+            .position(|(n, _, owner)| n == name && owner.declared(scope))?;
         self.label(i)
     }
 
@@ -286,7 +303,7 @@ impl<'a> WhereClauses<'a> {
                 if let Some(label) = self.label(i)
                     && scope(name)
                         .parameter(classes, name)
-                        .is_some_and(|(found, _)| found.same(*owner))
+                        .is_some_and(|(found, _)| owner.declared(found))
                 {
                     names.scoped_variables.push((name.clone(), label));
                 }
@@ -306,7 +323,7 @@ impl<'a> WhereClauses<'a> {
             if let Type::Variable(_, bound) = ty {
                 clauses
                     .variables
-                    .push(((*name).into(), (**bound).clone(), scope));
+                    .push(((*name).into(), (**bound).clone(), Origin::Declared(scope)));
             }
         }
         if let Some((_, params)) = method
@@ -321,13 +338,94 @@ impl<'a> WhereClauses<'a> {
         clauses.render_plain(classes)
     }
 
-    fn plain_name(&self, name: &str, scope: Declaration<'_>) -> Option<String> {
+    pub(crate) fn plain_name(&self, name: &str, scope: Declaration<'_>) -> Option<String> {
         let index = self
             .variables
             .iter()
-            .position(|(n, _, d)| name == n && d.same(scope))?;
+            .position(|(n, _, d)| name == n && d.declared(scope))?;
+        self.plain_label(index)
+    }
+
+    fn plain_label(&self, index: usize) -> Option<String> {
         self.ordinal(index)
-            .map(|ordinal| format!("{name}#{ordinal}"))
+            .map(|ordinal| format!("{}#{ordinal}", self.variables[index].0))
+    }
+
+    /// Registers the fresh type variables of `ty`, which `candidate` tells apart from those
+    /// of other candidates, and names them as the where clause does.
+    pub(crate) fn plain_fresh(
+        &mut self,
+        classes: &'a Classes<'_>,
+        ty: &Type,
+        candidate: usize,
+        scope: Declaration<'a>,
+    ) -> Type {
+        let fresh = std::cell::RefCell::new(vec![]);
+        crate::syntax::map_variables(ty, &|name, bound| {
+            name.starts_with(crate::syntax::FRESH_VARIABLE)
+                .then(|| fresh.borrow_mut().push((name.to_owned(), bound.clone())));
+            None
+        });
+        for (name, bound) in fresh.into_inner() {
+            let id = format!("{candidate}:{name}");
+            if !self
+                .variables
+                .iter()
+                .any(|(_, _, origin)| matches!(origin, Origin::Fresh(other) if *other == id))
+            {
+                let shown = name.rsplit('.').next().unwrap().to_owned();
+                self.variables.push((shown, bound.clone(), Origin::Fresh(id)));
+                self.visit(classes, &bound, scope);
+            }
+        }
+        crate::syntax::map_variables(ty, &|name, bound| {
+            let id = format!("{candidate}:{name}");
+            let index = self
+                .variables
+                .iter()
+                .position(|(_, _, origin)| matches!(origin, Origin::Fresh(other) if *other == id))?;
+            let label = self
+                .plain_label(index)
+                .unwrap_or_else(|| self.variables[index].0.clone());
+            Some(Type::Variable(label, bound.clone().into()))
+        })
+    }
+
+    /// `ty` as javac's rich formatter prints it: with the names of the where clauses.
+    pub(crate) fn plain_print(
+        &self,
+        classes: &Classes<'_>,
+        ty: &Type,
+        scope: Declaration<'_>,
+    ) -> String {
+        let ty = crate::syntax::map_variables(ty, &|name, bound| {
+            let (declaring, _) = scope.parameter(classes, name)?;
+            self.plain_name(name, declaring)
+                .map(|label| Type::Variable(label, bound.clone().into()))
+        });
+        self.plain_printed(classes, &ty)
+    }
+
+    fn plain_printer<'c>(&self, classes: &'c Classes<'c>) -> TypePrinter<'c> {
+        let printer = TypePrinter::new(classes);
+        if self.simple_names {
+            printer.simple()
+        } else {
+            printer.plain()
+        }
+    }
+
+    fn plain_printed(&self, classes: &Classes<'_>, ty: &Type) -> String {
+        let captures: Vec<Type> = self
+            .captures
+            .iter()
+            .map(|c| Type::Capture(Box::new(c.clone())))
+            .collect();
+        let mut printer = self.plain_printer(classes);
+        for capture in &captures {
+            printer.print(capture);
+        }
+        printer.print(ty)
     }
 
     pub(crate) fn plain_type(&self, ty: &Type, scope: Declaration<'_>) -> Type {
@@ -367,45 +465,98 @@ impl<'a> WhereClauses<'a> {
             .iter()
             .map(|p| self.plain_type(p, scope))
             .collect::<Vec<_>>();
-        super::format_method_symbol(classes, method, name, &prefix, &params, false)
+        super::format_method_symbol(
+            classes,
+            method,
+            name,
+            &prefix,
+            &params,
+            self.plain_printer(classes),
+        )
     }
 
     pub(crate) fn render_plain(&self, classes: &Classes<'_>) -> String {
-        if self.variables.is_empty() {
-            return String::new();
+        let mut text = String::new();
+        if !self.variables.is_empty() {
+            let name = |index: usize| {
+                self.plain_label(index)
+                    .unwrap_or_else(|| self.variables[index].0.clone())
+            };
+            let names = (0..self.variables.len())
+                .map(name)
+                .collect::<Vec<_>>()
+                .join(",");
+            let label = if self.variables.len() == 1 {
+                "is a type-variable"
+            } else {
+                "are type-variables"
+            };
+            write!(text, "\n  where {names} {label}:").unwrap();
+            let mut printer = self.plain_printer(classes);
+            for (index, (_, bound, origin)) in self.variables.iter().enumerate() {
+                let name = name(index);
+                match origin {
+                    Origin::Declared(scope) => {
+                        let bounds = match bound {
+                            Type::Intersection(types) => printer.print_types(types),
+                            ty => printer.print(ty),
+                        };
+                        let (kind, location) = match scope.1 {
+                            Some(method) => {
+                                ("method", self.plain_symbol(classes, *scope, &method.name))
+                            }
+                            None => (
+                                scope.0.diagnostic_kind(),
+                                printer.class_name(&scope.0.name),
+                            ),
+                        };
+                        write!(
+                            text,
+                            "\n    {name} extends {bounds} declared in {kind} {location}"
+                        )
+                        .unwrap();
+                    }
+                    Origin::Fresh(_) => {
+                        let bounds = match bound {
+                            Type::Intersection(types) => types
+                                .iter()
+                                .map(|ty| self.plain_printed(classes, ty))
+                                .collect::<Vec<_>>()
+                                .join(","),
+                            ty => self.plain_printed(classes, ty),
+                        };
+                        write!(text, "\n    {name} extends {bounds}").unwrap();
+                    }
+                }
+            }
         }
-        let names = self
-            .variables
-            .iter()
-            .map(|(name, _, scope)| {
-                self.plain_name(name, *scope)
-                    .unwrap_or_else(|| name.clone())
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        let label = if self.variables.len() == 1 {
-            "is a type-variable"
-        } else {
-            "are type-variables"
-        };
-        let mut text = format!("\n  where {names} {label}:");
-        let mut printer = TypePrinter::new(classes).plain();
-        for (name, bound, Declaration(owner, method)) in &self.variables {
-            let scope = Declaration(*owner, *method);
-            let name = self.plain_name(name, scope).unwrap_or_else(|| name.clone());
-            let bounds = match bound {
-                Type::Intersection(types) => printer.print_types(types),
-                ty => printer.print(ty),
+        if !self.captures.is_empty() {
+            let names = (1..=self.captures.len())
+                .map(|i| format!("CAP#{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let label = if self.captures.len() == 1 {
+                "is a fresh type-variable"
+            } else {
+                "are fresh type-variables"
             };
-            let (kind, location) = match method {
-                Some(method) => ("method", self.plain_symbol(classes, scope, &method.name)),
-                None => (owner.diagnostic_kind(), printer.class_name(&owner.name)),
-            };
-            write!(
-                text,
-                "\n    {name} extends {bounds} declared in {kind} {location}"
-            )
-            .unwrap();
+            write!(text, "\n  where {names} {label}:").unwrap();
+            for (i, capture) in self.captures.iter().enumerate() {
+                let upper = self.plain_printed(classes, &capture.upper);
+                let lower = match &capture.wildcard {
+                    Type::Super(lower) => {
+                        format!(" super: {}", self.plain_printed(classes, lower))
+                    }
+                    _ => String::new(),
+                };
+                let wildcard = self.plain_printed(classes, &capture.wildcard);
+                write!(
+                    text,
+                    "\n    CAP#{} extends {upper}{lower} from capture of {wildcard}",
+                    i + 1
+                )
+                .unwrap();
+            }
         }
         text
     }
@@ -414,7 +565,10 @@ impl<'a> WhereClauses<'a> {
         let mut text = String::new();
         let mut printer = TypePrinter::new(classes);
         let mut variables = Vec::with_capacity(self.variables.len());
-        for (i, (name, bound, scope)) in self.variables.iter().enumerate() {
+        for (i, (name, bound, origin)) in self.variables.iter().enumerate() {
+            let Origin::Declared(scope) = origin else {
+                continue;
+            };
             let _scope = self.scope(classes, *scope);
             let label = classes.disambiguate_tvars.then(|| self.label(i)).flatten();
             let label = label.as_deref().unwrap_or(name);
