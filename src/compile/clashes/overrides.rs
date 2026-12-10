@@ -373,40 +373,60 @@ pub(super) fn declared_problem<'a>(
     m: &Member<'_>,
     ancestors: &'a [Member<'a>],
 ) -> Option<(&'a Member<'a>, OverrideProblem)> {
-    // javac reports an incompatible default method first, then abstract methods in
-    // checkImplementations' closure order, then superclass methods from the nearest class.
+    // javac's checkImplementations reaches abstract methods first, in closure order; its
+    // checkFlags also marks default methods abstract. checkOverride then walks the superclass
+    // chain from the nearest class.
     let mut ranks = HashMap::default();
-    let mut ordered: Vec<_> = ancestors.iter().collect();
-    ordered.sort_by_cached_key(|p| {
-        let rank = std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks));
-        if p.method.flags & ABSTRACT != 0 {
-            (1, rank, classes.qualified_name(&p.owner.name))
-        } else if p.owner.flags & INTERFACE != 0 {
-            (0, rank, String::new())
+    let is_abstract = |p: &&Member<'_>| {
+        if p.owner.flags & INTERFACE != 0 {
+            p.method.flags & (STATIC | PRIVATE) == 0
         } else {
-            (2, rank, String::new())
+            p.method.flags & (ABSTRACT | STATIC) == ABSTRACT && p.owner.flags & ABSTRACT != 0
         }
+    };
+    let mut abstracts: Vec<_> = ancestors.iter().filter(is_abstract).collect();
+    abstracts.sort_by_cached_key(|p| {
+        (
+            std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks)),
+            classes.qualified_name(&p.owner.name),
+        )
     });
-    ordered.into_iter().find_map(|p| {
-        let mut warnings = vec![];
-        let issue = override_problem(classes, receiver, m, p, &mut warnings);
-        record_warnings(
-            classes,
-            receiver,
-            m,
-            p,
-            m.site(),
-            // javac's Check.checkImplementations checks abstract methods with the class's lint.
-            if p.owner.flags & INTERFACE != 0 || p.owner.flags & p.method.flags & ABSTRACT != 0 {
-                m.owner
-                    .hierarchy_sites
-                    .as_ref()
-                    .map_or(m.site(), |s| s.declaration)
-            } else {
-                m.site()
-            },
-            warnings,
-        );
-        issue.map(|problem| (p, problem))
-    })
+    let mut superclasses: Vec<_> = ancestors
+        .iter()
+        .filter(|p| p.owner.flags & INTERFACE == 0 && !is_abstract(p))
+        .collect();
+    superclasses.sort_by_cached_key(|p| {
+        std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks))
+    });
+    abstracts
+        .into_iter()
+        .chain(
+            ancestors
+                .iter()
+                .filter(|p| p.owner.flags & INTERFACE != 0 && !is_abstract(p)),
+        )
+        .chain(superclasses)
+        .find_map(|p| {
+            let mut warnings = vec![];
+            let issue = override_problem(classes, receiver, m, p, &mut warnings);
+            record_warnings(
+                classes,
+                receiver,
+                m,
+                p,
+                m.site(),
+                // javac's Check.checkImplementations checks abstract methods with the class's lint.
+                if p.owner.flags & INTERFACE != 0 || p.owner.flags & p.method.flags & ABSTRACT != 0
+                {
+                    m.owner
+                        .hierarchy_sites
+                        .as_ref()
+                        .map_or(m.site(), |s| s.declaration)
+                } else {
+                    m.site()
+                },
+                warnings,
+            );
+            issue.map(|problem| (p, problem))
+        })
 }

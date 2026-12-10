@@ -1003,3 +1003,28 @@ fn implicit_record_accessors_warn_about_unchecked_overrides() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn abstract_and_default_methods_are_checked_in_closure_order() {
+    compare_diagnostics(
+        "override-closure-order",
+        &[(
+            "X.java",
+            r#"interface Interface { void foo() throws CloneNotSupportedException, InterruptedException; }
+            abstract class A1 { public abstract void foo() throws ClassNotFoundException, CloneNotSupportedException; }
+            abstract class A2 extends A1 implements Interface {}
+            class All extends A2 {
+                @Override public void foo() throws ClassNotFoundException, CloneNotSupportedException, InterruptedException {}
+            }
+            interface I1 { default String value1() { return null; } }
+            interface I2 { String value1(); }
+            interface Z1 { default String value1() { return null; } }
+            abstract class C2 implements I1 {}
+            abstract class D3 extends C2 implements I2 { public Object value1() { return this; } }
+            abstract class E2 implements Z1 {}
+            abstract class E3 extends E2 implements I2 { public Object value1() { return this; } }
+            "#,
+        )],
+        &[],
+    );
+}
