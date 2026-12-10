@@ -1,0 +1,92 @@
+{
+ "project": "netty",
+ "ref": "netty-4.2.21.Final",
+ "modules": {
+  "common": {
+   "compare": {
+    "javac_classes": 497,
+    "identical": 0,
+    "different": 497,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 497 class files"
+   }
+  },
+  "buffer": {
+   "compare": {
+    "javac_classes": 175,
+    "identical": 0,
+    "different": 175,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 175 class files"
+   }
+  },
+  "codec-base": {
+   "compare": {
+    "javac_classes": 95,
+    "identical": 0,
+    "different": 95,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 95 class files"
+   }
+  },
+  "transport": {
+   "compare": {
+    "javac_classes": 386,
+    "identical": 0,
+    "different": 386,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 386 class files"
+   }
+  },
+  "codec-http": {
+   "compare": {
+    "javac_classes": 374,
+    "identical": 0,
+    "different": 374,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 374 class files"
+   }
+  },
+  "handler": {
+   "compare": {
+    "javac_classes": 345,
+    "identical": 0,
+    "different": 345,
+    "only_javac": [],
+    "only_ravac": []
+   },
+   "jvm_verify": {
+    "ok": true,
+    "output": "JVM verified 345 class files"
+   }
+  }
+ },
+ "tests": {
+  "build_ok": true,
+  "log": "work/libraries/netty/tests.log",
+  "run": 56943,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 5371
+ }
+}

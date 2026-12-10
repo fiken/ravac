@@ -142,7 +142,7 @@ def main():
     javac = str(java_home() / "bin/javac")
     jdk = [str(java_home()), (java_home() / "release").read_text()]
     failed = []
-    for name in args.projects or projects:
+    for name in args.projects or [n for n, p in projects.items() if not p.get("pending")]:
         project = projects[name]
         report, records, outs = {"project": name, "ref": project["ref"], "modules": {}}, [], []
         for module in project["modules"]:

@@ -50,7 +50,7 @@ def build_command(project, defaults):
            *(a.replace("{wrapper}", wrapper) for a in project.get("maven_args", []))]
     if project["test_modules"] != ["."]:
         cmd += ["-pl", ",".join(project["test_modules"]), "-am"]
-    return [*cmd, "clean", "compile"], {}
+    return [*cmd, *project.get("maven_goals", ["clean", "compile"])], {}
 
 
 def build(name, project, defaults, src):

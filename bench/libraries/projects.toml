@@ -44,3 +44,42 @@ repo = "https://github.com/spring-projects/spring-framework.git"
 ref = "v7.1.0"
 modules = [":spring-core", ":spring-beans", ":spring-context", ":spring-web"]
 test_modules = [":spring-core", ":spring-beans", ":spring-context", ":spring-web"]
+
+# `pending` projects do not compile with ravac yet. verify.py skips them unless they are named.
+
+[projects.netty]
+repo = "https://github.com/netty/netty.git"
+ref = "netty-4.2.21.Final"
+modules = ["common", "buffer", "codec-base", "transport", "codec-http", "handler"]
+test_modules = ["common", "buffer", "codec-base", "transport", "codec-http", "handler"]
+
+[projects.jetty]
+pending = true
+repo = "https://github.com/jetty/jetty.project.git"
+ref = "jetty-12.1.16"
+modules = ["jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-http", "jetty-core/jetty-server"]
+test_modules = ["jetty-core/jetty-util", "jetty-core/jetty-io", "jetty-core/jetty-http", "jetty-core/jetty-server"]
+
+[projects.eclipse-collections]
+pending = true
+repo = "https://github.com/eclipse-collections/eclipse-collections.git"
+ref = "13.0.0"
+# The code generator plugin is built in the same reactor; its descriptor is made in process-classes.
+maven_goals = ["clean", "process-classes"]
+modules = ["eclipse-collections-api", "eclipse-collections"]
+test_modules = ["eclipse-collections-api", "eclipse-collections", "eclipse-collections-testutils", "unit-tests"]
+
+[projects.jooq]
+pending = true
+repo = "https://github.com/jOOQ/jOOQ.git"
+ref = "version-3.21.10"
+modules = ["jOOQ"]
+test_modules = ["jOOQ"]
+
+[projects.kafka]
+pending = true
+build = "gradle"
+repo = "https://github.com/apache/kafka.git"
+ref = "4.2.0"
+modules = [":clients", ":streams"]
+test_modules = [":clients", ":streams"]

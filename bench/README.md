@@ -116,6 +116,8 @@ python3 measure.py jackson-databind   # timings
 
 `verify.py` compiles with both compilers and compares the class files, loads all of ravac's classes with `-Xverify:all`, and runs the library's own tests against ravac's production classes. Maven runs with `-Dmaven.main.skip=true`, and Gradle with `-x <module>:compileJava`. Tests are compiled by javac. JVM verification and the library's tests depend only on ravac's class files, so they are skipped when the class files, the JDK and the project settings match one of the last ten verified runs, recorded in `work/libraries/<project>/verified.json`. On commons-lang this takes a run from 9 minutes to 1 second. A mutant that compiles `i--` as `i -= 2` changed the class files, so the tests ran and failed. Javac's output is reused while the recorded compilation and the JDK are unchanged. Use `--full` to run everything.
 
+Projects marked `pending = true` in `projects.toml` do not compile with ravac yet. `verify.py` and `verify_all.py` skip them unless they are named, as in `python3 verify.py jooq`. `maven_goals` overrides `clean compile` for Maven projects whose build needs a later phase, such as a code generator plugin built in the same reactor.
+
 ## Eclipse compiler tests (ECJ)
 
 `bench/ecj/` compiles the source sets of Eclipse JDT's compiler regression tests (`org.eclipse.jdt.core.tests.compiler/.../regression/*Test.java`) with javac and ravac. Javac is the reference, not ECJ's expected output. Use Python 3.10+, JDK 21 GA and JDK 25 (paths in `ECJ_JDK21`/`ECJ_JDK25`).
