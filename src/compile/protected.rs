@@ -193,6 +193,10 @@ impl<'a> Context<'a, '_> {
         (qualified_super, site): (bool, Option<usize>),
         update: Option<FieldUpdate>,
     ) -> u16 {
+        // A type probe must not number access methods before the code that uses them.
+        if !self.pool.emitting {
+            return self.pool.method(&host.name, "access$", &descriptor);
+        }
         let field = matches!(opcode, 0xb2..=0xb5);
         let code = update.as_ref().map_or_else(
             || usize::from(matches!(opcode, 0xb3 | 0xb5)) * 2,

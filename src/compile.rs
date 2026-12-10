@@ -8791,6 +8791,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.attribution_error(site, BodyError::InitializedBeforeConstructor(name.clone()));
             }
         }
+        if matches!(index, FieldRef::Bridged(..)) {
+            // Lower numbers the access method as it translates the left side.
+            self.reserve_access(|ctx| {
+                ctx.field_access_index(index, field, true);
+            });
+        }
         if early_instance && rhs.expr.branches() {
             self.code.op(0x57, -1);
             self.field_assignment_value(rhs, &value_type, &field.ty)?;

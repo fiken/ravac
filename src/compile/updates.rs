@@ -67,7 +67,9 @@ impl UpdateTarget<'_> {
             ..
         } = self
         {
-            ctx.field_access_index(*index, field, true);
+            ctx.reserve_access(|ctx| {
+                ctx.field_access_index(*index, field, true);
+            });
         }
     }
 
@@ -483,6 +485,11 @@ impl<'a> Context<'a, '_> {
                     .map(|(opcode, left, right)| FieldUpdate::Assign { opcode, left, right })
             }
         {
+            // Lower numbers the access method as it translates the left side.
+            let access = (qualified_super, access_site);
+            self.reserve_access(|ctx| {
+                ctx.update_access_index(host, (owner, &field.name), field, access, update.clone());
+            });
             let held = if rhs.branches_on_stack() {
                 target.address(&ty)
             } else {
@@ -711,6 +718,14 @@ impl<'a> Context<'a, '_> {
         }
         let ty = promote(field, &value);
         Some((base + ty.numeric_kind(), ty.clone(), ty))
+    }
+
+    /// Numbers an access method now, as javac's `Lower` does, while Gen adds its pool entries
+    /// later.
+    pub(super) fn reserve_access(&mut self, f: impl FnOnce(&mut Self)) {
+        let checkpoint = self.pool.checkpoint();
+        f(self);
+        self.pool.discard_unused(checkpoint);
     }
 
     /// javac's `AssignopDependencyScanner`: whether `expr` updates `field` by a compound
