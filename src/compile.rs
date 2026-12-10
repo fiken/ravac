@@ -6063,6 +6063,22 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let inaccessible = inaccessible_array
             || receiver.is_some() && !super_call && !self.type_accessible(owner)?;
+        // javac gave a variable declared here with an inaccessible type its error type.
+        if inaccessible
+            && !inaccessible_array
+            && let Some(Expr::Name(name, _)) = receiver
+            && match self.locals.iter().rposition(|(n, _)| n == name) {
+                Some(index) => self.erroneous_locals.contains(&index),
+                None => self
+                    .class
+                    .fields
+                    .iter()
+                    .any(|f| f.name == *name && f.offset.is_some()),
+            }
+        {
+            self.diagnose_argument_expressions(args, false);
+            return Ok(self.failed_call_value(context, &Type::Null, site, has_instance));
+        }
         if inaccessible && has_instance != Some(true) {
             return Err(format!("inaccessible receiver type '{}'", owner.name));
         }
@@ -11315,6 +11331,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 let mut slotless = false;
                 let mut erroneous = local.erroneous_type;
                 let declaring = self.declaring.replace(local.name.clone());
+                // javac gives a declared type it reports inaccessible its error type.
+                if let Some(ty) = &local.ty
+                    && self.inaccessible_receiver_class(ty)?.is_some()
+                {
+                    erroneous = true;
+                }
                 // javac attributes the initializer in an environment of its own.
                 let leak = self.super_leak;
                 if let Some(ty) = &local.ty {
