@@ -15,18 +15,6 @@ pub(crate) struct BoundCheck<'a> {
     pub(crate) parent: Option<&'a BoundCheck<'a>>,
 }
 
-pub(crate) fn same_type_reference(a: &Type, b: &Type) -> bool {
-    if let (Type::Variable(left, x), Type::Variable(right, y)) = (a, b) {
-        if let Some(same_owner) = x.same_lexical_owner(y) {
-            return left == right && same_owner;
-        }
-        if x.same_declaration(y) {
-            return true;
-        }
-    }
-    a == b
-}
-
 pub(crate) fn equal_with_missing(classes: &Classes<'_>, a: &Type, b: &Type) -> bool {
     if same_type_reference(a, b) || classes.missing_type(a) || classes.missing_type(b) {
         return true;

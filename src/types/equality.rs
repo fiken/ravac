@@ -1,8 +1,26 @@
 use super::*;
 
+/// javac compares type variables by symbol. Variables with known lexical owners are the same
+/// when names and owners match; others when they share a declaration or are equal.
+pub(crate) fn same_type_variable(a: (&str, &VariableBound), b: (&str, &VariableBound)) -> bool {
+    let ((left, x), (right, y)) = (a, b);
+    if let Some(same_owner) = x.same_lexical_owner(y) {
+        return left == right && same_owner;
+    }
+    x.same_declaration(y) || left == right && x == y
+}
+
+/// Sameness with type variables compared by symbol.
+pub(crate) fn same_type_reference(a: &Type, b: &Type) -> bool {
+    if let (Type::Variable(left, x), Type::Variable(right, y)) = (a, b) {
+        return same_type_variable((left, x), (right, y));
+    }
+    a == b
+}
+
 pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
     if let (Type::Variable(a, x), Type::Variable(b, y)) = (left, right) {
-        return Ok(a == b && x.same_lexical_owner(y).unwrap_or_else(|| x.same_scope(y)));
+        return Ok(same_type_variable((a, x), (b, y)));
     }
     if left == right {
         return Ok(true);
@@ -126,6 +144,8 @@ pub(crate) fn same_bounds(a: &[Type], b: &[Type]) -> bool {
     a.len() == b.len() && a.iter().all(|t| b.iter().any(|u| same_type(t, u)))
 }
 
+/// Sameness of override signatures. Method type parameters are renamed by position there and
+/// their bounds compared apart, so type variables compare by name.
 pub(crate) fn same_type(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Variable(a, _), Type::Variable(b, _)) => a == b,
