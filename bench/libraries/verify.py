@@ -93,10 +93,15 @@ def gradle_tests(name, project):
     # `-x compileJava` would also drop the task's outputs from Kotlin's friendPaths; disable it instead.
     init = WORK / name / "skip-compile.gradle"
     modules = ", ".join(f"'{m}'" for m in project["modules"])
+    excludes = ", ".join(f"'{t}'" for t in project.get("gradle_test_excludes", []))
     init.write_text(f"""def ravacModules = [{modules}]
+def testExcludes = [{excludes}]
 allprojects {{
     tasks.matching {{ it.name == 'compileJava' }}.configureEach {{
         if (project.path in ravacModules) {{ enabled = false }}
+    }}
+    tasks.withType(Test).configureEach {{
+        testExcludes.each {{ pattern -> filter.excludeTestsMatching(pattern) }}
     }}
 }}
 """)
