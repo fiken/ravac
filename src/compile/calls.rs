@@ -3803,10 +3803,10 @@ impl<'a> Context<'a, '_> {
         });
         self.code = outer;
         let EvaluatedArguments {
-            actual,
-            code,
+            mut actual,
+            mut code,
             mut errors,
-            captured,
+            mut captured,
         } = match evaluated {
             Ok(Some(values)) => values,
             Ok(None) => return Ok(None),
@@ -3838,327 +3838,8 @@ impl<'a> Context<'a, '_> {
             .map(|(arg, ty)| erroneous_value(arg, ty))
             .collect();
         let mut driver_rejected = vec![false; methods.len()];
-        for (loose, expand) in [(false, false), (true, false), (true, true)] {
-            let mut applicable = vec![];
-            for (candidate, method) in methods.iter().enumerate() {
-                let Some(params) = method.parameters_for(actual.len(), expand)? else {
-                    continue;
-                };
-                if method.driver_inapplicable.is_some() {
-                    driver_rejected[candidate] = true;
-                    continue;
-                }
-                let checked: Vec<Type> = actual
-                    .iter()
-                    .zip(params.iter())
-                    .zip(&erroneous)
-                    .map(|((ty, param), &erroneous)| if erroneous { param } else { ty }.clone())
-                    .collect();
-                if !self.compatible(&checked, &params, loose)?
-                    || errors.functional_arguments.iter().any(|&i| {
-                        params[i] != actual[i]
-                            && !self.classes.erroneous_type(&params[i]).unwrap_or(false)
-                            && self.functional_descriptor(&params[i], None).is_err()
-                    })
-                {
-                    continue;
-                }
-                if errors.reference_bound_checks.contains(&candidate) {
-                    let inputs = args
-                        .iter()
-                        .zip(&actual)
-                        .map(|(expr, ty)| (Some(expr), Some(ty)));
-                    if infer::functional_bound_error(self, method, receiver_type, expand, inputs)
-                        .is_some_and(|(deferred, _)| !deferred)
-                    {
-                        continue;
-                    }
-                }
-                applicable.push((method, params));
-            }
-            if applicable.is_empty() {
-                continue;
-            }
-            let mut ambiguous = false;
-            let selected_index = if applicable.len() == 1 {
-                0
-            } else {
-                let maximal = maximally_specific(&applicable, |a, b| {
-                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, receiver_type, expand, None)
-                })?;
-                let maximal =
-                    self.override_equivalent_choice(&applicable, maximal, receiver_type)?;
-                // javac reports no resolution error for erroneous argument types.
-                if let [.., previous, last] = maximal.as_slice()
-                    && !errors.failed_value
-                    && !args
-                        .iter()
-                        .zip(&actual)
-                        .any(|(arg, ty)| erroneous_value(arg, ty) || self.erroneous_argument(arg))
-                {
-                    ambiguous = true;
-                    self.ambiguous_call(
-                        offset,
-                        applicable[*previous].0,
-                        applicable[*last].0,
-                        AmbiguousCall::Invocation,
-                    )?;
-                    if matches!(context, CallContext::ResourceClose) {
-                        if applicable[*previous].0.owner.name == applicable[*last].0.owner.name {
-                            *previous
-                        } else {
-                            *last
-                        }
-                    } else {
-                        maximal[0]
-                    }
-                } else {
-                    maximal[0]
-                }
-            };
-            if !ambiguous
-                && let Some(notes) = &self.classes.resolution_notes
-                && let Some(offset) = offset
-            {
-                let site = offset;
-                let inputs = match check {
-                    ArgumentCheck::Invocation {
-                        originals,
-                        explicit,
-                        ..
-                    } if !self.probing_types && self.trace_resolution => {
-                        Some((originals.unwrap_or(args), explicit))
-                    }
-                    ArgumentCheck::TraceSuper => Some((args, None)),
-                    _ => None,
-                };
-                if let Some((args, explicit)) = inputs {
-                    let phase = if expand {
-                        "VARARITY"
-                    } else if loose {
-                        "BOX"
-                    } else {
-                        "BASIC"
-                    };
-                    let implicit_super = matches!(check, ArgumentCheck::Invocation { .. })
-                        && matches!(receiver, ReceiverType::Lexical(_))
-                        && applicable[selected_index].0.name == "<init>"
-                        && self.method.name == "<init>"
-                        && !self
-                            .method
-                            .body
-                            .first()
-                            .is_some_and(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)));
-                    let offset = self
-                        .method
-                        .source_span
-                        .as_deref()
-                        .filter(|_| implicit_super)
-                        .map_or(offset, |s| s.body);
-                    let invocation = resolution::Invocation {
-                        owner,
-                        offset,
-                        receiver,
-                        args,
-                        actual: &actual,
-                        explicit,
-                        phase,
-                    };
-                    match self.preselected_overloads.take() {
-                        Some((preselected, listed, chosen)) if preselected == Some(site) => {
-                            let listed = listed
-                                .iter()
-                                .map(|m| {
-                                    let params = m
-                                        .parameters_for(args.len(), expand)?
-                                        .unwrap_or(std::borrow::Cow::Borrowed(&m.params[..]));
-                                    Ok((m, params))
-                                })
-                                .collect::<Result<Vec<_>>>()?;
-                            notes.selected(self, invocation, &listed, chosen);
-                        }
-                        _ => notes.selected(self, invocation, &applicable, selected_index),
-                    }
-                }
-            }
-            let (selected, params) = &applicable[selected_index];
-            if let Some(index) = errors.invalid_raw_target {
-                if errors.invalid_value() {
-                    return Ok(None);
-                }
-                if self.pool.emitting
-                    && let Some(pos) = offset
-                {
-                    selected.report_raw_call(self.classes, pos);
-                }
-                let site = self.call_parens.last().copied().flatten().or(offset);
-                if self.report_inapplicable(
-                    owner,
-                    receiver,
-                    RejectedCandidates::Selected(selected),
-                    args,
-                    Some((&actual, &errors)),
-                    site,
-                )? {
-                    return Ok(None);
-                }
-                return Err(self.invalid_ground(&actual[index]));
-            }
-            let mut unchecked = matches!(
-                check,
-                ArgumentCheck::Invocation {
-                    unchecked: true,
-                    ..
-                }
-            ) || functional_unchecked;
-            if !selected.raw_receiver {
-                for (from, to) in actual.iter().zip(params.iter()) {
-                    if conversions::unchecked_warning(self.classes, from, to)? {
-                        unchecked = true;
-                        break;
-                    }
-                }
-            }
-            let unchecked = (unchecked || selected.unchecked_inference).then(|| {
-                if !unchecked || selected.fixed_parameters || !selected.generic() {
-                    return (
-                        selected.result.erased(),
-                        selected
-                            .inferred_exceptions
-                            .as_ref()
-                            .map(|types| types.iter().map(Type::erased).collect()),
-                    );
-                }
-                infer::from_arguments(
-                    self.classes,
-                    selected.owner,
-                    receiver_type,
-                    selected,
-                    &actual,
-                    CallContext::Standalone(offset),
-                )
-                .map_or((selected.ret.erased(), None), |call| {
-                    (call.result.erased(), call.exceptions)
-                })
-            });
-            let recovered_actual = (self.classes.compiler_level >= 25
-                && erroneous.iter().any(|&e| e))
-            .then(|| {
-                args.iter()
-                    .zip(&actual)
-                    .zip(&erroneous)
-                    .map(|((arg, ty), &bad)| {
-                        if !bad {
-                            return Some(ty.clone());
-                        }
-                        match arg {
-                            Expr::Name(name, _) | Expr::ScopedName(name, ..) => {
-                                Some(Type::Object(name.clone()))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect::<Option<Vec<_>>>()
-            })
-            .flatten();
-            let (mut actual, mut code) = (actual, code);
-            for (i, (param, &erroneous)) in params.iter().zip(&erroneous).enumerate() {
-                if erroneous {
-                    let outer = std::mem::take(&mut self.code);
-                    self.code.default_value(param);
-                    code[i] = ArgumentCode {
-                        code: std::mem::replace(&mut self.code, outer),
-                        erased_read: None,
-                    };
-                    actual[i] = param.clone();
-                }
-            }
-            if let Some(&Some(paren)) = self.call_parens.last() {
-                match &selected.target_error {
-                    Some(reason) => {
-                        if self.report_inferred_argument_error(
-                            selected,
-                            receiver_type,
-                            args,
-                            context,
-                            first,
-                        )? {
-                            return Ok(None);
-                        }
-                        let joint = match context {
-                            CallContext::Target(target)
-                                if !self.probing_types && self.diagnostics.is_some() =>
-                            {
-                                infer::nested_target_error(
-                                    self,
-                                    selected,
-                                    receiver_type,
-                                    match check {
-                                        ArgumentCheck::Invocation {
-                                            originals: Some(source),
-                                            ..
-                                        } => source,
-                                        _ => args,
-                                    },
-                                    target,
-                                    infer::InvocationPhase::Selected { expanded: expand },
-                                )
-                            }
-                            _ => None,
-                        };
-                        let error = joint.unwrap_or_else(|| {
-                            let suffix = if self.classes.where_clauses {
-                                use crate::diagnostics::where_clauses::{
-                                    Declaration, WhereClauses,
-                                };
-                                let mut clauses = WhereClauses::default();
-                                clauses.formals(
-                                    self.classes,
-                                    Declaration(selected.owner, Some(selected.method)),
-                                );
-                                clauses.render(self.classes)
-                            } else {
-                                String::new()
-                            };
-                            (reason.clone(), suffix)
-                        });
-                        if selected.forced_target_error {
-                            self.forced_target_errors.insert(paren);
-                        } else {
-                            self.forced_target_errors.remove(&paren);
-                        }
-                        self.target_errors.insert(paren, error)
-                    }
-                    None => {
-                        self.forced_target_errors.remove(&paren);
-                        self.target_errors.remove(&paren)
-                    }
-                };
-            }
-            let method = methods
-                .iter()
-                .position(|m| std::ptr::eq(m, *selected))
-                .ok_or("selected method outside the candidates")?;
-            // javac reports the deferred arguments when it checks them against the selected method.
-            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
-                errors.finish(diagnostics, ArgumentOrder::Source);
-                let mut end = diagnostics.len();
-                for range in errors.deferred.iter_mut().rev() {
-                    let len = range.len();
-                    *range = end - len..end;
-                    end -= len;
-                }
-            }
-            return Ok(Some(SelectedAt {
-                captured,
-                recovered_actual,
-                method,
-                unchecked,
-                actual,
-                code,
-                errors,
-                expand,
-            }));
+        if let ControlFlow::Break(selected) = self.select_in_phases(owner, receiver, methods, args, context, offset, check, receiver_type, first, functional_unchecked, &erroneous, &mut driver_rejected, &mut actual, &mut code, &mut errors, &mut captured)? {
+            return Ok(selected);
         }
         for (method, rejected) in methods.iter_mut().zip(driver_rejected) {
             if !rejected {
@@ -4240,6 +3921,333 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+
+    /// `select_at` step 6: the phases of JLS 15.12.2.2–.4, strict, loose and variable arity, each choosing
+    /// the most specific applicable candidate.
+    fn select_in_phases(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, first: usize, functional_unchecked: bool, erroneous: &[bool], driver_rejected: &mut [bool], actual: &mut Vec<Type>, code: &mut Vec<ArgumentCode>, errors: &mut ArgumentErrors, captured: &mut Vec<infer::CapturedCall>) -> Result<ControlFlow<Option<SelectedAt>>> {
+        for (loose, expand) in [(false, false), (true, false), (true, true)] {
+            let mut applicable = vec![];
+            for (candidate, method) in methods.iter().enumerate() {
+                let Some(params) = method.parameters_for(actual.len(), expand)? else {
+                    continue;
+                };
+                if method.driver_inapplicable.is_some() {
+                    driver_rejected[candidate] = true;
+                    continue;
+                }
+                let checked: Vec<Type> = actual
+                    .iter()
+                    .zip(params.iter())
+                    .zip(erroneous)
+                    .map(|((ty, param), &erroneous)| if erroneous { param } else { ty }.clone())
+                    .collect();
+                if !self.compatible(&checked, &params, loose)?
+                    || errors.functional_arguments.iter().any(|&i| {
+                        params[i] != actual[i]
+                            && !self.classes.erroneous_type(&params[i]).unwrap_or(false)
+                            && self.functional_descriptor(&params[i], None).is_err()
+                    })
+                {
+                    continue;
+                }
+                if errors.reference_bound_checks.contains(&candidate) {
+                    let inputs = args
+                        .iter()
+                        .zip(actual.as_slice())
+                        .map(|(expr, ty)| (Some(expr), Some(ty)));
+                    if infer::functional_bound_error(self, method, receiver_type, expand, inputs)
+                        .is_some_and(|(deferred, _)| !deferred)
+                    {
+                        continue;
+                    }
+                }
+                applicable.push((method, params));
+            }
+            if applicable.is_empty() {
+                continue;
+            }
+            let mut ambiguous = false;
+            let selected_index = if applicable.len() == 1 {
+                0
+            } else {
+                let maximal = maximally_specific(&applicable, |a, b| {
+                    self.at_least_as_specific(a.0, &a.1, b.0, &b.1, receiver_type, expand, None)
+                })?;
+                let maximal =
+                    self.override_equivalent_choice(&applicable, maximal, receiver_type)?;
+                // javac reports no resolution error for erroneous argument types.
+                if let [.., previous, last] = maximal.as_slice()
+                    && !errors.failed_value
+                    && !args
+                        .iter()
+                        .zip(actual.as_slice())
+                        .any(|(arg, ty)| erroneous_value(arg, ty) || self.erroneous_argument(arg))
+                {
+                    ambiguous = true;
+                    self.ambiguous_call(
+                        offset,
+                        applicable[*previous].0,
+                        applicable[*last].0,
+                        AmbiguousCall::Invocation,
+                    )?;
+                    if matches!(context, CallContext::ResourceClose) {
+                        if applicable[*previous].0.owner.name == applicable[*last].0.owner.name {
+                            *previous
+                        } else {
+                            *last
+                        }
+                    } else {
+                        maximal[0]
+                    }
+                } else {
+                    maximal[0]
+                }
+            };
+            if !ambiguous
+                && let Some(notes) = &self.classes.resolution_notes
+                && let Some(offset) = offset
+            {
+                let site = offset;
+                let inputs = match check {
+                    ArgumentCheck::Invocation {
+                        originals,
+                        explicit,
+                        ..
+                    } if !self.probing_types && self.trace_resolution => {
+                        Some((originals.unwrap_or(args), explicit))
+                    }
+                    ArgumentCheck::TraceSuper => Some((args, None)),
+                    _ => None,
+                };
+                if let Some((args, explicit)) = inputs {
+                    let phase = if expand {
+                        "VARARITY"
+                    } else if loose {
+                        "BOX"
+                    } else {
+                        "BASIC"
+                    };
+                    let implicit_super = matches!(check, ArgumentCheck::Invocation { .. })
+                        && matches!(receiver, ReceiverType::Lexical(_))
+                        && applicable[selected_index].0.name == "<init>"
+                        && self.method.name == "<init>"
+                        && !self
+                            .method
+                            .body
+                            .first()
+                            .is_some_and(|s| matches!(s.kind, Stmt::This(_) | Stmt::Super(..)));
+                    let offset = self
+                        .method
+                        .source_span
+                        .as_deref()
+                        .filter(|_| implicit_super)
+                        .map_or(offset, |s| s.body);
+                    let invocation = resolution::Invocation {
+                        owner,
+                        offset,
+                        receiver,
+                        args,
+                        actual: actual.as_slice(),
+                        explicit,
+                        phase,
+                    };
+                    match self.preselected_overloads.take() {
+                        Some((preselected, listed, chosen)) if preselected == Some(site) => {
+                            let listed = listed
+                                .iter()
+                                .map(|m| {
+                                    let params = m
+                                        .parameters_for(args.len(), expand)?
+                                        .unwrap_or(std::borrow::Cow::Borrowed(&m.params[..]));
+                                    Ok((m, params))
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            notes.selected(self, invocation, &listed, chosen);
+                        }
+                        _ => notes.selected(self, invocation, &applicable, selected_index),
+                    }
+                }
+            }
+            let (selected, params) = &applicable[selected_index];
+            if let Some(index) = errors.invalid_raw_target {
+                if errors.invalid_value() {
+                    return Ok(ControlFlow::Break(None));
+                }
+                if self.pool.emitting
+                    && let Some(pos) = offset
+                {
+                    selected.report_raw_call(self.classes, pos);
+                }
+                let site = self.call_parens.last().copied().flatten().or(offset);
+                if self.report_inapplicable(
+                    owner,
+                    receiver,
+                    RejectedCandidates::Selected(selected),
+                    args,
+                    Some((actual.as_slice(), &errors)),
+                    site,
+                )? {
+                    return Ok(ControlFlow::Break(None));
+                }
+                return Err(self.invalid_ground(&actual[index]));
+            }
+            let mut unchecked = matches!(
+                check,
+                ArgumentCheck::Invocation {
+                    unchecked: true,
+                    ..
+                }
+            ) || functional_unchecked;
+            if !selected.raw_receiver {
+                for (from, to) in actual.iter().zip(params.iter()) {
+                    if conversions::unchecked_warning(self.classes, from, to)? {
+                        unchecked = true;
+                        break;
+                    }
+                }
+            }
+            let unchecked = (unchecked || selected.unchecked_inference).then(|| {
+                if !unchecked || selected.fixed_parameters || !selected.generic() {
+                    return (
+                        selected.result.erased(),
+                        selected
+                            .inferred_exceptions
+                            .as_ref()
+                            .map(|types| types.iter().map(Type::erased).collect()),
+                    );
+                }
+                infer::from_arguments(
+                    self.classes,
+                    selected.owner,
+                    receiver_type,
+                    selected,
+                    actual.as_slice(),
+                    CallContext::Standalone(offset),
+                )
+                .map_or((selected.ret.erased(), None), |call| {
+                    (call.result.erased(), call.exceptions)
+                })
+            });
+            let recovered_actual = (self.classes.compiler_level >= 25
+                && erroneous.iter().any(|&e| e))
+            .then(|| {
+                args.iter()
+                    .zip(actual.as_slice())
+                    .zip(erroneous)
+                    .map(|((arg, ty), &bad)| {
+                        if !bad {
+                            return Some(ty.clone());
+                        }
+                        match arg {
+                            Expr::Name(name, _) | Expr::ScopedName(name, ..) => {
+                                Some(Type::Object(name.clone()))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()
+            })
+            .flatten();
+            for (i, (param, &erroneous)) in params.iter().zip(erroneous).enumerate() {
+                if erroneous {
+                    let outer = std::mem::take(&mut self.code);
+                    self.code.default_value(param);
+                    code[i] = ArgumentCode {
+                        code: std::mem::replace(&mut self.code, outer),
+                        erased_read: None,
+                    };
+                    actual[i] = param.clone();
+                }
+            }
+            if let Some(&Some(paren)) = self.call_parens.last() {
+                match &selected.target_error {
+                    Some(reason) => {
+                        if self.report_inferred_argument_error(
+                            selected,
+                            receiver_type,
+                            args,
+                            context,
+                            first,
+                        )? {
+                            return Ok(ControlFlow::Break(None));
+                        }
+                        let joint = match context {
+                            CallContext::Target(target)
+                                if !self.probing_types && self.diagnostics.is_some() =>
+                            {
+                                infer::nested_target_error(
+                                    self,
+                                    selected,
+                                    receiver_type,
+                                    match check {
+                                        ArgumentCheck::Invocation {
+                                            originals: Some(source),
+                                            ..
+                                        } => source,
+                                        _ => args,
+                                    },
+                                    target,
+                                    infer::InvocationPhase::Selected { expanded: expand },
+                                )
+                            }
+                            _ => None,
+                        };
+                        let error = joint.unwrap_or_else(|| {
+                            let suffix = if self.classes.where_clauses {
+                                use crate::diagnostics::where_clauses::{
+                                    Declaration, WhereClauses,
+                                };
+                                let mut clauses = WhereClauses::default();
+                                clauses.formals(
+                                    self.classes,
+                                    Declaration(selected.owner, Some(selected.method)),
+                                );
+                                clauses.render(self.classes)
+                            } else {
+                                String::new()
+                            };
+                            (reason.clone(), suffix)
+                        });
+                        if selected.forced_target_error {
+                            self.forced_target_errors.insert(paren);
+                        } else {
+                            self.forced_target_errors.remove(&paren);
+                        }
+                        self.target_errors.insert(paren, error)
+                    }
+                    None => {
+                        self.forced_target_errors.remove(&paren);
+                        self.target_errors.remove(&paren)
+                    }
+                };
+            }
+            let method = methods
+                .iter()
+                .position(|m| std::ptr::eq(m, *selected))
+                .ok_or("selected method outside the candidates")?;
+            // javac reports the deferred arguments when it checks them against the selected method.
+            if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
+                errors.finish(diagnostics, ArgumentOrder::Source);
+                let mut end = diagnostics.len();
+                for range in errors.deferred.iter_mut().rev() {
+                    let len = range.len();
+                    *range = end - len..end;
+                    end -= len;
+                }
+            }
+            return Ok(ControlFlow::Break(Some(SelectedAt {
+                captured: std::mem::take(captured),
+                recovered_actual,
+                method,
+                unchecked,
+                actual: std::mem::take(actual),
+                code: std::mem::take(code),
+                errors: std::mem::take(errors),
+                expand,
+            })));
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// `select_at` step 5: instantiates each candidate against the typed arguments: diamonds, inference
