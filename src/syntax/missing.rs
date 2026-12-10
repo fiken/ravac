@@ -1396,7 +1396,12 @@ impl Parser<'_> {
                 if visible || (!import && self.imports.contains_local(&owner)) {
                     let rest = &name[slash + 1..];
                     let next = rest.split('/').next().unwrap();
-                    if (self.lookup.member)(&owner, next)?.is_none() {
+                    let member = if import {
+                        self.lookup.import_member()
+                    } else {
+                        self.lookup.member
+                    };
+                    if member(&owner, next)?.is_none() {
                         simple = next;
                         location = Location::Class(owner);
                         break;

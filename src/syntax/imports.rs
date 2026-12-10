@@ -476,7 +476,7 @@ impl Parser<'_> {
                     Some(rest) => Imports::member_path(
                         r.into(),
                         rest,
-                        self.lookup.member,
+                        self.lookup.import_member(),
                         Some(&mut qualifiers),
                     )?,
                     None => Some(r.into()),

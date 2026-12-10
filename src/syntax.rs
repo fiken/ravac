@@ -1286,10 +1286,16 @@ pub struct Lookup<'a> {
     pub superclass: &'a dyn Fn(&str) -> Result<Option<String>>,
     pub inner_depth: &'a dyn Fn(&str) -> Result<usize>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
+    /// `member` for import names, resolved before the source classes' hierarchies.
+    pub import_member: Option<&'a dyn Fn(&str, &str) -> Result<Option<String>>>,
     pub static_import_types: &'a dyn Fn(&str, &str, &str) -> Result<Vec<String>>,
 }
 
 impl Lookup<'_> {
+    fn import_member(&self) -> &dyn Fn(&str, &str) -> Result<Option<String>> {
+        self.import_member.unwrap_or(self.member)
+    }
+
     fn qualified_type_flags(
         &self,
         from: &str,

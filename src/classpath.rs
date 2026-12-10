@@ -1829,6 +1829,7 @@ impl<'a> Classes<'a> {
                 superclass: &|n| Ok(self.find(n)?.and_then(|c| c.parent.clone())),
                 inner_depth: &|n| self.inner_type_depth(n),
                 member: &|o, n| self.member_type(o, n),
+                import_member: None,
                 static_import_types: &|o, n, package| self.static_import_types(o, n, package),
                 project: &|ty, owner, entering| {
                     crate::compile::as_super_in_header(self, ty, owner, entering)

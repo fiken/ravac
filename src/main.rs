@@ -1255,6 +1255,7 @@ impl Reparse<'_> {
             superclass: &|n| Ok(classes.find(n)?.and_then(|c| c.parent.clone())),
             inner_depth: &inner_depth,
             member: &|o, n| classes.member_type(o, n),
+            import_member: None,
             static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
         };
         let Ok(source) = syntax::Source::for_bodies(
@@ -1515,6 +1516,11 @@ fn compile_sources(
                 .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
     });
     let mut duplicate_names = flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
+    let declared_files: crate::hash::HashMap<_, _> = declarations
+        .iter()
+        .enumerate()
+        .flat_map(|(file, decls)| decls.iter().map(move |d| (d.name.as_str(), file)))
+        .collect();
     let initial_lint = (lint.preview.clone(), lint.warning_count);
     let type_flags = |classes: &classpath::Classes, name: &str| {
         if let Some(&value) = flags.get(name) {
@@ -1640,6 +1646,7 @@ fn compile_sources(
             ));
             Ok(member)
         },
+        import_member: None,
     };
     // Reserve space for large tables up front. Blocks they outgrow are never reused.
     let class_count = declarations.iter().map(Vec::len).sum();
@@ -1698,6 +1705,15 @@ fn compile_sources(
         CompletionOrder,
         Signatures,
     }
+    let parsing = std::cell::Cell::new(0);
+    // javac's import phase completes no source class, so their supertypes contribute members
+    // only once the class completed with an earlier file.
+    let import_visible = |o: &str, n: &str, found: Option<String>| {
+        found.filter(|member| {
+            member.strip_prefix(o).and_then(|tail| tail.strip_prefix('$')) == Some(n)
+                || declared_files.get(o).is_none_or(|&f| f < parsing.get())
+        })
+    };
     let mut files = (0..sources.len()).collect::<Vec<_>>();
     let mut recursive = false;
     let check_incremental = env::var_os("RAVAC_CHECK_INCREMENTAL").is_some();
@@ -1739,6 +1755,7 @@ fn compile_sources(
                 superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
                 inner_depth: &|name| inner_depth(&libraries, name),
                 member: &|o, n| libraries.member_type(o, n),
+                import_member: Some(&|o, n| Ok(import_visible(o, n, libraries.member_type(o, n)?))),
                 static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
             };
             if pass == HeaderPass::CompletionOrder {
@@ -1766,6 +1783,7 @@ fn compile_sources(
             refined.reserve(run.iter().map(|&i| declarations[i].len()).sum());
             for &i in run {
                 libraries.track_header_reads(tracked.then_some(i));
+                parsing.set(i);
                 sources[i].hierarchy(&declarations[i], &inherited, &mut refined, &mut preludes[i]);
             }
             if tracked {
@@ -1856,6 +1874,7 @@ fn compile_sources(
         superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
         inner_depth: &|name| inner_depth(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
+        import_member: Some(&|o, n| Ok(import_visible(o, n, libraries.member_type(o, n)?))),
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
     let mut warnings = Vec::with_capacity(inputs.len());
@@ -1902,6 +1921,7 @@ fn compile_sources(
     console::phase("hierarchy");
     let parse_start = std::time::Instant::now();
     for (i, source) in sources.into_iter().enumerate() {
+        parsing.set(i);
         source_checks.push(syntax::SourceChecks {
             coverage_sites: binary.debug.coverage.then(Default::default),
             ..Default::default()
