@@ -554,11 +554,12 @@ impl Parser<'_> {
         // javac's error type for a missing member has no enclosing type.
         let missing_leaf = (self.lookup.flags)(binary)?.is_none();
         if missing_leaf
-            && !binary
-                .rsplit_once(['$', '/'])
-                .map(|(outer, _)| (self.lookup.flags)(outer))
-                .transpose()?
-                .is_some_and(|flags| flags.is_some())
+            && (modifiers
+                || !binary
+                    .rsplit_once(['$', '/'])
+                    .map(|(outer, _)| (self.lookup.flags)(outer))
+                    .transpose()?
+                    .is_some_and(|flags| flags.is_some()))
         {
             return Ok(());
         }
