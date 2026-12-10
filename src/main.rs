@@ -1958,9 +1958,12 @@ fn compile_sources(
                     if let diagnostics::DeclarationError::VoidParameter(declaration) = issue {
                         void_parameters.insert((i, anchor), declaration);
                     }
+                    // javac's `Check.Validator` runs while attributing the declaration.
                     if matches!(
                         issue,
                         diagnostics::DeclarationError::StaticMemberOfParameterizedType
+                            | diagnostics::DeclarationError::RawEnclosingType
+                            | diagnostics::DeclarationError::MissingMemberArguments
                     ) {
                         validator_errors.insert((i, anchor));
                     }

@@ -4164,7 +4164,23 @@ impl<'a> Source<'a> {
             });
             let anchor = match error {
                 DeclarationError::RawEnclosingType | DeclarationError::MissingMemberArguments => {
-                    warnings.raw_order.get(&offset).copied().unwrap_or(offset)
+                    // javac validates a class header before attributing its members.
+                    let header = result.as_ref().ok().and_then(|classes| {
+                        classes
+                            .iter()
+                            .filter_map(|c| c.hierarchy_sites.as_deref())
+                            .filter(|s| {
+                                s.declaration <= offset
+                                    && source[s.declaration..]
+                                        .find('{')
+                                        .is_some_and(|open| offset < s.declaration + open)
+                            })
+                            .map(|s| s.start)
+                            .max()
+                    });
+                    header.unwrap_or_else(|| {
+                        warnings.raw_order.get(&offset).copied().unwrap_or(offset)
+                    })
                 }
                 _ => self.diagnostic_anchor(offset, &error),
             };
