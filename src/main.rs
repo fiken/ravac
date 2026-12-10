@@ -2638,6 +2638,9 @@ fn compile_sources(
     let mut import_errors = Vec::new();
     let mut body_issues = 0..0;
     let mut body_anchored = false;
+    // Signature errors of local class members by position, with the class body where javac's
+    // MemberEnter reports them.
+    let member_enter = std::cell::RefCell::new(crate::hash::HashMap::default());
     syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
         import_errors.push(located(f, p, m))
     })?;
@@ -2708,6 +2711,8 @@ fn compile_sources(
                                 entry.1 = anchor;
                                 anchored.set(true);
                                 file_anchored = true;
+                            } else if let Some(open) = issue.member_enter {
+                                member_enter.borrow_mut().insert((file, issue.offset), open);
                             }
                             entry.2.key = message.key;
                             diagnostics.push(entry);
@@ -3091,7 +3096,10 @@ fn compile_sources(
             })
             .min();
         if let Some((_, i)) = owner {
-            let declaration = void_parameters.get(&(file, offset)).copied();
+            let declaration = void_parameters
+                .get(&(file, offset))
+                .copied()
+                .or_else(|| member_enter.borrow().get(&(file, offset)).copied());
             pending.push((i, declaration, entry));
         } else {
             attr_checks.insert((file, offset));
@@ -3257,10 +3265,14 @@ fn compile_sources(
     let mut flush = |diagnostics: &mut Vec<_>,
                      reported_positions: &mut crate::hash::HashSet<_>,
                      i: usize,
-                     before: usize| {
+                     before: usize,
+                     by_offset: bool| {
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut pending).into_iter().partition(
             |(owner, declaration, (_, offset, _))| {
-                *owner == i && declaration.map_or(*offset < before, |start| start <= before)
+                *owner == i
+                    && declaration
+                        .filter(|_| !by_offset)
+                        .map_or(*offset < before, |start| start <= before)
             },
         );
         pending = rest;
@@ -3603,7 +3615,7 @@ fn compile_sources(
         let mut attr = classes.plain_attr.take();
         attr.sort_by_key(|(order, _, _)| *order);
         for (order, offset, message) in attr {
-            flush(&mut diagnostics, &mut reported_positions, i, order);
+            flush(&mut diagnostics, &mut reported_positions, i, order, false);
             if let Some(mut entry) =
                 body_entry(file, order, offset, message.text, &mut reported_positions)
             {
@@ -3725,7 +3737,15 @@ fn compile_sources(
                     | diagnostics::BodyError::IncompatibleLambdaParameters(end) => end,
                     _ => error.offset,
                 };
-                flush(&mut diagnostics, &mut reported_positions, i, before);
+                // MemberEnter checks duplicates of local class members with their signatures.
+                let by_offset = matches!(error.kind, diagnostics::BodyError::MethodDeclaration(_));
+                flush(
+                    &mut diagnostics,
+                    &mut reported_positions,
+                    i,
+                    before,
+                    by_offset,
+                );
             }
             if let Some((_, _, mut message)) = body_entry(
                 file,
@@ -3754,7 +3774,13 @@ fn compile_sources(
                 }
             }
         }
-        flush(&mut diagnostics, &mut reported_positions, i, usize::MAX);
+        flush(
+            &mut diagnostics,
+            &mut reported_positions,
+            i,
+            usize::MAX,
+            false,
+        );
         // javac attributes a local class at its declaration in the host's body.
         if class.local.is_some()
             && let Some(sites) = &class.hierarchy_sites

@@ -3635,6 +3635,8 @@ struct Parser<'a> {
     /// Parameters and locals declared so far in the enclosing bodies, which may hide fields named
     /// in a body annotation's value.
     body_names: Vec<String>,
+    /// For members of a local or anonymous class: their attribution depth and the class body.
+    local_signatures: Option<(usize, usize)>,
     /// Duplicate record components by record, with the first component's type position.
     record_duplicates: HashMap<String, Vec<(usize, RecordComponent)>>,
     /// Number of enclosing blocks where local variables may be visible.
@@ -3986,6 +3988,7 @@ impl<'a> Source<'a> {
             class_lambdas: 0,
             in_local_class: false,
             body_names: vec![],
+            local_signatures: None,
             record_duplicates: HashMap::default(),
             block_depth: 0,
             statement_pool: vec![],
@@ -5993,11 +5996,22 @@ impl<'a> Parser<'a> {
                 .class_bodies
                 .push((index, class.name.clone(), self.words[self.pos].0));
         }
-        let outer = (self.class_lambdas, self.in_local_class);
+        let outer = (
+            self.class_lambdas,
+            self.in_local_class,
+            self.local_signatures,
+        );
         self.class_lambdas = self.lambda_names.len();
         self.in_local_class |= class.local.is_some() || class.anonymous.is_some();
+        if class.local.is_some() || class.anonymous.is_some() {
+            self.local_signatures = Some((self.attribution_depth(), self.words[self.pos].0));
+        }
         let class = self.with_annotation_anchor(None, |p| p.class_members(class, simple));
-        (self.class_lambdas, self.in_local_class) = outer;
+        (
+            self.class_lambdas,
+            self.in_local_class,
+            self.local_signatures,
+        ) = outer;
         class
     }
 

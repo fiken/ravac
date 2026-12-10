@@ -40,6 +40,9 @@ pub struct EnterIssue {
     /// Where javac attributes an annotation in a body: its `TypeAnnotate` scan of the member or
     /// the attribution of a variable declaration.
     pub anchor: Option<usize>,
+    /// For a member signature of a local or anonymous class: its body, where javac's MemberEnter
+    /// checks the signatures before attributing the member bodies.
+    pub member_enter: Option<usize>,
     class: usize,
     /// Name of an annotation rather than a type in the declaration.
     annotation: bool,
@@ -1597,10 +1600,15 @@ impl Parser<'_> {
                     || matches!(location, Location::Class(owner)
                         if self.imports.contains_local(owner)));
         let class = self.class_order.last().copied().unwrap_or(0);
+        let member_enter = self
+            .local_signatures
+            .filter(|&(depth, _)| phase == Phase::Body && self.attribution_depth() == depth)
+            .map(|(_, open)| open);
         self.checks.enter_issues.push(EnterIssue {
             offset,
             phase,
             anchor: None,
+            member_enter,
             class,
             annotation: false,
             recoverable,
