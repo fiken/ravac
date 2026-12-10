@@ -106,10 +106,10 @@ pub(crate) fn ambiguous_type_message(
             .enclosing
             .as_deref()
             .map(|n| classes.qualified_name(n))
-            .unwrap_or_else(|| {
-                binary
-                    .rsplit_once('/')
-                    .map_or(String::new(), |(p, _)| p.replace('/', "."))
+            .unwrap_or_else(|| match binary.rsplit_once('/') {
+                Some((p, _)) => p.replace('/', "."),
+                None if raw => "compiler.misc.unnamed.package".into(),
+                None => "unnamed package".into(),
             });
         Ok(if raw {
             format!("kindname.{kind}, {name}, {owner}")
@@ -636,6 +636,13 @@ impl Parser<'_> {
         file.singles
             .sort_by(|a, b| (a.key, &a.name).cmp(&(b.key, &b.name)));
         file.singles = exact(&mut file.singles);
+        if file.singles.iter().any(|s| s.is_static) {
+            file.top_level = Source::scan_types(self.words, self.release, None, |_| {})
+                .into_iter()
+                .filter(|d| d.owner.is_none())
+                .map(|d| d.name)
+                .collect();
+        }
         self.imports.file = crate::parallel::Inherited::new(file);
         Ok(annotated_package)
     }

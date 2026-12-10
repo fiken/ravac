@@ -1343,6 +1343,8 @@ struct FileImports {
     static_members: HashMap<String, Vec<String>>,
     static_wildcards: Vec<String>,
     on_demand: Vec<OnDemand>,
+    /// Top-level classes of the file, when it has single static imports.
+    top_level: Vec<String>,
 }
 
 #[derive(PartialEq)]
@@ -1521,14 +1523,20 @@ impl Imports {
             }
             return Ok((binary, true));
         }
-        if let Some(binary) = self.file.resolve_single(name, phase)? {
-            return Ok((binary, true));
-        }
         let local = if package.is_empty() {
             name.to_owned()
         } else {
             [package, "/", name].concat()
         };
+        if let Some(binary) = self.file.resolve_single(name, phase)? {
+            if phase == ImportPhase::Attr
+                && self.file.top_level.contains(&local)
+                && let Some(imported) = self.file.static_type_clash(name, &local)
+            {
+                return Err(TypeLookupError::Ambiguous(name.into(), [imported, local]));
+            }
+            return Ok((binary, true));
+        }
         let builtin = matches!(
             name,
             "String"
