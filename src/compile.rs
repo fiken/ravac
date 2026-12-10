@@ -4076,12 +4076,31 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let class = if let Expr::ScopedName(_, ty, _) = root {
             let mut class = Some(self.object(ty.clone())?);
-            for part in components.iter().skip(1) {
+            for (index, part) in components.iter().enumerate().skip(1) {
                 let Some(owner) = class else { break };
                 class = match self.classes.member_type(&owner.name, part)? {
                     Some(member) => self.classes.find(&member)?,
                     None => None,
                 };
+                // Attr.selectSym reports a private member of a type variable's bound.
+                if index == 1
+                    && matches!(ty, Type::Variable(..))
+                    && let Some(member) = class
+                    && member.flags & PRIVATE != 0
+                {
+                    let mut node = base;
+                    while let Expr::Field(parent, ..) = node
+                        && !std::ptr::eq(parent.as_ref(), root)
+                    {
+                        node = parent;
+                    }
+                    if let Some(offset) = node.member_offset() {
+                        return Ok(Qualifier::Missing(
+                            offset,
+                            BodyError::inaccessible_type(self.classes, member),
+                        ));
+                    }
+                }
             }
             class
         } else {

@@ -1209,6 +1209,16 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn private_variable_member(&mut self, offset: usize, class: &str) {
+        self.record_enter_issue(
+            offset,
+            Problem::Inaccessible {
+                class: class.to_owned(),
+                unresolved: false,
+            },
+        );
+    }
+
     pub(super) fn reference_argument(&mut self, offset: usize, ty: Type) -> Type {
         if ty.reference() {
             return ty;

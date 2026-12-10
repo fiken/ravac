@@ -1320,10 +1320,15 @@ impl Parser<'_> {
                 }
             }
         }
-        Ok(found.unwrap_or_else(|| {
+        let Some(found) = found else {
             self.missing_member_type(offset, name, upper);
-            "java/lang/Object".into()
-        }))
+            return Ok("java/lang/Object".into());
+        };
+        // Attr.selectSym reports a private member of a type variable's bound as inaccessible.
+        if (self.lookup.flags)(&found)?.is_some_and(|flags| flags & PRIVATE != 0) {
+            self.private_variable_member(offset, &found);
+        }
+        Ok(found)
     }
 
     pub(super) fn named_member(
