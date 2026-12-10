@@ -144,6 +144,14 @@ impl IndexBits {
     }
 }
 
+pub struct LambdaMark {
+    methods: usize,
+    count: usize,
+    counted: usize,
+    per_method: HashMap<String, usize>,
+    deserialize: usize,
+}
+
 #[derive(Default)]
 pub struct Pool {
     pub emitting: bool,
@@ -355,6 +363,23 @@ impl Pool {
     /// javac's `Lower` creates access methods after the lambdas.
     pub fn add_access_method(&mut self, method: crate::syntax::Method, code: Code) {
         self.access_methods.push((method, Some(code)));
+    }
+    pub fn lambda_mark(&self) -> LambdaMark {
+        LambdaMark {
+            methods: self.lambda_methods.len(),
+            count: self.lambda_count,
+            counted: self.counted_lambdas.len(),
+            per_method: self.lambda_name_counts.clone(),
+            deserialize: self.deserialize_cases.len(),
+        }
+    }
+    /// Drops the lambdas created since `mark`, as javac 24+ does for code `Lower` prunes.
+    pub fn drop_lambdas_since(&mut self, mark: LambdaMark) {
+        self.lambda_methods.truncate(mark.methods);
+        self.lambda_count = mark.count;
+        self.counted_lambdas.truncate(mark.counted);
+        self.lambda_name_counts = mark.per_method;
+        self.deserialize_cases.truncate(mark.deserialize);
     }
     pub fn add_lambda_method(&mut self, method: crate::syntax::Method, code: Code, order: usize) {
         self.lambda_methods.push((method, Some(code), order));

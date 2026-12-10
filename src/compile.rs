@@ -3828,7 +3828,13 @@ impl<'a, 'p> Context<'a, 'p> {
         self.lower_conditional = true;
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
+        // `Lower` keeps only the arm a constant condition takes.
+        let pruned = match self.constant(condition)? {
+            Some(crate::constant::Constant::Bool(value)) => Some(!value),
+            _ => None,
+        };
         // The arms go to buffers until the conditional's type places the conversion of each.
+        let lambdas = self.pool.lambda_mark();
         let (left, mut left_code) = self.nested_code(|s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
@@ -3838,6 +3844,10 @@ impl<'a, 'p> Context<'a, 'p> {
             s.truncate_locals(scope);
             left
         });
+        if pruned == Some(true) {
+            self.drop_pruned_lambdas(lambdas);
+        }
+        let lambdas = self.pool.lambda_mark();
         let left = left?;
         let left_erased = self.take_erased_read(yes);
         let yes_state = std::mem::replace(&mut self.finals, before);
@@ -3852,6 +3862,9 @@ impl<'a, 'p> Context<'a, 'p> {
             s.truncate_locals(scope);
             right
         });
+        if pruned == Some(false) {
+            self.drop_pruned_lambdas(lambdas);
+        }
         let right = right?;
         let context = match context {
             ConditionalContext::Applicability(target) => ConditionalContext::Argument(target),
@@ -10120,6 +10133,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if !pruned {
             return f(self);
         }
+        let lambdas = self.pool.lambda_mark();
         let alive = self.code.alive();
         let start = self.code.position();
         let (max_stack, max_locals) = (self.code.max_stack, self.code.max_locals);
@@ -10137,7 +10151,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.set_alive(alive);
         (self.code.max_stack, self.code.max_locals) = (max_stack, max_locals);
+        self.drop_pruned_lambdas(lambdas);
         result
+    }
+    /// javac 24+ runs `LambdaToMethod` after `Lower`, so code `Lower` prunes has no lambdas.
+    fn drop_pruned_lambdas(&mut self, mark: crate::classfile::LambdaMark) {
+        if self.classes.compiler_level >= 24 {
+            self.pool.drop_lambdas_since(mark);
+        }
     }
     fn condition_jumps(&mut self, expr: &Expr, when_true: bool) -> Result<ConditionBranch> {
         self.condition_jumps_at(expr, when_true, None)
