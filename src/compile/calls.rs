@@ -19,6 +19,8 @@ pub struct ClassLookups<'a> {
     pub(super) constructed: HashMap<String, &'a Class>,
     /// `class_method_groups` by scope, super host, owner, receiver, name, arity and access.
     groups: HashMap<GroupKey, MethodGroups<'a>>,
+    /// `imported_methods` by class address, name and arity.
+    imported: HashMap<(usize, String, Option<usize>), Vec<Candidate<'a>>>,
     /// `lexical_method_owner` by class address and name.
     pub(super) method_scopes: HashMap<(usize, String), Option<&'a Class>>,
     /// Field searches by scope, caller and name.
@@ -1079,6 +1081,26 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn imported_methods(
+        &self,
+        name: &str,
+        arity: Option<usize>,
+    ) -> Result<Vec<Candidate<'a>>> {
+        if !lasting_class(self.class) {
+            return self.imported_methods_uncached(name, arity);
+        }
+        let key = (std::ptr::from_ref(self.class) as usize, name.to_owned(), arity);
+        if let Some(methods) = self.method_owners.borrow().imported.get(&key) {
+            return Ok(methods.clone());
+        }
+        let methods = self.imported_methods_uncached(name, arity)?;
+        self.method_owners
+            .borrow_mut()
+            .imported
+            .insert(key, methods.clone());
+        Ok(methods)
+    }
+
+    fn imported_methods_uncached(
         &self,
         name: &str,
         arity: Option<usize>,
