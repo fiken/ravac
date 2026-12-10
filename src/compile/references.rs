@@ -2579,6 +2579,50 @@ impl<'a> Context<'a, '_> {
         })
     }
 
+    /// javac's `PartiallyInferredMethodType` adds the variables of a generic referenced method
+    /// that its return type reaches to the enclosing inference context.
+    pub(super) fn propagated_reference_variables(&self, arg: &Expr) -> Vec<String> {
+        let Expr::MethodReference(base, name, _, None) = arg else {
+            return vec![];
+        };
+        let Some(found) = self.reference_candidates(base, name) else {
+            return vec![];
+        };
+        let [method] = found.methods.as_slice() else {
+            return vec![];
+        };
+        let Some((formals, rest)) = method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::formals)
+        else {
+            return vec![];
+        };
+        let result = rest.split_once(')').map_or("", |(_, r)| r);
+        let result = result.split_once('^').map_or(result, |(r, _)| r);
+        let mentions = |text: &str, name: &str| text.contains(&format!("T{name};"));
+        let mut reached = vec![false; formals.len()];
+        let mut pending: Vec<usize> = (0..formals.len())
+            .filter(|&i| mentions(result, formals[i].0))
+            .collect();
+        while let Some(i) = pending.pop() {
+            if std::mem::replace(&mut reached[i], true) {
+                continue;
+            }
+            for (j, (other, _)) in formals.iter().enumerate() {
+                if formals[i].1.iter().any(|b| mentions(b, other)) {
+                    pending.push(j);
+                }
+            }
+        }
+        formals
+            .iter()
+            .zip(reached)
+            .filter(|(_, r)| *r)
+            .map(|((name, _), _)| (*name).to_owned())
+            .collect()
+    }
+
     pub(super) fn reference_argument_errors(&self, expr: &Expr) -> Vec<BodyDiagnostic> {
         let mut errors = Vec::new();
         let single = match expr {

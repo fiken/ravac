@@ -1485,6 +1485,15 @@ impl Context<'_, '_> {
                 let reason = if vars.is_empty() {
                     format!("(compiler.misc.{key}: {why})")
                 } else {
+                    let mut shown_vars = shown_vars.clone();
+                    for earlier in &args[..i] {
+                        if let Some(expr) = earlier.expr {
+                            for name in self.propagated_reference_variables(expr) {
+                                shown_vars.push(',');
+                                shown_vars.push_str(&name);
+                            }
+                        }
+                    }
                     format!("(compiler.misc.infer.{key}: {shown_vars}, {why})")
                 };
                 let mismatch = if deferred
