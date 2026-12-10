@@ -126,7 +126,18 @@ fn validate_type(
 ) -> Result<()> {
     let first = diagnostics.as_ref().map_or(0, |d| d.len());
     let leaf = if let Type::Member(outer, inner) = ty {
-        validate_type(outer, classes, sites, diagnostics)?;
+        // A qualifier projected to the member's owner is checked as written, like javac's
+        // `Validator` on the tree.
+        let written = sites.peek().map(|site| &site.ty).filter(|written| {
+            matches!(written, Type::Parameterized(..))
+                && written.class_name().zip(outer.class_name()).is_some_and(|(w, o)| {
+                    w != o && classes.is_subtype(&w, &o).unwrap_or(false)
+                })
+        });
+        match written.cloned() {
+            Some(written) => validate_type(&written, classes, sites, diagnostics)?,
+            None => validate_type(outer, classes, sites, diagnostics)?,
+        }
         let inner_name = inner.class_name().ok_or("expected member class")?;
         if classes.recover_missing && classes.find(&inner_name)?.is_none() {
             return Ok(());
