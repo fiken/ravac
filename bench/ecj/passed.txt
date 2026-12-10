@@ -2134,6 +2134,7 @@ GenericTypeTest.test0002
 GenericTypeTest.test0003
 GenericTypeTest.test0004
 GenericTypeTest.test0005
+GenericTypeTest.test0006
 GenericTypeTest.test0007
 GenericTypeTest.test0008
 GenericTypeTest.test0009
@@ -2473,6 +2474,8 @@ GenericTypeTest.test0330
 GenericTypeTest.test0331
 GenericTypeTest.test0332
 GenericTypeTest.test0333
+GenericTypeTest.test0334
+GenericTypeTest.test0335
 GenericTypeTest.test0336
 GenericTypeTest.test0337
 GenericTypeTest.test0338
@@ -3128,6 +3131,7 @@ GenericTypeTest.test0949
 GenericTypeTest.test0950
 GenericTypeTest.test0951
 GenericTypeTest.test0952
+GenericTypeTest.test0954
 GenericTypeTest.test0955
 GenericTypeTest.test0956
 GenericTypeTest.test0957
