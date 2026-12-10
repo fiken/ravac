@@ -57,8 +57,8 @@ pub(crate) fn check_inheritance(
         .zip(origins)
         .filter_map(|(c, file)| Some((c, *file, c.hierarchy_sites.as_ref()?)))
         .collect();
-    // javac's TypeEnter completes a statically imported class, with its member classes, before
-    // the headers of the importing file.
+    // javac completes the member classes of a statically imported class, when it closes the
+    // importing file's import scopes, before those of the importing file.
     let mut file_order = HashMap::default();
     fn visit(
         file: usize,
@@ -85,7 +85,11 @@ pub(crate) fn check_inheritance(
     for &file in origins {
         visit(file, units, origins, &mut file_order, &mut seen);
     }
-    roots.sort_by_key(|(_, file, sites)| (file_order.get(file).copied(), sites.declaration));
+    // Top-level classes keep the order of javac's first completion batch.
+    roots.sort_by_key(|(c, file, sites)| {
+        let rank = if c.name.contains('$') { file_order.get(file).copied().unwrap_or(*file) } else { *file };
+        (rank, sites.declaration)
+    });
     let locations: HashMap<_, _> = roots
         .iter()
         .map(|(c, file, sites)| (c.name.as_str(), (*file, sites.declaration)))
