@@ -341,6 +341,28 @@ impl Context<'_, '_> {
         self.constant_with(expr, self.pool.emitting && self.classes.lint_cast)
     }
 
+    /// A loop condition's constant. javac keeps the value of an instance constant named in a
+    /// static context, which it reports.
+    pub(super) fn loop_constant(&mut self, test: &Expr) -> Result<Option<Constant>> {
+        if let Some(constant) = self.constant(test)? {
+            return Ok(Some(constant));
+        }
+        if let Expr::Name(name, offset) = test
+            && self.method.flags & STATIC != 0
+            && !self.before_super
+            && let Some(found) = self.lexical_field(name)?
+            && found.capture.is_none()
+            && found.ambiguous_with.is_none()
+            && found.field.flags & (FINAL | STATIC) == FINAL
+            && let Some(value) = found.field.constant.get()
+        {
+            let constant = Constant::from_field(value, &found.field.ty);
+            self.non_static_variable(name, *offset)?;
+            return Ok(Some(constant));
+        }
+        Ok(None)
+    }
+
     pub(super) fn constant_without_lint(&self, expr: &Expr) -> Result<Option<Constant>> {
         self.constant_with(expr, false)
     }

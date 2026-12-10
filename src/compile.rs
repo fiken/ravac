@@ -11488,7 +11488,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let constant = if reaches_test
                     || (self.lambda_site.is_some() && self.initializer_static.is_some())
                 {
-                    self.constant(condition)?
+                    self.loop_constant(condition)?
                 } else {
                     None
                 };
@@ -11549,7 +11549,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let writes = self.begin_loop_writes();
                 let writes_before = self.finals.local_writes.clone();
                 let end = if let Some(test) = condition {
-                    match self.constant(test)? {
+                    match self.loop_constant(test)? {
                         Some(crate::constant::Constant::Bool(true)) => None,
                         other => {
                             if matches!(other, Some(crate::constant::Constant::Bool(false))) {
