@@ -2124,6 +2124,7 @@ GenericTypeTest._test0080
 GenericTypeTest._test0083
 GenericTypeTest._test0119
 GenericTypeTest._test0119#2
+GenericTypeTest._test0667
 GenericTypeTest._test0932
 GenericTypeTest._test0995
 GenericTypeTest._test1090
