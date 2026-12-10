@@ -63,7 +63,8 @@ pub(crate) enum Problem {
     NoMember(String, String),
     UnknownElement(String, String),
     InaccessibleField(String, String, u16),
-    UnknownVariable(String, Option<(&'static str, String)>),
+    /// The location is the owner's kind and its name in raw and plain diagnostics.
+    UnknownVariable(String, Option<(&'static str, String, String)>),
     MissingPackage(String),
     UnknownPackageClass(String, String),
     ForwardReference,
@@ -106,13 +107,13 @@ impl Problem {
             (Self::UnknownVariable(name, None), true) => {
                 format!("compiler.err.cant.resolve: kindname.variable, {name}, , ")
             }
-            (Self::UnknownVariable(name, Some((kind, owner))), true) => format!(
+            (Self::UnknownVariable(name, Some((kind, owner, _))), true) => format!(
                 "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.{kind}, {owner}, null)"
             ),
             (Self::UnknownVariable(name, None), false) => {
                 msg!("compiler.err.cant.resolve", messages::kind(false, "variable"), name, "", "")
             }
-            (Self::UnknownVariable(name, Some((kind, owner))), false) => {
+            (Self::UnknownVariable(name, Some((kind, _, owner))), false) => {
                 let location = location(false, kind, owner);
                 let variable = messages::kind(false, "variable");
                 msg!("compiler.err.cant.resolve.location", variable, name, "", "", location)
@@ -127,6 +128,16 @@ impl Problem {
                 msg!("compiler.err.cant.resolve.location", class, name, "", "", location)
             }
         }
+    }
+}
+
+/// A location's name as javac's rich formatter prints it, without the package.
+fn plain_location(classes: &Classes, owner: &Class) -> String {
+    match &owner.local {
+        Some(local) => local.name.clone(),
+        None => crate::diagnostics::TypePrinter::new(classes)
+            .plain()
+            .print(&owner.declaration_type()),
     }
 }
 
@@ -796,6 +807,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                             Some((
                                 owner.location_kind(),
                                 crate::diagnostics::location_name(self.classes, owner, true),
+                                plain_location(self.classes, owner),
                             )),
                         ),
                     ),
@@ -886,7 +898,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             .filter(|class| class.anonymous.is_none())
             .map(|class| {
                 let name = crate::diagnostics::location_name(self.classes, class, false);
-                (class.location_kind(), name)
+                (class.location_kind(), name, plain_location(self.classes, class))
             });
         Ok(Member::Unbound(
             offset,
