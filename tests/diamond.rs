@@ -1027,3 +1027,23 @@ fn failed_diamonds_are_erroneous_qualifiers() {
     assert!(diagnostics.contains("X<java.lang.Integer>.Y<K>"));
     assert!(!diagnostics.contains("ref.ambiguous"));
 }
+
+#[test]
+fn diamonds_with_stuck_lambdas_fail_in_the_check_phase() {
+    compare_diagnostics(
+        "diamond-stuck-lambda-check-phase",
+        &[(
+            "X.java",
+            r#"import java.util.AbstractMap.SimpleEntry;
+            public class X {
+                static void a(String s) { Object o = new SimpleEntry<>(s, q -> 1); }
+                static void b(String s) { m(new SimpleEntry<>(s, q -> 1)); }
+                static <T> void m(T t) {}
+                static void d(String s) { n(new SimpleEntry<>(s, q -> 1)); }
+                static void n(Object t) {}
+                static void e(String s) { SimpleEntry<String, Object> o = new SimpleEntry<>(s, q -> 1); }
+            }"#,
+        )],
+        &[],
+    );
+}

@@ -1990,6 +1990,28 @@ impl<'a> Context<'a, '_> {
         {
             // javac's check of the partially inferred argument fails the enclosing call too.
             (reason.clone(), None, None)
+        } else if let Expr::New(_, new, true, _) = &args[index]
+            && let Some(diamond) = new.diamond
+            && let Some([error]) = self
+                .diagnostics
+                .as_deref_mut()
+                .and_then(|errors| errors.get_mut(first..))
+            && error.offset == diamond
+            && let BodyError::Invocation(message) = &error.kind
+            && let Some(reason) = message.strip_prefix("compiler.err.prob.found.req: ")
+            && let Some(inner) = reason
+                .strip_prefix("(compiler.misc.cant.apply.diamond.1: ")
+                .and_then(|rest| rest.split_once("), "))
+                .map(|(_, inner)| &inner[..inner.len() - 1])
+        {
+            // A diamond whose stuck arguments fail in the check phase fails the enclosing call.
+            if method.generic() && !method.fixed_parameters {
+                error.kind =
+                    BodyError::Invocation(format!("compiler.err.prob.found.req: {inner}"));
+                error.offset = outer;
+                return Ok(true);
+            }
+            (reason.to_string(), None, None)
         } else if let Some((actual, reason)) = result_failure {
             (reason, None, Some(actual))
         } else if self.has_nested_callback(&args[index])
@@ -2087,6 +2109,13 @@ impl<'a> Context<'a, '_> {
                             error(why)
                         };
                         standalone.push((site.arguments, error));
+                    }
+                    if i == index
+                        && let Expr::New(_, new, true, _) = arg
+                        && let Some(site) = new.diamond
+                        && reason.starts_with("(compiler.misc.cant.apply.diamond.1:")
+                    {
+                        standalone.push((site, error(reason.clone())));
                     }
                 } else if let Some(typed) =
                     self.diagnostic_arguments(std::slice::from_ref(arg), None, outer)

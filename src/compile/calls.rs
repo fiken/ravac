@@ -3262,12 +3262,14 @@ impl<'a> Context<'a, '_> {
                     let typed = self.invocation_expr(arg, arg_context);
                     if let Some(method) = selected
                         && let Some(param) = method.params.get(index)
-                        && self.diagnostics.as_deref().is_some_and(|errors| {
+                        && (self.diagnostics.as_deref().is_some_and(|errors| {
                             errors[before..]
                                 .iter()
                                 .any(|e| call_argument_at(arg, e.offset))
-                        })
-                        && self.has_nested_callback(arg)
+                        }) && self.has_nested_callback(arg)
+                            || matches!(arg, Expr::New(_, new, true, _)
+                                if new.diamond.is_some_and(|site| self.diagnostics.as_deref()
+                                    .is_some_and(|errors| errors[before..].iter().any(|e| e.offset == site)))))
                         && self.report_nested_argument_error(
                             owner, receiver, method, args, index, param, before, None,
                         )?

@@ -6716,9 +6716,13 @@ fn diamond_uncached(
             attempt.compatible(result, target).ok()?;
             attempt.diamond_solution(ctx, args, &sig, |known| defaults(index, known))
         });
+        let mut checked = solver.clone();
         let standalone =
             || solver.diamond_solution(ctx, args, &sig, |known| defaults(index, known));
         let Some(values) = contextual.or_else(standalone) else {
+            if let Some(message) = stuck_lambda_failure(ctx, owner, &owner.methods[index], args, &sig, &mut checked) {
+                return Some(Err(message));
+            }
             only_bound_failures = false;
             continue;
         };
@@ -6761,6 +6765,45 @@ fn diamond_uncached(
         ));
     }
     None
+}
+
+/// javac resolves the constructor when only implicit lambdas against bare variables fail; the
+/// check phase then finds a non-functional instantiation.
+fn stuck_lambda_failure(
+    ctx: &Context<'_, '_>,
+    owner: &Class,
+    ctor: &Method,
+    args: &[Expr],
+    sig: &MethodType,
+    solver: &mut Solver<'_, '_, '_>,
+) -> Option<String> {
+    let var = args.iter().zip(&sig.params).find_map(|(arg, p)| {
+        matches!(arg, Expr::Lambda(l) if l.explicit_types.is_empty() && !l.params.is_empty())
+            .then(|| ivar(p))
+            .flatten()
+    })?;
+    let values = solver.solve()?;
+    let value = values.get(var)?;
+    let name = value.class_name()?;
+    if ctx.classes.get(&name).ok()?.flags & INTERFACE != 0 {
+        return None;
+    }
+    let mut names = vec![];
+    for signature in [owner.signature.as_deref(), ctor.binary_signature.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some((formals, _)) = formals(signature) {
+            names.extend(formals.iter().map(|(n, _)| n.to_string()));
+        }
+    }
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
+    let diamond = printer.class_name(&owner.name);
+    Some(format!(
+        "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {diamond}), (compiler.misc.infer.no.conforming.assignment.exists: {}, (compiler.misc.not.a.functional.intf: {})))",
+        names.join(","),
+        printer.print(value)
+    ))
 }
 
 fn diamond_more_specific(

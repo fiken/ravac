@@ -7459,7 +7459,13 @@ impl<'a, 'p> Context<'a, 'p> {
         args: &InvocationArgs,
         message: String,
     ) -> Result<Type> {
-        self.case_error(args.offset, BodyError::Invocation(message))?;
+        // javac's diamondContext reports check-phase failures at the type application.
+        let site = if message.starts_with("compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1:") {
+            args.diamond.unwrap_or(args.offset)
+        } else {
+            args.offset
+        };
+        self.case_error(site, BodyError::Invocation(message))?;
         self.diagnose_argument_expressions(&args.values, false);
         self.failed_value_site = Some(args.offset);
         self.code.op(0x01, 1);
