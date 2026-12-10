@@ -1844,6 +1844,7 @@ fn compile_sources(
     let mut syntax_errors = false;
     // Report javac Enter errors only when all files are free of syntax errors.
     let mut enter_errors = vec![];
+    let mut hidden_classes = false;
     let has_lexical_errors = sources.iter().any(|s| !s.lexical_errors.is_empty());
     let mut recover_lexical = recoverable;
 
@@ -2005,6 +2006,10 @@ fn compile_sources(
                         format!("package exists in another module: {owner}")
                     };
                     enter_errors.push(located(i, *offset, message));
+                    // javac enters the classes in the unnamed module's package, which the
+                    // module's own package hides from every lookup.
+                    hidden_classes |= !group.is_empty();
+                    group.clear();
                 }
                 for class in &group {
                     duplicate_names |= class.local.as_ref().is_some_and(|local| local.is_duplicate());
@@ -2836,7 +2841,7 @@ fn compile_sources(
         }
     }
     // javac's error types for members declared with an invalid or inaccessible type.
-    if source_checks.iter().any(|c| c.erroneous_declarations) {
+    if hidden_classes || source_checks.iter().any(|c| c.erroneous_declarations) {
         classes.recover_missing = true;
     }
     if diagnostics.is_empty() && errors.is_empty() && !import_errors.is_empty() {
