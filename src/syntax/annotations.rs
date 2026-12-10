@@ -276,6 +276,7 @@ impl Parser<'_> {
             class: self.class_order.last().copied().unwrap_or(0),
             queue: (offset, 0),
             validated: None,
+            body_scoping: None,
             repeated,
             name: super::shared_name(&name),
             arguments,

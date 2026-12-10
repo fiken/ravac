@@ -70,6 +70,9 @@ pub struct UseSite {
     pub queue: (usize, u8),
     /// For type annotations in bodies, the point where javac finishes attributing their class.
     pub validated: Option<usize>,
+    /// For annotations in bodies, where javac's `organizeTypeAnnotationsBodies` checks their
+    /// scoping after attributing the class.
+    pub body_scoping: Option<usize>,
     pub name: std::rc::Rc<str>,
     pub repeated: bool,
     pub arguments: Vec<ArgumentSite>,
@@ -273,6 +276,7 @@ fn check_uses(
         .collect();
     let mut validation = Vec::new();
     let mut scoping_errors = Vec::new();
+    let mut scoping_offsets = HashSet::default();
     let mut emit = |offset, message| {
         let new = reported.insert(offset);
         if new {
@@ -288,7 +292,12 @@ fn check_uses(
                 // javac's MemberEnter checks the scoping of signature types before Annotate.
                 scoping_errors.push((group.offset, message));
             } else {
-                validation.push((site.validation_order(), false, group.offset, message));
+                let order = match site.validated.or(site.body_scoping) {
+                    Some(at) if site.depth > 0 => (true, 0, false, at),
+                    _ => site.validation_order(),
+                };
+                scoping_offsets.insert(group.offset);
+                validation.push((order, false, group.offset, message));
             }
             if let Some(source) = host.and_then(|c| c.source.as_ref()) {
                 let dropped = group.dropped.iter().copied();
@@ -297,7 +306,11 @@ fn check_uses(
                     .borrow_mut()
                     .extend(dropped);
             }
-            if let Some(at) = site.validated.filter(|_| site.depth > 0) {
+            if let Some(at) = site
+                .validated
+                .or(site.body_scoping)
+                .filter(|_| site.depth > 0)
+            {
                 anchor(group.offset, at);
                 for offset in group.annotations.iter().filter_map(|a| a.offset) {
                     anchor(offset, at);
@@ -420,7 +433,9 @@ fn check_uses(
             }
         },
     )?;
-    validation.sort_by_key(|(validated, ..)| *validated);
+    // javac organizes type annotations before it validates them.
+    validation
+        .sort_by_key(|(validated, _, offset, _)| (*validated, !scoping_offsets.contains(offset)));
     for (_, stop, offset, message) in validation {
         stops |= emit(offset, message) && stop;
     }

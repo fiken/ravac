@@ -5877,8 +5877,12 @@ impl<'a> Parser<'a> {
         end: usize,
     ) {
         for site in &mut self.checks.annotations[first..] {
+            let at = if site.depth > class_depth { end } else { start };
             if site.depth > 0 && site.type_position && site.validated.is_none() {
-                site.validated = Some(if site.depth > class_depth { end } else { start });
+                site.validated = Some(at);
+            }
+            if site.depth > 0 && site.body_scoping.is_none() {
+                site.body_scoping = Some(at);
             }
         }
     }
