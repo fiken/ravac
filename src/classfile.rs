@@ -1591,6 +1591,28 @@ pub fn encode(
     } else {
         (None, MemberOrder::default())
     };
+    write_header(&mut body, class, pool)?;
+    let header_end = pool.items.len();
+    write_fields(&mut body, class, pool, classes, outer, outer_field)?;
+    let context = MethodContext {
+        outer,
+        store_field,
+        member_order: &member_order,
+        code_constants: code_constants.as_deref(),
+    };
+    write_methods(&mut body, class, methods, pool, classes, &context)?;
+    let outer_store = first_store.filter(|_| outer_field && classes.compiler_level >= 24);
+    let (n, data) = class_attributes(class, pool, classes, header_end, outer_store)?;
+    u2(&mut body, n);
+    body.extend(data);
+    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
+    member_order.apply_to_pool(&mut pool.items);
+    pool.write(&mut result)?;
+    result.extend(body);
+    Ok(result)
+}
+
+fn write_header(body: &mut Vec<u8>, class: &Class, pool: &mut ConstantPool) -> Result<()> {
     let flags = class.classfile_flags();
     let access = if flags & 0x0200 == 0 {
         flags | 0x20
@@ -1603,29 +1625,39 @@ pub fn encode(
         0
     };
     u2(
-        &mut body,
+        body,
         (access & !(crate::syntax::STATIC | crate::syntax::PRIVATE | crate::syntax::PROTECTED))
             | visibility,
     );
-    u2(&mut body, pool.class(&class.name));
+    u2(body, pool.class(&class.name));
     u2(
-        &mut body,
+        body,
         class.parent.as_ref().map_or(0, |name| pool.class(name)),
     );
-    count(&mut body, class.interfaces.len())?;
+    count(body, class.interfaces.len())?;
     for interface in &class.interfaces {
-        u2(&mut body, pool.class(interface));
+        u2(body, pool.class(interface));
     }
-    let header_end = pool.items.len();
+    Ok(())
+}
+
+fn write_fields(
+    body: &mut Vec<u8>,
+    class: &Class,
+    pool: &mut ConstantPool,
+    classes: &Classes<'_>,
+    outer: Option<&str>,
+    outer_field: bool,
+) -> Result<()> {
     let captures: Vec<_> = class.local_captures().map(|c| &c.field).collect();
     count(
-        &mut body,
+        body,
         class.fields.len() + captures.len() + usize::from(outer_field),
     )?;
     for field in class.fields.iter().chain(captures) {
-        u2(&mut body, field.flags);
-        u2(&mut body, pool.utf(&field.name));
-        u2(&mut body, pool.descriptor(&field.ty.descriptor()));
+        u2(body, field.flags);
+        u2(body, pool.utf(&field.name));
+        u2(body, pool.descriptor(&field.ty.descriptor()));
         let (n, mut data) = annotations::encode(
             &field.annotations,
             annotations::Site::Field(&field.ty),
@@ -1658,18 +1690,30 @@ pub fn encode(
                 pool.utf("ConstantValue"),
                 index.to_be_bytes().to_vec(),
             )?;
-            u2(&mut body, n + 1);
+            u2(body, n + 1);
         } else {
-            u2(&mut body, n);
+            u2(body, n);
         }
         body.extend(data);
     }
     if let Some(outer) = outer.filter(|_| outer_field) {
-        u2(&mut body, crate::syntax::FINAL | 0x1000);
-        u2(&mut body, pool.utf(&classes.outer_field(class)?));
-        u2(&mut body, pool.descriptor(&format!("L{outer};")));
-        u2(&mut body, 0);
+        u2(body, crate::syntax::FINAL | 0x1000);
+        u2(body, pool.utf(&classes.outer_field(class)?));
+        u2(body, pool.descriptor(&format!("L{outer};")));
+        u2(body, 0);
     }
+    Ok(())
+}
+
+/// Source methods, then the generated ones in javac's order.
+fn write_methods(
+    body: &mut Vec<u8>,
+    class: &Class,
+    methods: Vec<Option<Code>>,
+    pool: &mut ClassGen,
+    classes: &Classes<'_>,
+    context: &MethodContext<'_>,
+) -> Result<()> {
     let elide_clinit = class.methods.iter().zip(&methods).any(|(method, code)| {
         method.name == "<clinit>"
             && code.as_ref().is_some_and(|c| c.bytes == [0xb1])
@@ -1720,212 +1764,256 @@ pub fn encode(
         ordered.extend(access.iter().zip(access_code));
     }
     ordered.extend(clinit);
-    count(&mut body, ordered.len() - usize::from(elide_clinit))?;
+    count(body, ordered.len() - usize::from(elide_clinit))?;
     for (method, code) in ordered {
         if elide_clinit && method.name == "<clinit>" {
             continue;
         }
-        let method = if method.name == "<init>" {
-            class
-                .anonymous
-                .as_ref()
-                .and_then(|a| a.constructor.get())
-                .unwrap_or(method)
-        } else {
-            method
-        };
-        let mut flags = if classes.target_level >= 17 {
-            method.flags & !crate::syntax::STRICTFP
-        } else {
-            method.flags
-        };
-        if method.name == "<init>"
-            && flags & crate::syntax::PRIVATE != 0
-            && classes
-                .relaxed_constructors
-                .borrow()
-                .contains(&(class.name.clone(), class.binary_descriptor(method)))
-        {
-            flags &= !crate::syntax::PRIVATE;
-        }
-        u2(&mut body, flags);
-        u2(&mut body, pool.utf(&method.name));
-        u2(&mut body, pool.descriptor(&class.binary_descriptor(method)));
-        let bridge = method.flags & 0x0040 != 0;
-        let mut head = vec![];
-        let mut n = 0u16;
-        if let Some(mut code) = code {
-            if let Some(store) = code.outer_this_store {
-                let field = store_field.ok_or("outer field store without enclosing instance")?;
-                code.bytes[store.end - 2..store.end].copy_from_slice(&field.to_be_bytes());
-            }
-            if member_order.0.len() >= 2 {
-                code.remap_members(&member_order);
-            }
-            if classes.debug.vars {
-                code.close_method_locals(class, method, classes)?;
-            }
-            attribute(
-                &mut head,
-                pool.utf("Code"),
-                code.attribute(pool, code_constants.as_deref(), classes.debug.coverage)?,
-            )?;
-            n += 1;
-        }
-        if !method.exceptions.is_empty() {
-            let mut list = vec![];
-            count(&mut list, method.exceptions.len())?;
-            for name in &method.exceptions {
-                u2(&mut list, pool.class(name));
-            }
-            attribute(&mut head, pool.utf("Exceptions"), list)?;
-            n += 1;
-        }
-        let mut data = vec![];
-        if let Some(element) = class
-            .definition
-            .as_ref()
-            .and_then(|d| d.elements.get(&method.name))
-            && let crate::annotation::ElementDefault::Source(value) = &element.default
-        {
-            let mut bytes = vec![];
-            let encoded = annotations::encode_value(
-                value,
-                &element.descriptor,
-                pool,
-                AnnotationScope::new(class, crate::syntax::STATIC),
-                classes,
-                &mut bytes,
-            );
-            if encoded.is_ok() || !classes.annotation_errors {
-                encoded?;
-                attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
-                n += 1;
-            }
-        }
-        let canonical = method.name == "<init>"
-            && class.components.as_ref().is_some_and(|components| {
-                components
-                    .iter()
-                    .map(|c| (&c.name, &c.ty))
-                    .eq(method.params.iter().map(|(name, ty)| (name, ty)))
-            });
-        let outer_param = method.name == "<init>" && outer.is_some();
-        let capture_params = if method.name == "<init>" {
-            class.local_captures().count()
-        } else {
-            0
-        };
-        let value_of = matches!(
-            method.body.as_slice(),
-            [crate::syntax::Statement {
-                kind: crate::syntax::Stmt::EnumValueOf,
-                ..
-            }]
-        );
-        let compact = canonical
-            && method
-                .source_span
-                .as_deref()
-                .is_some_and(|s| s.compact_constructor);
-        let names = canonical
-            || classes.emit_parameters
-                && (method.flags & 0x1000 == 0 || bridge)
-                && !method.name.starts_with("lambda$");
-        // javac writes flags without names for synthetic or mandated enclosing-instance and enum
-        // parameters.
-        let flagged = classes.target_level >= 8
-            && !(method.name == "<init>" && method.flags & crate::syntax::SYNTHETIC != 0)
-            && (bridge
-                || outer_param
-                || value_of
-                || method.params.iter().any(|(n, _)| n == "<name>"));
-        let total = method.params.len() + usize::from(outer_param) + capture_params;
-        if (names || flagged) && total != 0 {
-            let name_index = |pool: &mut ConstantPool, n: &str| if names { pool.utf(n) } else { 0 };
-            let mut parameters =
-                vec![u8::try_from(total).map_err(|_| "too many method parameters")?];
-            if outer_param {
-                let index = name_index(pool, &classes.outer_field(class)?);
-                u2(&mut parameters, index);
-                let mandated = class.flags & crate::syntax::PRIVATE == 0;
-                u2(
-                    &mut parameters,
-                    crate::syntax::FINAL | if mandated { 0x8000 } else { 0x1000 },
-                );
-            }
-            for (name, _) in &method.params {
-                let (index, flags) = match name.as_str() {
-                    "<name>" => (name_index(pool, "$enum$name"), 0x1000),
-                    "<ordinal>" => (name_index(pool, "$enum$ordinal"), 0x1000),
-                    n if n.starts_with('<') => (0, 0x1000),
-                    n if value_of || compact => (name_index(pool, n), 0x8000),
-                    n => (
-                        name_index(pool, n),
-                        if method.final_params.contains(n) {
-                            crate::syntax::FINAL
-                        } else {
-                            0
-                        },
-                    ),
-                };
-                u2(&mut parameters, index);
-                u2(&mut parameters, flags | if bridge { 0x1000 } else { 0 });
-            }
-            for c in class.local_captures().take(capture_params) {
-                let index = name_index(pool, &c.field.name);
-                u2(&mut parameters, index);
-                u2(&mut parameters, 0x1000 | crate::syntax::FINAL);
-            }
-            attribute(&mut data, pool.utf("MethodParameters"), parameters)?;
-            n += 1;
-        }
-        n += deprecated_attribute(&mut data, pool, method.deprecated)?;
-        // javac's `ANONCONSTR` (a constructor derived from the superclass constructor) never gets a
-        // Signature attribute. TypeEnter derives one for an interface only after diamond inference
-        // resolved its constructor.
-        let derived_constructor = method.name == "<init>"
-            && class
-                .anonymous
-                .as_ref()
-                .is_some_and(|a| class.interfaces.is_empty() || a.diamond);
-        if method.flags & 0x1000 == 0 && !derived_constructor {
-            let sig = method.binary_signature.clone().map_or_else(
-                || {
-                    let params: String = method
-                        .params
-                        .iter()
-                        .filter(|(name, _)| !name.starts_with('<'))
-                        .map(|(_, ty)| ty.signature())
-                        .collect();
-                    format!("({params}){}", method.ret.signature())
-                },
-                String::from,
-            );
-            let descriptor = if method.name == "<init>" && class.local_captures().next().is_some() {
-                class.binary_descriptor(method)
-            } else {
-                method.descriptor()
-            };
-            n += signature(&mut data, pool, sig, &descriptor)?;
-        }
-        let (annotation_count, annotations) = if bridge {
-            pool.write_bridge_annotations(method, classes)?
-        } else {
-            annotations::encode(
-                &method.annotations,
-                annotations::Site::Method(method),
-                pool,
-                AnnotationScope::new(class, method.flags),
-                classes,
-            )?
-        };
-        n += annotation_count;
-        data.extend(annotations);
-        u2(&mut body, n);
-        body.extend(head);
-        body.extend(data);
+        write_method(body, class, method, code, pool, classes, context)?;
     }
+    Ok(())
+}
+
+/// What every method of a class shares when it is written.
+struct MethodContext<'a> {
+    outer: Option<&'a str>,
+    store_field: Option<u16>,
+    member_order: &'a MemberOrder,
+    code_constants: Option<&'a ConstantPool>,
+}
+
+fn write_method(
+    body: &mut Vec<u8>,
+    class: &Class,
+    method: &crate::syntax::Method,
+    code: Option<Code>,
+    pool: &mut ClassGen,
+    classes: &Classes<'_>,
+    context: &MethodContext<'_>,
+) -> Result<()> {
+    let method = if method.name == "<init>" {
+        class
+            .anonymous
+            .as_ref()
+            .and_then(|a| a.constructor.get())
+            .unwrap_or(method)
+    } else {
+        method
+    };
+    let mut flags = if classes.target_level >= 17 {
+        method.flags & !crate::syntax::STRICTFP
+    } else {
+        method.flags
+    };
+    if method.name == "<init>"
+        && flags & crate::syntax::PRIVATE != 0
+        && classes
+            .relaxed_constructors
+            .borrow()
+            .contains(&(class.name.clone(), class.binary_descriptor(method)))
+    {
+        flags &= !crate::syntax::PRIVATE;
+    }
+    u2(body, flags);
+    u2(body, pool.utf(&method.name));
+    u2(body, pool.descriptor(&class.binary_descriptor(method)));
+    let bridge = method.flags & 0x0040 != 0;
+    let mut head = vec![];
+    let mut n = 0u16;
+    if let Some(mut code) = code {
+        if let Some(store) = code.outer_this_store {
+            let field = context
+                .store_field
+                .ok_or("outer field store without enclosing instance")?;
+            code.bytes[store.end - 2..store.end].copy_from_slice(&field.to_be_bytes());
+        }
+        if context.member_order.0.len() >= 2 {
+            code.remap_members(context.member_order);
+        }
+        if classes.debug.vars {
+            code.close_method_locals(class, method, classes)?;
+        }
+        attribute(
+            &mut head,
+            pool.utf("Code"),
+            code.attribute(pool, context.code_constants, classes.debug.coverage)?,
+        )?;
+        n += 1;
+    }
+    if !method.exceptions.is_empty() {
+        let mut list = vec![];
+        count(&mut list, method.exceptions.len())?;
+        for name in &method.exceptions {
+            u2(&mut list, pool.class(name));
+        }
+        attribute(&mut head, pool.utf("Exceptions"), list)?;
+        n += 1;
+    }
+    let mut data = vec![];
+    if let Some(element) = class
+        .definition
+        .as_ref()
+        .and_then(|d| d.elements.get(&method.name))
+        && let crate::annotation::ElementDefault::Source(value) = &element.default
+    {
+        let mut bytes = vec![];
+        let encoded = annotations::encode_value(
+            value,
+            &element.descriptor,
+            pool,
+            AnnotationScope::new(class, crate::syntax::STATIC),
+            classes,
+            &mut bytes,
+        );
+        if encoded.is_ok() || !classes.annotation_errors {
+            encoded?;
+            attribute(&mut data, pool.utf("AnnotationDefault"), bytes)?;
+            n += 1;
+        }
+    }
+    n += method_parameters(&mut data, class, method, context.outer, pool, classes)?;
+    n += deprecated_attribute(&mut data, pool, method.deprecated)?;
+    // javac's `ANONCONSTR` (a constructor derived from the superclass constructor) never gets a
+    // Signature attribute. TypeEnter derives one for an interface only after diamond inference
+    // resolved its constructor.
+    let derived_constructor = method.name == "<init>"
+        && class
+            .anonymous
+            .as_ref()
+            .is_some_and(|a| class.interfaces.is_empty() || a.diamond);
+    if method.flags & 0x1000 == 0 && !derived_constructor {
+        let sig = method.binary_signature.clone().map_or_else(
+            || {
+                let params: String = method
+                    .params
+                    .iter()
+                    .filter(|(name, _)| !name.starts_with('<'))
+                    .map(|(_, ty)| ty.signature())
+                    .collect();
+                format!("({params}){}", method.ret.signature())
+            },
+            String::from,
+        );
+        let descriptor = if method.name == "<init>" && class.local_captures().next().is_some() {
+            class.binary_descriptor(method)
+        } else {
+            method.descriptor()
+        };
+        n += signature(&mut data, pool, sig, &descriptor)?;
+    }
+    let (annotation_count, annotations) = if bridge {
+        pool.write_bridge_annotations(method, classes)?
+    } else {
+        annotations::encode(
+            &method.annotations,
+            annotations::Site::Method(method),
+            pool,
+            AnnotationScope::new(class, method.flags),
+            classes,
+        )?
+    };
+    n += annotation_count;
+    data.extend(annotations);
+    u2(body, n);
+    body.extend(head);
+    body.extend(data);
+    Ok(())
+}
+
+/// The `MethodParameters` attribute, if javac writes one.
+fn method_parameters(
+    data: &mut Vec<u8>,
+    class: &Class,
+    method: &crate::syntax::Method,
+    outer: Option<&str>,
+    pool: &mut ConstantPool,
+    classes: &Classes<'_>,
+) -> Result<u16> {
+    let bridge = method.flags & 0x0040 != 0;
+    let canonical = method.name == "<init>"
+        && class.components.as_ref().is_some_and(|components| {
+            components
+                .iter()
+                .map(|c| (&c.name, &c.ty))
+                .eq(method.params.iter().map(|(name, ty)| (name, ty)))
+        });
+    let outer_param = method.name == "<init>" && outer.is_some();
+    let capture_params = if method.name == "<init>" {
+        class.local_captures().count()
+    } else {
+        0
+    };
+    let value_of = matches!(
+        method.body.as_slice(),
+        [crate::syntax::Statement {
+            kind: crate::syntax::Stmt::EnumValueOf,
+            ..
+        }]
+    );
+    let compact = canonical
+        && method
+            .source_span
+            .as_deref()
+            .is_some_and(|s| s.compact_constructor);
+    let names = canonical
+        || classes.emit_parameters
+            && (method.flags & 0x1000 == 0 || bridge)
+            && !method.name.starts_with("lambda$");
+    // javac writes flags without names for synthetic or mandated enclosing-instance and enum
+    // parameters.
+    let flagged = classes.target_level >= 8
+        && !(method.name == "<init>" && method.flags & crate::syntax::SYNTHETIC != 0)
+        && (bridge || outer_param || value_of || method.params.iter().any(|(n, _)| n == "<name>"));
+    let total = method.params.len() + usize::from(outer_param) + capture_params;
+    if !(names || flagged) || total == 0 {
+        return Ok(0);
+    }
+    let name_index = |pool: &mut ConstantPool, n: &str| if names { pool.utf(n) } else { 0 };
+    let mut parameters = vec![u8::try_from(total).map_err(|_| "too many method parameters")?];
+    if outer_param {
+        let index = name_index(pool, &classes.outer_field(class)?);
+        u2(&mut parameters, index);
+        let mandated = class.flags & crate::syntax::PRIVATE == 0;
+        u2(
+            &mut parameters,
+            crate::syntax::FINAL | if mandated { 0x8000 } else { 0x1000 },
+        );
+    }
+    for (name, _) in &method.params {
+        let (index, flags) = match name.as_str() {
+            "<name>" => (name_index(pool, "$enum$name"), 0x1000),
+            "<ordinal>" => (name_index(pool, "$enum$ordinal"), 0x1000),
+            n if n.starts_with('<') => (0, 0x1000),
+            n if value_of || compact => (name_index(pool, n), 0x8000),
+            n => (
+                name_index(pool, n),
+                if method.final_params.contains(n) {
+                    crate::syntax::FINAL
+                } else {
+                    0
+                },
+            ),
+        };
+        u2(&mut parameters, index);
+        u2(&mut parameters, flags | if bridge { 0x1000 } else { 0 });
+    }
+    for c in class.local_captures().take(capture_params) {
+        let index = name_index(pool, &c.field.name);
+        u2(&mut parameters, index);
+        u2(&mut parameters, 0x1000 | crate::syntax::FINAL);
+    }
+    attribute(data, pool.utf("MethodParameters"), parameters)?;
+    Ok(1)
+}
+
+/// The class attributes and their count.
+fn class_attributes(
+    class: &Class,
+    pool: &mut ClassGen,
+    classes: &Classes<'_>,
+    header_end: usize,
+    outer_store: Option<usize>,
+) -> Result<(u16, Vec<u8>)> {
     let mut n = 0;
     let mut class_signature = vec![];
     if let Some(sig) = supertype_signature(class, classes) {
@@ -2000,16 +2088,64 @@ pub fn encode(
     let (mut enclosing_method, mut nest) = (vec![], vec![]);
     let maps = classes.synthetic_helpers.borrow();
     let host_map = maps.get(&class.name).filter(|map| map.used());
+    n += nesting_attributes(
+        class,
+        pool,
+        classes,
+        host_map,
+        &mut enclosing_method,
+        &mut nest,
+    )?;
+    pool.order_bootstraps();
+    let bootstrap_methods = pool.write_bootstraps()?;
+    n += u16::from(!bootstrap_methods.is_empty());
+    let mut inner_classes = vec![];
+    let helper = if maps.is_empty() {
+        None
+    } else {
+        maps.get(&classes.nest_host(class)?.name)
+            .filter(|h| h.used())
+    };
+    let name = helper.map(|h| h.name.as_str());
+    let (nested, mentioned) = inner_class_list(class, pool, classes, header_end, outer_store, name);
+    let index = if pool.enum_map.is_some() || host_map.is_some_and(|h| h.has_enum_map()) {
+        Some(0)
+    } else {
+        mentioned.or_else(|| host_map.map(|_| 0))
+    };
+    n += write_inner_classes(&mut inner_classes, pool, nested, name.zip(index))?;
+    let data = [
+        class_signature,
+        source_file,
+        deprecated,
+        annotation_data,
+        enclosing_method,
+        nest,
+        record_attribute,
+        permitted_subclasses,
+        bootstrap_methods,
+        inner_classes,
+    ]
+    .concat();
+    Ok((n, data))
+}
+
+/// `NestHost` or `NestMembers`, and `EnclosingMethod`, with their count.
+fn nesting_attributes(
+    class: &Class,
+    pool: &mut ConstantPool,
+    classes: &Classes<'_>,
+    host_map: Option<&synthetic::Helper>,
+    enclosing_method: &mut Vec<u8>,
+    nest: &mut Vec<u8>,
+) -> Result<u16> {
+    let mut n = 0;
     if class.enclosing.is_some() || !class.nested.is_empty() || host_map.is_some() {
         let host = classes.nest_host(class)?;
         if let Some(owner) = &class.enclosing {
             if classes.target_level >= 11 {
                 let index = pool.class(&host.name);
-                attribute(
-                    &mut nest,
-                    pool.utf("NestHost"),
-                    index.to_be_bytes().to_vec(),
-                )?;
+                attribute(nest, pool.utf("NestHost"), index.to_be_bytes().to_vec())?;
                 n += 1;
             }
             if class.member_name.is_none() {
@@ -2047,11 +2183,7 @@ pub fn encode(
                     0
                 };
                 u2(&mut enclosing, method);
-                attribute(
-                    &mut enclosing_method,
-                    pool.utf("EnclosingMethod"),
-                    enclosing,
-                )?;
+                attribute(enclosing_method, pool.utf("EnclosingMethod"), enclosing)?;
                 n += 1;
             }
         } else if classes.target_level >= 11 {
@@ -2067,55 +2199,11 @@ pub fn encode(
             for nested in listed {
                 u2(&mut members, pool.class(&nested.name));
             }
-            attribute(&mut nest, pool.utf("NestMembers"), members)?;
+            attribute(nest, pool.utf("NestMembers"), members)?;
             n += 1;
         }
     }
-    pool.order_bootstraps();
-    let bootstrap_methods = pool.write_bootstraps()?;
-    n += u16::from(!bootstrap_methods.is_empty());
-    let mut inner_classes = vec![];
-    let helper = if maps.is_empty() {
-        None
-    } else {
-        maps.get(&classes.nest_host(class)?.name)
-            .filter(|h| h.used())
-    };
-    let name = helper.map(|h| h.name.as_str());
-    let (nested, mentioned) = inner_class_list(
-        class,
-        pool,
-        classes,
-        header_end,
-        first_store.filter(|_| outer_field && classes.compiler_level >= 24),
-        name,
-    );
-    let index = if pool.enum_map.is_some() || host_map.is_some_and(|h| h.has_enum_map()) {
-        Some(0)
-    } else {
-        mentioned.or_else(|| host_map.map(|_| 0))
-    };
-    n += write_inner_classes(&mut inner_classes, pool, nested, name.zip(index))?;
-    let data = [
-        class_signature,
-        source_file,
-        deprecated,
-        annotation_data,
-        enclosing_method,
-        nest,
-        record_attribute,
-        permitted_subclasses,
-        bootstrap_methods,
-        inner_classes,
-    ]
-    .concat();
-    u2(&mut body, n);
-    body.extend(data);
-    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
-    member_order.apply_to_pool(&mut pool.items);
-    pool.write(&mut result)?;
-    result.extend(body);
-    Ok(result)
+    Ok(n)
 }
 
 pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
