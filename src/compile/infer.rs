@@ -113,7 +113,7 @@ enum ReturnError {
 #[derive(Clone)]
 pub(super) struct Solver<'c, 'l, 'e> {
     classes: &'c Classes<'l>,
-    vars: Vec<SharedVar>,
+    vars: Vars,
     /// Use known parts of an incomplete bound when the arguments do not determine the type.
     incomplete_bounds: Option<Box<Vec<(usize, Type)>>>,
     steps: usize,
@@ -186,7 +186,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     fn new(classes: &'c Classes<'l>) -> Self {
         Self {
             classes,
-            vars: vec![],
+            vars: Vars::default(),
             incomplete_bounds: None,
             steps: 0,
             trace: None,

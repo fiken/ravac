@@ -64,7 +64,7 @@ impl ReturnedDiamond {
             self.constructor.as_ref().map(|c| &owner.methods[c.index]),
             self.enclosing.as_ref(),
         )?;
-        for variable in &mut solver.vars[first..] {
+        for variable in solver.vars.iter_mut_from(first) {
             variable.diamond_parameter = true;
         }
         if self.constructor.is_some_and(|c| c.varargs) {
@@ -855,7 +855,7 @@ impl<'e> Solver<'_, '_, 'e> {
             selected.as_ref().map(|c| &owner.methods[c.index]),
             enclosing,
         )?;
-        for variable in &mut self.vars[first..] {
+        for variable in self.vars.iter_mut_from(first) {
             variable.diamond_parameter = true;
         }
         if selected.is_some_and(|c| c.varargs) {

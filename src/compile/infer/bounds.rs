@@ -120,6 +120,102 @@ impl std::ops::DerefMut for SharedVar {
     }
 }
 
+const CHUNK: usize = 32;
+
+/// The variables of a bound set in shared chunks, so copying a solver to try a bound costs a
+/// pointer per chunk instead of one per variable.
+#[derive(Clone, Default)]
+pub(super) struct Vars {
+    chunks: Vec<std::rc::Rc<Vec<SharedVar>>>,
+    len: usize,
+}
+
+impl Vars {
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn push(&mut self, var: SharedVar) {
+        if self.len % CHUNK == 0 {
+            self.chunks.push(std::rc::Rc::new(Vec::with_capacity(CHUNK)));
+        }
+        let last = self.chunks.last_mut().expect("chunk");
+        std::rc::Rc::make_mut(last).push(var);
+        self.len += 1;
+    }
+
+    pub(super) fn get(&self, i: usize) -> Option<&SharedVar> {
+        self.chunks.get(i / CHUNK)?.get(i % CHUNK)
+    }
+
+    pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = &SharedVar> + Clone {
+        self.chunks.iter().flat_map(|c| c.iter())
+    }
+
+    pub(super) fn iter_from(&self, first: usize) -> impl Iterator<Item = &SharedVar> {
+        self.iter().skip(first)
+    }
+
+    pub(super) fn range(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = &SharedVar> {
+        self.iter().skip(range.start).take(range.len())
+    }
+
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut SharedVar> {
+        self.chunks
+            .iter_mut()
+            .flat_map(|c| std::rc::Rc::make_mut(c).iter_mut())
+    }
+
+    pub(super) fn iter_mut_from(&mut self, first: usize) -> impl Iterator<Item = &mut SharedVar> {
+        self.iter_mut().skip(first)
+    }
+
+    /// Whether the first `held.len()` variables are the ones `held` shares.
+    pub(super) fn extends(&self, held: &Vars) -> bool {
+        held.chunks.iter().zip(&self.chunks).all(|(a, b)| {
+            std::rc::Rc::ptr_eq(a, b)
+                || a.iter()
+                    .zip(b.iter())
+                    .all(|(x, y)| std::rc::Rc::ptr_eq(&x.0, &y.0))
+        })
+    }
+}
+
+impl FromIterator<SharedVar> for Vars {
+    fn from_iter<I: IntoIterator<Item = SharedVar>>(iter: I) -> Self {
+        let mut vars = Self::default();
+        for var in iter {
+            vars.push(var);
+        }
+        vars
+    }
+}
+
+impl<'a> IntoIterator for &'a Vars {
+    type Item = &'a SharedVar;
+    type IntoIter = std::iter::FlatMap<
+        std::slice::Iter<'a, std::rc::Rc<Vec<SharedVar>>>,
+        std::slice::Iter<'a, SharedVar>,
+        fn(&'a std::rc::Rc<Vec<SharedVar>>) -> std::slice::Iter<'a, SharedVar>,
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        self.chunks.iter().flat_map(|c| c.iter())
+    }
+}
+
+impl std::ops::Index<usize> for Vars {
+    type Output = SharedVar;
+    fn index(&self, i: usize) -> &SharedVar {
+        &self.chunks[i / CHUNK][i % CHUNK]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Vars {
+    fn index_mut(&mut self, i: usize) -> &mut SharedVar {
+        &mut std::rc::Rc::make_mut(&mut self.chunks[i / CHUNK])[i % CHUNK]
+    }
+}
+
 impl Var {
     pub(super) fn bounds(&self, kind: Bound) -> &[Type] {
         match kind {

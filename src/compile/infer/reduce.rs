@@ -1102,7 +1102,7 @@ impl<'e> Solver<'_, '_, 'e> {
     /// the others are dropped, so nested chains do not grow the enclosing bound set.
     fn minimize(&mut self, first: usize, mut pending: Vec<usize>) {
         let all = first..self.vars.len();
-        if all.len() < 2 || self.vars[all.clone()].iter().any(|v| v.capture.is_some()) {
+        if all.len() < 2 || self.vars.iter_from(first).any(|v| v.capture.is_some()) {
             return;
         }
         let me = |a: usize| inference(a);

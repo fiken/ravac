@@ -383,16 +383,20 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 }
 
-fn variable_names(variables: &[SharedVar]) -> String {
+fn variable_names<'a>(variables: impl IntoIterator<Item = &'a SharedVar>) -> String {
     variables
-        .iter()
+        .into_iter()
         .map(|v| v.name.as_str())
         .filter(|name| !name.is_empty())
         .collect::<Vec<_>>()
         .join(",")
 }
 
-fn argument_inference_error(variables: &[SharedVar], varargs: bool, reason: String) -> String {
+fn argument_inference_error<'a>(
+    variables: impl IntoIterator<Item = &'a SharedVar>,
+    varargs: bool,
+    reason: String,
+) -> String {
     let key = if varargs {
         "varargs.argument.mismatch"
     } else {
@@ -875,7 +879,7 @@ pub(in crate::compile) fn nested_callback_error<'a>(
                     clauses.formals(ctx.classes, Declaration(owner, None));
                 }
                 return Some(argument_inference_error(
-                    &solver.vars[arg.variables.start..],
+                    solver.vars.iter_from(arg.variables.start),
                     arg.varargs,
                     reason,
                 ));
@@ -912,7 +916,7 @@ pub(in crate::compile) fn nested_callback_error<'a>(
         });
         if let Some(reason) = reason {
             return Some(argument_inference_error(
-                &solver.vars[arg.variables.clone()],
+                solver.vars.range(arg.variables.clone()),
                 arg.varargs,
                 reason,
             ));
@@ -1402,9 +1406,10 @@ impl Solver<'_, '_, '_> {
         params: &[Type],
         actual: &[(&Type, Option<&Expr>)],
     ) -> Option<String> {
-        let [var] = &self.vars[..] else {
+        if self.vars.len() != 1 {
             return None;
-        };
+        }
+        let var = &self.vars[0];
         let [declared] = &var.upper[..] else {
             return None;
         };
@@ -1547,7 +1552,7 @@ pub(in crate::compile) fn nested_capture_error(
             .chain(outer..captures.start)
             .map(|i| check.named(&inference(i)))
             .collect::<Vec<_>>();
-        for c in &mut check.vars[captures] {
+        for c in check.vars.iter_mut().skip(captures.start).take(captures.len()) {
             c.capture.as_mut()?.pass = crate::syntax::CapturePass::Applicability(
                 std::ptr::from_ref::<Method>(method) as usize,
             );
@@ -1666,7 +1671,7 @@ fn capture_mismatch_at_arity(
     let (index, actual, formal) = solver.cyclic_capture_mismatch(ctx, &params, args, hidden)?;
     let pass =
         crate::syntax::CapturePass::Applicability(std::ptr::from_ref::<Method>(method) as usize);
-    for v in &mut solver.vars {
+    for v in solver.vars.iter_mut() {
         if let Some(c) = &mut v.capture {
             c.pass = pass;
         }

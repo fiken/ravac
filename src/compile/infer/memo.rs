@@ -213,16 +213,13 @@ impl<'e> Solver<'_, '_, 'e> {
 
     fn record_lift(
         &self,
-        held: Vec<SharedVar>,
+        held: Vars,
         start: &LiftStart,
         result: &Type,
         method: usize,
     ) -> Option<LiftRecord> {
         let first = held.len();
-        let unchanged = held
-            .iter()
-            .zip(&self.vars)
-            .all(|(a, b)| std::rc::Rc::ptr_eq(&a.0, &b.0));
+        let unchanged = self.vars.extends(&held);
         let own = |t: &Type| {
             let mut own = true;
             visit(t, &mut |i| own &= i >= first);
@@ -244,7 +241,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 .lifted_from
                 .is_none_or(|a| a >= first || start.lifted_from.is_some())
             && own(result)
-            && self.vars[first..].iter().all(|v| {
+            && self.vars.iter_from(first).all(|v| {
                 v.capture.is_none() && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
             })
             && self.deferred[start.deferred..]
@@ -256,7 +253,7 @@ impl<'e> Solver<'_, '_, 'e> {
         closed.then(|| LiftRecord {
             first,
             method,
-            vars: self.vars[first..].to_vec(),
+            vars: self.vars.iter_from(first).cloned().collect(),
             deferred: self.deferred[start.deferred..]
                 .iter()
                 .map(|d| DeferredRecord {

@@ -527,9 +527,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .upper
                 .iter()
                 .map(|t| substitute(t, values))
-                .filter(proper)
+                .filter(|t| proper(t) && !is_object(t))
                 .collect();
-            uppers.len() > 1
+            uppers.iter().any(|t| *t != uppers[0])
                 && uppers
                     .iter()
                     .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))

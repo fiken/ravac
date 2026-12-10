@@ -1237,7 +1237,7 @@ pub(in crate::compile) fn recovery_argument_target(
                 return Some(attempt);
             }
             let mut attempt = solver.clone();
-            for var in &mut attempt.vars {
+            for var in attempt.vars.iter_mut() {
                 var.upper = vec![object()].into();
                 var.declared_upper_count = 1;
             }
