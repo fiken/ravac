@@ -380,7 +380,16 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let mut bodies_filled = vec![false; if defer { files } else { 0 }];
+        let mut slowest = crate::options::env()
+            .jobs_stats
+            .then(|| (std::time::Instant::now(), None::<usize>, vec![]));
         for (position, &i) in sequence.iter().enumerate() {
+            if let Some((start, last, times)) = &mut slowest {
+                if let Some(last) = last.replace(i) {
+                    times.push((start.elapsed(), last));
+                }
+                *start = std::time::Instant::now();
+            }
             if let Some(early) = &mut early {
                 if let Some((file, before)) = early.last.take()
                     && before != noise!(file)
@@ -797,6 +806,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
             split.finish_child();
         }
         let mut stream = None;
+        if let Some((start, last, mut times)) = slowest {
+            times.extend(last.map(|last| (start.elapsed(), last)));
+            times.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            for (time, i) in times.iter().take(5).filter(|t| t.0.as_millis() >= 20) {
+                eprintln!("ravac-jobs: slow class {} {:.1} ms", units[*i].name, time.as_secs_f64() * 1e3);
+            }
+        }
         if let Some(mut early) = early
             && let Some(position) = sequence.len().checked_sub(1)
         {
