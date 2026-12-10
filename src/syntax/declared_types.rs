@@ -288,6 +288,17 @@ impl Parser<'_> {
                 if !matches!(bounds[0], Type::Variable(..)) {
                     bounds.push(next);
                 }
+                if matches!(
+                    problem,
+                    Some(
+                        DeclarationError::InterfaceExpected
+                            | DeclarationError::VariableAsInterface(_)
+                    )
+                ) && !matches!(bounds[0], Type::Variable(..))
+                {
+                    // javac's checkIntersection gives the type variable an erroneous bound.
+                    error_bound = Some(ParameterBound::Missing);
+                }
                 if let Some(problem) = problem {
                     // Check.checkBase reports at the class of a parameterized type.
                     let offset = if matches!(problem, DeclarationError::InterfaceExpected) {
@@ -411,11 +422,24 @@ impl Parser<'_> {
             self.checks.scoped_bounds.remove(&formals_offset);
             self.checks.header_types.truncate(header_start);
             signature.truncate(1);
+            let erroneous = self
+                .checks
+                .erroneous_formals
+                .get(&formals_offset)
+                .cloned()
+                .unwrap_or_default();
+            let owner = (!method).then(|| Rc::<str>::from(owner));
             for (name, _) in declarations {
                 signature.push_str(&name);
                 signature.push_str(":Ljava/lang/Object;");
-                self.type_variables.get_mut(&name).unwrap().bound =
-                    Type::Object("java/lang/Object".into()).into();
+                let object = Type::Object("java/lang/Object".into());
+                self.type_variables.get_mut(&name).unwrap().bound = if erroneous
+                    .contains(&(names[&name] as u8))
+                {
+                    VariableBound::recursive(object, VariableDeclaration::incomplete(owner.clone()))
+                } else {
+                    object.into()
+                };
             }
             signature.push('>');
             return Ok(signature);
