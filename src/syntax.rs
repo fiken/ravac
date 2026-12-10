@@ -1509,6 +1509,14 @@ impl Imports {
             return Ok(Self::binary_name(package, name, lookup, qualifiers)?);
         }
         if let Some(binary) = self.lexical_type(name, lookup, None)? {
+            let top_level = binary.strip_prefix(package).map(|b| b.trim_start_matches('/'))
+                == Some(name);
+            if phase == ImportPhase::Attr
+                && top_level
+                && let Some(imported) = self.file.static_type_clash(name, &binary)
+            {
+                return Err(TypeLookupError::Ambiguous(name.into(), [imported, binary]));
+            }
             return Ok((binary, true));
         }
         if let Some(binary) = self.file.resolve_single(name, phase)? {

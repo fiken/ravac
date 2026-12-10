@@ -209,6 +209,15 @@ impl FileImports {
         checks.extend(conflicts);
     }
 
+    /// A single static import of a type `name` other than `declared`, which javac's Attr finds
+    /// ambiguous with the class of the same name declared in the file.
+    pub(super) fn static_type_clash(&self, name: &str, declared: &str) -> Option<String> {
+        self.named(name)
+            .iter()
+            .find(|s| s.is_static && *s.binary != *declared)
+            .map(|s| s.binary.to_string())
+    }
+
     pub(super) fn resolve_single(
         &self,
         name: &str,
