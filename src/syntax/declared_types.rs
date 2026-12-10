@@ -875,7 +875,10 @@ impl Parser<'_> {
             self.checks.header_types.push(HeaderType {
                 ty: ty.clone(),
                 offset,
-                anchor: if matches!(target, TypeTarget::Supertype(_)) {
+                anchor: if matches!(
+                    target,
+                    TypeTarget::Supertype(_) | TypeTarget::Bound { method: false, .. }
+                ) {
                     self.supertype_anchor
                 } else {
                     offset

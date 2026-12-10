@@ -3414,7 +3414,8 @@ pub enum InvalidTypeBound {
 pub struct HeaderType {
     pub ty: Type,
     pub offset: usize,
-    /// javac validates supertypes when it starts attributing their class.
+    /// javac validates class type parameters and supertypes when it starts attributing their
+    /// class.
     pub anchor: usize,
     pub applications: Vec<TypeApplication>,
 }
