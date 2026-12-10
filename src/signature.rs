@@ -111,6 +111,37 @@ pub(crate) fn formals(signature: &str) -> Option<Formals<'_>> {
     Some((parameters, &rest[1..]))
 }
 
+/// Whether a generic method signature names no type variables beyond its own.
+pub(crate) fn uses_only_formals(signature: &str) -> bool {
+    let Some((parameters, rest)) = formals(signature) else {
+        return false;
+    };
+    let mut own = |name: &str| {
+        parameters
+            .iter()
+            .any(|(formal, _)| *formal == name)
+            .then(|| Type::Object("java/lang/Object".into()))
+    };
+    for (_, bounds) in &parameters {
+        for bound in bounds {
+            let mut text = *bound;
+            if read_type(&mut text, &mut own).is_none() {
+                return false;
+            }
+        }
+    }
+    let Some(mut text) = rest.strip_prefix('(') else {
+        return false;
+    };
+    while !text.starts_with(')') {
+        if read_type(&mut text, &mut own).is_none() {
+            return false;
+        }
+    }
+    text = &text[1..];
+    text.starts_with('V') || read_type(&mut text, &mut own).is_some()
+}
+
 pub(crate) fn result_depends_on_formals(signature: &str) -> bool {
     let Some((parameters, rest)) = formals(signature) else {
         return false;

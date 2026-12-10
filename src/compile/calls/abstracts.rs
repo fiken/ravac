@@ -116,9 +116,15 @@ impl<'a> Candidate<'a> {
     pub(super) fn same_abstract_signature(&self, other: &Self) -> bool {
         self.flags & other.flags & ABSTRACT != 0
             && (self.flags ^ other.flags) & BRIDGE == 0
-            && !self.generic()
-            && !other.generic()
-            && self.params == other.params
+            && (!self.generic() && !other.generic() && self.params == other.params
+                // javac's overrideEquivalent: generic methods need the same type parameters.
+                || self.generic()
+                    && other.generic()
+                    && self.params.len() == other.params.len()
+                    && self.params.iter().zip(&other.params).all(|(a, b)| a.erased() == b.erased())
+                    && renamed_signature(self.binary_signature.as_deref()).is_some_and(|s| {
+                        Some(s) == renamed_signature(other.binary_signature.as_deref())
+                    }))
             && self
                 .method
                 .params
@@ -138,6 +144,13 @@ impl<'a> Candidate<'a> {
         for unchecked in [false, true] {
             'candidate: for candidate in group.clone() {
                 for other in group.clone() {
+                    // Generic methods of the same signature return the same type.
+                    if candidate.generic()
+                        && renamed_signature(candidate.binary_signature.as_deref())
+                            == renamed_signature(other.binary_signature.as_deref())
+                    {
+                        continue;
+                    }
                     if !abstract_return_subtype(
                         classes,
                         &candidate.result,
@@ -163,4 +176,27 @@ impl<'a> Candidate<'a> {
         }
         Ok(None)
     }
+}
+
+/// A generic method signature with its type parameters numbered in declaration order.
+fn renamed_signature(signature: Option<&str>) -> Option<String> {
+    let signature = signature.filter(|s| crate::signature::uses_only_formals(s))?;
+    let (formals, rest) = crate::signature::formals(signature)?;
+    let rename = |text: &str| {
+        formals
+            .iter()
+            .enumerate()
+            .fold(text.to_owned(), |text, (index, (name, _))| {
+                text.replace(&format!("T{name};"), &format!("T#{index};"))
+            })
+    };
+    let mut out = String::new();
+    for (_, bounds) in &formals {
+        out.push('<');
+        for bound in bounds {
+            out.push_str(&rename(bound));
+        }
+    }
+    out.push_str(&rename(rest));
+    Some(out)
 }
