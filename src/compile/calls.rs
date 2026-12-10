@@ -3792,27 +3792,8 @@ impl<'a> Context<'a, '_> {
                     && self.evidence(arg).is_some_and(|t| t.contains_capture())
             })
         {
-            let candidates = methods.iter().enumerate().map(|(i, m)| (m, i));
-            if let Some((_, index)) = self.most_specific_target(
-                owner,
-                receiver_type,
-                candidates,
-                args,
-                context,
-                OverloadTarget::Captured(offset),
-            )? {
-                let selected = &mut methods[index];
-                selected.clear_inference_target(self.classes, receiver_type)?;
-                let call = self.select_at(
-                    owner,
-                    receiver,
-                    std::slice::from_mut(selected),
-                    args,
-                    context,
-                    offset,
-                    check,
-                )?;
-                return Ok(call.map(|call| call.offset(index)));
+            if let ControlFlow::Break(selected) = self.select_captured_overload(owner, receiver, methods, args, context, offset, check, receiver_type)? {
+                return Ok(selected);
             }
         }
         let outer = std::mem::take(&mut self.code);
@@ -4554,6 +4535,33 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+
+    /// `select_at` step 2: the most specific target when a nested call's argument type has captures.
+    fn select_captured_overload(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>) -> Result<ControlFlow<Option<SelectedAt>>> {
+        let candidates = methods.iter().enumerate().map(|(i, m)| (m, i));
+        if let Some((_, index)) = self.most_specific_target(
+            owner,
+            receiver_type,
+            candidates,
+            args,
+            context,
+            OverloadTarget::Captured(offset),
+        )? {
+            let selected = &mut methods[index];
+            selected.clear_inference_target(self.classes, receiver_type)?;
+            let call = self.select_at(
+                owner,
+                receiver,
+                std::slice::from_mut(selected),
+                args,
+                context,
+                offset,
+                check,
+            )?;
+            return Ok(ControlFlow::Break(call.map(|call| call.offset(index))));
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     /// `select_at` step 1: the overload the JLS 15.12.2 driver picked before typing the arguments.
