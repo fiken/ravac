@@ -2732,9 +2732,37 @@ impl<'a> Context<'a, '_> {
         }
         let raw = self.raw_reference_qualifier(base, &owner_type, qualified);
         match methods.as_slice() {
-            [method] => method.generic() || method.flags & VARARGS != 0 || raw,
+            [method] => {
+                method.generic()
+                    || method.flags & VARARGS != 0
+                    || raw
+                    || !self.protected_reference_accessible(base, name, method, &owner_type)
+            }
             _ => true,
         }
+    }
+
+    /// javac's getMemberReference gives an access error (HIDDEN) for a protected method through
+    /// another class's receiver, so the reference is not exact.
+    fn protected_reference_accessible(
+        &self,
+        base: &Expr,
+        name: &str,
+        method: &calls::Candidate<'_>,
+        owner_type: &Type,
+    ) -> bool {
+        if name == "<init>"
+            || matches!(base, Expr::Super(..))
+            || matches!(owner_type, Type::Array(_))
+        {
+            return true;
+        }
+        let Ok(owner) = self.reference_class(owner_type) else {
+            return true;
+        };
+        self.classes
+            .protected_receiver_accessible(method.access_from, method.owner, method.flags, owner)
+            .unwrap_or(true)
     }
 
     /// Whether arity and static status allow the reference to match the function type (JLS
@@ -3385,7 +3413,13 @@ impl<'a> Context<'a, '_> {
         };
         match methods {
             Ok(methods) => match methods.as_slice() {
-                [only] => only.flags & VARARGS == 0 && !only.generic(),
+                // javac's getMemberReference gives an access error (HIDDEN), no exact method.
+                [only] => {
+                    only.flags & VARARGS == 0
+                        && !only.generic()
+                        && (super_target.is_some()
+                            || self.protected_reference_accessible(base, name, only, &ty))
+                }
                 _ => false,
             },
             Err(_) => false,

@@ -989,3 +989,35 @@ public class X {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn inaccessible_protected_method_references_are_not_exact() {
+    compare_diagnostics(
+        "reference-inaccessible-protected-inexact",
+        &[
+            (
+                "lib/Sup.java",
+                r#"package lib;
+public abstract class Sup {
+    protected void m(String s) throws Exception {}
+}"#,
+            ),
+            (
+                "impl/X.java",
+                r#"package impl;
+public class X extends lib.Sup {
+    interface TC<T> { void accept(T t) throws Exception; }
+    interface TC2<A, B> { void accept(A a, B b) throws Exception; }
+    static <T> TC<T> wrap(TC<T> c) { return c; }
+    static <A, B> TC2<A, B> wrap2(TC2<A, B> c) { return c; }
+    void run(Other y) {
+        wrap(y::m).hashCode();
+        wrap2(lib.Sup::m).hashCode();
+    }
+}
+class Other extends lib.Sup {}"#,
+            ),
+        ],
+        &["-XDrawDiagnostics"],
+    );
+}

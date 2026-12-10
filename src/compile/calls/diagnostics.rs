@@ -695,7 +695,11 @@ impl Context<'_, '_> {
                     .borrow()
                     .clone()
                     .filter(|search| search.len() == params.len());
-                *self.reference_display.borrow_mut() = free.as_ref().map(|_| params.clone());
+                // Free variables display as declared; resolved ones as their instantiation.
+                *self.reference_display.borrow_mut() = free
+                    .as_ref()
+                    .filter(|search| search.contains(&Type::Null))
+                    .map(|_| params.clone());
                 let returned = self.reference_return_type(
                     base,
                     name,
@@ -1082,11 +1086,20 @@ impl Context<'_, '_> {
                     .functional_signature(&to)
                     .ok()
                     .map(|(_, params, _)| params);
+                // A stuck (inexact) reference sees its input variables resolved (JLS 18.5.2.2).
+                let stuck = matches!(arg.expr, Some(Expr::MethodReference(base, name, ..))
+                    if self.inexact_reference(base, name));
                 let search = declared.as_ref().map(|params| {
                     params
                         .iter()
                         .map(|p| match p {
-                            Type::Variable(name, _) if names.contains(&name.as_str()) => Type::Null,
+                            Type::Variable(name, bound) if names.contains(&name.as_str()) => {
+                                if stuck {
+                                    (**bound).clone()
+                                } else {
+                                    Type::Null
+                                }
+                            }
                             _ => p.clone(),
                         })
                         .collect::<Vec<_>>()
@@ -2983,7 +2996,7 @@ impl<'a> Context<'a, '_> {
                     } else {
                         "protected"
                     };
-                    format!("report.access: {access_symbol}, {modifier}, {declaring}")
+format!("report.access: {access_symbol}, {modifier}, {declaring}")
                 };
                 if alternatives.len() == 1 {
                     return Ok(Some(InapplicableMessage::verbose(message)));
