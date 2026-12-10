@@ -263,7 +263,7 @@ impl<'a> Context<'a, '_> {
         }
         if let FieldSearch::Inaccessible(declaring, field) = search {
             self.code.op(0x57, -1);
-            return self.inaccessible_field(declaring, field, offset);
+            return self.inaccessible_field(declaring, field, offset, usage, Some(&actual));
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
             let message = self.missing_variable(

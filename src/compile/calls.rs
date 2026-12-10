@@ -4286,14 +4286,13 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         if self.report_inapplicable(
-                owner,
-                receiver,
-                check.rejected(methods),
-                args,
-                Some((&actual, &errors)),
-                offset,
-            )?
-        {
+            owner,
+            receiver,
+            check.rejected(methods),
+            args,
+            Some((&actual, &errors)),
+            offset,
+        )? {
             return Ok(None);
         }
         // A lifted failure of a returned call already rejected the invocation.

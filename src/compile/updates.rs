@@ -239,6 +239,7 @@ impl<'a> Context<'a, '_> {
         self.guard_assignment(place)?;
         let member = self.field_access(receiver, name, place.member_offset(), FieldUse::Write)?;
         if matches!(member, Member::Missing) {
+            self.inaccessible_write = None;
             return Ok(None);
         }
         // javac 23+ reads `super` and then rejects the write to a superclass field.

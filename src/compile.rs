@@ -2050,6 +2050,8 @@ struct Context<'a, 'p> {
     early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
+    /// javac resolves an inaccessible field to its symbol, so an assignment checks its value.
+    inaccessible_write: Option<Type>,
     assignment_value_site: Option<usize>,
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
@@ -2227,6 +2229,7 @@ impl<'a, 'p> Context<'a, 'p> {
             early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
+            inaccessible_write: None,
             assignment_value_site: None,
             own_result: false,
             super_leak: false,
@@ -4797,7 +4800,14 @@ impl<'a, 'p> Context<'a, 'p> {
             None => match self.classes.imported_field_with_site(self.class, name)? {
                 (FieldSearch::Missing, _) => {
                     if let Some((declaring, field)) = denied {
-                        return self.inaccessible_field(declaring, field, offset);
+                        let site = self.lexical_instance_type(self.class)?;
+                        return self.inaccessible_field(
+                            declaring,
+                            field,
+                            offset,
+                            usage,
+                            Some(&site),
+                        );
                     }
                     (self.class, false, false)
                 }
@@ -4912,7 +4922,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.recover_access_error(offset, kind)?;
                 return Ok(Member::Missing);
             }
-            return self.inaccessible_field(declaring, field, offset);
+            return self.inaccessible_field(
+                declaring,
+                field,
+                offset,
+                usage,
+                receiver_type.as_ref(),
+            );
         }
         let Some((owner, field)) = self.unique_field(search, name, offset)? else {
             if let FieldUse::Qualifier(site) = usage
@@ -5093,11 +5109,19 @@ impl<'a, 'p> Context<'a, 'p> {
         owner: &Class,
         field: &Field,
         offset: Option<usize>,
+        usage: FieldUse,
+        site: Option<&Type>,
     ) -> Result<Member<'a>> {
         let name = &field.name;
         let offset = offset.ok_or_else(|| format!("'{}.{name}' is inaccessible", owner.name))?;
         let kind = self.member_access_diagnostic(name.clone(), &owner.name, field.flags);
         self.recover_access_error(offset, kind)?;
+        if usage == FieldUse::Write && self.diagnostics.is_some() {
+            self.inaccessible_write = match site {
+                Some(site) => Some(generics::field_type(self.classes, owner, site, field)?.0),
+                None => Some(field.ty.clone()),
+            };
+        }
         Ok(Member::Missing)
     }
 
@@ -9323,6 +9347,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.capture_access(c, offset, true, false);
         }
         if matches!(target, Member::Missing) {
+            if let Some(field) = self.inaccessible_write.take() {
+                self.located_assignment(rhs, &field)?;
+                if !keep && field.width() > 0 {
+                    self.code
+                        .op(if field.width() == 2 { 0x58 } else { 0x57 }, -field.width());
+                }
+                return Ok(field);
+            }
             let ty = self.expr(&rhs.expr)?;
             self.failed_value_site = site;
             if !keep && ty.width() > 0 {
