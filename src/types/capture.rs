@@ -135,37 +135,13 @@ pub(crate) fn capture_upper(
             .collect(),
     );
     if let Type::Extends(explicit) = wildcard {
-        // javac's `glb` compares with `isSubtypeNoCapture`.
-        if cast_assignable(classes, explicit, &upper).unwrap_or(false) {
-            upper = (**explicit).clone();
-        } else if !cast_assignable(classes, &upper, explicit).unwrap_or(false) {
-            // javac's glb orders the bounds as its closures (classes before interfaces).
-            let mut bounds = match upper {
-                Type::Intersection(bounds) => bounds,
-                other => vec![other],
-            };
-            // javac's closure union keeps one parameterization per class, the explicit
-            // bound's first, and `closureMin` keeps the lowest classes.
-            let below = |a: &Type, b: &Type| {
-                let class = |t: &Type| matches!(t, Type::Object(_) | Type::Parameterized(..));
-                class(a)
-                    && class(b)
-                    && cast_assignable(classes, &a.erased(), &b.erased()).unwrap_or(false)
-            };
-            if !bounds
-                .iter()
-                .any(|b| below(b, explicit) && b.erased() != explicit.erased())
-            {
-                bounds.retain(|b| !below(explicit, b));
-                bounds.push((**explicit).clone());
-            }
-            upper = if bounds.len() == 1 {
-                bounds.pop().unwrap()
-            } else {
-                order_intersection(classes, &mut bounds);
-                Type::Intersection(bounds)
-            };
-        }
+        // javac's `glb(explicit, upper)`; two classes stay an intersection.
+        let mut bounds = glb_bounds(classes, vec![(**explicit).clone(), upper]);
+        upper = if bounds.len() == 1 {
+            bounds.pop().unwrap()
+        } else {
+            Type::from_bounds(bounds)
+        };
     }
     upper
 }

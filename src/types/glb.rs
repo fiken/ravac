@@ -40,15 +40,30 @@ pub(crate) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
     });
 }
 
-pub(crate) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
-    let subtype = |a: &Type, b: &Type| assignable(classes, a, b).unwrap_or(false);
+/// The minimal bounds of javac's `glbFlattened`, in javac's order. Intersections are flattened,
+/// and as in javac's closure union one parameterization of a class is kept, the first one's.
+pub(crate) fn glb_bounds(classes: &Classes<'_>, types: Vec<Type>) -> Vec<Type> {
+    let subtype = |a: &Type, b: &Type| cast_assignable(classes, a, b).unwrap_or(false);
+    let mut types: Vec<Type> = types
+        .into_iter()
+        .flat_map(|t| match t {
+            Type::Intersection(bounds) => bounds,
+            other => vec![other],
+        })
+        .collect();
     types.dedup();
+    let class = |t: &Type| matches!(t, Type::Object(_) | Type::Parameterized(..));
+    // `a` is a class strictly below `b`, or the same class with another parameterization.
+    let below = |a: &Type, b: &Type| {
+        class(a) && class(b) && cast_assignable(classes, &a.erased(), &b.erased()).unwrap_or(false)
+    };
     let mut minimal: Vec<Type> = vec![];
-    for t in &types {
-        if types.iter().any(|o| {
+    for (i, t) in types.iter().enumerate() {
+        if types.iter().enumerate().any(|(j, o)| {
             o != t
-                && (subtype(o, t) || unchecked_conversion(classes, o, t).unwrap_or(false))
-                && (!subtype(t, o) || matches!(o, Type::Capture(c) if c.upper == *t))
+                && ((subtype(o, t) || unchecked_conversion(classes, o, t).unwrap_or(false))
+                    && (!subtype(t, o) || matches!(o, Type::Capture(c) if c.upper == *t))
+                    || below(o, t) && (o.erased() != t.erased() || j < i) && !subtype(t, o))
         }) {
             continue;
         }
@@ -57,6 +72,15 @@ pub(crate) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
         }
         minimal.push(t.clone());
     }
+    if minimal.len() > 1 {
+        order_intersection(classes, &mut minimal);
+    }
+    minimal
+}
+
+/// javac's `glb`: `None` where javac gives an error type.
+pub(crate) fn glb(classes: &Classes, types: Vec<Type>) -> Option<Type> {
+    let mut minimal = glb_bounds(classes, types);
     match minimal.len() {
         0 => Some(Type::from_bounds(vec![])),
         1 => minimal.pop(),
@@ -86,7 +110,6 @@ pub(crate) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
                     .then(|| glb(classes, lowered))
                     .flatten();
             }
-            order_intersection(classes, &mut minimal);
             Some(Type::Intersection(minimal))
         }
     }
