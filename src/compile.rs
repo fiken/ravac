@@ -1053,7 +1053,7 @@ pub fn compile_shared<'a>(
     let clashes::ClashDiagnostics {
         mut issues,
         mut recoverable,
-        class_issue_count,
+        mut class_issue_count,
         mut invalid_overrides,
     } = clashes::check(class, &inherited, classes, raw)?;
     // javac's `checkAllDefined` runs first and hides later errors at the class position.
@@ -1071,6 +1071,7 @@ pub fn compile_shared<'a>(
                 .position(|(pos, _)| *pos > site)
                 .unwrap_or(issues.len());
             issues.insert(index, (site, message));
+            class_issue_count += 1;
         }
     }
     // javac's `checkClassBounds` follows `checkAllDefined` at the class position while attributing.
@@ -1086,6 +1087,7 @@ pub fn compile_shared<'a>(
             .position(|(pos, _)| *pos > site)
             .unwrap_or(issues.len());
         issues.insert(index, (site, message));
+        class_issue_count += 1;
     }
     if class.parent.as_deref() == Some("java/lang/Enum")
         && !class.is_enum_declaration()

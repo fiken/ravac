@@ -965,3 +965,21 @@ fn nearer_superclasses_are_checked_before_methods_behind_another_package() {
     assert!(diagnostics.contains("compiler.err.override.meth"));
     assert!(diagnostics.contains("compiler.err.method.does.not.override.superclass"));
 }
+
+#[test]
+fn anonymous_class_implementation_problems_precede_its_bodies() {
+    compare_diagnostics(
+        "anonymous-implementation-order",
+        &[(
+            "X.java",
+            r#"class X {
+    interface I { void foo(); void blah(); int doo(); }
+    I i = new I() {
+        public void foo() { super.foo(); }
+        private int doo() { return 0; }
+    };
+}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}
