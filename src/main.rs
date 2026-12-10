@@ -3787,6 +3787,20 @@ fn compile_sources(
                 let entry = (file, sort_offset, message);
                 if matches!(error.kind, diagnostics::BodyError::InvalidCapture(..)) {
                     capture_errors.push(entry);
+                    // javac's CaptureAnalyzer scans an assignment's value before its guard target.
+                    let n = capture_errors.len();
+                    if matches!(
+                        error.kind,
+                        diagnostics::BodyError::InvalidCapture(
+                            diagnostics::CaptureKind::GuardAssignment,
+                            _
+                        )
+                    ) && n > 1
+                        && capture_errors[n - 2].0 == file
+                        && capture_errors[n - 2].1 > capture_errors[n - 1].1
+                    {
+                        capture_errors[n - 1].1 = capture_errors[n - 2].1;
+                    }
                 } else if error.requires_flow_analysis() {
                     flow_errors.push(entry);
                 } else {

@@ -9281,7 +9281,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(ty);
         }
-        self.guard_assignment(lhs)?;
+        // javac's CaptureAnalyzer scans the value before `letInit` checks a local target.
+        let local = matches!(lhs, Expr::Name(name, _) if self.slot(name).is_some());
+        if !local {
+            self.guard_assignment(lhs)?;
+        }
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
@@ -9297,6 +9301,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     if self.erroneous_local(name) {
                         self.check_erroneous_initializer(&rhs.expr)?;
+                        self.guard_assignment(lhs)?;
                         if keep {
                             self.code.default_value(&Type::Null);
                         }
@@ -9304,6 +9309,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(Type::Null);
                     }
                     self.located_assignment(rhs, &ty)?;
+                    self.guard_assignment(lhs)?;
                     if blank_final {
                         self.check_local_write(name, lhs.member_offset())?;
                     }
