@@ -136,6 +136,10 @@ impl ClassRef {
         class
     }
 
+    fn copy_annotations(&mut self, other: &Self) {
+        self.meta.clone_from(&other.meta);
+    }
+
     /// The same name without type annotations.
     pub fn plain(&self) -> Self {
         Self {
@@ -982,6 +986,31 @@ impl Type {
                 | Self::Super(_)
                 | Self::Wildcard
         )
+    }
+}
+
+/// Copies the type annotations of `from` onto `to` where the two have the same shape.
+pub(crate) fn copy_type_annotations(to: &mut Type, from: &Type) {
+    match (to, from) {
+        (Type::Object(a), Type::Object(b)) if a == b => a.copy_annotations(b),
+        (Type::Parameterized(a, xs), Type::Parameterized(b, ys)) if a == b => {
+            a.copy_annotations(b);
+            for (x, y) in xs.iter_mut().zip(ys) {
+                copy_type_annotations(x, y);
+            }
+        }
+        (Type::Array(x, a), Type::Array(y, b)) => {
+            a.clone_from(b);
+            copy_type_annotations(x, y);
+        }
+        (Type::Extends(x), Type::Extends(y)) | (Type::Super(x), Type::Super(y)) => {
+            copy_type_annotations(x, y);
+        }
+        (Type::Member(o, x), Type::Member(p, y)) => {
+            copy_type_annotations(o, p);
+            copy_type_annotations(x, y);
+        }
+        _ => {}
     }
 }
 

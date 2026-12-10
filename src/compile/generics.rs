@@ -255,8 +255,47 @@ fn read_member_types(
             params.push(specialize(declared, ty(&mut rest, vars)?));
         }
     }
-    let result = ty(&mut rest.strip_prefix(')')?, vars)?;
-    Some((params, specialize(&method.ret, result)))
+    let mut result = specialize(&method.ret, ty(&mut rest.strip_prefix(')')?, vars)?);
+    annotate_member_types(classes, method, &mut params, &mut result);
+    Some((params, result))
+}
+
+/// A method's declared parameter and result types.
+pub(super) fn declared_member_types(classes: &Classes<'_>, method: &Method) -> (Vec<Type>, Type) {
+    let mut params: Vec<_> = method.params.iter().map(|(_, t)| t.clone()).collect();
+    let mut result = method.ret.clone();
+    annotate_member_types(classes, method, &mut params, &mut result);
+    (params, result)
+}
+
+/// Gives a source method's member types the type annotations of its declaration, which javac
+/// prints in messages.
+fn annotate_member_types(
+    classes: &Classes<'_>,
+    method: &Method,
+    params: &mut [Type],
+    result: &mut Type,
+) {
+    if method.source_span.is_none() {
+        return;
+    }
+    // The annotations leave out the synthetic leading parameters.
+    let hidden = method.params.len().saturating_sub(method.parameter_annotations.len());
+    let copy = |to: &mut Type, declared: &Type, annotations: &[crate::annotation::Annotation]| {
+        if !annotations.is_empty() {
+            let annotated = crate::annotation::annotate_type(classes, declared, annotations, true);
+            crate::syntax::copy_type_annotations(to, &annotated);
+        }
+    };
+    for (i, (param, (_, declared))) in params.iter_mut().zip(&method.params).enumerate() {
+        if let Some(annotations) = i
+            .checked_sub(hidden)
+            .and_then(|i| method.parameter_annotations.get(i))
+        {
+            copy(param, declared, annotations);
+        }
+    }
+    copy(result, &method.ret, &method.annotations);
 }
 
 fn bind_result<'a>(

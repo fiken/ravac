@@ -73,6 +73,7 @@ fn place_annotation(ty: &mut crate::syntax::Type, path: &[[u8; 2]], text: std::r
     use crate::syntax::Type;
     match (path.split_first(), ty) {
         (None, Type::Object(class) | Type::Parameterized(class, _)) => class.annotate(text),
+        (None, Type::Array(_, annotations)) => annotations.annotate(text),
         (None, Type::Extends(bound) | Type::Super(bound)) => {
             if let Type::Object(class) | Type::Parameterized(class, _) = &mut **bound {
                 class.annotate_wildcard(text);

@@ -2089,15 +2089,19 @@ impl<'a> TypePrinter<'a> {
     }
 
     pub fn print(&mut self, ty: &'a Type) -> String {
-        // javac 25's printer leaves type annotations out; `Type.toString` keeps them.
         if let Type::Object(class) | Type::Parameterized(class, _) = ty
             && !class.annotations().is_empty()
-            && (self.classes.compiler_level < 25 || self.wildcard_text)
+            && self.annotations_shown()
         {
             let plain = self.print_unannotated(ty);
             return format!("{} {plain}", class.annotations().join(" "));
         }
         self.print_unannotated(ty)
+    }
+
+    /// javac 25's printer leaves type annotations out; `Type.toString` keeps them.
+    fn annotations_shown(&self) -> bool {
+        self.classes.compiler_level < 25 || self.wildcard_text
     }
 
     fn print_unannotated(&mut self, ty: &'a Type) -> String {
@@ -2162,7 +2166,26 @@ impl<'a> TypePrinter<'a> {
                 .and_then(|names| names.borrow().variable(name, bound).map(str::to_owned))
                 .unwrap_or_else(|| name.clone()),
             Type::Inference(index) => format!("\u{1}{index}"),
-            Type::Array(element, _) => format!("{}[]", self.print(element)),
+            // javac prints the dimensions from the outermost, each after its annotations.
+            Type::Array(..) => {
+                let mut dimensions = vec![];
+                let mut element = ty;
+                while let Type::Array(inner, annotations) = element {
+                    dimensions.push(annotations.list());
+                    element = inner;
+                }
+                let mut text = self.print(element);
+                let shown = self.annotations_shown();
+                for annotations in dimensions {
+                    if shown && !annotations.is_empty() {
+                        text.push(' ');
+                        text.push_str(&annotations.join(" "));
+                        text.push(' ');
+                    }
+                    text.push_str("[]");
+                }
+                text
+            }
             Type::Wildcard => "?".into(),
             Type::Extends(bound) => format!("? extends {}", self.print(bound)),
             Type::Super(bound) => format!("? super {}", self.print(bound)),

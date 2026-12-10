@@ -660,3 +660,56 @@ public class X {
         &[],
     );
 }
+
+#[test]
+fn messages_print_type_annotations_of_arrays_and_source_methods() {
+    let annotation = r#"package p;
+import java.lang.annotation.*;
+@Target(ElementType.TYPE_USE) public @interface NN { int v() default 0; }
+"#;
+    let library = r#"package p;
+import java.util.*;
+public class Lib<T> {
+    public static String @NN [] arr;
+    public static @NN String [] @NN(v=1) [] arr2;
+    public Lib(@NN String s, List<@NN Integer> l) {}
+    public static Map<@NN String, @NN(v=2) List<@NN Integer>> m() { return null; }
+    public static void take(List<@NN String> a, String @NN [] b) {}
+    public static void plain(@NN String s, int @NN [] a) {}
+    public static int @NN [] iret() { return null; }
+    public List<@NN T> list() { return null; }
+    public static void vararg(String @NN ... xs) {}
+}
+"#;
+    let source = r#"import java.util.*;
+import p.*;
+public class X {
+    String @NN [] a2;
+    @NN String @NN(v=1) [] a3;
+    void m(String @NN [] s, int @NN [][] t, List<String @NN []> u, Lib<String> l) {
+        int a = Lib.arr;
+        int b = Lib.arr2;
+        int c = Lib.m();
+        int d = a2;
+        int e = a3;
+        int f = s;
+        int g = t;
+        int h = u;
+        Lib.take(1, 2);
+        Lib.plain(1, 2);
+        int i = Lib.iret();
+        int j = l.list();
+        Lib.vararg(1);
+        new Lib<String>(1, 2);
+        String @NN [] loc = null;
+        int k = loc;
+        int n = a3[0];
+    }
+}
+"#;
+    compare_diagnostics(
+        "type-annotations-of-arrays-and-methods",
+        &[("p/NN.java", annotation), ("p/Lib.java", library), ("X.java", source)],
+        &[],
+    );
+}

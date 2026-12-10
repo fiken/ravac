@@ -674,14 +674,7 @@ impl<'a> Candidate<'a> {
             (self.params, self.result) =
                 generics::member_signature(classes, self.owner, &site, self.method)?
                     .unwrap_or_else(|| {
-                        (
-                            self.method
-                                .params
-                                .iter()
-                                .map(|(_, ty)| ty.clone())
-                                .collect(),
-                            self.ret.clone(),
-                        )
+                        generics::declared_member_types(classes, self.method)
                     });
             self.inferred_exceptions =
                 generics::receiver_throws(classes, self.owner, receiver, self.method);
@@ -1428,10 +1421,7 @@ impl<'a> Context<'a, '_> {
                     let (params, result) =
                         generics::method_types(self.classes, declaring, receiver, method)?
                             .unwrap_or_else(|| {
-                                (
-                                    method.params.iter().map(|(_, t)| t.clone()).collect(),
-                                    method.ret.clone(),
-                                )
+                                generics::declared_member_types(self.classes, method)
                             });
                     let mut overridden = false;
                     let mut priors: Vec<_> = group
