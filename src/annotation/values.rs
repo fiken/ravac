@@ -313,6 +313,8 @@ pub(super) struct Attribution<'u, 'c, 'e> {
     static_field: bool,
     parameters: Option<std::rc::Rc<[String]>>,
     pub(super) local_declaration: Option<usize>,
+    /// The variable a body annotation declares, which is in scope in its values.
+    pub(super) declared: Option<&'c str>,
     emit: &'e mut dyn FnMut(usize, String),
     warn_preview: &'e mut dyn FnMut(usize, String),
 }
@@ -337,6 +339,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             static_field: false,
             parameters: None,
             local_declaration: None,
+            declared: None,
             emit,
             warn_preview,
         }
@@ -876,15 +879,17 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         scope: Option<&'c Class>,
         context: &'c Class,
     ) -> Result<Member<'c>> {
-        if self.body {
+        let local = self.declared == Some(name)
+            || self
+                .parameters
+                .as_deref()
+                .is_some_and(|names| names.iter().any(|n| n == name));
+        // Locals are checked with the body, see `local_annotation_values`.
+        if self.body && (local || self.parameters.is_none()) {
             return Ok(Member::Unknown);
         }
         // A parameter is no constant.
-        if self
-            .parameters
-            .as_deref()
-            .is_some_and(|names| names.iter().any(|n| n == name))
-        {
+        if local {
             return Ok(Member::Value);
         }
         let mut current = scope;

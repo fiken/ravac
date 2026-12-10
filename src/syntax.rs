@@ -3629,6 +3629,9 @@ struct Parser<'a> {
     class_lambdas: usize,
     /// Whether the current class is local, anonymous or nested inside either.
     in_local_class: bool,
+    /// Parameters and locals declared so far in the enclosing bodies, which may hide fields named
+    /// in a body annotation's value.
+    body_names: Vec<String>,
     /// Duplicate record components by record, with the first component's type position.
     record_duplicates: HashMap<String, Vec<(usize, RecordComponent)>>,
     /// Number of enclosing blocks where local variables may be visible.
@@ -3979,6 +3982,7 @@ impl<'a> Source<'a> {
             sealing_conflict: false,
             class_lambdas: 0,
             in_local_class: false,
+            body_names: vec![],
             record_duplicates: HashMap::default(),
             block_depth: 0,
             statement_pool: vec![],
@@ -4480,6 +4484,9 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.name()?;
             self.note_initializer_name(&name);
+            if self.block_depth > 0 || self.initializer_depth > 0 {
+                self.body_names.push(name.clone());
+            }
             Ok(name)
         }
     }
@@ -7324,6 +7331,9 @@ impl<'a> Parser<'a> {
                     descriptor.insert_str(1, &format!("L{outer};"));
                 }
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
+                let outer_names = self.body_names.len();
+                self.body_names
+                    .extend(params.iter().map(|(name, _)| name.clone()));
                 let initializer = self.initializer_lambda.take();
                 self.strict_context = class_strict || explicit_strict;
                 let body = if constructor && class.components.is_some() {
@@ -7360,6 +7370,7 @@ impl<'a> Parser<'a> {
                 };
                 self.strict_context = class_strict;
                 self.enclosing_method = previous;
+                self.body_names.truncate(outer_names);
                 self.initializer_lambda = initializer;
                 body
             };

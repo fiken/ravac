@@ -43,6 +43,18 @@ const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-version] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
 
+/// Moves body annotation errors of locals to the position javac attributes them at.
+fn anchor_body_annotations(
+    entries: &mut [(usize, usize, impl Sized)],
+    anchors: Vec<(usize, usize, usize)>,
+) {
+    for (file, offset, anchor) in anchors {
+        if let Some(entry) = entries.iter_mut().find(|e| e.0 == file && e.1 == offset) {
+            entry.1 = anchor;
+        }
+    }
+}
+
 /// Name resolution rounds record types queried by header projections without answering them.
 fn note_projection(
     projections: &std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>>,
@@ -2804,7 +2816,7 @@ fn compile_sources(
                 }
             }
             let before = diagnostics.len();
-            annotation::attribute(
+            let local_anchors = annotation::attribute(
                 &source_checks,
                 &units,
                 &origins,
@@ -2816,6 +2828,12 @@ fn compile_sources(
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
             annotation_errors += diagnostics.len() - before;
+            // javac attributes annotations in bodies with their statements.
+            if body_issues.end == before && diagnostics.len() > before {
+                anchor_body_annotations(&mut diagnostics[before..], local_anchors);
+                body_issues.end = diagnostics.len();
+                body_anchored = true;
+            }
             let before = diagnostics.len();
             annotation_validation = annotation::check(
                 &source_checks,
@@ -2881,7 +2899,8 @@ fn compile_sources(
         }
         let before = diagnostics.len();
         for body in [late_annotations, true] {
-            annotation::attribute(
+            let start = diagnostics.len();
+            let local_anchors = annotation::attribute(
                 &source_checks,
                 &units,
                 &origins,
@@ -2892,6 +2911,11 @@ fn compile_sources(
                 |file, offset, symbol| warnings[file].reflective_preview(offset, symbol),
                 |file, offset, msg| diagnostics.push(located(file, offset, msg)),
             )?;
+            if body && body_issues.is_empty() && diagnostics.len() > start {
+                anchor_body_annotations(&mut diagnostics[start..], local_anchors);
+                body_issues = start..diagnostics.len();
+                body_anchored = true;
+            }
         }
         if !late_annotations {
             annotation_validation = annotation::check(

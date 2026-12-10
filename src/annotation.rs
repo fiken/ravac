@@ -115,7 +115,7 @@ pub fn attribute(
     reported: &mut [HashSet<usize>],
     mut warn_preview: impl FnMut(usize, usize, String),
     mut report: impl FnMut(usize, usize, String),
-) -> crate::syntax::Result<()> {
+) -> crate::syntax::Result<Vec<(usize, usize, usize)>> {
     let hosts = hosts(checks, units, origins);
     // javac annotates packages of files without classes once all classes are complete.
     let classless = |file: usize| {
@@ -132,12 +132,18 @@ pub fn attribute(
     if !body {
         order.sort_by_key(|&file| classless(file));
     }
+    // A local's modifiers are attributed after its type, see `local_variable_issues`.
+    let anchor = std::cell::Cell::new(None);
+    let mut anchored = vec![];
     for file in order {
         let checks = &checks[file];
         let seen = &mut reported[file];
         let mut emit = |offset, message| {
             if seen.insert(offset) {
                 report(file, offset, message);
+                if let Some(at) = anchor.get() {
+                    anchored.push((file, offset, at));
+                }
             }
         };
         let uses = &checks.annotations;
@@ -158,9 +164,16 @@ pub fn attribute(
                 .filter(|v| v.kind == "LOCAL_VARIABLE")
                 .map(|v| (v.offset, v.name_offset))
                 .collect();
+            let names: HashMap<_, _> = checks
+                .variables
+                .iter()
+                .map(|v| (v.offset, v.name.as_str()))
+                .collect();
             for (index, site) in uses.iter().enumerate() {
                 if !site.nested && site.in_body {
                     attribution.local_declaration = locals.get(&site.offset).copied();
+                    attribution.declared = names.get(&site.offset).copied();
+                    anchor.set(attribution.local_declaration.map(|name| name - 1));
                     attribution.annotation(index, None)?;
                 }
             }
@@ -188,7 +201,7 @@ pub fn attribute(
             }
         }
     }
-    Ok(())
+    Ok(anchored)
 }
 
 #[derive(Default)]
