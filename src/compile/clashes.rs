@@ -434,6 +434,49 @@ pub(super) fn inherited_override_problem(
     problem.map(|issue| issue.message(classes, receiver, &m, &p, raw))
 }
 
+/// javac's `checkImplementations` on the synthetic class of a functional expression, whose
+/// descriptor method `implementation` implements `target`.
+pub(super) fn synthetic_implementation_warnings(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    site: usize,
+    implementation: (&Class, &Method),
+    target: (&Class, &Method),
+    labels: [&str; 2],
+) {
+    let m = Member::new(implementation.0, implementation.1);
+    let p = Member::new(target.0, target.1);
+    let mut warnings = vec![];
+    if overrides::override_problem(classes, receiver, &m, &p, &mut warnings).is_some() {
+        return;
+    }
+    for warning in warnings {
+        classes.warnings.borrow_mut().push(crate::lint::Warning {
+            offset: site,
+            kind: crate::lint::WarningKind::Override {
+                scope: site,
+                varargs: false,
+                diagnostic: warning.labeled_message(
+                    classes,
+                    receiver,
+                    &m,
+                    &p,
+                    true,
+                    Some(labels[0]),
+                ),
+                description: warning.labeled_message(
+                    classes,
+                    receiver,
+                    &m,
+                    &p,
+                    false,
+                    Some(labels[1]),
+                ),
+            },
+        });
+    }
+}
+
 fn inherited_signatures_match(
     classes: &Classes<'_>,
     receiver: Option<&Type>,

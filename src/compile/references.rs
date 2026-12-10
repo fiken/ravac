@@ -729,6 +729,9 @@ impl<'a> Context<'a, '_> {
         let closure = functional_closure(self.classes, interfaces)?;
         let invalid =
             check && self.check_object_implementation(&closure, target, Some(sam), site)?;
+        if check && !invalid {
+            self.synthetic_implementation_warnings(&closure, target, sam, site);
+        }
         if let Some(bridges) = known {
             return Ok((bridges, invalid));
         }
@@ -806,6 +809,52 @@ impl<'a> Context<'a, '_> {
             self.check_object_implementation(&closure, target, None, site)?;
         }
         Ok(())
+    }
+
+    /// javac checks the descriptor, as the method of a synthetic class, against the abstract
+    /// methods it implements.
+    fn synthetic_implementation_warnings(
+        &self,
+        closure: &[(&Class, Type)],
+        target: &Type,
+        sam: &Method,
+        site: usize,
+    ) {
+        let Some((owner, _)) = closure
+            .iter()
+            .find(|(c, _)| c.methods.iter().any(|m| std::ptr::eq(m, sam)))
+        else {
+            return;
+        };
+        // javac's descriptor throws the intersection of the thrown types, which every
+        // abstract method allows.
+        let sam = &Method {
+            exceptions: Default::default(),
+            ..sam.clone()
+        };
+        let outermost = self.class.name.split('$').next().unwrap_or_default();
+        let outermost = outermost.replace('/', ".");
+        let labels = [
+            format!("compiler.misc.anonymous.class: {outermost}$"),
+            format!("<anonymous {outermost}$>"),
+        ];
+        for (other, _) in closure {
+            for method in &other.methods {
+                if !(std::ptr::eq(*other, *owner) && method.descriptor() == sam.descriptor())
+                    && method.name == sam.name
+                    && method.flags & (STATIC | ABSTRACT) == ABSTRACT
+                {
+                    clashes::synthetic_implementation_warnings(
+                        self.classes,
+                        target,
+                        site,
+                        (owner, sam),
+                        (other, method),
+                        [&labels[0], &labels[1]],
+                    );
+                }
+            }
+        }
     }
 
     fn check_object_implementation(

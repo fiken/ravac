@@ -38,7 +38,22 @@ impl OverrideProblem {
         p: &Member<'_>,
         raw: bool,
     ) -> String {
-        let owner = class_label(classes, m.owner, raw);
+        self.labeled_message(classes, receiver, m, p, raw, None)
+    }
+
+    /// `message` for an overrider in a class without a symbol of its own, such as javac's
+    /// synthetic functional interface class.
+    pub(super) fn labeled_message(
+        &self,
+        classes: &Classes<'_>,
+        receiver: &Type,
+        m: &Member<'_>,
+        p: &Member<'_>,
+        raw: bool,
+        label: Option<&str>,
+    ) -> String {
+        let owner = label.map_or_else(|| class_label(classes, m.owner, raw), str::to_owned);
+        let interface = label.is_none() && m.owner.flags & INTERFACE != 0;
         let other = classes.qualified_name(&p.owner.name);
         let name = symbol(classes, m.method);
         if matches!(self, Self::DefaultObject) {
@@ -55,7 +70,7 @@ impl OverrideProblem {
             let prior = symbol(classes, p.method);
             let (relation, verb) = if p.owner.flags & INTERFACE == 0 {
                 ("override", "overrides")
-            } else if m.owner.flags & INTERFACE == 0 {
+            } else if !interface {
                 ("implement", "implements")
             } else {
                 ("clash.with", "clashes with")
@@ -76,7 +91,7 @@ impl OverrideProblem {
         let unchecked = matches!(self, Self::UncheckedReturn);
         let key = if matches!(self, Self::Return) && m.method.flags & STATIC != 0 {
             "cant.hide"
-        } else if m.owner.flags & INTERFACE != 0 && p.owner.flags & INTERFACE != 0 {
+        } else if interface && p.owner.flags & INTERFACE != 0 {
             if unchecked {
                 "unchecked.clash.with"
             } else {
