@@ -616,13 +616,15 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(None);
         }
-        let eligible = match target {
-            UpdateTarget::Local(_) | UpdateTarget::Array(_) => true,
-            UpdateTarget::Field { index, field, .. } => {
-                !matches!(index, FieldRef::Bridged(..))
-                    && field.ty.descriptor() == ty.clone().read_type().descriptor()
-            }
-            UpdateTarget::ClassLiteral => false,
+        // Like javac's `Lower`, a generic field is read and appended as its erased type.
+        let (eligible, read) = match target {
+            UpdateTarget::Local(_) | UpdateTarget::Array(_) => (true, None),
+            UpdateTarget::Field { index, field, .. } => (
+                !matches!(index, FieldRef::Bridged(..)),
+                (field.ty.descriptor() != ty.clone().read_type().descriptor())
+                    .then(|| field.ty.erased()),
+            ),
+            UpdateTarget::ClassLiteral => (false, None),
         };
         if !eligible
             || *ty != string
@@ -631,7 +633,12 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         let width = i32::from(target.address_width());
+        // A static field's discarded receiver follows the builder too.
+        let mut discarded = None;
         let address = if width == 0 {
+            if self.code.position() > start {
+                discarded = self.code.cut_discarded_value(start);
+            }
             vec![]
         } else {
             match self.code.cut_pure_values(start, width) {
@@ -640,12 +647,21 @@ impl<'a> Context<'a, '_> {
             }
         };
         self.start_builder();
+        if let Some(bytes) = &discarded {
+            self.code.emit_pure_values(bytes, 1);
+            self.code.op(0x57, -1);
+        }
         if width > 0 {
             self.code.emit_pure_values(&address, width);
             self.code.op(if width == 1 { 0x5a } else { 0x5d }, width);
         }
-        target.read(self, ty, false)?;
-        self.append_string(&ty.clone().read_type())?;
+        if let Some(erased) = &read {
+            target.read_cast(self, ty, false, false)?;
+            self.append_string(erased)?;
+        } else {
+            target.read(self, ty, false)?;
+            self.append_string(&ty.clone().read_type())?;
+        }
         self.append_compound_operand(ty, rhs, site)?;
         self.builder_string();
         Ok(Some(ty.clone().read_type()))

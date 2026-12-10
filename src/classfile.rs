@@ -1369,6 +1369,21 @@ impl Code {
         Some(self.bytes.split_off(start))
     }
 
+    /// Cuts a pure value pushed since `start` and popped right away, returning it without the pop.
+    pub fn cut_discarded_value(&mut self, start: usize) -> Option<Vec<u8>> {
+        if self.bytes.len() <= start + 1 || self.bytes.last() != Some(&0x57) {
+            return None;
+        }
+        self.bytes.pop();
+        self.depth += 1;
+        let cut = self.cut_pure_values(start, 1);
+        if cut.is_none() {
+            self.bytes.push(0x57);
+            self.depth -= 1;
+        }
+        cut
+    }
+
     pub fn emit_pure(&mut self, bytes: &[u8]) {
         self.emit_pure_values(bytes, 1);
     }
