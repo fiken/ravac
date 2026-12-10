@@ -2320,6 +2320,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 )?;
             }
             self.push_local(name, ty);
+            // javac gives a declared type it reports inaccessible its error type.
+            if !synthetic
+                && index >= hidden
+                && method.source_span.is_some()
+                && !method.name.starts_with("lambda$")
+                && self.inaccessible_receiver_class(ty)?.is_some()
+            {
+                self.erroneous_locals.insert(self.locals.len() - 1);
+            }
         }
         // Like javac's `Gen.genMethod`, the limit leaves out captured variables.
         let declared_slots = self.local_slots();
