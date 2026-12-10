@@ -2676,19 +2676,27 @@ fn compile_sources(
             use syntax::missing::Phase;
             let import_slots = std::cell::RefCell::new(vec![0; source_checks.len()]);
             let file_order = syntax::missing::file_completion_order(&source_checks);
+            let file_segments = syntax::missing::file_completion_segments(&source_checks);
             let anchored = std::cell::Cell::new(false);
             let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
-                let order: Box<dyn Iterator<Item = usize>> = if phase == Phase::Declaration {
-                    Box::new(file_order.iter().copied())
+                let order: Vec<(usize, usize, usize)> = if phase == Phase::Declaration {
+                    file_segments.clone()
                 } else {
-                    Box::new(0..source_checks.len())
+                    (0..source_checks.len())
+                        .map(|f| (f, 0, usize::MAX))
+                        .collect()
                 };
-                for file in order {
+                let mut slots = vec![None; source_checks.len()];
+                for (index, &(file, start, end)) in order.iter().enumerate() {
                     let checks = &source_checks[file];
-                    let mut slot = None;
+                    let mut slot = slots[file];
+                    let last = !order[index + 1..].iter().any(|&(f, ..)| f == file);
                     let begin = diagnostics.len();
                     let mut file_anchored = false;
-                    for issue in syntax::missing::in_completion_order(checks, phase) {
+                    for issue in syntax::missing::in_completion_order(checks, phase)
+                        .into_iter()
+                        .filter(|issue| (start..end).contains(&issue.offset))
+                    {
                         if slot.is_none() && !issue.in_first_class() {
                             slot = Some(diagnostics.len());
                         }
@@ -2724,7 +2732,8 @@ fn compile_sources(
                         .imports
                         .iter()
                         .any(|(_, c)| matches!(c, syntax::imports::Check::Static { .. }));
-                    if phase == Phase::Declaration {
+                    slots[file] = slot;
+                    if phase == Phase::Declaration && last {
                         import_slots.borrow_mut()[file] =
                             slot.filter(|_| !static_import).unwrap_or(diagnostics.len());
                     }

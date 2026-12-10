@@ -394,6 +394,84 @@ fn completion_refs(checks: &super::SourceChecks) -> Option<CompletionRefs> {
     Some((bodies, refs))
 }
 
+/// `file_completion_order` as ranges of each file's issue offsets: a class named in another
+/// class's header completes its own header there, before the rest of that header.
+pub fn file_completion_segments(checks: &[super::SourceChecks]) -> Vec<(usize, usize, usize)> {
+    let mut owner = HashMap::default();
+    for (file, checks) in checks.iter().enumerate() {
+        for (_, name, _) in &checks.class_bodies {
+            owner.insert(name.as_str(), file);
+        }
+    }
+    let header_ends: Vec<usize> = checks
+        .iter()
+        .map(|c| {
+            c.class_bodies
+                .iter()
+                .map(|(_, _, body)| *body)
+                .min()
+                .unwrap_or(usize::MAX)
+        })
+        .collect();
+    let refs: Vec<Vec<(usize, usize)>> = checks
+        .iter()
+        .enumerate()
+        .map(|(file, checks)| {
+            let mut refs: Vec<_> = checks
+                .signature_refs
+                .iter()
+                .filter_map(|(_, offset, name)| {
+                    let target = *owner.get(name.as_str())?;
+                    (target != file && *offset < header_ends[file]).then_some((*offset, target))
+                })
+                .collect();
+            refs.sort_unstable();
+            refs
+        })
+        .collect();
+    struct Walk<'a> {
+        refs: &'a [Vec<(usize, usize)>],
+        ends: &'a [usize],
+        placed: Vec<bool>,
+        out: Vec<(usize, usize, usize)>,
+    }
+    impl Walk<'_> {
+        /// Places the header of `file` up to `end` and returns the ranges completed later.
+        fn header(&mut self, file: usize, end: usize) -> Vec<(usize, usize, usize)> {
+            self.placed[file] = true;
+            let mut start = 0;
+            let mut rest = vec![];
+            for &(offset, target) in &self.refs[file] {
+                if self.placed[target] {
+                    continue;
+                }
+                self.out.push((file, start, offset));
+                start = offset;
+                let nested = self.header(target, self.ends[target]);
+                rest.push((target, self.ends[target], usize::MAX));
+                rest.extend(nested);
+            }
+            self.out.push((file, start, end));
+            rest
+        }
+    }
+    let mut walk = Walk {
+        refs: &refs,
+        ends: &header_ends,
+        placed: vec![false; checks.len()],
+        out: vec![],
+    };
+    for file in file_completion_order(checks) {
+        if walk.placed[file] {
+            continue;
+        }
+        let rest = walk.header(file, usize::MAX);
+        walk.out.extend(rest);
+    }
+    walk.out.retain(|&(_, start, end)| start < end);
+    walk.out
+}
+
 /// Files in the order javac's TypeEnter first completes one of their classes. A class named in a
 /// header completes before the class's members, one named in member signatures before the
 /// remaining members.
