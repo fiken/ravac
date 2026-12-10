@@ -3076,6 +3076,8 @@ GenericTypeTest.test0888
 GenericTypeTest.test0889
 GenericTypeTest.test0890
 GenericTypeTest.test0891
+GenericTypeTest.test0892
+GenericTypeTest.test0893
 GenericTypeTest.test0894
 GenericTypeTest.test0895
 GenericTypeTest.test0896
@@ -3183,6 +3185,7 @@ GenericTypeTest.test0989
 GenericTypeTest.test0991
 GenericTypeTest.test0992
 GenericTypeTest.test0993
+GenericTypeTest.test0994
 GenericTypeTest.test0996
 GenericTypeTest.test0998
 GenericTypeTest.test0999
