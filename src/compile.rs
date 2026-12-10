@@ -11197,7 +11197,9 @@ impl<'a, 'p> Context<'a, 'p> {
                             && (expr.expr.branches()
                                 || expr.expr.has_update_temporaries()
                                 || self.classes.compiler_level >= 24
-                                    && matches!(expr.expr, Expr::MethodReference(..)))
+                                    && expr
+                                        .expr
+                                        .any_operand(&|e| matches!(e, Expr::MethodReference(..))))
                         {
                             let depth = self.locals.len();
                             let frame_depth = self.frame_index(depth);

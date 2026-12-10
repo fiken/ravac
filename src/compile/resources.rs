@@ -753,7 +753,22 @@ impl Context<'_, '_> {
                 }
             },
             Some(LocalDecl { ty: Some(ty), .. }) => {
-                self.checked_expr(init, ty)?;
+                // Gen gives the variable its slot before the temporaries of javac 25's
+                // `TransTypes` method reference lambdas.
+                if self.classes.compiler_level >= 24
+                    && init.any_operand(&|e| matches!(e, Expr::MethodReference(..)))
+                {
+                    let depth = self.locals.len();
+                    let frame_depth = self.frame_index(depth);
+                    let start = self.code.position();
+                    self.locals.push(("<initializer>".into(), ty.clone()));
+                    let result = self.checked_expr(init, ty);
+                    self.truncate_locals(depth);
+                    result?;
+                    self.code.mark_reserved_local(frame_depth, start);
+                } else {
+                    self.checked_expr(init, ty)?;
+                }
                 ty.clone()
             }
             Some(_) => {
