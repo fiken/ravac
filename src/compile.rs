@@ -4456,9 +4456,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     .as_ref()
                     .and_then(|a| a.unassigned_fields.get())
                 && *creator == scoped.receiver.name
-                && unassigned.borrow_mut().remove(name)
             {
-                self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
+                let reported = unassigned.borrow_mut().remove(name);
+                let anon = self.class.anonymous.as_ref().ok_or("missing anonymous class")?;
+                let mut reads = anon.outer_reads.borrow_mut();
+                if let Some(offset) = offset
+                    && !reads.iter().any(|(n, ..)| n == name)
+                {
+                    reads.push((name.into(), offset, reported));
+                }
+                drop(reads);
+                if reported {
+                    self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
+                }
             }
             if let Some(other) = scoped.ambiguous_with {
                 let search = FieldSearch::Ambiguous([(owner, field), (other, field)]);

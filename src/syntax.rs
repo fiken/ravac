@@ -693,6 +693,9 @@ pub struct Anonymous {
     /// Final fields of the class creating the anonymous class that remain unassigned at that point.
     /// javac reports reads in the anonymous class's initializers.
     pub unassigned_fields: std::cell::OnceCell<(String, std::cell::RefCell<HashSet<String>>)>,
+    /// First reads of the creator's fields in the anonymous class's initializers, and whether
+    /// they were reported. javac's `Flow` checks them again for each constructor.
+    pub outer_reads: std::cell::RefCell<Vec<(String, usize, bool)>>,
     pub enclosing_handlers: std::cell::OnceCell<Vec<Type>>,
     pub(crate) initializer_thrown: std::cell::RefCell<Vec<crate::compile::Thrown>>,
     /// Constructor `throws` as set by javac's `Flow`. Prepend initializer exceptions, then

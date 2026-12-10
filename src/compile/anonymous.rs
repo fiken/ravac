@@ -714,11 +714,9 @@ impl<'a> Context<'a, '_> {
                     })
                     .map(|f| f.name.clone())
                     .collect();
-                if !unassigned.is_empty() {
-                    let _ = anon
-                        .unassigned_fields
-                        .set((self.class.name.clone(), unassigned.into()));
-                }
+                let _ = anon
+                    .unassigned_fields
+                    .set((self.class.name.clone(), unassigned.into()));
             }
             let bindings = self.anonymous_bindings(class, parent)?;
             anon.bindings
@@ -762,6 +760,21 @@ impl<'a> Context<'a, '_> {
             anon.bytecode
                 .set(std::cell::RefCell::new(bytes))
                 .map_err(|_| "duplicate anonymous class")?;
+        } else if !self.before_super && anon.unassigned_fields.get().is_some() {
+            // javac's `Flow` analyzes the initializers again for each constructor.
+            let mut reads = anon.outer_reads.borrow_mut();
+            for (name, offset, reported) in reads.iter_mut().filter(|(.., r)| !*r) {
+                if self.class.fields.iter().any(|f| {
+                    f.name == *name
+                        && self.tracks_final(f)
+                        && !self.finals.definite.contains(&f.name)
+                        && self.class.field_initializer(f).is_none()
+                }) {
+                    *reported = true;
+                    self.assignment_error(AssignmentError::Uninitialized, name, Some(*offset))?;
+                    self.finals.definite.insert(name.clone());
+                }
+            }
         }
         // The call site already reported exceptions thrown by the superclass constructor.
         let thrown = anon.initializer_thrown.borrow();
