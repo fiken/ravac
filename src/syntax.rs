@@ -10514,8 +10514,14 @@ impl<'a> Parser<'a> {
                             first_argument,
                             annotations,
                         )?;
-                        // javac attributes the body of an anonymous class of a missing type.
-                        if invalid_type {
+                        // javac attributes the body of an anonymous class of a missing type, and of
+                        // a type variable after its arguments, as an erroneous expression.
+                        if invalid_type && variable_creation {
+                            let mut values = std::mem::take(&mut args.values);
+                            args.positions = std::rc::Rc::from(Vec::new());
+                            values.push(Expr::Anonymous(nested, args.into()));
+                            Expr::Erroneous(start, values.into())
+                        } else if invalid_type {
                             Expr::Erroneous(start, args.values.into())
                         } else {
                             Expr::Anonymous(nested, args.into())
