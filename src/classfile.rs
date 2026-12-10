@@ -10,7 +10,7 @@ pub(crate) use debug::DebugOptions;
 mod annotations;
 mod module;
 mod pool;
-use crate::messages::diag;
+use crate::messages::{diag, msg};
 use pool::Constant;
 pub use pool::{ConstantPool, PrimitiveLabel};
 mod class_gen;
@@ -708,7 +708,7 @@ impl Code {
         Ok(())
     }
     pub fn local(&mut self, opcode: u8, slot: usize, delta: i32) -> Result<()> {
-        let wide = u16::try_from(slot).map_err(|_| "too many local variables")?;
+        let wide = u16::try_from(slot).map_err(|_| msg!("compiler.err.limit.locals"))?;
         let short = match opcode {
             0x15..=0x19 => Some(0x1a + (opcode - 0x15) * 4),
             0x36..=0x3a => Some(0x3b + (opcode - 0x36) * 4),
@@ -730,7 +730,7 @@ impl Code {
         Ok(())
     }
     pub fn iinc(&mut self, slot: usize, delta: i16) -> Result<()> {
-        let wide = u16::try_from(slot).map_err(|_| "too many local variables")?;
+        let wide = u16::try_from(slot).map_err(|_| msg!("compiler.err.limit.locals"))?;
         match (u8::try_from(slot), i8::try_from(delta)) {
             (Ok(slot), Ok(delta)) => {
                 self.op(0x84, 0);
@@ -1569,7 +1569,7 @@ pub fn encode(
     classes: &Classes<'_>,
 ) -> Result<Vec<u8>> {
     if pool.pool_overflow() {
-        return Err("too many constants".into());
+        return Err(msg!("compiler.err.limit.pool"));
     }
     let code_constants = pool.code_annotation_pool.take();
     let mut body = vec![];

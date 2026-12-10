@@ -1,5 +1,6 @@
 use super::{Annotation, Definition, TypeTarget, UseSite};
 use crate::classpath::Classes;
+use crate::messages::{diag, frag};
 use crate::hash::HashMap;
 use crate::syntax::{Class, Method, Type};
 
@@ -206,20 +207,9 @@ impl super::ScopingAnnotations {
                 .collect::<Vec<_>>()
                 .join(" ");
             let (owner, annotated) = self.ty.suggestion(&marks, self.modifiers, raw, classes)?;
-            let mut message = if raw {
-                format!(
-                    "compiler.err.type.annotation.inadmissible: (compiler.misc.type.annotation{suffix}: {names}), {owner}, {annotated}"
-                )
-            } else {
-                let description = if single {
-                    format!("type annotation {names} is")
-                } else {
-                    format!("type annotations {names} are")
-                };
-                format!(
-                    "{description} not expected here\n  (to annotate a qualified type, write {owner}.{annotated})"
-                )
-            };
+            let description = frag!(raw, &format!("compiler.misc.type.annotation{suffix}"), names);
+            let key = "compiler.err.type.annotation.inadmissible";
+            let mut message = diag!(raw, key, description, owner, annotated);
             if (classes.where_clauses || !raw)
                 && let super::ScopingType::Resolved(ty) = &self.ty
                 && let Some(host) = host
@@ -241,15 +231,9 @@ impl super::ScopingAnnotations {
             }
             return Ok(Some(message));
         }
-        Ok(Some(if raw {
-            let suffix = if single { ".1" } else { "" };
-            format!("compiler.err.cant.type.annotate.scoping{suffix}: {names}")
-        } else {
-            let plural = if single { "" } else { "s" };
-            format!(
-                "scoping construct cannot be annotated with type-use annotation{plural}: {names}"
-            )
-        }))
+        let suffix = if single { ".1" } else { "" };
+        let key = format!("compiler.err.cant.type.annotate.scoping{suffix}");
+        Ok(Some(diag!(raw, &key, names)))
     }
 }
 
