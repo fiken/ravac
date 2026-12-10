@@ -32,6 +32,7 @@ use session::write::{ChildOutputs, EarlyOutputs, Streaming};
 use restart::{Outcome, Reason};
 use std::{
     fs,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -1000,32 +1001,10 @@ fn compile_sources(
     let session::parse::Parsed {
         units,
         origins,
-        mut warnings,
-        mut source_checks,
-        mut errors,
-        mut diagnostics,
-        mut reported_positions,
-        mut recoverable,
-        checked,
-        mut attr_checks,
-        void_parameters,
-        validator_errors,
-        syntax_errors,
-        syntax_failed,
-        syntax_positions,
-        enter_errors,
-        mut enter_warnings,
-        hidden_classes,
-        has_lexical_errors,
-        recover_lexical,
-        grouped_names,
         printable,
-        mut deferred_bodies,
-        file_units,
-        duplicate_names,
+        mut state,
     } = parsed;
-    let mut semantic_errors = 0;
-    let rejected = if duplicates.is_empty() && duplicate_names {
+    let rejected = if duplicates.is_empty() && state.duplicate_names {
         class_names::duplicates(&units, &origins, inputs, draw_diagnostics)
     } else {
         Vec::new()
@@ -1067,171 +1046,34 @@ fn compile_sources(
         }
         return Ok(Outcome::Restart(Reason::QualifiedParents));
     }
-    let mut parse_werror = false;
-    let mut after_parse_werror = vec![];
-    if release < 14 {
-        let before_parse = lint.warning_count;
-        for (file, checks) in source_checks.iter_mut().enumerate() {
-            checks.parse_warnings.sort_by_key(|w| w.0);
-            checks.parse_warnings.dedup_by_key(|w| w.0);
-            for &(offset, warning) in &checks.parse_warnings {
-                lint.enter_warning(
-                    located(file, offset, warning.message(draw_diagnostics).into())
-                        .2
-                        .text,
-                );
-            }
-            if !checks
-                .enter_issues
-                .iter()
-                .any(|issue| issue.yield_warning())
-            {
-                continue;
-            }
-            for issue in
-                syntax::missing::in_order(&checks.enter_issues, syntax::missing::Phase::Declaration)
-            {
-                if issue.yield_warning() {
-                    enter_warnings.push(
-                        located(
-                            file,
-                            issue.offset,
-                            lint::ParseWarning::YieldReference
-                                .message(draw_diagnostics)
-                                .into(),
-                        )
-                        .2
-                        .text,
-                    );
-                }
-            }
-            checks.enter_issues.retain(|issue| {
-                if issue.yield_warning() && issue.phase == syntax::missing::Phase::Body {
-                    warnings[file].events.push(lint::Warning {
-                        offset: issue.offset,
-                        kind: lint::WarningKind::YieldReference,
-                    });
-                }
-                !issue.yield_warning()
-            });
-        }
-        parse_werror = lint.werror
-            && lint.warning_count > before_parse
-            && diagnostics.is_empty()
-            && errors.is_empty();
-    }
-    if has_lexical_errors && !recover_lexical {
-        if binary.discovering() {
-            return Ok(Outcome::Restart(Reason::Sources));
-        }
-        diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
-        return Ok(Outcome::Done(print_diagnostics(
-            &diagnostics,
-            &[],
-            &[],
-            lint,
-        )));
-    }
-    if syntax_errors || syntax_failed {
-        let mut after_parse = vec![];
-        for (index, report) in checked.into_iter().rev() {
-            let diagnostic = diagnostics.remove(index);
-            if report {
-                after_parse.push(diagnostic);
-            }
-        }
-        if has_lexical_errors {
-            diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
-        }
-        diagnostics.extend(after_parse.into_iter().rev());
-    } else {
-        if !parse_werror || binary.stop.allows(Phase::Attr, true) {
-            let parse_count = lint.preview.warnings.len();
-            for warning in enter_warnings {
-                lint.enter_warning(warning);
-            }
-            if parse_werror {
-                after_parse_werror = lint.preview.warnings.split_off(parse_count);
-            }
-        }
-        semantic_errors = checked.len();
-    }
-    let type_enter_count = if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
-        reported_positions.extend(
-            enter_errors
-                .iter()
-                .map(|(file, offset, _)| (*file, *offset)),
-        );
-        semantic_errors += enter_errors.len();
-        let count = enter_errors.len();
-        diagnostics.splice(0..0, enter_errors);
-        count
-    } else {
-        0
+    let session::parse::ParseChecks {
+        after_parse_werror,
+        type_enter_count,
+        enter_issues,
+        missing_types,
+        annotations,
+    } = match state.before_enter(session, lint, &locate, &lookup, &names)? {
+        ControlFlow::Continue(checks) => checks,
+        ControlFlow::Break(outcome) => return Ok(outcome),
     };
-    // javac continues attribution after non-syntax errors but skips flow analysis.
-    recoverable |= semantic_errors > 0
-        && semantic_errors == diagnostics.len()
-        && binary.stop.attributes_after_error();
-    let enter_issues = (diagnostics.is_empty() || recoverable)
-        && source_checks.iter().any(|c| !c.enter_issues.is_empty());
-    let missing_types = enter_issues
-        && source_checks
-            .iter()
-            .any(|c| c.enter_issues.iter().any(|i| i.unresolved()));
-    // Like javac, stop before Enter after syntax errors unless the stop policy overrides this.
-    if (!errors.is_empty() || syntax_failed || syntax_errors && !recoverable) && !missing_types {
-        if !diagnostics.is_empty() && !binary.discovering() {
-            return Ok(Outcome::Done(print_diagnostics(
-                &diagnostics,
-                &errors,
-                &[],
-                lint,
-            )));
-        }
-        if errors.len() > lint.error_limit.0 {
-            return Ok(Outcome::Done(print_diagnostics(&[], &errors, &[], lint)));
-        }
-        if !console::raw() {
-            for message in &errors[..errors.len().saturating_sub(1)] {
-                diagnosticln!("{}", console::ravac_error(message));
-            }
-            return Err(errors.last().cloned().unwrap_or_default());
-        }
-        return Err(errors.join("\n"));
-    }
-    let annotations = module
-        .filter(|m| m.unit.declaration.annotated || m.unit.declaration.has_imports)
-        .map(|m| {
-            m.unit
-                .annotations(&lookup, release, &names, draw_diagnostics)
-        })
-        .transpose()?;
-    if binary.discovering() {
-        return Ok(Outcome::Restart(Reason::Sources));
-    }
-    if lint.werror
-        && !lint.preview.warnings.is_empty()
-        && diagnostics.is_empty()
-        && errors.is_empty()
-    {
-        diagnostics.push((
-            0,
-            0,
-            diagnostics::keys::Message::from(
-                lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
-            )
-            .with_raw(lint::warnings_error(true)),
-        ));
-        if !parse_werror || !binary.stop.allows(Phase::Attr, true) {
-            return Ok(Outcome::Done(print_diagnostics(
-                &diagnostics,
-                &[],
-                &[],
-                lint,
-            )));
-        }
-    }
+    let session::parse::ParseState {
+        mut warnings,
+        mut source_checks,
+        mut errors,
+        mut diagnostics,
+        mut reported_positions,
+        mut recoverable,
+        mut attr_checks,
+        void_parameters,
+        validator_errors,
+        syntax_errors,
+        syntax_positions,
+        hidden_classes,
+        grouped_names,
+        mut deferred_bodies,
+        file_units,
+        ..
+    } = state;
     if !rejected.is_empty() {
         // Parsing errors have already been reported. Enter sees only the first declaration of each
         // name.

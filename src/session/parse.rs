@@ -5,8 +5,10 @@ use crate::classpath::{self, Classes};
 use crate::hash::{HashMap, HashSet};
 use crate::lint::{self, Lint, Located};
 use crate::phases::Phase;
+use crate::restart::{Outcome, Reason};
 use crate::syntax::{self, Class, ImportPrelude, Result, Source};
-use crate::{class_names, console, diagnostics, options, restart};
+use crate::{class_names, console, diagnostics, module, options, print_diagnostics, restart};
+use std::ops::ControlFlow;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,6 +17,13 @@ pub struct Parsed<'s> {
     pub units: Vec<Class>,
     /// The file of each unit.
     pub origins: Vec<usize>,
+    /// Sources for `-printsource`.
+    pub printable: Vec<Source<'s>>,
+    pub state: ParseState,
+}
+
+/// Diagnostics and per-file state that the later steps extend.
+pub struct ParseState {
     pub warnings: Vec<lint::SourceWarnings>,
     pub source_checks: Vec<syntax::SourceChecks>,
     pub errors: Vec<String>,
@@ -39,8 +48,6 @@ pub struct Parsed<'s> {
     pub has_lexical_errors: bool,
     pub recover_lexical: bool,
     pub grouped_names: Vec<(usize, Rc<syntax::unicode::SourceInfo>)>,
-    /// Sources for `-printsource`.
-    pub printable: Vec<Source<'s>>,
     pub deferred_bodies: Vec<Vec<syntax::DeferredBody>>,
     /// Each file's units with deferred bodies.
     pub file_units: Vec<Range<usize>>,
@@ -459,29 +466,257 @@ impl<'s> Parsed<'s> {
         Ok(Self {
             units,
             origins,
-            warnings,
-            source_checks,
-            errors,
-            diagnostics,
-            reported_positions,
-            recoverable,
-            checked,
-            attr_checks,
-            void_parameters,
-            validator_errors,
-            syntax_errors,
-            syntax_failed,
-            syntax_positions,
-            enter_errors,
-            enter_warnings,
-            hidden_classes,
-            has_lexical_errors,
-            recover_lexical,
-            grouped_names,
             printable,
-            deferred_bodies,
-            file_units,
-            duplicate_names,
+            state: ParseState {
+                warnings,
+                source_checks,
+                errors,
+                diagnostics,
+                reported_positions,
+                recoverable,
+                checked,
+                attr_checks,
+                void_parameters,
+                validator_errors,
+                syntax_errors,
+                syntax_failed,
+                syntax_positions,
+                enter_errors,
+                enter_warnings,
+                hidden_classes,
+                has_lexical_errors,
+                recover_lexical,
+                grouped_names,
+                deferred_bodies,
+                file_units,
+                duplicate_names,
+            },
         })
+    }
+}
+
+/// What the checks between parsing and Enter decided.
+pub struct ParseChecks {
+    /// Enter warnings that follow positioned body warnings after `-Werror`.
+    pub after_parse_werror: Vec<String>,
+    /// Leading diagnostics from javac's Enter.
+    pub type_enter_count: usize,
+    pub enter_issues: bool,
+    pub missing_types: bool,
+    pub annotations: Option<std::result::Result<module::Annotations, String>>,
+}
+
+impl ParseState {
+    /// Orders the parse diagnostics as javac reports them before Enter. Breaks with the outcome
+    /// when the round stops there.
+    pub fn before_enter(
+        &mut self,
+        session: &Session<'_>,
+        lint: &mut Lint,
+        locate: &Locate<'_>,
+        lookup: &syntax::Lookup<'_>,
+        names: &elsa::sync::FrozenVec<Box<str>>,
+    ) -> Result<ControlFlow<Outcome, ParseChecks>> {
+        let Session {
+            binary,
+            draw_diagnostics,
+            module,
+            ..
+        } = *session;
+        let release = binary.source_level;
+        let located = |file: usize, offset: usize, msg: String| locate.at(file, offset, msg);
+        let has_lexical_errors = self.has_lexical_errors;
+        let recover_lexical = self.recover_lexical;
+        let syntax_errors = self.syntax_errors;
+        let syntax_failed = self.syntax_failed;
+        let Self {
+            diagnostics,
+            errors,
+            checked,
+            enter_warnings,
+            enter_errors,
+            reported_positions,
+            source_checks,
+            warnings,
+            recoverable,
+            ..
+        } = self;
+        let mut semantic_errors = 0;
+        let mut parse_werror = false;
+        let mut after_parse_werror = vec![];
+        if release < 14 {
+            let before_parse = lint.warning_count;
+            for (file, checks) in source_checks.iter_mut().enumerate() {
+                checks.parse_warnings.sort_by_key(|w| w.0);
+                checks.parse_warnings.dedup_by_key(|w| w.0);
+                for &(offset, warning) in &checks.parse_warnings {
+                    lint.enter_warning(
+                        located(file, offset, warning.message(draw_diagnostics).into())
+                            .2
+                            .text,
+                    );
+                }
+                if !checks
+                    .enter_issues
+                    .iter()
+                    .any(|issue| issue.yield_warning())
+                {
+                    continue;
+                }
+                for issue in syntax::missing::in_order(
+                    &checks.enter_issues,
+                    syntax::missing::Phase::Declaration,
+                ) {
+                    if issue.yield_warning() {
+                        enter_warnings.push(
+                            located(
+                                file,
+                                issue.offset,
+                                lint::ParseWarning::YieldReference
+                                    .message(draw_diagnostics)
+                                    .into(),
+                            )
+                            .2
+                            .text,
+                        );
+                    }
+                }
+                checks.enter_issues.retain(|issue| {
+                    if issue.yield_warning() && issue.phase == syntax::missing::Phase::Body {
+                        warnings[file].events.push(lint::Warning {
+                            offset: issue.offset,
+                            kind: lint::WarningKind::YieldReference,
+                        });
+                    }
+                    !issue.yield_warning()
+                });
+            }
+            parse_werror = lint.werror
+                && lint.warning_count > before_parse
+                && diagnostics.is_empty()
+                && errors.is_empty();
+        }
+        if has_lexical_errors && !recover_lexical {
+            if binary.discovering() {
+                return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
+            }
+            diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
+            return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
+                &diagnostics,
+                &[],
+                &[],
+                lint,
+            ))));
+        }
+        if syntax_errors || syntax_failed {
+            let mut after_parse = vec![];
+            for (index, report) in std::mem::take(checked).into_iter().rev() {
+                let diagnostic = diagnostics.remove(index);
+                if report {
+                    after_parse.push(diagnostic);
+                }
+            }
+            if has_lexical_errors {
+                diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
+            }
+            diagnostics.extend(after_parse.into_iter().rev());
+        } else {
+            if !parse_werror || binary.stop.allows(Phase::Attr, true) {
+                let parse_count = lint.preview.warnings.len();
+                for warning in std::mem::take(enter_warnings) {
+                    lint.enter_warning(warning);
+                }
+                if parse_werror {
+                    after_parse_werror = lint.preview.warnings.split_off(parse_count);
+                }
+            }
+            semantic_errors = checked.len();
+        }
+        let type_enter_count = if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
+            reported_positions.extend(
+                enter_errors
+                    .iter()
+                    .map(|(file, offset, _)| (*file, *offset)),
+            );
+            semantic_errors += enter_errors.len();
+            let count = enter_errors.len();
+            diagnostics.splice(0..0, std::mem::take(enter_errors));
+            count
+        } else {
+            0
+        };
+        // javac continues attribution after non-syntax errors but skips flow analysis.
+        *recoverable |= semantic_errors > 0
+            && semantic_errors == diagnostics.len()
+            && binary.stop.attributes_after_error();
+        let enter_issues = (diagnostics.is_empty() || *recoverable)
+            && source_checks.iter().any(|c| !c.enter_issues.is_empty());
+        let missing_types = enter_issues
+            && source_checks
+                .iter()
+                .any(|c| c.enter_issues.iter().any(|i| i.unresolved()));
+        // Like javac, stop before Enter after syntax errors unless the stop policy overrides this.
+        if (!errors.is_empty() || syntax_failed || syntax_errors && !*recoverable) && !missing_types
+        {
+            if !diagnostics.is_empty() && !binary.discovering() {
+                return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
+                    &diagnostics,
+                    &errors,
+                    &[],
+                    lint,
+                ))));
+            }
+            if errors.len() > lint.error_limit.0 {
+                return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
+                    &[],
+                    &errors,
+                    &[],
+                    lint,
+                ))));
+            }
+            if !console::raw() {
+                for message in &errors[..errors.len().saturating_sub(1)] {
+                    diagnosticln!("{}", console::ravac_error(message));
+                }
+                return Err(errors.last().cloned().unwrap_or_default());
+            }
+            return Err(errors.join("\n"));
+        }
+        let annotations = module
+            .filter(|m| m.unit.declaration.annotated || m.unit.declaration.has_imports)
+            .map(|m| m.unit.annotations(lookup, release, names, draw_diagnostics))
+            .transpose()?;
+        if binary.discovering() {
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
+        }
+        if lint.werror
+            && !lint.preview.warnings.is_empty()
+            && diagnostics.is_empty()
+            && errors.is_empty()
+        {
+            diagnostics.push((
+                0,
+                0,
+                diagnostics::keys::Message::from(
+                    lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                )
+                .with_raw(lint::warnings_error(true)),
+            ));
+            if !parse_werror || !binary.stop.allows(Phase::Attr, true) {
+                return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
+                    &diagnostics,
+                    &[],
+                    &[],
+                    lint,
+                ))));
+            }
+        }
+        Ok(ControlFlow::Continue(ParseChecks {
+            after_parse_werror,
+            type_enter_count,
+            enter_issues,
+            missing_types,
+            annotations,
+        }))
     }
 }
