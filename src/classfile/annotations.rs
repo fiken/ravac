@@ -400,7 +400,11 @@ fn collect(
                 group.declarations.push(bytes);
             }
         } else if !on_type && !a.from_component {
-            if classes.annotation_errors {
+            // A `var` for-each variable's synthetic type keeps no type annotations.
+            if classes.annotation_errors
+                || matches!(site, Site::Local(None, ..))
+                    && targets.is_some_and(|set| set.contains("TYPE_USE"))
+            {
                 continue;
             }
             return Err(format!("@{} does not apply to {declaration}", a.name));

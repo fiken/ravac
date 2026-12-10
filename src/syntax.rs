@@ -4470,7 +4470,10 @@ impl<'a> Parser<'a> {
             self.invalid_type_use(position, DeclarationError::InterfaceExpected);
             return Ok(true);
         }
-        if prior.iter().any(|t| t.class_name().as_deref() == Some(name.as_str())) {
+        if prior
+            .iter()
+            .any(|t| t.class_name().as_deref() == Some(name.as_str()))
+        {
             self.invalid_type_use(position, DeclarationError::RepeatedInterface);
         }
         Ok(false)
@@ -8865,7 +8868,9 @@ impl<'a> Parser<'a> {
         }
         self.warnings
             .scope(&annotations, type_start..self.words[self.pos].0);
-        self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
+        // Attr gives a `var` for-each variable a synthetic type tree before its annotations.
+        let typed = ty.is_some() || self.peek() == ":";
+        self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", typed);
         let erroneous_type = !resource && self.recover_local_type(type_token, modifier_issues);
         let identity_span = (self.warnings.check_identity
             && ty
@@ -9835,7 +9840,8 @@ impl<'a> Parser<'a> {
                             p.positioned_type(&mut annotations, TypeTarget::Cast(index), false)
                         })?;
                         if !invalid_head && !self.array_cast_bound(bound_start, &bound) {
-                            invalid_head = self.interface_cast_bound(bound_start, &bound, &bounds)?;
+                            invalid_head =
+                                self.interface_cast_bound(bound_start, &bound, &bounds)?;
                         }
                         bounds.push(bound);
                     }
