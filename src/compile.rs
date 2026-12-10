@@ -3553,7 +3553,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             // javac finds nothing in an erroneous bound and reports nothing.
             if let Some(Type::Variable(var, bound)) = receiver_type.as_ref()
-                && (bound.incomplete() || self.erroneous_class_bound(var, bound))
+                && (bound.incomplete() || types::erroneous_class_formal(self.classes, var, bound))
                 && self.diagnostics.is_some()
             {
                 if loaded {

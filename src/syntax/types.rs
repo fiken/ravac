@@ -675,22 +675,6 @@ impl Type {
     }
 }
 
-impl Type {
-    /// Stands for javac's error type: a class that lookups never find, named by the type's class.
-    pub(crate) fn erroneous_class(ty: &Type) -> Type {
-        let simple = ty
-            .class_name()
-            .map(|name| {
-                name.rsplit(['/', '$'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .unwrap_or_default();
-        Type::Object(format!("<erroneous>/{simple}"))
-    }
-}
-
 pub(crate) fn map_variables(t: &Type, replace: &impl Fn(&str, &Type) -> Option<Type>) -> Type {
     map_variable_bounds(t, &mut |name, bound| replace(name, bound))
 }

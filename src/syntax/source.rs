@@ -45,7 +45,7 @@ impl HeaderReads {
 
 #[derive(Default)]
 pub struct SourceChecks {
-    /// Member types replaced by `Type::erroneous_class`.
+    /// Member types replaced by javac's error type.
     pub erroneous_declarations: bool,
     /// Classes in entering order with the start of their body.
     pub class_bodies: Vec<(usize, String, usize)>,

@@ -1598,24 +1598,6 @@ impl<'a> Context<'a, '_> {
         Ok(Some(resources::CloseError { raw, plain, thrown }))
     }
 
-    /// A class type parameter whose declared bound is missing.
-    pub(in crate::compile) fn erroneous_class_bound(
-        &self,
-        name: &str,
-        bound: &crate::syntax::VariableBound,
-    ) -> bool {
-        let Some(Ok(Some(owner))) = bound.lexical_owner().map(|o| self.classes.find(o)) else {
-            return false;
-        };
-        let erroneous = owner.erroneous_formals(None);
-        owner
-            .signature
-            .as_deref()
-            .and_then(crate::signature::formals)
-            .and_then(|(formals, _)| formals.iter().position(|(n, _)| *n == name))
-            .is_some_and(|index| erroneous.contains(&(index as u8)))
-    }
-
     pub(in crate::compile) fn missing_call(
         &mut self,
         (owner, ty): (&'a Class, Option<&Type>),
@@ -1647,7 +1629,7 @@ impl<'a> Context<'a, '_> {
             return Ok(self.diagnose_argument_expressions(args, false));
         };
         if matches!(ty, Some(Type::Variable(name, bound))
-                if bound.incomplete() || self.erroneous_class_bound(name, bound))
+                if bound.incomplete() || types::erroneous_class_formal(self.classes, name, bound))
             || args.iter().any(|arg| self.erroneous_argument(arg))
             // javac looks up `super` members of an anonymous class in its erroneous supertype.
             || !matches!(receiver, Some(Expr::Super(..)))

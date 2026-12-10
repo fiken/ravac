@@ -509,7 +509,7 @@ impl<'a> Parser<'a> {
                     && !issues.iter().any(missing::EnterIssue::unresolved)
                 {
                     self.checks.erroneous_declarations = true;
-                    Type::erroneous_class(&ty)
+                    Type::erroneous_type(ty)
                 } else {
                     ty
                 };
@@ -896,7 +896,7 @@ impl<'a> Parser<'a> {
                         && !issues.iter().any(missing::EnterIssue::unresolved)
                     {
                         self.checks.erroneous_declarations = true;
-                        Type::erroneous_class(&parameter)
+                        Type::erroneous_type(parameter)
                     } else {
                         parameter
                     };
