@@ -1510,13 +1510,20 @@ impl Parser<'_> {
                     name,
                 );
             }
+            // javac substitutes an unbounded wildcard as is, so `Sub<?>.Inner` stays reifiable.
+            let marked = mark_wildcards(qualifier);
             (self.lookup.project)(
-                qualifier,
+                &marked,
                 owner,
                 self.header_context
                     .as_ref()
                     .map(|(name, part)| (name.as_str(), *part)),
             )?
+            .map(|t| {
+                crate::syntax::types::map_variables(&t, &|name, _| {
+                    name.starts_with(WILDCARD_MARK).then_some(Type::Wildcard)
+                })
+            })
         };
         if let Some(offset) = application {
             if matches!(enclosing, Some(Type::Object(_)))
@@ -2185,4 +2192,29 @@ fn check_bound_cycles(
         }
     }
     cyclic
+}
+
+const WILDCARD_MARK: &str = "\u{2}?";
+
+/// `t` with each unbounded wildcard argument of its own classes replaced by a marker variable.
+fn mark_wildcards(t: &Type) -> Type {
+    match t {
+        Type::Parameterized(name, args) => Type::Parameterized(
+            name.clone(),
+            args.iter()
+                .enumerate()
+                .map(|(i, a)| match a {
+                    Type::Wildcard => Type::Variable(
+                        format!("{WILDCARD_MARK}{i}"),
+                        Type::Object("java/lang/Object".into()).into(),
+                    ),
+                    _ => a.clone(),
+                })
+                .collect(),
+        ),
+        Type::Member(outer, inner) => {
+            Type::Member(mark_wildcards(outer).into(), mark_wildcards(inner).into())
+        }
+        _ => t.clone(),
+    }
 }

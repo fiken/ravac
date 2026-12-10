@@ -3,6 +3,28 @@ mod common;
 use common::*;
 
 #[test]
+fn inherited_inner_classes_of_unbounded_wildcard_qualifiers_are_reifiable() {
+    compare_diagnostics(
+        "inherited-inner-wildcard-qualifier",
+        &[(
+            "B.java",
+            r#"interface Q<R> {}
+interface Rec {}
+interface URec<U extends URec<U>> extends Rec {}
+class Base<R extends Rec, U extends URec<U>, T> {
+    final class Inner implements Q<U> {}
+    Q<R> q() { return null; }
+    Object m() { return q() instanceof Sub<?, ?, ?>.Inner u ? u : null; }
+    static Object s(Base<?, ?, ?> f) { return f.q() instanceof Sub<?, ?, ?>.Inner u ? u : null; }
+}
+class Sub<R extends Rec, U extends URec<U>, T> extends Base<R, U, T> {}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn primitive_instanceof_operands_are_checked_in_every_condition() {
     compare_diagnostics(
         "primitive-instanceof-operands",
