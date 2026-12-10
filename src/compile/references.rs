@@ -868,7 +868,7 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
-    fn non_wildcard_target<'t>(&self, target: &'t Type) -> Cow<'t, Type> {
+    pub(super) fn non_wildcard_target<'t>(&self, target: &'t Type) -> Cow<'t, Type> {
         let Type::Parameterized(name, args) = target else {
             return Cow::Borrowed(target);
         };
@@ -1392,6 +1392,21 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         let invalid_params = wrong_arity || wrong_types;
+        // javac's instantiateFunctionalInterface for explicit parameters and a wildcard target.
+        if wrong_types
+            && ground.is_none()
+            && self.diagnostics.is_some()
+            && !self.probing_types
+            && let Some((reason, _)) =
+                generics::explicit_lambda_problem(self, component, &lambda.explicit_types)
+        {
+            if argument {
+                return Err(reason);
+            }
+            self.attribution_error(lambda.offset, BodyError::FunctionalTarget(reason));
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         if invalid_params {
             if self.probing_types || (!self.pool.emitting && self.diagnostics.is_none()) {
                 return Err("incompatible parameter types in lambda expression".into());

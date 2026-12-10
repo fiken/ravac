@@ -1027,3 +1027,31 @@ class Main {
     );
     assert_eq!(output, b"ok\n");
 }
+
+#[test]
+fn explicit_lambdas_report_wildcard_target_inference_like_javac() {
+    compare_diagnostics(
+        "explicit-lambda-wildcard-target",
+        &[(
+            "X.java",
+            r#"import java.util.*;
+            class A {}
+            class B {}
+            class C {}
+            class Y extends C {}
+            interface I<R, S, T> { T m(R r, S s); }
+            public class X extends A {
+                Object m(I<? extends A, ? extends B, ? extends C> i) {
+                    return m((X x1, X x2) -> { return new Y(); });
+                }
+                void foo(List<Process> list) {
+                    list.removeIf((int x) -> "");
+                }
+                void bar() {
+                    Comparator<? extends String> c = true ? (Integer i, Integer j) -> { return 0; } : (Long i, Long j) -> { return 1; };
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

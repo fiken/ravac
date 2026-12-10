@@ -784,6 +784,19 @@ impl Context<'_, '_> {
                 _ => {}
             }
         }
+        if !lambda.explicit_types.is_empty()
+            && lambda.params.len() == params.len()
+            && !clashes::same_types(&lambda.explicit_types, &params)
+            && let Some((reason, deferred)) =
+                generics::explicit_lambda_problem(self, to, &lambda.explicit_types)
+        {
+            *site = if deferred {
+                MismatchSite::LambdaResult(lambda.offset)
+            } else {
+                MismatchSite::Branch(lambda.offset)
+            };
+            return Ok(Some(reason));
+        }
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty()
                 && !clashes::same_types(&lambda.explicit_types, &params))
@@ -1189,6 +1202,15 @@ impl Context<'_, '_> {
                             site,
                             MismatchSite::LambdaResult(_) | MismatchSite::GenericLambda { .. }
                         ) && self.deferred_lambda(lambda) =>
+                    {
+                        (why, true)
+                    }
+                    // javac checks an explicit lambda's inferred ground type against the
+                    // wildcard target only in the check phase.
+                    Some(Expr::Lambda(lambda))
+                        if !lambda.explicit_types.is_empty()
+                            && matches!(site, MismatchSite::LambdaResult(at) if at == lambda.offset)
+                            && why.starts_with("(compiler.misc.inconvertible.types:") =>
                     {
                         (why, true)
                     }

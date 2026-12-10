@@ -1853,6 +1853,50 @@ pub(super) fn explicit_lambda_parameterization(
     target: &Type,
     declared: &[Type],
 ) -> Option<Type> {
+    explicit_lambda_ground(ctx, target, declared)?.filter(|ground| ground != target)
+}
+
+/// javac's instantiateFunctionalInterface failure for an explicit lambda: the reason, and
+/// whether it is only the later compatibility check with the wildcard target.
+pub(super) fn explicit_lambda_problem(
+    ctx: &Context<'_, '_>,
+    target: &Type,
+    declared: &[Type],
+) -> Option<(String, bool)> {
+    let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
+    let ground = match explicit_lambda_ground(ctx, target, declared)? {
+        Some(ground) if check_type(&ground, ctx.classes).is_ok() => ground,
+        _ => {
+            return Some((
+                format!(
+                    "(compiler.misc.no.suitable.functional.intf.inst: {})",
+                    printer.print(target)
+                ),
+                false,
+            ));
+        }
+    };
+    if assignable(ctx.classes, &ground, target).ok()? {
+        return None;
+    }
+    // javac's getTargetInfo removes the wildcards left in the inferred type.
+    Some((
+        format!(
+            "(compiler.misc.inconvertible.types: {}, {})",
+            printer.print(&ctx.non_wildcard_target(&ground)),
+            printer.print(target)
+        ),
+        true,
+    ))
+}
+
+/// The ground target inferred from an explicit lambda's parameter types (JLS 18.5.3): `None`
+/// when no inference applies, `Some(None)` when the parameter types admit no instance.
+fn explicit_lambda_ground(
+    ctx: &Context<'_, '_>,
+    target: &Type,
+    declared: &[Type],
+) -> Option<Option<Type>> {
     let Type::Parameterized(owner, args) = target else {
         return None;
     };
@@ -1880,16 +1924,20 @@ pub(super) fn explicit_lambda_parameterization(
     }
     let mut values = HashMap::default();
     for (formal, actual) in params.iter().zip(declared) {
-        target_bindings(ctx.classes, formal, actual, &mut values)?;
+        if target_bindings(ctx.classes, formal, actual, &mut values).is_none() {
+            return Some(None);
+        }
     }
     let mut inferred = args.clone();
     for (i, t) in inferred.iter_mut().enumerate() {
         if let Some(bound) = values.remove(&format!("lambda{i}")) {
-            *t = bound.resolve(ctx.classes)?;
+            let Some(bound) = bound.resolve(ctx.classes) else {
+                return Some(None);
+            };
+            *t = bound;
         }
     }
-    let ground = Type::Parameterized(owner.clone(), inferred);
-    (ground != *target).then_some(ground)
+    Some(Some(Type::Parameterized(owner.clone(), inferred)))
 }
 
 fn default_bounds<'a>(
