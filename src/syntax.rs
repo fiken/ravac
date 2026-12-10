@@ -1318,6 +1318,9 @@ struct LocalType {
     simple: String,
     binary: String,
     owner_depth: usize,
+    /// A class with an enclosing instance of a generic class, which javac's isReifiable sees
+    /// through allparams unless the type is raw.
+    generic_outer: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -1392,6 +1395,28 @@ fn import_accessible(flags: u16, declaring: &str, package: &str) -> bool {
 impl Imports {
     fn contains_local(&self, binary: &str) -> bool {
         self.local_types.iter().any(|local| local.binary == binary)
+    }
+
+    /// Whether an array of `ty` is a generic array creation, like javac's `isReifiable`.
+    fn generic_array(&self, ty: &Type) -> bool {
+        if !ty.reifiable() {
+            return true;
+        }
+        let mut element = ty;
+        while let Type::Array(inner) = element {
+            element = inner;
+        }
+        let (binary, parameterized) = match element {
+            Type::Object(binary) => (binary, false),
+            Type::Parameterized(binary, _) => (binary, true),
+            _ => return false,
+        };
+        self.local_types.iter().any(|local| {
+            local.binary == *binary
+                && local
+                    .generic_outer
+                    .is_some_and(|generic| parameterized || !generic)
+        })
     }
 
     /// Classes whose member types the file imports, which javac completes with the imports.
@@ -8120,10 +8145,15 @@ impl<'a> Parser<'a> {
                 LocalNameConflict::Shadowed(t.binary.clone())
             }
         });
+        let static_local = annotation || matches!(self.peek(), "record" | "enum" | "interface");
+        let generic_outer = (!static_local
+            && self.type_variables.values().any(|v| v.class_parameter))
+        .then(|| self.words[self.pos + 2 + usize::from(annotation)].1 == "<");
         self.imports.local_types.push(LocalType {
             simple: simple.clone(),
             binary: binary.clone(),
             owner_depth,
+            generic_outer,
         });
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
@@ -9513,7 +9543,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if matches!(ty, Type::Array(_)) && !ty.reifiable() {
+        if matches!(ty, Type::Array(_)) && self.imports.generic_array(&ty) {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
         Ok(Expr::ArrayInit(

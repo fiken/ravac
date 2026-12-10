@@ -1809,7 +1809,7 @@ impl Parser<'_> {
             );
             return Ok(Expr::erroneous(offset));
         }
-        if !ty.reifiable() {
+        if self.imports.generic_array(&ty) {
             self.invalid_type_use(offset, DeclarationError::GenericArray);
         }
         Ok(Expr::NewArray(ty, lengths, levels))
