@@ -23,8 +23,8 @@ sys.path[:0] = [str(HERE / "ecj"), str(HERE / "libraries")]
 import common  # noqa: E402
 import ecj  # noqa: E402
 
-# Libraries exercise the forked build (32 files or more) and the serial one.
-LIBRARY_VARIANTS = {"default": {}, "jobs1": {"RAVAC_JOBS": "1"}}
+# Libraries exercise the forked build (32 files or more), the serial one and eager bodies.
+LIBRARY_VARIANTS = {"default": {}, "jobs1": {"RAVAC_JOBS": "1"}, "nodefer": {"RAVAC_DEFER": "0"}}
 
 
 def snapshot(out):
