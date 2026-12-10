@@ -3186,6 +3186,7 @@ GenericTypeTest.test0986
 GenericTypeTest.test0987
 GenericTypeTest.test0988
 GenericTypeTest.test0989
+GenericTypeTest.test0990
 GenericTypeTest.test0991
 GenericTypeTest.test0992
 GenericTypeTest.test0993
