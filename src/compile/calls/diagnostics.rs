@@ -1944,6 +1944,21 @@ impl<'a> Context<'a, '_> {
                 Some(mismatch.clone()),
                 None,
             )
+        } else if let Expr::Call(_, _, _, None, Some(site)) = &args[index]
+            && !(method.generic() && !method.fixed_parameters)
+            && let Some([error]) = self.diagnostics.as_deref().and_then(|errors| errors.get(first..))
+            && error.offset == site.arguments
+            && let BodyError::TargetMismatch { reason, .. } = &error.kind
+            && let Some((vars, why)) = reason
+                .strip_prefix("(compiler.misc.infer.no.conforming.assignment.exists: ")
+                .and_then(|rest| rest.split_once(", "))
+            && !vars.split(',').any(|v| {
+                why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                    .any(|word| word == v)
+            })
+        {
+            // javac's check of the partially inferred argument fails the enclosing call too.
+            (reason.clone(), None, None)
         } else if let Some((actual, reason)) = result_failure {
             (reason, None, Some(actual))
         } else if self.has_nested_callback(&args[index])

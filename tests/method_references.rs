@@ -1062,3 +1062,28 @@ fn narrowing_reference_returns_are_inconvertible_types() {
         &[],
     );
 }
+
+#[test]
+fn failed_partially_inferred_arguments_fail_the_enclosing_call() {
+    compare_diagnostics(
+        "partial-argument-failure",
+        &[(
+            "TypeInferenceError.java",
+            r#"import java.util.*;
+            import java.util.function.*;
+            import java.util.stream.*;
+            public class TypeInferenceError {
+                void test() {
+                    Optional<Stream<Object>> s = Optional.empty();
+                    map(s, Stream::count);
+                    assertThat(map(s, Stream::count));
+                }
+                private <T> OptionalInt map(Optional<T> o, ToIntFunction<T> mapper) {
+                    return OptionalInt.empty();
+                }
+                private void assertThat(OptionalInt o) {}
+            }"#,
+        )],
+        &[],
+    );
+}
