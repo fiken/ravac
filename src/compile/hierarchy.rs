@@ -313,11 +313,7 @@ pub(crate) fn check_interface_bounds(
                 let left = args(previous);
                 let right = args(&ty);
                 let name = classes.qualified_name(&name);
-                report(if raw {
-                    format!("compiler.err.cant.inherit.diff.arg: {name}, {left}, {right}")
-                } else {
-                    format!("cannot inherit {name} with both <{left}> and <{right}>")
-                });
+                report(crate::messages::diag!(raw, "compiler.err.cant.inherit.diff.arg", name, left, right));
                 // javac's log keeps only the first error at a position.
                 return Ok(());
             }
@@ -585,11 +581,7 @@ pub(super) fn check_supertype_kinds(
                 attributed.push((
                     1,
                     site.offset,
-                    if raw {
-                        "compiler.err.generic.throwable"
-                    } else {
-                        "a generic class cannot extend Throwable"
-                    }
+                    crate::messages::diag!(raw, "compiler.err.generic.throwable")
                     .into(),
                 ));
             }
@@ -607,11 +599,7 @@ pub(super) fn check_supertype_kinds(
                 attributed.push((
                     0,
                     sites.declaration,
-                    if raw {
-                        "compiler.err.enum.types.not.extensible"
-                    } else {
-                        "cannot subclass an enum"
-                    }
+                    crate::messages::diag!(raw, "compiler.err.enum.types.not.extensible")
                     .into(),
                 ));
             }

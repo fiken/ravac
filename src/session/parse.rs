@@ -209,11 +209,7 @@ impl<'s> Parsed<'s> {
                         let info = group.iter().position(|c| c.name.ends_with("package-info"));
                         if let Some((name, offset)) = package.clone() {
                             if let Some(annotated) = package_infos.get_mut(&name) {
-                                let message = if draw_diagnostics {
-                                    format!("compiler.warn.pkg-info.already.seen: {name}")
-                                } else {
-                                    format!("warning: a package-info.java file has already been seen for package {name}")
-                                };
+                                let message = crate::lint::warn(draw_diagnostics, None, "compiler.warn.pkg-info.already.seen", &[&name]);
                                 enter_warnings.push(located(i, offset, message).2.text);
                                 // Like javac's `Annotate`, allow only one set of annotations per package.
                                 if let Some(index) = info
@@ -236,11 +232,7 @@ impl<'s> Parsed<'s> {
                             && let Some(index) = group.iter().position(|c| c.name.ends_with("package-info"))
                         {
                             let offset = group[index].annotations[0].offset.unwrap_or(0);
-                            let message = if draw_diagnostics {
-                                "compiler.err.pkg.annotations.sb.in.package-info.java"
-                            } else {
-                                "package annotations should be in file package-info.java"
-                            };
+                            let message = crate::messages::diag!(draw_diagnostics, "compiler.err.pkg.annotations.sb.in.package-info.java");
                             enter_errors.push(located(i, offset, message.into()));
                             group.remove(index);
                         }
@@ -254,11 +246,7 @@ impl<'s> Parsed<'s> {
                             group.push(syntax::Class::package_info(&package, vec![], Default::default()));
                         }
                         if let Some((offset, owner)) = &other_module {
-                            let message = if draw_diagnostics {
-                                format!("compiler.err.package.in.other.module: {owner}")
-                            } else {
-                                format!("package exists in another module: {owner}")
-                            };
+                            let message = crate::messages::diag!(draw_diagnostics, "compiler.err.package.in.other.module", owner);
                             enter_errors.push(located(i, *offset, message));
                             // javac enters the classes in the unnamed module's package, which the
                             // module's own package hides from every lookup.

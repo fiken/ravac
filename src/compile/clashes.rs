@@ -863,11 +863,7 @@ pub(super) fn check(
         if let Some(m) = enum_finalize(class, group, n) {
             errors.push((
                 m.site(),
-                if raw {
-                    "compiler.err.enum.no.finalize".into()
-                } else {
-                    "enums cannot have finalize methods".into()
-                },
+                crate::messages::diag!(raw, "compiler.err.enum.no.finalize"),
             ));
             continue;
         }
@@ -964,12 +960,7 @@ pub(super) fn check(
                         override_errors.push((
                             site,
                             at.get() as usize - 1,
-                            if raw {
-                                "compiler.err.method.does.not.override.superclass".into()
-                            } else {
-                                "method does not override or implement a method from a supertype"
-                                    .into()
-                            },
+                            crate::messages::diag!(raw, "compiler.err.method.does.not.override.superclass"),
                         ));
                     }
                 }

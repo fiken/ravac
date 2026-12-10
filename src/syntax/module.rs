@@ -1,5 +1,6 @@
 //! Parser for module declarations (`module-info.java`, JLS 7.7).
 
+use crate::messages::diag;
 use super::{Source, identifier};
 
 /// A name with the position javac reports for it: the last dot of a qualified
@@ -80,18 +81,13 @@ pub enum ModuleSyntaxError {
 impl ModuleSyntaxError {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
-            (Self::Expected(token), true) => format!("compiler.err.expected: {token}"),
-            (Self::Expected(token), false) => format!("{token} expected"),
+            (Self::Expected(token), _) => diag!(raw, "compiler.err.expected", token),
             (Self::ExpectedIdentifier, true) => "compiler.err.expected: token.identifier".into(),
             (Self::ExpectedIdentifier, false) => "<identifier> expected".into(),
             (Self::EndOfInput, true) => "compiler.err.expected: token.end-of-input".into(),
             (Self::EndOfInput, false) => "reached end of file while parsing".into(),
-            (Self::PrematureEnd, true) => "compiler.err.premature.eof".into(),
-            (Self::PrematureEnd, false) => "reached end of file while parsing".into(),
-            (Self::PackageDeclaration, true) => "compiler.err.no.pkg.in.module-info.java".into(),
-            (Self::PackageDeclaration, false) => {
-                "package declarations not allowed in file module-info.java".into()
-            }
+            (Self::PrematureEnd, _) => diag!(raw, "compiler.err.premature.eof"),
+            (Self::PackageDeclaration, _) => diag!(raw, "compiler.err.no.pkg.in.module-info.java"),
             (Self::TransitiveBaseFeature(release), true) => format!(
                 "compiler.err.feature.not.supported.in.source.plural: (compiler.misc.feature.java.base.transitive), {release}, 25"
             ),
@@ -106,10 +102,8 @@ impl ModuleSyntaxError {
                 "modifier {} not allowed here",
                 if *transitive { "transitive" } else { "static" }
             ),
-            (Self::InvalidDirective, true) => "compiler.err.invalid.module.directive".into(),
-            (Self::InvalidDirective, false) => "module directive keyword or '}' expected".into(),
-            (Self::RepeatedModifier, true) => "compiler.err.repeated.modifier".into(),
-            (Self::RepeatedModifier, false) => "repeated modifier".into(),
+            (Self::InvalidDirective, _) => diag!(raw, "compiler.err.invalid.module.directive"),
+            (Self::RepeatedModifier, _) => diag!(raw, "compiler.err.repeated.modifier"),
             (Self::Import, _) => {
                 "ravac: only type imports are supported in module declarations".into()
             }

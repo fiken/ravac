@@ -1,3 +1,4 @@
+use crate::messages::diag;
 use super::{Classes, DeclarationError, Type, TypePrinter};
 
 pub(crate) enum SupertypeKind {
@@ -23,17 +24,11 @@ impl SupertypeKind {
 
     pub fn message(&self, classes: &Classes<'_>, raw: bool) -> String {
         match (self, raw) {
-            (Self::Interface, true) => "compiler.err.intf.expected.here".into(),
-            (Self::Interface, false) => "expected an interface".into(),
-            (Self::Class, true) => "compiler.err.no.intf.expected.here".into(),
-            (Self::Class, false) => "expected a superclass".into(),
+            (Self::Interface, _) => diag!(raw, "compiler.err.intf.expected.here"),
+            (Self::Class, _) => diag!(raw, "compiler.err.no.intf.expected.here"),
             (Self::Final(name), _) => {
                 let name = classes.qualified_name(name);
-                if raw {
-                    format!("compiler.err.cant.inherit.from.final: {name}")
-                } else {
-                    format!("cannot inherit from final class {name}")
-                }
+                crate::messages::diag!(raw, "compiler.err.cant.inherit.from.final", name)
             }
         }
     }
@@ -59,11 +54,7 @@ impl TypeArity {
         match self {
             Self::NonGeneric(name) => {
                 let name = TypePrinter::new(classes).qualified(raw).class_name(name);
-                if raw {
-                    format!("compiler.err.type.doesnt.take.params: {name}")
-                } else {
-                    format!("type {name} does not take parameters")
-                }
+                crate::messages::diag!(raw, "compiler.err.type.doesnt.take.params", name)
             }
             Self::Expected(n) if raw => format!("compiler.err.wrong.number.type.args: {n}"),
             Self::Expected(n) => format!("wrong number of type arguments; required {n}"),

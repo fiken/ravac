@@ -70,11 +70,7 @@ pub enum Check {
 pub(super) fn access_through_message(classes: &Classes, c: &str, owner: &str, raw: bool) -> String {
     let name = classes.qualified_name(c);
     let owner = classes.qualified_name(owner);
-    if raw {
-        format!("compiler.err.not.def.access.class.intf.cant.access: {name}, {owner}")
-    } else {
-        format!("{name} is inaccessible through {owner}")
-    }
+    crate::messages::diag!(raw, "compiler.err.not.def.access.class.intf.cant.access", name, owner)
 }
 
 /// javac's `report.access` or `not.def.public.cant.access` for an inaccessible class.
@@ -690,11 +686,7 @@ pub fn check(
                         continue;
                     }
                     let p = p.replace('/', ".");
-                    if raw {
-                        format!("compiler.err.doesnt.exist: {p}")
-                    } else {
-                        format!("package {p} does not exist")
-                    }
+                    crate::messages::diag!(raw, "compiler.err.doesnt.exist", p)
                 }
                 Check::Static {
                     owner,
@@ -726,19 +718,11 @@ pub fn check(
                         format!("cannot find static member {member} in {name}")
                     }
                 }
-                Check::StaticOwner => if raw {
-                    "compiler.err.static.imp.only.classes.and.interfaces"
-                } else {
-                    "static import only from classes and interfaces"
-                }
+                Check::StaticOwner => crate::messages::diag!(raw, "compiler.err.static.imp.only.classes.and.interfaces")
                 .into(),
                 Check::Canonical(c) => {
                     let name = classes.qualified_name(c);
-                    if raw {
-                        format!("compiler.err.import.requires.canonical: {name}")
-                    } else {
-                        format!("import requires canonical name {name}")
-                    }
+                    crate::messages::diag!(raw, "compiler.err.import.requires.canonical", name)
                 }
                 Check::Access(c) => access_message(classes, c, raw)?,
                 Check::AccessThrough(c, owner) => access_through_message(classes, c, owner, raw),
@@ -752,11 +736,7 @@ pub fn check(
                     }
                 }
                 Check::DeclaredHere(name) => {
-                    if raw {
-                        format!("compiler.err.already.defined.this.unit: {name}")
-                    } else {
-                        format!("{name} is already defined in this compilation unit")
-                    }
+                    crate::messages::diag!(raw, "compiler.err.already.defined.this.unit", name)
                 }
                 Check::Ambiguous {
                     simple,
@@ -764,25 +744,13 @@ pub fn check(
                     other,
                 } => ambiguous_type_message(classes, simple, first, other, raw)?,
                 Check::ModuleNotFound(name) => {
-                    if raw {
-                        format!("compiler.err.import.module.not.found: {name}")
-                    } else {
-                        format!("imported module not found: {name}")
-                    }
+                    crate::messages::diag!(raw, "compiler.err.import.module.not.found", name)
                 }
                 Check::ModuleNotRead(Some(reader), name) => {
-                    if raw {
-                        format!("compiler.err.import.module.does.not.read: {reader}, {name}")
-                    } else {
-                        format!("module {reader} does not read: {name}")
-                    }
+                    crate::messages::diag!(raw, "compiler.err.import.module.does.not.read", reader, name)
                 }
                 Check::ModuleNotRead(None, name) => {
-                    if raw {
-                        format!("compiler.err.import.module.does.not.read.unnamed: {name}")
-                    } else {
-                        format!("unnamed module does not read: {name}")
-                    }
+                    crate::messages::diag!(raw, "compiler.err.import.module.does.not.read.unnamed", name)
                 }
             };
             report(file, *offset, msg);

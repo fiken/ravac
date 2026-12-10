@@ -1,3 +1,4 @@
+use crate::messages::diag;
 use super::*;
 use crate::classpath::Classes;
 use crate::diagnostics::{TypePrinter, bounds::TypeArity};
@@ -139,8 +140,7 @@ pub(crate) fn package_message(
         (true, false) => {
             crate::diagnostics::missing_symbol("class", absent, Some(("package", &name)))
         }
-        (false, true) => format!("compiler.err.doesnt.exist: {name}"),
-        (false, false) => format!("package {name} does not exist"),
+        (false, _) => diag!(raw, "compiler.err.doesnt.exist", name),
     })
 }
 
@@ -997,11 +997,7 @@ impl EnterIssue {
             }
             Problem::PackageClash(package) => {
                 let name = package.replace('/', ".");
-                return Ok(Some(if raw {
-                    format!("compiler.err.pkg.clashes.with.class.of.same.name: {name}")
-                } else {
-                    format!("package {name} clashes with class of same name")
-                }));
+                return Ok(Some(crate::messages::diag!(raw, "compiler.err.pkg.clashes.with.class.of.same.name", name)));
             }
             Problem::ClassClash { class, kind } => {
                 let name = class.replace('/', ".");
@@ -1723,11 +1719,7 @@ impl Receiver {
             match class {
                 Some(class) if class.anonymous.is_some() => {
                     let parent = classes.qualified_name(class.anonymous_parent());
-                    if raw {
-                        format!("compiler.misc.anonymous.class: {parent}")
-                    } else {
-                        format!("<anonymous {parent}>")
-                    }
+                    crate::messages::diag!(raw, "compiler.misc.anonymous.class", parent)
                 }
                 _ => TypePrinter::new(classes).print(ty),
             }
@@ -1789,12 +1781,7 @@ impl Receiver {
             (Self::StaticOuter, false) => {
                 "non-static variable this cannot be referenced from a static context".into()
             }
-            (Self::TopLevelConstructor, true) => {
-                "compiler.err.receiver.parameter.not.applicable.constructor.toplevel.class".into()
-            }
-            (Self::TopLevelConstructor, false) => {
-                "receiver parameters not applicable for constructors of top-level classes".into()
-            }
+            (Self::TopLevelConstructor, _) => diag!(raw, "compiler.err.receiver.parameter.not.applicable.constructor.toplevel.class"),
         }
     }
 }

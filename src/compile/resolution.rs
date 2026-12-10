@@ -212,11 +212,7 @@ impl Notes {
                 TypePrinter::new(classes).plain()
             }
         };
-        let no_args = if raw {
-            "compiler.misc.no.args"
-        } else {
-            "no arguments"
-        };
+        let no_args = crate::messages::diag!(raw, "compiler.misc.no.args");
         let types = |types: &[Type]| {
             if types.is_empty() {
                 no_args.to_owned()
@@ -272,11 +268,7 @@ impl Notes {
                         return printer().print(&clauses.plain_type(ty, scope));
                     }
                     if ctx.deferred_result(arg) {
-                        (if raw {
-                            "compiler.misc.type.none"
-                        } else {
-                            "<none>"
-                        })
+                        (crate::messages::diag!(raw, "compiler.misc.type.none"))
                         .to_owned()
                     } else {
                         if *ty == Type::Null && !raw {
@@ -407,13 +399,9 @@ impl Notes {
         } else {
             Vec::new()
         };
-        let empty = if raw {
-            "compiler.misc.no.args"
-        } else {
-            "no arguments"
-        };
+        let empty = crate::messages::diag!(raw, "compiler.misc.no.args");
         let args = if actual.is_empty() {
-            empty.into()
+            empty.clone()
         } else {
             TypePrinter::new(classes).qualified(raw).print_types(actual)
         };
@@ -424,7 +412,7 @@ impl Notes {
             if candidates.is_empty() { -1 } else { 0 },
             phase,
             &args,
-            empty,
+            &empty,
             candidates,
             String::new(),
         );

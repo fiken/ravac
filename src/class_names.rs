@@ -150,18 +150,10 @@ pub(crate) fn message(
         Collision::Filename(message) => message.clone(),
         Collision::Duplicate(binary) => {
             let name = classes.qualified_name(binary);
-            if raw {
-                format!("compiler.err.duplicate.class: {name}")
-            } else {
-                format!("duplicate class: {name}")
-            }
+            crate::messages::diag!(raw, "compiler.err.duplicate.class", name)
         }
         Collision::Binary(first, second) => {
-            if raw {
-                format!("compiler.err.same.binary.name: {first}, {second}")
-            } else {
-                format!("classes: {first} and {second} have the same binary name")
-            }
+            crate::messages::diag!(raw, "compiler.err.same.binary.name", first, second)
         }
         Collision::Defined(name) => defined(classes.get(name)?, classes, raw)?,
     })
@@ -257,11 +249,7 @@ pub(crate) fn defined(
             .rsplit_once('/')
             .map(|(p, _)| p.replace('/', "."))
             .unwrap_or_else(|| {
-                if raw {
-                    "compiler.misc.unnamed.package"
-                } else {
-                    "unnamed package"
-                }
+                crate::messages::diag!(raw, "compiler.misc.unnamed.package")
                 .to_owned()
             });
         ("package", package)

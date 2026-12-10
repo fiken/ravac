@@ -476,11 +476,7 @@ fn check_uses(
                     site.validation_order(),
                     true,
                     arg.offset,
-                    if raw {
-                        format!("compiler.err.duplicate.annotation.member.value: {key}, {name}")
-                    } else {
-                        format!("duplicate @{name} element {key}")
-                    },
+                    crate::messages::diag!(raw, "compiler.err.duplicate.annotation.member.value", key, name),
                 ));
             }
         }

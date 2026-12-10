@@ -201,11 +201,7 @@ pub(super) fn identity_parameters(
 fn failure_cause(bytes: &[u8], ty: &str, error: &str, raw: bool) -> Result<String> {
     let mut r = Reader(bytes);
     if r.u4().ok() != Some(0xcafebabe) {
-        return Ok(if raw {
-            "compiler.misc.illegal.start.of.class.file"
-        } else {
-            "illegal start of class file"
-        }
+        return Ok(crate::messages::diag!(raw, "compiler.misc.illegal.start.of.class.file")
         .into());
     }
     r.bytes(4)?;
@@ -216,11 +212,7 @@ fn failure_cause(bytes: &[u8], ty: &str, error: &str, raw: bool) -> Result<Strin
         return Ok(error.into());
     }
     let actual = actual.replace('/', ".");
-    Ok(if raw {
-        format!("compiler.misc.class.file.wrong.class: {actual}")
-    } else {
-        format!("class file contains wrong class: {actual}")
-    })
+    Ok(crate::messages::diag!(raw, "compiler.misc.class.file.wrong.class", actual))
 }
 
 impl Classes<'_> {
@@ -278,10 +270,8 @@ impl Classes<'_> {
                     let reason = if reason {
                         Some(if let Err(error) = found {
                             self.annotation_class_failure(ty, &error, raw)
-                        } else if raw {
-                            format!("compiler.misc.class.file.not.found: {missing_name}")
                         } else {
-                            format!("class file for {missing_name} not found")
+                            crate::messages::diag!(raw, "compiler.misc.class.file.not.found", missing_name)
                         })
                     } else {
                         None

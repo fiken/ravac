@@ -231,11 +231,7 @@ impl Selection {
             return Report::default();
         }
         let actual = unit.name();
-        let message = if raw {
-            format!("compiler.err.module.name.mismatch: {actual}, {name}")
-        } else {
-            format!("module name {actual} does not match expected name {name}")
-        };
+        let message = crate::messages::diag!(raw, "compiler.err.module.name.mismatch", actual, name);
         self.descriptor_error(
             unit.located(
                 if self.explicit {

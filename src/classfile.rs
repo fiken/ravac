@@ -10,6 +10,7 @@ pub(crate) use debug::DebugOptions;
 mod annotations;
 mod module;
 mod pool;
+use crate::messages::diag;
 use pool::Constant;
 pub use pool::{ConstantPool, PrimitiveLabel};
 mod class_gen;
@@ -37,12 +38,8 @@ pub enum Limit {
 impl Limit {
     pub fn message(&self, raw: bool) -> String {
         match (self, raw) {
-            (Self::Pool, true) => "compiler.err.limit.pool".into(),
-            (Self::Pool, false) => "too many constants".into(),
-            (Self::Utf8(prefix), true) => format!("compiler.err.limit.string.overflow: {prefix}"),
-            (Self::Utf8(prefix), false) => format!(
-                "UTF8 representation for string \"{prefix}...\" is too long for the constant pool"
-            ),
+            (Self::Pool, _) => diag!(raw, "compiler.err.limit.pool"),
+            (Self::Utf8(prefix), _) => diag!(raw, "compiler.err.limit.string.overflow", prefix),
         }
     }
 }

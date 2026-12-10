@@ -70,7 +70,8 @@ def main():
     for jdk in JDKS:
         for key, template in templates(jdk):
             for fragment in fragments(template):
-                if len(fragment) >= args.min:
+                # A lone token, such as an option name, is not prose.
+                if len(fragment) >= args.min and " " in fragment:
                     wanted.setdefault(fragment, key)
     files = sorted(p for p in args.src.rglob("*") if p.suffix in (".rs", ".java"))
     hits = {}

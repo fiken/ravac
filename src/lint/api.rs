@@ -77,13 +77,9 @@ impl Deprecation {
 
     pub fn message(&self, raw: bool) -> String {
         let owner = if self.owner.is_empty() {
-            if raw {
-                "compiler.misc.unnamed.package"
-            } else {
-                "unnamed package"
-            }
+            crate::messages::diag!(raw, "compiler.misc.unnamed.package")
         } else {
-            &self.owner
+            self.owner.clone()
         };
         if raw {
             let suffix = if self.removal { ".for.removal" } else { "" };
@@ -545,13 +541,7 @@ pub(super) fn restricted_message(
 
     let name = classes.display_name(&owner.name, raw);
     let symbol = crate::diagnostics::display_method_symbol(classes, method, &method.name, raw);
-    let mut message = if raw {
-        format!("compiler.warn.restricted.method: {name}, {symbol}")
-    } else {
-        format!(
-            "warning: [restricted] {name}.{symbol} is a restricted method.\n  (Restricted methods are unsafe and, if used incorrectly, might crash the Java runtime or corrupt memory)"
-        )
-    };
+    let mut message = crate::lint::warn(raw, Some("restricted"), "compiler.warn.restricted.method", &[&name, &symbol]);
     if (!raw || classes.where_clauses)
         && let Some((_, params)) = method
             .binary_signature

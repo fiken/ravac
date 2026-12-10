@@ -86,9 +86,5 @@ pub(super) fn message(
             declaration.push('>');
         }
     }
-    generic.then(|| if raw {
-        format!("compiler.warn.raw.class.use: {usage}, {declaration}")
-    } else {
-        format!("warning: [rawtypes] found raw type: {usage} (missing type arguments for {declaration})")
-    })
+    generic.then(|| crate::lint::warn(raw, Some("rawtypes"), "compiler.warn.raw.class.use", &[&usage, &declaration]))
 }

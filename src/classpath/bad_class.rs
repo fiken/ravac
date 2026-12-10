@@ -116,13 +116,7 @@ impl Classes<'_> {
         let cause = match member {
             BadMember::ConstantType(ty) => {
                 let ty = self.display_name(ty, raw);
-                if raw {
-                    format!("compiler.misc.bad.constant.value.type: {ty}")
-                } else {
-                    format!(
-                        "variable of type '{ty}' cannot have a constant value, but has one specified"
-                    )
-                }
+                crate::messages::diag!(raw, "compiler.misc.bad.constant.value.type", ty)
             }
             BadMember::Field(index) => {
                 let field = &class.fields[*index];
@@ -177,9 +171,5 @@ fn bad_flags_message(flags: u16, kind: &str, member: &str, raw: bool) -> String 
     .filter_map(|(bit, name)| (flags & (1 << bit) != 0).then_some(name))
     .collect::<Vec<_>>()
     .join(" ");
-    if raw {
-        format!("compiler.misc.illegal.flag.combo: {flags}, {kind}, {member}")
-    } else {
-        format!("class file contains illegal flag combination {flags} for {kind} {member}")
-    }
+    crate::messages::diag!(raw, "compiler.misc.illegal.flag.combo", flags, kind, member)
 }

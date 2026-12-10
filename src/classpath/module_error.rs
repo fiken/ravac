@@ -1,4 +1,5 @@
 //! Class-file diagnostics when the output directory contains an unreadable module descriptor.
+use crate::messages::diag;
 use crate::classformat::{Reader, read_pool};
 use std::path::Path;
 
@@ -15,16 +16,9 @@ enum Cause {
 impl Cause {
     fn message(&self, path: &Path, raw: bool) -> String {
         match (self, raw) {
-            (Self::Magic, true) => "compiler.misc.illegal.start.of.class.file".into(),
-            (Self::Magic, false) => "illegal start of class file".into(),
-            (Self::SuperClass, true) => "compiler.misc.module.info.invalid.super.class".into(),
-            (Self::SuperClass, false) => "module-info with invalid super class".into(),
-            (Self::OldVersion(major, minor), true) => {
-                format!("compiler.misc.anachronistic.module.info: {major}, {minor}")
-            }
-            (Self::OldVersion(major, minor), false) => {
-                format!("module declaration found in version {major}.{minor} classfile")
-            }
+            (Self::Magic, _) => diag!(raw, "compiler.misc.illegal.start.of.class.file"),
+            (Self::SuperClass, _) => diag!(raw, "compiler.misc.module.info.invalid.super.class"),
+            (Self::OldVersion(major, minor), _) => diag!(raw, "compiler.misc.anachronistic.module.info", major, minor),
             (Self::WrongVersion(major, minor, max), true) => {
                 format!("compiler.misc.wrong.version: {major}, {minor}, {max}, 0")
             }
@@ -38,12 +32,7 @@ impl Cause {
                 "bad constant pool index in {}\n      index {index} is not within pool size {size}.",
                 path.display()
             ),
-            (Self::PoolTag(tag, offset), true) => {
-                format!("compiler.misc.unexpected.const.pool.tag.at: {tag}, {offset}")
-            }
-            (Self::PoolTag(tag, offset), false) => {
-                format!("unexpected constant pool tag: {tag} at {offset}")
-            }
+            (Self::PoolTag(tag, offset), _) => diag!(raw, "compiler.misc.unexpected.const.pool.tag.at", tag, offset),
             (Self::NameMismatch(name), true) => {
                 format!("compiler.misc.module.name.mismatch: {name}, <error>")
             }

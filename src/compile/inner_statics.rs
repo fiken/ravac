@@ -1,3 +1,4 @@
+use crate::messages::diag;
 use super::*;
 
 pub(crate) fn check_inner_statics(
@@ -56,12 +57,7 @@ pub(crate) fn check_inner_statics(
             name.reverse();
             let name = name.join(".");
             let message = match (&kind, raw) {
-                (InnerStatic::Enum, true) => {
-                    "compiler.err.static.declaration.not.allowed.in.inner.classes".into()
-                }
-                (InnerStatic::Enum, false) => {
-                    "static declarations not allowed in inner classes".into()
-                }
+                (InnerStatic::Enum, _) => diag!(raw, "compiler.err.static.declaration.not.allowed.in.inner.classes"),
                 (InnerStatic::Annotation { .. }, _) => {
                     crate::diagnostics::DeclarationError::LocalAnnotation.message(raw)
                 }
@@ -69,8 +65,7 @@ pub(crate) fn check_inner_statics(
                     crate::diagnostics::DeclarationError::IllegalModifier("static".into())
                         .message(raw)
                 }
-                (_, true) => format!("compiler.err.icls.cant.have.static.decl: {name}"),
-                (_, false) => format!("Illegal static declaration in inner class {name}"),
+                (_, _) => diag!(raw, "compiler.err.icls.cant.have.static.decl", name),
             };
             let late = in_body || matches!(kind, InnerStatic::Field(_) | InnerStatic::Member);
             let host = if late {
