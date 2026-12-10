@@ -1056,18 +1056,85 @@ impl Libraries {
         self.bad_classes.len()
     }
 
-    /// State that produces or controls later diagnostics. Excludes pure caches.
-    pub fn noise(&self, out: &mut Vec<usize>) {
-        let path = self.path.borrow();
-        out.extend([
-            path.preview_classes.len(),
-            path.sources.pending.len(),
-            self.unknown_target_classes.borrow().len(),
-            self.annotation_members.borrow().len(),
-            self.bad_classes.len(),
-            self.legacy_packages.borrow().len(),
-        ]);
+    /// State that produces or controls later diagnostics.
+    pub fn noise(&self) -> LibraryNoise {
+        // Every field is named so that a new one must be classified.
+        let Self {
+            path,
+            unknown_target_classes,
+            annotation_members,
+            bad_classes,
+            legacy_packages,
+            // Caches and settings.
+            source_output: _,
+            stop: _,
+            policy: _,
+            package_info_always: _,
+            dump_modifiers: _,
+            verbose_resolution: _,
+            deduplicate_lambdas: _,
+            dump_lambda_deduplication: _,
+            emit_parameters: _,
+            debug: _,
+            compiler_level: _,
+            source_level: _,
+            target_level: _,
+            preview: _,
+            fail_complete: _,
+            concat_mode: _,
+            null_check_outer_this: _,
+            optimize_outer_this: _,
+            modules: _,
+            system_count: _,
+            platform_level: _,
+            missing: _,
+            loaded: _,
+            loaded_late: _,
+            lint_classfile: _,
+            lint_restricted: _,
+        } = self;
+        let path = path.borrow();
+        LibraryNoise {
+            preview_classes: path.preview_classes.len(),
+            pending_sources: path.sources.pending.len(),
+            unknown_target_classes: unknown_target_classes.borrow().len(),
+            annotation_members: annotation_members.borrow().len(),
+            bad_classes: bad_classes.len(),
+            legacy_packages: legacy_packages.borrow().len(),
+        }
     }
+}
+
+/// Sizes of the `Libraries` state that produces or controls later diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryNoise {
+    preview_classes: usize,
+    pending_sources: usize,
+    unknown_target_classes: usize,
+    annotation_members: usize,
+    bad_classes: usize,
+    legacy_packages: usize,
+}
+
+/// Like `LibraryNoise` for source state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassNoise {
+    libraries: LibraryNoise,
+    reported_pattern_features: u8,
+    primitive_pattern_classes: usize,
+    generate_failed: bool,
+    compressed_diagnostics: bool,
+    qualified_parents: usize,
+    preview_errors: usize,
+    plain_attr: usize,
+    plain_failure: bool,
+    lambda_notes: usize,
+    lower_errors: usize,
+    erasure_errors: usize,
+    plain_flow: usize,
+    warnings: usize,
+    recovered_supers: usize,
+    reported_bad_sources: usize,
 }
 
 pub enum FieldSearch<'b> {
@@ -1246,27 +1313,98 @@ impl<'a> Classes<'a> {
     }
 
     /// Like `Libraries::noise` for source state.
-    pub fn noise(&self, out: &mut Vec<usize>) {
-        self.libraries.noise(out);
-        out.extend([
-            usize::from(self.reported_pattern_features.get()),
-            self.primitive_pattern_classes.borrow().len(),
-            usize::from(self.generate_failed.get()),
-            usize::from(self.compressed_diagnostics.get()),
-            self.qualified_parents
-                .as_ref()
-                .map_or(0, |p| p.borrow().len()),
-            self.preview_errors.borrow().len(),
-            self.plain_attr.borrow().len(),
-            usize::from(self.plain_failure.borrow().is_some()),
-            self.lambda_notes.borrow().len(),
-            self.lower_errors.borrow().len(),
-            self.erasure_errors.borrow().len(),
-            self.plain_flow.borrow().len(),
-            self.warnings.borrow().len(),
-            self.recovered_supers.len(),
-            self.bad_sources.values().filter(|s| s.reported()).count(),
-        ]);
+    pub fn noise(&self) -> ClassNoise {
+        // Every field is named so that a new one must be classified.
+        let Self {
+            libraries,
+            reported_pattern_features,
+            primitive_pattern_classes,
+            generate_failed,
+            compressed_diagnostics,
+            qualified_parents,
+            preview_errors,
+            plain_attr,
+            plain_failure,
+            lambda_notes,
+            lower_errors,
+            erasure_errors,
+            plain_flow,
+            warnings,
+            recovered_supers,
+            bad_sources,
+            // Caches, code generation state and settings.
+            duplicate_methods: _,
+            where_clauses: _,
+            disambiguate_tvars: _,
+            simple_names: _,
+            diagnostic_sources: _,
+            recover_missing: _,
+            entered_with_errors: _,
+            annotation_errors: _,
+            synthetic_helpers: _,
+            access_numbers: _,
+            access_placeholders: _,
+            access_sequence: _,
+            lower_path: _,
+            access_positions: _,
+            access_renumbering: _,
+            sequence_paths: _,
+            relaxed_constructors: _,
+            lambda_accesses: _,
+            local_groups: _,
+            local_hosts: _,
+            local_outputs: _,
+            track_keys: _,
+            attribution_after: _,
+            resolution_notes: _,
+            rawtypes: _,
+            overrides: _,
+            lint_cast: _,
+            analyzers: _,
+            lint_try: _,
+            lint_identity: _,
+            lint_serial: _,
+            warn_serial_access: _,
+            serial_scopes: _,
+            this_escape: _,
+            lint_divzero: _,
+            lint_lossy_conversions: _,
+            lint_auxiliary_class: _,
+            free_headers: _,
+            compact_method_diagnostics: _,
+            warn_forward_reference: _,
+            headers: _,
+            header_order: _,
+            local_members: _,
+            missing_member_types: _,
+            member_type_cache: _,
+            subtype_cache: _,
+            super_cache: _,
+            functional_cache: _,
+            bridge_cache: _,
+            header_reads: _,
+            member_names: _,
+            local_parents: _,
+            source: _,
+        } = self;
+        ClassNoise {
+            libraries: libraries.noise(),
+            reported_pattern_features: reported_pattern_features.get(),
+            primitive_pattern_classes: primitive_pattern_classes.borrow().len(),
+            generate_failed: generate_failed.get(),
+            compressed_diagnostics: compressed_diagnostics.get(),
+            qualified_parents: qualified_parents.as_ref().map_or(0, |p| p.borrow().len()),
+            preview_errors: preview_errors.borrow().len(),
+            plain_attr: plain_attr.borrow().len(),
+            plain_failure: plain_failure.borrow().is_some(),
+            lambda_notes: lambda_notes.borrow().len(),
+            lower_errors: lower_errors.borrow().len(),
+            erasure_errors: erasure_errors.borrow().len(),
+            plain_flow: plain_flow.borrow().len(),
+            warnings: warnings.borrow().len(),
+            recovered_supers: recovered_supers.len(),
+            reported_bad_sources: bad_sources.values().filter(|s| s.reported()).count(),
+        }
     }
 
     pub fn plain_attr_error(&self, offset: usize, text: String, raw: impl FnOnce() -> String) {

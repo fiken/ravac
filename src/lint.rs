@@ -309,6 +309,22 @@ impl Deferral {
     }
 }
 
+/// Sizes of `SourceWarnings` state other than `events`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WarningNoise {
+    identity_types: usize,
+    serial_fields: usize,
+    raw_order: usize,
+    preview_imports: usize,
+    expression_annotations: usize,
+    used_types: usize,
+    used_type_sites: usize,
+    top_levels: usize,
+    deferred_type_uses: usize,
+    suppressed: usize,
+    pending: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct SourceWarnings {
     pub compiler_level: u8,
@@ -330,20 +346,37 @@ pub(crate) struct SourceWarnings {
 
 impl SourceWarnings {
     /// Everything except `events`, which a forked child can forward.
-    pub fn noise(&self, out: &mut Vec<usize>) {
-        out.extend([
-            self.identity_types.len(),
-            self.serial_fields.len(),
-            self.raw_order.len(),
-            self.preview_imports.len(),
-            self.expression_annotations.len(),
-            self.used_types.len(),
-            self.used_types.values().map(Vec::len).sum(),
-            self.top_levels.len(),
-            self.deferred_type_uses.len(),
-            self.suppressed.len(),
-            self.pending.len(),
-        ]);
+    pub fn noise(&self) -> WarningNoise {
+        let Self {
+            identity_types,
+            serial_fields,
+            raw_order,
+            preview_imports,
+            expression_annotations,
+            used_types,
+            top_levels,
+            deferred_type_uses,
+            suppressed,
+            pending,
+            events: _,
+            compiler_level: _,
+            check_identity: _,
+            serial: _,
+            rawtypes: _,
+        } = self;
+        WarningNoise {
+            identity_types: identity_types.len(),
+            serial_fields: serial_fields.len(),
+            raw_order: raw_order.len(),
+            preview_imports: preview_imports.len(),
+            expression_annotations: expression_annotations.len(),
+            used_types: used_types.len(),
+            used_type_sites: used_types.values().map(Vec::len).sum(),
+            top_levels: top_levels.len(),
+            deferred_type_uses: deferred_type_uses.len(),
+            suppressed: suppressed.len(),
+            pending: pending.len(),
+        }
     }
 
     /// Whether parsing deferred bodies produced only type uses, reported via `body_type_events`.

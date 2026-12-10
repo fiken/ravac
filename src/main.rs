@@ -3351,8 +3351,7 @@ fn compile_sources(
     if late_annotations && (split.is_parent() || early.is_some()) {
         // Any diagnostic or state from validation belongs before the bodies. Restart the build.
         let reported = std::cell::Cell::new(false);
-        let mut before = vec![];
-        classes.noise(&mut before);
+        let before = classes.noise();
         annotation::attribute(
             &source_checks,
             &units,
@@ -3373,13 +3372,11 @@ fn compile_sources(
             &mut annotated,
             |_, _, _| reported.set(true),
         )?;
-        let mut after = vec![];
-        classes.noise(&mut after);
         if reported.get()
             || validation.stops
             || !validation.body_anchors.is_empty()
             || annotated.iter().any(|offsets| !offsets.is_empty())
-            || before != after
+            || before != classes.noise()
         {
             split.abort();
             return Ok(Outcome::Restart(Reason::Deferred));
@@ -3405,38 +3402,36 @@ fn compile_sources(
     };
     let _exit = split.exit_guard();
     let mut child_outputs = prepared.take_if(|_| split.is_child());
-    // State a child must preserve for a file to count as clean, including anything reported later.
     macro_rules! noise {
-        ($file:expr) => {{
-            let mut out = vec![
-                diagnostics.len(),
-                errors.len(),
-                flow_errors.len(),
-                capture_errors.len(),
-                scheduled_flow.len(),
-                resolution_notes.len(),
-                erasure_errors.len(),
-                lower_errors.len(),
-                flow_ends.len(),
-                escape_hosts.len(),
-                bad_classes.len(),
-                reported.len(),
-                reported_positions.len(),
-                member_errors.len(),
-                usize::from(schedule.is_some()),
-                console::printed(),
-                lint.warning_count,
-                lint.error_count,
-                grouped_names
+        ($file:expr) => {
+            Noise {
+                diagnostics: diagnostics.len(),
+                errors: errors.len(),
+                flow_errors: flow_errors.len(),
+                capture_errors: capture_errors.len(),
+                scheduled_flow: scheduled_flow.len(),
+                resolution_notes: resolution_notes.len(),
+                erasure_errors: erasure_errors.len(),
+                lower_errors: lower_errors.len(),
+                flow_ends: flow_ends.len(),
+                escape_hosts: escape_hosts.len(),
+                bad_classes: bad_classes.len(),
+                reported: reported.len(),
+                reported_positions: reported_positions.len(),
+                member_errors: member_errors.len(),
+                schedule: schedule.is_some(),
+                printed: console::printed(),
+                warning_count: lint.warning_count,
+                error_count: lint.error_count,
+                type_name_parens: grouped_names
                     .iter()
                     .flat_map(|(_, s)| s.name_parens.values())
                     .filter(|g| g.used_as_type.get())
                     .count(),
-            ];
-            warnings[$file].noise(&mut out);
-            classes.noise(&mut out);
-            out
-        }};
+                warnings: warnings[$file].noise(),
+                classes: classes.noise(),
+            }
+        };
     }
     let unchecked_notes = !lint.enabled(lint::Category::Unchecked, false);
     // Mark the file dirty if anything besides its lint warnings changed, or if its warnings cannot
@@ -3453,15 +3448,15 @@ fn compile_sources(
                     Some(_) => {}
                     None => {
                         split.dirty($file);
-                        diagnostics.truncate(before[0]);
-                        errors.truncate(before[1]);
-                        flow_errors.truncate(before[2]);
-                        capture_errors.truncate(before[3]);
-                        scheduled_flow.truncate(before[4]);
-                        resolution_notes.truncate(before[5]);
-                        erasure_errors.truncate(before[6]);
-                        lower_errors.truncate(before[7]);
-                        if before[14] == 0 {
+                        diagnostics.truncate(before.diagnostics);
+                        errors.truncate(before.errors);
+                        flow_errors.truncate(before.flow_errors);
+                        capture_errors.truncate(before.capture_errors);
+                        scheduled_flow.truncate(before.scheduled_flow);
+                        resolution_notes.truncate(before.resolution_notes);
+                        erasure_errors.truncate(before.erasure_errors);
+                        lower_errors.truncate(before.lower_errors);
+                        if !before.schedule {
                             schedule = None;
                         }
                         sort_class_diagnostics = false;
@@ -4489,6 +4484,33 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
     })
 }
 
+/// State a forked child must preserve for a file to count as clean, including anything reported
+/// later. A dirty file truncates the buffers back to it.
+#[derive(Debug, PartialEq, Eq)]
+struct Noise {
+    diagnostics: usize,
+    errors: usize,
+    flow_errors: usize,
+    capture_errors: usize,
+    scheduled_flow: usize,
+    resolution_notes: usize,
+    erasure_errors: usize,
+    lower_errors: usize,
+    flow_ends: usize,
+    escape_hosts: usize,
+    bad_classes: usize,
+    reported: usize,
+    reported_positions: usize,
+    member_errors: usize,
+    schedule: bool,
+    printed: usize,
+    warning_count: usize,
+    error_count: usize,
+    type_name_parens: usize,
+    warnings: lint::WarningNoise,
+    classes: classpath::ClassNoise,
+}
+
 /// Serial compilation tracks each file's outputs and whether it reported diagnostics.
 struct EarlyOutputs<'u> {
     /// Files completed at each position in compilation order.
@@ -4496,8 +4518,8 @@ struct EarlyOutputs<'u> {
     /// Indices into `compiled` by file.
     outputs: Vec<Vec<usize>>,
     noisy: Vec<bool>,
-    /// Previous unit's file and the noise count before it.
-    last: Option<(usize, Vec<usize>)>,
+    /// Previous unit's file and the noise before it.
+    last: Option<(usize, Noise)>,
     stream: Option<Streaming<'u>>,
 }
 
