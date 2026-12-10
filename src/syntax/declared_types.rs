@@ -1875,6 +1875,8 @@ impl Parser<'_> {
                 if extends || self.take("super") {
                     let mut bound = vec![];
                     let t = self.declared_type(&mut bound, TypeTarget::Declared)?;
+                    // Attr.visitWildcard checks the bound with the wildcard's position.
+                    let t = self.reference_argument(offset, t);
                     prepend(&mut bound, [2, 0], 1);
                     annotations.extend(bound);
                     if extends {
