@@ -125,9 +125,16 @@ impl<'a> Context<'a, '_> {
         site: Option<usize>,
     ) -> u16 {
         let is_static = method.flags & STATIC != 0;
+        // javac's `Lower.accessClass` puts a private method's access method in its owner, also
+        // when reached through `C.super`.
+        let host = if method.flags & PRIVATE != 0 {
+            method.owner
+        } else {
+            method.access_from
+        };
         self.protected_index(
-            method.access_from,
-            (&method.access_from.name, &method.name),
+            host,
+            (&host.name, &method.name),
             method.descriptor(),
             if is_static {
                 0xb8

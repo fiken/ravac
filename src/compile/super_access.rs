@@ -30,6 +30,12 @@ impl SuperReceiver<'_> {
 }
 
 impl<'a> Context<'a, '_> {
+    /// Before nestmates, javac's `Lower.access` reaches a private method through its owner's
+    /// access method, even via `C.super`.
+    pub(super) fn private_access_needed(&self, method: &Method) -> bool {
+        self.classes.target_level < 11 && method.flags & PRIVATE != 0
+    }
+
     pub(super) fn super_receiver(
         &mut self,
         qualifier: Option<&str>,
@@ -354,6 +360,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         target: SuperReceiver<'a>,
         method: &calls::Candidate<'_>,
+        site: Option<usize>,
     ) -> u16 {
         // Gen skips binaryQualifier for a static method in a super access method.
         let owner = if method.flags & STATIC != 0 {
@@ -372,7 +379,8 @@ impl<'a> Context<'a, '_> {
             },
             method.declared_params(),
             method.ret.erased(),
-            (true, None),
+            // javac clones the superclass's symbol at each access.
+            (true, site),
             method.exceptions.clone(),
         )
     }

@@ -4609,10 +4609,12 @@ impl<'a> Context<'a, '_> {
         // javac turns such a reference into a lambda.
         let depth = self.access_frames.len();
         self.defer_lambda_accesses();
-        let bridge = if let Some(target) = super_target {
+        let bridge = if let Some(target) = super_target
+            && !self.private_access_needed(&method)
+        {
             target
                 .bridged(self.class)
-                .then(|| self.super_call_index(target, &method))
+                .then(|| self.super_call_index(target, &method, Some(offset)))
         } else {
             (method.access_from.name != self.class.name)
                 .then(|| self.protected_call_index(&method, Some(offset)))

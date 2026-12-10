@@ -6358,8 +6358,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let interface = binary_owner.flags & INTERFACE != 0;
         let bridge = if let Some(target) = super_target
             && target.bridged(self.class)
+            && !self.private_access_needed(method)
         {
-            Some(self.super_call_index(target, method))
+            Some(self.super_call_index(target, method, site.map(|s| s.selector)))
         } else {
             (method.access_from.name != self.class.name).then(|| {
                 while self.access_frames.len() > access_frames {
