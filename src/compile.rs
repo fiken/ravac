@@ -7893,6 +7893,7 @@ impl<'a, 'p> Context<'a, 'p> {
             None
         };
         let constructor = diamond.as_ref().and_then(|d| d.constructor.clone());
+        let unchecked = constructor.as_ref().is_some_and(|c| c.unchecked);
         // javac gives a diamond without an applicable constructor an erroneous type.
         let failed_diamond = args.diamond.is_some() && diamond.is_none();
         let inferred;
@@ -7932,7 +7933,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.instruction_annotations(annotations)?;
         let before = self.diagnostic_count();
-        let constructed = self.construct(&name, args, false, expected, None, constructor)?;
+        let mut constructed = self.construct(&name, args, false, expected, None, constructor)?;
+        if unchecked {
+            // JLS 15.9.3: an unchecked constructor invocation has the erased class type.
+            constructed = constructed.erased();
+        }
         if failed_diamond && self.diagnostic_count() > before {
             self.failed_value_site = Some(args.offset);
         }

@@ -6501,6 +6501,8 @@ pub(super) struct DiamondConstructor {
     pub ambiguous: Option<(usize, usize)>,
     pub varargs: bool,
     pub unchecked_params: Option<std::rc::Rc<[Type]>>,
+    /// Applicability needed an unchecked conversion, so the allocation has the erased type.
+    pub unchecked: bool,
 }
 
 pub(super) fn qualify_diamond(enclosing: Option<&Type>, result: Type) -> Type {
@@ -6738,6 +6740,7 @@ fn diamond_uncached(
         };
         let (index, mut solver, sig) = candidates.swap_remove(maximal[0]);
         let raw = anonymous && solver.unchecked;
+        let unchecked = !anonymous && solver.unchecked;
         let contextual = target.filter(|_| !raw).and_then(|target| {
             let mut attempt = solver.clone();
             let qualified;
@@ -6748,18 +6751,37 @@ fn diamond_uncached(
                 &sig.result
             };
             attempt.compatible(result, target).ok()?;
-            attempt.diamond_solution(ctx, args, &sig, |known| defaults(index, known))
+            attempt
+                .diamond_solution(ctx, args, &sig, |known| defaults(index, known))
+                .map(|values| (values, attempt.unchecked))
         });
         let mut checked = solver.clone();
-        let standalone =
-            || solver.diamond_solution(ctx, args, &sig, |known| defaults(index, known));
-        let Some(values) = contextual.or_else(standalone) else {
+        let standalone = || {
+            solver
+                .diamond_solution(ctx, args, &sig, |known| defaults(index, known))
+                .map(|values| (values, solver.unchecked))
+        };
+        let Some((values, solved_unchecked)) = contextual.or_else(standalone) else {
             if let Some(message) = stuck_lambda_failure(ctx, owner, &owner.methods[index], args, &sig, &mut checked) {
                 return Some(Err(message));
             }
             only_bound_failures = false;
             continue;
         };
+        // A poly argument can make a declared bound hold only by unchecked conversion.
+        let unchecked = unchecked
+            || !anonymous
+                && (solved_unchecked
+                    || solver.vars.iter().zip(&values).any(|(var, value)| {
+                        var.upper[..var.declared_upper_count].iter().any(|bound| {
+                            let bound = Solver::apply(bound, &values);
+                            proper(value)
+                                && proper(&bound)
+                                && Solver::new(ctx.classes).subtype(value, &bound).is_err()
+                                && conversions::unchecked_bound(ctx.classes, value, &bound)
+                                    == Some(true)
+                        })
+                    }));
         let ty = if raw {
             sig.result.erased()
         } else {
@@ -6777,6 +6799,7 @@ fn diamond_uncached(
                         .map(|p| Solver::apply(p, &values))
                         .collect()
                 }),
+                unchecked,
             }),
         }));
     }
@@ -6918,6 +6941,7 @@ fn lifted_constructor(
             ambiguous: None,
             varargs: false,
             unchecked_params: None,
+            unchecked: false,
         })),
         [] if owner.flags & INTERFACE != 0 && inputs.values.is_empty() => Some(None),
         _ => {
@@ -7173,6 +7197,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 ambiguous: None,
                 varargs: false,
                 unchecked_params: None,
+                unchecked: false,
             });
             if let Some(lifted) = attempt.lift_diamond_with(ctx, &allocation, selected)
                 && attempt.deferred.len() == self.deferred.len()

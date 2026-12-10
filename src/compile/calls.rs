@@ -2141,7 +2141,8 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        let selected = methods.swap_remove(index);
+        let mut selected = methods.swap_remove(index);
+        selected.unchecked_inference |= choice.unchecked;
         methods.clear();
         methods.push(selected);
         Ok(())
