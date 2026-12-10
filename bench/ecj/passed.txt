@@ -5902,6 +5902,7 @@ LambdaRegressionTest.test001
 LambdaRegressionTest.test002
 LambdaRegressionTest.test003
 LambdaRegressionTest.test447767
+LambdaRegressionTest.test447767a
 LambdaRegressionTest.test447767b
 LambdaRegressionTest.test447767c
 LambdaRegressionTest.test447767d
