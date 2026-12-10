@@ -1,0 +1,733 @@
+//! Control flow, definite assignment and conditional evaluation.
+use crate::common::{Workspace, compare_program, execute, jdk, success};
+use std::{fs, process::Command};
+
+#[test]
+fn enhanced_for_converts_array_and_iterable_elements() {
+    let src = r#"package demo; import java.util.*;
+        class Main {
+            public static void main(String[] args) {
+                Integer[] boxed = {1, 2};
+                int[] ints = {3};
+                for (long v : boxed) System.out.println(v);
+                for (Integer v : ints) System.out.println(v.intValue());
+                List<Integer> list = Arrays.asList(4, null);
+                try {
+                    for (long v : list) System.out.println(v);
+                } catch (NullPointerException e) { System.out.println("null"); }
+            }
+        }"#;
+    assert_eq!(
+        compare_program("foreach-unboxing", src),
+        b"1\n2\n3\n4\nnull\n"
+    );
+}
+
+#[test]
+fn conditional_values_promote_before_boxing_and_preserve_branch_order() {
+    let src = r#"package demo;
+        class Main {
+            long n;
+            Main(boolean b, Integer v) { this(b ? v : 0, later()); }
+            Main(int v, int w) { n = v + w; }
+            static int later() { System.out.println("later"); return 3; }
+            static String select(byte n) { return "byte"; }
+            static String select(int n) { return "int"; }
+            static boolean yes() { return true; }
+            public static void main(String[] args) {
+                var s = yes() ? null : "test";
+                System.out.println(s == null);
+                Number n = yes() ? 4 : 9L;
+                System.out.println(n.getClass().getSimpleName());
+                var small = yes() ? 2 : (byte)7;
+                System.out.println(select(small));
+                Integer missing = null;
+                try { Object val = yes() ? missing : 1; }
+                catch (NullPointerException e) { System.out.println("null"); }
+                try { new Main(true, null); }
+                catch (NullPointerException e) { System.out.println("null"); }
+                System.out.println(new Main(false, null).n);
+                Integer seven = 7;
+                System.out.println("value=" + (yes() ? seven : "none"));
+            }
+        }"#;
+    assert_eq!(
+        compare_program("conditional-promotion", src),
+        b"true\nLong\nbyte\nnull\nnull\nlater\n3\nvalue=7\n"
+    );
+}
+
+#[test]
+fn enhanced_for_checks_empty_and_nonempty_arrays() {
+    let s = r#"package demo; public class Main {
+        public static void main(String[] args) {
+            int count = 0;
+            for (String arg: args) { count = count + 1; System.out.println(arg); }
+            System.out.println(count);
+            if (count == 2) throw new IllegalArgumentException("two");
+        }
+    }"#;
+    let w = Workspace::new("foreach");
+    let src = w.0.join("Main.java");
+    fs::write(&src, s).unwrap();
+    success(
+        Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&w.0)
+            .arg(src),
+    );
+    for args in [vec![], vec!["a"], vec!["a", "b"]] {
+        let r = jdk("java")
+            .args(["-Xverify:all", "-cp"])
+            .arg(&w.0)
+            .arg("demo.Main")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(r.status.success(), args.len() != 2);
+        if args.len() == 2 {
+            assert!(String::from_utf8_lossy(&r.stderr).contains("IllegalArgumentException: two"));
+        }
+        let expected = [args.join("\n"), args.len().to_string()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        assert_eq!(r.stdout, expected.as_bytes());
+    }
+}
+
+#[test]
+fn blank_final_field_can_be_initialized_in_a_returning_catch() {
+    let source = r#"package demo; public class Main {
+        final int value;
+        Main(String name) {
+            try { Class.forName(name); }
+            catch (ClassNotFoundException e) { value = 7; return; }
+            value = 11;
+        }
+        public static void main(String[] args) {
+            System.out.println(new Main("java.lang.String").value);
+            System.out.println(new Main("demo.Missing").value);
+        }
+    }"#;
+    assert_eq!(compare_program("blank-final-catch", source), b"11\n7\n");
+}
+
+#[test]
+fn blank_static_finals_are_assigned_on_every_path() {
+    let s = r#"package demo; public class Main {
+        static final int result;
+        static int seed = seed();
+        static int seed() { return 6; }
+        static { int x = seed + 2; if (seed == 6) result = x; else result = 9; }
+        static int snapshot = result;
+        public static void main(String[] args) { System.out.println(snapshot); }
+    }"#;
+    assert_eq!(compare_program("static-block", s), b"8\n");
+    let w = Workspace::new("invalid-static");
+    let file = w.0.join("A.java");
+    for body in [
+        "",
+        "if (cond()) f = 1;",
+        "if (cond()) f = 1; f = 2;",
+        "try { f = 1; } catch (RuntimeException e) { f = 2; }",
+        "f = f;",
+        "return;",
+    ] {
+        fs::write(&file, format!("class A {{ static final int f; static boolean cond() {{ return true; }} static {{ {body} }} }}")).unwrap();
+        let status = Command::new(env!("CARGO_BIN_EXE_ravac"))
+            .arg("-d")
+            .arg(&w.0)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!status.status.success(), "{body}");
+    }
+}
+
+#[test]
+fn folded_branches_preserve_effects_handlers_and_local_ranges() {
+    let w = Workspace::new("folded-branches");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        import java.lang.annotation.*;
+        @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface A {}
+        public class Main {
+            static int calls;
+            static boolean mark(boolean b) { calls++; return b; }
+            static int straight() {
+                if (null == "") return 100;
+                return ((2 > 1) && (null == null)) ? 7 : 0;
+            }
+            static int test(boolean flag, Object o) {
+                @A String never;
+                if (false) never = "dead";
+                @A String text;
+                if (flag) text = "one"; else text = "two";
+                int n = text.length();
+                try {
+                    if (false) throw new RuntimeException();
+                } catch (@A RuntimeException unused) { return -1; }
+                try {
+                    if (mark(flag) && true) n += ((@A String)o).length();
+                } catch (@A ClassCastException expected) { n += 10; }
+                finally { n += 5; }
+                return n;
+            }
+            public static void main(String[] args) {
+                System.out.println(straight() + ":" + test(false,"") + ":" + test(true,"hi")
+                    + ":" + test(true,new Object()) + ":" + calls);
+            }
+        }"#,
+    )
+    .unwrap();
+    for reference in [true, false] {
+        let out = w.0.join(if reference { "javac" } else { "ravac" });
+        fs::create_dir(&out).unwrap();
+        let mut compiler = if reference {
+            jdk("javac")
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ravac"))
+        };
+        success(compiler.args(["-g", "-d"]).arg(&out).arg(&file));
+        assert_eq!(execute(&out).stdout, b"7:8:10:18:3\n");
+        let dump = String::from_utf8(
+            success(
+                jdk("javap")
+                    .args(["-v", "-p", "-cp"])
+                    .arg(&out)
+                    .arg("demo.Main"),
+            )
+            .stdout,
+        )
+        .unwrap();
+        let straight = dump
+            .split("static int straight();")
+            .nth(1)
+            .unwrap()
+            .split("static int test(")
+            .next()
+            .unwrap();
+        assert!(
+            !straight.contains(": if") && !straight.contains(": goto"),
+            "{straight}"
+        );
+        let ranges: Vec<_> = dump
+            .lines()
+            .filter(|l| l.contains("LOCAL_VARIABLE,"))
+            .collect();
+        assert_eq!(ranges.len(), 1, "{dump}");
+        assert!(ranges[0].contains("; start_pc="), "{ranges:?}");
+        assert_eq!(
+            dump.matches("EXCEPTION_PARAMETER, exception_index=0")
+                .count(),
+            1,
+            "{dump}"
+        );
+        assert_eq!(dump.matches("CAST, offset=").count(), 1, "{dump}");
+    }
+}
+
+#[test]
+fn oversized_dead_arm_is_checked_before_compaction() {
+    let w = Workspace::new("long-dead-branch");
+    let file = w.0.join("Main.java");
+    let head =
+        "package demo; class Main { public static void main(String[] args) { int n=3; if(false) {";
+    let body = "n++;".repeat(9000);
+    let tail = "} System.out.println(n); } }";
+    fs::write(&file, format!("{head}{body}{tail}")).unwrap();
+    let mut compiler = Command::new(env!("CARGO_BIN_EXE_ravac"));
+    compiler.arg("-d").arg(&w.0).arg(&file);
+    success(&mut compiler);
+    assert_eq!(execute(&w.0).stdout, b"3\n");
+    fs::write(&file, format!("{head}{body} n = true; {tail}")).unwrap();
+    assert!(!compiler.output().unwrap().status.success());
+}
+
+#[test]
+fn boolean_conditions_short_circuit_left_to_right() {
+    let src = r#"package demo; public class Main {
+        static boolean mark(int n, boolean value) { System.out.println(n); return value; }
+        public static void main(String[] args) {
+            if (mark(1,false) && mark(2,true) || !mark(3,false)) System.out.println(4);
+            if (!(mark(5,true) || mark(6,true)) && mark(7,true)) System.out.println(8);
+            int i = 0;
+            while (i < 2 && (i == 0 || mark(9,true))) i = i + 1;
+            System.out.println(i);
+        }
+    }"#;
+    assert_eq!(compare_program("short-circuit", src), b"1\n3\n4\n5\n9\n2\n");
+}
+
+#[test]
+fn assignments_and_conditional_values_preserve_branch_side_effects() {
+    let src = r#"package demo; public class Main {
+        static int n;
+        static String label(Object o) {
+            String value = o instanceof String ? ((String)o) : "empty";
+            return o == null ? value : value + (n = n + 1);
+        }
+        public static void main(String[] args) {
+            System.out.println(label(null));
+            System.out.println(label("x"));
+            while ((n = n + 1) < 3) System.out.println(n);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("conditional-values", src),
+        b"empty\nx1\n2\n"
+    );
+}
+
+#[test]
+fn continue_advances_the_inner_loop_and_blank_locals_require_assignment() {
+    let src = r#"package demo; public class Main {
+        public static void main(String[] args) {
+            int i = 0; int total = 0; int x;
+            while ((x = i++) < 4) {
+                int j = 0;
+                while (++j < 4) {
+                    if (j == 2) continue;
+                    total = total + x + j;
+                }
+            }
+            System.out.println(total); System.out.println(x);
+        }
+    }"#;
+    assert_eq!(compare_program("continue", src), b"28\n4\n");
+    let w = Workspace::new("unassigned");
+    let path = w.0.join("A.java");
+    fs::write(
+        &path,
+        "class A { int f(boolean b) { int x; if (b) x=1; return x; } }",
+    )
+    .unwrap();
+    for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+        let output = compiler.arg("-d").arg(&w.0).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            message.contains("variable x might not have been initialized"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn blank_locals_keep_effective_finality_across_branches_and_loop_iterations() {
+    let src = r#"package demo;
+        import java.util.function.IntSupplier;
+        class Main {
+            static int run(int limit) {
+                int sum = 0;
+                for (int i = 0; i < limit; i++) {
+                    int value;
+                    if (i == 0) { value = 7; } else { value = i; }
+                    IntSupplier f = () -> value;
+                    sum += f.getAsInt();
+                    final int twice;
+                    if (i == 0) { twice = 3; } else { twice = 5; }
+                    IntSupplier g = new IntSupplier() { public int getAsInt() { return twice; } };
+                    sum += g.getAsInt();
+                }
+                int outer;
+                while (true) { outer = sum; break; }
+                IntSupplier read = () -> outer;
+                return read.getAsInt();
+            }
+            static int branch(boolean b) {
+                int n;
+                if (b) { n = 2; IntSupplier f = () -> n; return f.getAsInt(); }
+                else { n = 4; }
+                return n;
+            }
+            public static void main(String[] args) {
+                System.out.println(run(3));
+                System.out.println(branch(true) + branch(false));
+            }
+        }"#;
+    assert_eq!(compare_program("loop-capture", src), b"23\n6\n");
+    let w = Workspace::new("reassigned-loop-capture");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "int n; if (b) n = 1; n = 2; IntSupplier f = () -> n;",
+        "int n; do { n = 1; IntSupplier f = () -> n; } while (b);",
+        "int n; do { n = 1; } while (b); IntSupplier f = () -> n;",
+        "int n; try { n = 1; } catch (RuntimeException e) { n = 2; } IntSupplier f = () -> n;",
+    ] {
+        fs::write(&file, format!("import java.util.function.IntSupplier; class Bad {{ void use(boolean b) {{ {body} }} }}")).unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let out = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!out.status.success(), "{compiler:?}: {body}");
+        }
+    }
+}
+
+#[test]
+fn loop_exits_run_enclosing_cleanup_in_order() {
+    compare_program(
+        "cleanup-loop-exits",
+        r#"package demo;
+        class Main {
+            static String log = "";
+            record Resource(String name, boolean fail) implements AutoCloseable {
+                public void close() { log += name; if (fail) throw new IllegalStateException(); }
+            }
+            static int run(int mode) {
+                outer: for (int i = 0; i < 3; i++) {
+                    synchronized (Main.class) {
+                        try (var a = new Resource("a", false); var b = new Resource("b", mode == 3)) {
+                            for (int j = 0; j < 2; j++) {
+                                try {
+                                    log += i;
+                                    if (i == 0) continue outer;
+                                    if (mode == 0) break;
+                                    if (mode == 1) break outer;
+                                    return 7;
+                                } finally { log += "f"; }
+                            }
+                            log += "n";
+                        } catch (IllegalStateException e) { log += "x"; }
+                    }
+                }
+                return 9;
+            }
+            static int override() {
+                while (true) { try { break; } finally { return 11; } }
+            }
+            public static void main(String[] args) {
+                for (int mode = 0; mode < 4; mode++) {
+                    log = "";
+                    System.out.println(run(mode));
+                    System.out.println(log);
+                }
+                System.out.println(override());
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn inferred_loop_variables_and_nested_breaks_match_javac() {
+    let source = r#"package demo;
+        import java.util.List;
+        class Main {
+            static long twice(long n) { return n + n; }
+            public static void main(String[] args) {
+                var items = List.of("abc", "first", "last");
+                var sum = 0;
+                for (var item : items) {
+                    switch (item) {
+                        case "abc": if (sum == 0) break; return;
+                        default: sum += item.length();
+                    }
+                    if (sum > 0) break;
+                }
+                int[] numbers = { 3, 4 };
+                for (var n : numbers) sum += n;
+                var boxed = Long.valueOf(sum);
+                System.out.println(twice(boxed == null ? 0 : boxed));
+            }
+        }"#;
+    assert_eq!(compare_program("inferred-loop-break", source), b"24\n");
+}
+
+#[test]
+fn final_locals_follow_assignment_and_scope_rules() {
+    let source = r#"package demo; class Main {
+        static int choose(boolean b) {
+            final int n;
+            if (b) n = 1; else n = 2;
+            final var numbers = new int[]{n,3};
+            int sum = 0;
+            for (final int i : numbers) { final int value; value = i; sum += value; }
+            { final int value = 4; sum += value; }
+            { int value = 5; value++; sum += value; }
+            return sum;
+        }
+        public static void main(String[] a) { System.out.println(choose(false)); }
+    }"#;
+    assert_eq!(compare_program("final-locals", source), b"15\n");
+    let w = Workspace::new("invalid-final-local");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "final var x = 1; x++;",
+        "final int x; if (b) x = 1; x = 2;",
+        "final int x; try { x = 1; } catch (RuntimeException e) { x = 2; }",
+        "for (final int x : new int[]{3}) { x += 1; }",
+    ] {
+        fs::write(
+            &file,
+            format!("class Bad {{ void f(boolean b) {{ {body} }} }}"),
+        )
+        .unwrap();
+        for mut compiler in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let r = compiler.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!r.status.success(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn conditional_array_index_evaluates_receiver_once_before_index() {
+    let src = r#"package demo;
+        class Main {
+            static int[] values = {11, 22};
+            static int[] array() { System.out.println("array"); return values; }
+            static boolean select(int n) { System.out.println(n); return n < 0; }
+            public static void main(String[] args) {
+                int first = array()[select(-1) ? 1 : 0];
+                array()[select(0) ? 1 : 0] = first + 5;
+                System.out.println(values[0]);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("conditional-index", src),
+        b"array\n-1\narray\n0\n27\n"
+    );
+}
+
+#[test]
+fn labeled_jumps_target_the_named_loop_or_block() {
+    let source = r#"package demo;
+        class Main {
+            public static void main(String[] args) {
+                StringBuilder ids = new StringBuilder();
+                outer: for (char c : "abc".toCharArray()) {
+                    for (char skip : "bx".toCharArray()) {
+                        if (c == skip) continue outer;
+                    }
+                    ids.append(c);
+                }
+                int i = 0;
+                done: {
+                    again: do {
+                        for (int j = 0; j < 4; j++) {
+                            if (++i < 3) continue again;
+                            break done;
+                        }
+                    } while (i < 5);
+                    ids.append("wrong");
+                }
+                System.out.println(ids.toString() + i);
+            }
+        }"#;
+    assert_eq!(compare_program("labeled-jumps", source), b"ac3\n");
+    let w = Workspace::new("invalid-label");
+    let file = w.0.join("Main.java");
+    for stmt in [
+        "block: { while (true) continue block; }",
+        "repeat: { repeat: while (true) break; }",
+        "while (true) break missing;",
+    ] {
+        fs::write(&file, format!("class Main {{ void run() {{ {stmt} }} }}")).unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            assert!(
+                !cmd.arg("-d")
+                    .arg(&w.0)
+                    .arg(&file)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success(),
+                "{stmt}"
+            );
+        }
+    }
+}
+
+#[test]
+fn assertions_follow_jvm_flags_and_evaluate_details_only_on_failure() {
+    let w = Workspace::new("assert-status");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+        class Main {
+            static int count;
+            static class Nested {
+                static void check(Object o) {
+                    assert ++count > 0 : ++count;
+                    assert !(o instanceof String) : ((String) o).length();
+                    assert false : new IllegalArgumentException("detail");
+                }
+            }
+            static void test(Object o) {
+                try { Nested.check(o); }
+                catch (AssertionError err) {
+                    System.out.println(err.getMessage());
+                    System.out.println(err.getCause() != null);
+                }
+            }
+            public static void main(String[] args) {
+                test("abc");
+                Main.class.getClassLoader().setDefaultAssertionStatus(false);
+                test(null);
+                System.out.println(count);
+            }
+        }"#,
+    )
+    .unwrap();
+    for (compiler, dir) in [
+        (jdk("javac"), "javac"),
+        (Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+    ] {
+        let out = w.0.join(dir);
+        fs::create_dir(&out).unwrap();
+        let mut compiler = compiler;
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        for (flag, expected) in [
+            ("-da", "0\n"),
+            ("-ea:demo.Main$Nested", "0\n"),
+            (
+                "-ea:demo.Main",
+                "3\nfalse\njava.lang.IllegalArgumentException: detail\ntrue\n2\n",
+            ),
+            (
+                "-ea",
+                "3\nfalse\njava.lang.IllegalArgumentException: detail\ntrue\n2\n",
+            ),
+        ] {
+            let result = success(
+                jdk("java")
+                    .args([flag, "-Xverify:all", "-cp"])
+                    .arg(&out)
+                    .arg("demo.Main"),
+            );
+            assert_eq!(result.stdout, expected.as_bytes(), "{dir} {flag}");
+        }
+    }
+}
+
+#[test]
+fn do_while_conditions_run_after_the_body_and_continue() {
+    let source = r#"package demo;
+        class Main {
+            static int tests;
+            static boolean again(int i) { tests++; return i < 4; }
+            static int count() {
+                int i=0, sum;
+                do {
+                    i++;
+                    sum = i * 2;
+                    if (i == 1) continue;
+                    if (i == 3) break;
+                } while (again(i));
+                return sum;
+            }
+            static int once() { int v; do v=7; while(false); return v; }
+            static int spin() { int i=0; do { if (++i == 4) return i; } while(true); }
+            static int matched(Object o) {
+                do { o = o.toString(); } while (!(o instanceof String s));
+                return s.length();
+            }
+            public static void main(String[] args) {
+                System.out.println(count()); System.out.println(tests);
+                System.out.println(once()); System.out.println(spin()); System.out.println(matched("okay"));
+            }
+        }"#;
+    assert_eq!(compare_program("do-while", source), b"6\n2\n7\n4\n4\n");
+}
+
+#[test]
+fn array_stores_preserve_order_across_branches() {
+    let src = r#"package demo; class Main {
+        static String order = "";
+        static long[] array(boolean missing) { order += "a"; return missing ? null : new long[1]; }
+        static int index() { order += "i"; return 0; }
+        static long value() { order += "v"; return 19L; }
+        static long write(boolean yes, boolean missing) {
+            return array(missing)[index()] = yes ? value() : 11L;
+        }
+        public static void main(String[] args) {
+            System.out.println(write(true, false));
+            try { write(true, true); } catch (NullPointerException e) { System.out.println(order); }
+            double[][] m = {{args.length == 0 ? 3.5 : 4}, {switch (args.length) { default -> 5.5; }}};
+            System.out.println(m[0][0] + m[1][0]);
+        }
+    }"#;
+    assert_eq!(
+        compare_program("array-store-branches", src),
+        b"19\naivaiv\n9.0\n"
+    );
+}
+
+#[test]
+fn constant_true_loops_only_fall_through_on_break() {
+    let source = r#"package demo; class Main {
+        static final boolean ALWAYS = true;
+        static int scan(int n) { while (true) { if (--n == 0) return 7; } }
+        static int skip(int i) { for (; ALWAYS; i++) { if (i < 3) continue; return i; } }
+        static int stop(boolean b) {
+            final int x;
+            while (ALWAYS) { if (b) { x = 4; break; } return 8; }
+            return x;
+        }
+        public static void main(String[] args) {
+            System.out.println(scan(2) + skip(1) + stop(true) + stop(false));
+        }
+    }"#;
+    assert_eq!(compare_program("constant-true-loop", source), b"22\n");
+    let w = Workspace::new("missing-loop-return");
+    let file = w.0.join("Bad.java");
+    for body in [
+        "while (true) { if (b) break; }",
+        "final int x; while (b) { x = 1; continue; } return 0;",
+        "final int x; for (; b; x = 2) { } return 0;",
+        "final int x; do { x = 1; } while (b); return x;",
+    ] {
+        fs::write(
+            &file,
+            format!("class Bad {{ int run(boolean b) {{ {body} }} }}"),
+        )
+        .unwrap();
+        for mut cmd in [jdk("javac"), Command::new(env!("CARGO_BIN_EXE_ravac"))] {
+            let result = cmd.arg("-d").arg(&w.0).arg(&file).output().unwrap();
+            assert!(!result.status.success(), "{cmd:?} accepted {body}");
+        }
+    }
+}
+
+#[test]
+fn boolean_branches_preserve_assignment_and_short_circuit_effects() {
+    let output = compare_program(
+        "boolean-flow",
+        r#"package demo;
+        class Main {
+            static int calls;
+            static boolean flag(boolean p) { calls++; return p; }
+            static int run(boolean p) {
+                int x;
+                if (flag(p) ? flag(p) && (x=3)>0 : false) return x;
+                while (flag(p) || (x=4)<0) {}
+                return x;
+            }
+            static int loop(boolean p) {
+                final int x;
+                final int skipped;
+                for (int n=0; n<2; n++) if (true == false) skipped=0;
+                if (!(1L < 2 && "a" != "b")) return skipped;
+                while (p) { x=5; return x; }
+                x=6;
+                return x;
+            }
+            static int assertion(boolean p) {
+                final int x;
+                assert p : (x=9);
+                x=7;
+                return x;
+            }
+            public static void main(String[] args) {
+                System.out.println(run(true) + run(false));
+                System.out.println(calls);
+                System.out.println(loop(true) + loop(false) + assertion(true));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"7\n4\n18\n");
+}
