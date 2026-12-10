@@ -2376,6 +2376,7 @@ GenericTypeTest.test0240
 GenericTypeTest.test0241
 GenericTypeTest.test0242
 GenericTypeTest.test0243
+GenericTypeTest.test0243#2
 GenericTypeTest.test0244
 GenericTypeTest.test0245
 GenericTypeTest.test0246
