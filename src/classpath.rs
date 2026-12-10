@@ -1132,6 +1132,8 @@ pub struct Classes<'a> {
     pub synthetic_helpers: RefCell<HashMap<String, crate::classfile::synthetic::Helper>>,
     /// javac's `Lower.accessed` symbols by top-level class, which number access methods.
     pub access_numbers: RefCell<HashMap<String, Vec<String>>>,
+    pub access_placeholders: std::cell::Cell<usize>,
+    pub access_sequence: std::cell::Cell<usize>,
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
@@ -1292,6 +1294,8 @@ impl<'a> Classes<'a> {
             plain_flow: Default::default(),
             synthetic_helpers: Default::default(),
             access_numbers: Default::default(),
+            access_placeholders: Default::default(),
+            access_sequence: Default::default(),
             local_groups: Default::default(),
             local_hosts: Default::default(),
             local_outputs: Default::default(),

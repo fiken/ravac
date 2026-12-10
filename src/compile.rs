@@ -1884,6 +1884,8 @@ struct Context<'a, 'p> {
     lambda_site: Option<usize>,
     /// Source offset of the outermost lambda being compiled.
     outermost_lambda: Option<usize>,
+    /// Access methods of call receivers, numbered once the arguments are, as in `Lower`.
+    access_frames: Vec<protected::AccessFrame>,
     lambda_argument: bool,
     unchecked_argument: bool,
     /// Selector offset of a call typed as an argument of an enclosing call.
@@ -2043,6 +2045,7 @@ impl<'a, 'p> Context<'a, 'p> {
             lambda_throws: None,
             lambda_site: None,
             outermost_lambda: None,
+            access_frames: Vec::new(),
             lambda_argument: false,
             unchecked_argument: false,
             argument_call: None,
@@ -5475,12 +5478,16 @@ impl<'a, 'p> Context<'a, 'p> {
             let source = self.class.source.as_ref()?;
             source.call_argument_sites(s.arguments).map(|p| &**p)
         });
-        self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
+        let frames = self.access_frames.len();
+        let result = self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
             this.attribution_at(site.map(|s| s.arguments), |ctx| {
                 ctx.resolve_target_call(receiver, name, args, types, site, context)
             })
-        })
-        .and_then(|ty| self.missing_value(ty, site.map(|s| s.arguments)))
+        });
+        while self.access_frames.len() > frames {
+            self.number_receiver_accesses();
+        }
+        result.and_then(|ty| self.missing_value(ty, site.map(|s| s.arguments)))
     }
     /// Makes argument positions available for diagnostics during call resolution.
     fn with_argument_positions<T>(
@@ -5516,6 +5523,7 @@ impl<'a, 'p> Context<'a, 'p> {
         site: Option<CallSite>,
         context: CallContext,
     ) -> Result<Type> {
+        let access_frames = self.access_frames.len();
         let own_result = std::mem::take(&mut self.own_result);
         if types.is_none()
             && let Some(Expr::Field(base, field, _)) = receiver
@@ -5592,7 +5600,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match self.materialized_qualifier(expr, CallContext::standalone(expr))? {
+            Some(expr) => match self.receiver_qualifier(expr)? {
                 Qualifier::Class(owner) => {
                     receiver_type = expr.qualifier_variable().cloned();
                     (owner, Some(false))
@@ -6202,7 +6210,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(self.super_call_index(target, method))
         } else {
             (method.access_from.name != self.class.name)
-                .then(|| self.protected_call_index(method, site.map(|s| s.selector)))
+                .then(|| {
+                    while self.access_frames.len() > access_frames {
+                        self.number_receiver_accesses();
+                    }
+                    self.protected_call_index(method, site.map(|s| s.selector))
+                })
         };
         let index = if let Some(index) = bridge {
             index

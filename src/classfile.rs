@@ -376,6 +376,23 @@ impl Pool {
     /// bodies and in source order across the class's members. Ravac compiles field initializers
     /// with each constructor, so renumber the class-wide counter by source order and list the
     /// lambda methods to match.
+    /// Renames Utf8 entries, such as access methods numbered late.
+    pub fn rename_utf8(&mut self, renames: &HashMap<String, String>) {
+        let mut renamed = vec![];
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if let Constant::Utf8(text) = item
+                && let Some(name) = renames.get(&**text)
+            {
+                self.utf_indices.remove(&**text);
+                *text = name.as_str().into();
+                renamed.push((text.clone(), (index + 1) as u16));
+            }
+        }
+        for (text, index) in renamed {
+            self.utf_indices.entry(text).or_insert(index);
+        }
+    }
+
     pub fn sort_lambdas(&mut self) {
         self.lambda_methods.sort_by_key(|(_, _, order)| *order);
     }

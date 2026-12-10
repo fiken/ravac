@@ -799,6 +799,8 @@ pub struct ProtectedCall {
     pub bridge: Method,
     /// An update of the field, whose access method returns the result.
     pub update: Option<FieldUpdate>,
+    /// When `Lower` creates the access method, which orders the class's methods.
+    pub sequence: usize,
 }
 
 /// javac's access codes from `PREINC` on: an update in the access method.

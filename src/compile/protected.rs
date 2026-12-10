@@ -221,8 +221,7 @@ impl<'a> Context<'a, '_> {
             Some(site) => format!("{code}@{site}"),
             None => (code + 1).to_string(),
         };
-        let number = access_number(
-            self.classes,
+        let number = self.access_number(
             host,
             format!("{}|{owner}.{name}:{descriptor}|{field}|{shared}", host.name),
         );
@@ -272,6 +271,7 @@ impl<'a> Context<'a, '_> {
                     opcode,
                     bridge,
                     update,
+                    sequence: next_sequence(self.classes),
                 });
                 index
             });
@@ -378,12 +378,118 @@ pub(super) fn constructor_bridge(
         opcode: 0xb7,
         bridge,
         update: None,
+        sequence: next_sequence(classes),
     });
     Ok(Some(result))
 }
 
+/// Access methods first used in a call's receiver: javac's `Lower.visitApply` translates the
+/// arguments before the receiver, so these get their numbers after the arguments'.
+#[derive(Default)]
+pub(super) struct AccessFrame {
+    /// The key, host and placeholder number of each access method.
+    entries: Vec<(String, String, usize)>,
+    /// Whether the receiver is done, so that the arguments number their own.
+    paused: bool,
+}
+
+const PLACEHOLDER: usize = 1 << 30;
+
+impl<'a> Context<'a, '_> {
+    /// Evaluates a call's receiver, holding back the numbers of its access methods.
+    pub(super) fn receiver_qualifier(&mut self, expr: &Expr) -> Result<Qualifier<'a, Type>> {
+        let defer = self.pool.emitting;
+        if defer {
+            self.access_frames.push(AccessFrame::default());
+        }
+        let qualifier = self.materialized_qualifier(expr, CallContext::standalone(expr));
+        if defer && let Some(frame) = self.access_frames.last_mut() {
+            frame.paused = true;
+        }
+        qualifier
+    }
+
+    fn access_number(&mut self, host: &Class, key: String) -> usize {
+        let Some(depth) = self.access_frames.iter().rposition(|f| !f.paused) else {
+            return access_number(self.classes, host, key);
+        };
+        if let Some(number) = known_access_number(self.classes, host, &key) {
+            return number;
+        }
+        for frame in &self.access_frames {
+            if let Some((.., number)) = frame.entries.iter().find(|(k, ..)| *k == key) {
+                return *number;
+            }
+        }
+        let number = PLACEHOLDER + self.classes.access_placeholders.get();
+        self.classes.access_placeholders.set(number - PLACEHOLDER + 1);
+        self.access_frames[depth]
+            .entries
+            .push((key, host.name.clone(), number));
+        number
+    }
+
+    /// Ends the innermost receiver frame: its access methods join the enclosing receiver's, or
+    /// get their numbers.
+    pub(super) fn number_receiver_accesses(&mut self) {
+        let Some(frame) = self.access_frames.pop() else {
+            return;
+        };
+        if let Some(outer) = self.access_frames.iter_mut().rev().find(|f| !f.paused) {
+            outer.entries.extend(frame.entries);
+            return;
+        }
+        let mut renames = HashMap::default();
+        for (key, host, placeholder) in frame.entries {
+            let Ok(host) = self.classes.get(&host) else {
+                continue;
+            };
+            let number = access_number(self.classes, host, key);
+            let mut bridges = host.protected_calls.borrow_mut();
+            let taken: Vec<usize> = bridges
+                .iter()
+                .filter(|b| b.order.0 == number)
+                .map(|b| b.order.1)
+                .collect();
+            for bridge in bridges.iter_mut().filter(|b| b.order.0 == placeholder) {
+                let code = bridge.order.1;
+                let name = format!("access${number}{}{}", code / 10, code % 10);
+                renames.insert(bridge.bridge.name.clone(), name.clone());
+                bridge.bridge.name = name;
+                bridge.order.0 = number;
+                bridge.sequence = next_sequence(self.classes);
+                if taken.contains(&code) {
+                    bridge.used = false;
+                }
+            }
+        }
+        if !renames.is_empty() {
+            self.pool.rename_utf8(&renames);
+        }
+    }
+}
+
+fn next_sequence(classes: &Classes<'_>) -> usize {
+    let sequence = classes.access_sequence.get();
+    classes.access_sequence.set(sequence + 1);
+    sequence
+}
+
+fn known_access_number(classes: &Classes<'_>, host: &Class, key: &str) -> Option<usize> {
+    let mut top = host;
+    while let Some(outer) = top.enclosing.as_deref()
+        && let Ok(class) = classes.get(outer)
+    {
+        top = class;
+    }
+    let numbers = classes.access_numbers.borrow();
+    numbers.get(&top.name)?.iter().position(|k| k == key)
+}
+
 pub(super) fn emit(class: &Class, classes: &Classes<'_>, pool: &mut Pool) -> Result<()> {
-    for call in class.protected_calls.take().into_iter().filter(|b| b.used) {
+    let mut calls = class.protected_calls.take();
+    calls.sort_by_key(|b| b.sequence);
+    for call in calls.into_iter().filter(|b| b.used) {
         let mut ctx = Context::new(class, classes, &call.bridge, pool);
         if let Some(update) = &call.update {
             ctx.update_access_body(&call, update)?;
