@@ -1944,8 +1944,14 @@ impl<'a> Context<'a, '_> {
                 Some(mismatch.clone()),
                 None,
             )
-        } else if let Expr::Call(_, _, _, None, Some(site)) = &args[index]
+        } else if let Expr::Call(_, _, inner, None, Some(site)) = &args[index]
             && !(method.generic() && !method.fixed_parameters)
+            // Only a stuck functional argument leaves the inner inference to the check phase.
+            && inner.iter().any(|arg| match arg {
+                Expr::Lambda(lambda) => self.deferred_lambda(lambda),
+                Expr::MethodReference(base, name, ..) => self.inexact_reference(base, name),
+                _ => false,
+            })
             && let Some([error]) = self.diagnostics.as_deref().and_then(|errors| errors.get(first..))
             && error.offset == site.arguments
             && let BodyError::TargetMismatch { reason, .. } = &error.kind
