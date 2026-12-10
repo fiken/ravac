@@ -9978,6 +9978,7 @@ impl<'a> Parser<'a> {
             {
                 let mut annotations = vec![];
                 let cast_type_start = self.pos;
+                let declaration_errors = self.declaration_errors.len();
                 let mut ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
                     p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
                 })?;
@@ -10024,6 +10025,13 @@ impl<'a> Parser<'a> {
                             .map(|(_, issue)| issue),
                     );
                     ty = Type::Intersection(bounds);
+                    // javac's Check.Validator does not visit the bounds of an intersection.
+                    let mut index = 0;
+                    self.declaration_errors.retain(|(_, error)| {
+                        index += 1;
+                        index <= declaration_errors
+                            || !matches!(error, DeclarationError::StaticMemberOfParameterizedType)
+                    });
                 }
                 self.record_identity_type(&ty, cast_type_start);
                 self.need(")")?;
