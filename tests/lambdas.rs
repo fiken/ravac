@@ -987,3 +987,26 @@ fn returned_functional_expressions_with_non_functional_targets_fail_the_call() {
         &[],
     );
 }
+
+#[test]
+fn arguments_matching_free_variables_defer_to_later_lambda_failures() {
+    compare_diagnostics(
+        "lambda-failure-after-free-argument",
+        &[(
+            "Test.java",
+            r#"import java.util.*;
+            import java.util.function.Consumer;
+            public class Test {
+                void t(List<Number> numList) {
+                    each(numList, Integer.class, (Integer i) -> (System.out.println(i)));
+                    each2(Integer.class, (Integer i) -> (System.out.println(i)));
+                    each3((Integer i) -> (System.out.println(i)));
+                }
+                private <T> void each(List<?> list, Class<T> type, Consumer<T> action) {}
+                private <T> void each2(Class<T> type, Consumer<T> action) {}
+                private <T> void each3(Consumer<T> action) {}
+            }"#,
+        )],
+        &[],
+    );
+}

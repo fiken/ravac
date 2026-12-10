@@ -1239,6 +1239,29 @@ impl Context<'_, '_> {
                 {
                     return Ok(Some(Inapplicable::from(reason)));
                 }
+                // javac's inference accepts an argument whose mismatch is only with the free
+                // variables; a later functional argument fails instead.
+                if !vars.is_empty()
+                    && !deferred
+                    && !matches!(
+                        arg.expr,
+                        Some(
+                            Expr::Lambda(_)
+                                | Expr::MethodReference(..)
+                                | Expr::Conditional(..)
+                                | Expr::Switch(_)
+                        )
+                    )
+                    && args[i + 1..]
+                        .iter()
+                        .any(|a| matches!(a.expr, Some(Expr::Lambda(_) | Expr::MethodReference(..))))
+                    && vars.split(',').any(|v| {
+                        why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                            .any(|word| word == v)
+                    })
+                {
+                    continue;
+                }
                 if args.len() == 1
                     && let (Type::Variable(n, _), Some(from)) = (&to, &arg.ty)
                     && let Some((_, bound)) = method
