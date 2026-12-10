@@ -1673,7 +1673,11 @@ fn earlier_local_subclass(class: &Class, classes: &Classes<'_>) -> Result<bool> 
 /// Whether `child` is inaccessible where `sealed` resolves its permits clause, javac's base
 /// environment outside the class body. javac reports and leaves out such an entry.
 fn permits_hidden(classes: &Classes<'_>, sealed: &Class, child: &Class) -> Result<bool> {
-    if child.flags & PRIVATE == 0 {
+    let explicit = sealed
+        .hierarchy_sites
+        .as_ref()
+        .is_some_and(|sites| !sites.permits.is_empty());
+    if child.flags & PRIVATE == 0 || !explicit {
         return Ok(false);
     }
     let Some(outer) = &sealed.enclosing else {
