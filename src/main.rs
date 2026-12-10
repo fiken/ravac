@@ -21,6 +21,7 @@ mod parallel;
 mod phases;
 mod processing;
 mod restart;
+mod session;
 mod signature;
 mod syntax;
 mod types;
@@ -46,22 +47,6 @@ fn anchor_body_annotations(
             entry.1 = anchor;
         }
     }
-}
-
-/// Name resolution rounds record types queried by header projections without answering them.
-fn note_projection(
-    projections: &std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>>,
-    decl: &str,
-    ty: &syntax::Type,
-) -> Option<syntax::Type> {
-    if let Some(receiver) = ty.class_name() {
-        let mut projections = projections.borrow_mut();
-        let deps = projections.entry(decl.into()).or_default();
-        if !deps.iter().any(|n| *n == receiver) {
-            deps.push(receiver.into_owned());
-        }
-    }
-    None
 }
 
 /// Returns `None` for missing files and on non-Unix platforms.
@@ -822,7 +807,7 @@ fn print_diagnostics(
 struct Reparse<'a> {
     texts: &'a [syntax::unicode::Translated],
     names: &'a elsa::sync::FrozenVec<Box<str>>,
-    flags: &'a crate::hash::HashMap<&'a str, &'a syntax::Declaration>,
+    declared: &'a session::Declared<'a>,
     import_roots: &'a syntax::ImportRoots,
     qualified_parents: &'a crate::hash::HashMap<String, Option<syntax::Type>>,
     release: u8,
@@ -844,32 +829,7 @@ impl Reparse<'_> {
         bodies: &[syntax::DeferredBody],
         file_warnings: &lint::SourceWarnings,
     ) -> Result<Option<Vec<lint::Warning>>> {
-        let flags = self.flags;
-        let type_flags = |name: &str| {
-            if let Some(&value) = flags.get(name) {
-                Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
-            } else if let Some(flags) = classes.local_member_flags(name) {
-                Ok(Some(flags))
-            } else {
-                Ok(classes.find(name)?.map(|c| c.flags))
-            }
-        };
-        let inner_depth = |name: &str| -> Result<usize> {
-            let mut name = name;
-            let mut depth = 0;
-            while let Some(decl) = flags.get(name) {
-                let Some(owner) = decl
-                    .owner
-                    .as_deref()
-                    .filter(|_| decl.flags & syntax::STATIC == 0)
-                else {
-                    return Ok(depth);
-                };
-                depth += 1;
-                name = owner;
-            }
-            Ok(depth + classes.inner_type_depth(name)?)
-        };
+        let declared = self.declared;
         let lookup = syntax::Lookup {
             import_roots: self.import_roots,
             historical_signatures: classes.historical_signatures(),
@@ -881,17 +841,11 @@ impl Reparse<'_> {
             parameters: &|n| classes.class_parameters(n),
             has_package: &|p| classes.has_package(p, true),
             check_package: &|p| classes.check_package(p),
-            package_type: &|n, mode| {
-                if let Some(d) = flags.get(n) {
-                    Ok((d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0).then_some(d.flags))
-                } else {
-                    classes.package_type_flags(n, mode)
-                }
-            },
+            package_type: &|n, mode| declared.package_type(classes, n, mode),
             project: &|ty, owner, entering| types::as_super_in_header(classes, ty, owner, entering),
-            flags: &type_flags,
+            flags: &|name| declared.type_flags(classes, name),
             superclass: &|n| Ok(classes.find(n)?.and_then(|c| c.parent.clone())),
-            inner_depth: &inner_depth,
+            inner_depth: &|name| declared.inner_depth(classes, name),
             member: &|o, n| classes.member_type(o, n),
             import_member: None,
             static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
@@ -1136,357 +1090,30 @@ fn compile_sources(
             }
         }
     }
-    let flags: crate::hash::HashMap<_, _> = declarations
-        .iter()
-        .flatten()
-        .map(|d| (d.name.as_str(), d))
-        .collect();
+    let declared = session::Declared::new(&declarations);
     libraries.check_requested_sources(|name| {
         hidden.contains(name)
-            || flags
+            || declared
+                .flags
                 .get(name)
                 .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
     });
-    let mut duplicate_names = flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
-    let declared_files: crate::hash::HashMap<_, _> = declarations
-        .iter()
-        .enumerate()
-        .flat_map(|(file, decls)| decls.iter().map(move |d| (d.name.as_str(), file)))
-        .collect();
+    let mut duplicate_names =
+        declared.flags.len() != declarations.iter().map(Vec::len).sum::<usize>();
     let initial_lint = (lint.preview.clone(), lint.warning_count);
-    let type_flags = |classes: &classpath::Classes, name: &str| {
-        if let Some(&value) = flags.get(name) {
-            Ok((value.flags & syntax::SYNTHETIC == 0).then_some(value.flags))
-        } else if let Some(flags) = classes.local_member_flags(name) {
-            Ok(Some(flags))
-        } else {
-            Ok(classes.find(name)?.map(|c| c.flags))
-        }
-    };
-    let inner_depth = |classes: &classpath::Classes, name: &str| -> Result<usize> {
-        let mut name = name;
-        let mut depth = 0;
-        while let Some(decl) = flags.get(name) {
-            let Some(owner) = decl
-                .owner
-                .as_deref()
-                .filter(|_| decl.flags & syntax::STATIC == 0)
-            else {
-                return Ok(depth);
-            };
-            depth += 1;
-            name = owner;
-        }
-        Ok(depth + classes.inner_type_depth(name)?)
-    };
-    let package_type = |classes: &classpath::Classes, n: &str, mode| {
-        if let Some(d) = flags.get(n) {
-            Ok((d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0).then_some(d.flags))
-        } else {
-            classes.package_type_flags(n, mode)
-        }
-    };
-    // The direct pass counts as the first name resolution round for files whose answers still hold
-    // after inherited member types and source headers become available.
-    enum HeaderFact {
-        Member(String, String, Option<String>),
-        StaticTypes(String, String, String, Vec<String>),
-        InnerDepth(String, usize),
-        NoProjection(syntax::Type, String),
-        NoPackage(String),
-        BadClass(String),
-        Failed,
-    }
-    let facts: std::cell::RefCell<Vec<HeaderFact>> = Default::default();
-    let note = |fact| facts.borrow_mut().push(fact);
-    let direct_projections = Default::default();
-    let bad_classes = libraries.bad_class_count();
     // Lives until `bind`. The process exits shortly afterward, and releasing it takes measurable
     // time.
     let import_roots = std::mem::ManuallyDrop::new(syntax::ImportRoots::default());
-    let direct = syntax::Lookup {
-        import_roots: &import_roots,
-        historical_signatures: libraries.historical_signatures(),
-        verify_builtins: binary.fail_complete.is_some(),
-        bad_class: &|n| {
-            let bad = libraries.is_bad_class(n);
-            if bad {
-                note(HeaderFact::BadClass(n.into()));
-            }
-            bad
-        },
-        bad_sources: &libraries.bad_sources,
-        print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
-        arity: &|_| Ok(None),
-        parameters: &|_| Ok(syntax::ClassParameters::None),
-        has_package: &|p| {
-            let found = libraries.has_package(p, true);
-            match found {
-                Ok(true) => {}
-                Ok(false) => note(HeaderFact::NoPackage(p.into())),
-                Err(_) => note(HeaderFact::Failed),
-            }
-            found
-        },
-        check_package: &|p| libraries.check_package(p),
-        package_type: &|n, mode| package_type(&libraries, n, mode),
-        project: &|ty, owner, entering| match entering {
-            Some((decl, _)) => Ok(note_projection(&direct_projections, decl, ty)),
-            None => {
-                note(HeaderFact::NoProjection(ty.clone(), owner.into()));
-                Ok(None)
-            }
-        },
-        flags: &|name| type_flags(&libraries, name),
-        superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
-        inner_depth: &|name| {
-            let depth = inner_depth(&libraries, name);
-            if !flags.contains_key(name) {
-                note(match depth {
-                    Ok(depth) => HeaderFact::InnerDepth(name.into(), depth),
-                    Err(_) => HeaderFact::Failed,
-                });
-            }
-            depth
-        },
-        static_import_types: &|owner, name, package| {
-            let binary = format!("{owner}${name}");
-            let flags =
-                type_flags(&libraries, &binary).inspect_err(|_| note(HeaderFact::Failed))?;
-            let types: Vec<_> = flags
-                .filter(|&flags| syntax::statically_importable(flags, &binary, package))
-                .map(|_| binary)
-                .into_iter()
-                .collect();
-            note(HeaderFact::StaticTypes(
-                owner.into(),
-                name.into(),
-                package.into(),
-                types.clone(),
-            ));
-            Ok(types)
-        },
-        member: &|owner, name| {
-            let binary = format!("{owner}${name}");
-            let flags =
-                type_flags(&libraries, &binary).inspect_err(|_| note(HeaderFact::Failed))?;
-            let member = flags.map(|_| binary);
-            note(HeaderFact::Member(
-                owner.into(),
-                name.into(),
-                member.clone(),
-            ));
-            Ok(member)
-        },
-        import_member: None,
-    };
-    // Reserve space for large tables up front. Blocks they outgrow are never reused.
     let class_count = declarations.iter().map(Vec::len).sum();
-    let mut headers =
-        crate::hash::HashMap::with_capacity_and_hasher(class_count, Default::default());
-    let mut file_facts = Vec::with_capacity(sources.len());
-    let mut preludes = Vec::with_capacity(sources.len());
-    for (source, decls) in sources.iter().zip(&declarations) {
-        let mut prelude = None;
-        source.hierarchy(decls, &direct, &mut headers, &mut prelude);
-        preludes.push(prelude);
-        file_facts.push(facts.take());
-    }
-    libraries.index_sources(&declarations, headers);
-    // Each new name resolution round visits readers of headers replaced in the last round. For
-    // debugging, `RAVAC_CHECK_INCREMENTAL=1` also checks the other files and stops on a mismatch.
-    let mut stale: Option<Vec<usize>> = None;
-    let mut projected = direct_projections.into_inner();
-    if !duplicate_names && libraries.bad_class_count() == bad_classes {
-        let mut differing = vec![];
-        for (i, facts) in file_facts.iter().enumerate() {
-            libraries.track_header_reads(Some(i));
-            let holds = facts.iter().all(|fact| match fact {
-                HeaderFact::Member(owner, name, member) => libraries
-                    .member_type(owner, name)
-                    .is_ok_and(|m| m == *member),
-                HeaderFact::StaticTypes(owner, name, package, types) => libraries
-                    .static_import_types(owner, name, package)
-                    .is_ok_and(|t| t == *types),
-                HeaderFact::InnerDepth(name, depth) => {
-                    inner_depth(&libraries, name).is_ok_and(|d| d == *depth)
-                }
-                HeaderFact::NoProjection(ty, owner) => matches!(
-                    types::as_super_in_header(&libraries, ty, owner, None),
-                    Ok(None)
-                ),
-                HeaderFact::NoPackage(package) => {
-                    matches!(libraries.has_package(package, true), Ok(false))
-                }
-                HeaderFact::BadClass(name) => libraries.is_bad_class(name),
-                HeaderFact::Failed => false,
-            });
-            if !holds {
-                // Resolve imports again even if no name resolution round visits this file.
-                preludes[i] = None;
-                differing.push(i);
-            }
-        }
-        libraries.track_header_reads(None);
-        stale = Some(differing);
-    }
-    drop(file_facts);
-    #[derive(PartialEq)]
-    enum HeaderPass {
-        Names,
-        CompletionOrder,
-        Signatures,
-    }
-    let parsing = std::cell::Cell::new(0);
-    // javac's import phase completes no source class, so their supertypes contribute members
-    // only once the class completed with an earlier file.
-    let import_visible = |o: &str, n: &str, found: Option<String>| {
-        found.filter(|member| {
-            member.strip_prefix(o).and_then(|tail| tail.strip_prefix('$')) == Some(n)
-                || declared_files.get(o).is_none_or(|&f| f < parsing.get())
-        })
-    };
-    let mut files = (0..sources.len()).collect::<Vec<_>>();
-    let mut recursive = false;
-    let check_incremental = options::env().check_incremental;
-    for pass in [
-        HeaderPass::Names,
-        HeaderPass::CompletionOrder,
-        HeaderPass::Signatures,
-    ] {
-        if files.is_empty() {
-            break;
-        }
-        if pass == HeaderPass::CompletionOrder && !recursive {
-            continue;
-        }
-        for _ in 0..flags.len() {
-            let projections: std::cell::RefCell<crate::hash::HashMap<String, Vec<String>>> =
-                Default::default();
-            let inherited = syntax::Lookup {
-                import_roots: &import_roots,
-                historical_signatures: libraries.historical_signatures(),
-                verify_builtins: binary.fail_complete.is_some(),
-                bad_class: &|n| libraries.is_bad_class(n),
-                bad_sources: &libraries.bad_sources,
-                print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
-                arity: &|_| Ok(None),
-                parameters: &|_| Ok(syntax::ClassParameters::None),
-                has_package: &|p| libraries.has_package(p, true),
-                check_package: &|p| libraries.check_package(p),
-                package_type: &|n, mode| package_type(&libraries, n, mode),
-                project: &|ty, owner, entering| {
-                    if let Some((decl, _)) = entering
-                        && pass == HeaderPass::Names
-                    {
-                        return Ok(note_projection(&projections, decl, ty));
-                    }
-                    types::as_super_in_header(&libraries, ty, owner, entering)
-                },
-                flags: &|name| type_flags(&libraries, name),
-                superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
-                inner_depth: &|name| inner_depth(&libraries, name),
-                member: &|o, n| libraries.member_type(o, n),
-                import_member: Some(&|o, n| Ok(import_visible(o, n, libraries.member_type(o, n)?))),
-                static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
-            };
-            if pass == HeaderPass::CompletionOrder {
-                let trace = syntax::Lookup {
-                    parameters: &|n| libraries.class_parameters(n),
-                    project: &|_, _, _| Ok(None),
-                    ..inherited
-                };
-                let mut uses = crate::hash::HashMap::default();
-                for source in &sources {
-                    classpath::header_uses(source, &trace, &mut uses);
-                }
-                libraries.order_headers(&declarations, uses);
-                break;
-            }
-            let mut refined = crate::hash::HashMap::default();
-            // A new invalid class file can change answers without replacing a header.
-            let tracked = pass == HeaderPass::Names
-                && !duplicate_names
-                && libraries.bad_class_count() == bad_classes;
-            if !tracked {
-                stale = None;
-            }
-            let run = stale.as_ref().unwrap_or(&files);
-            refined.reserve(run.iter().map(|&i| declarations[i].len()).sum());
-            for &i in run {
-                libraries.track_header_reads(tracked.then_some(i));
-                parsing.set(i);
-                sources[i].hierarchy(&declarations[i], &inherited, &mut refined, &mut preludes[i]);
-            }
-            if tracked {
-                for &i in run {
-                    for decl in &declarations[i] {
-                        projected.remove(&decl.name);
-                    }
-                }
-                projected.extend(projections.take());
-                if check_incremental && stale.is_some() {
-                    let rest: Vec<_> = files
-                        .iter()
-                        .filter(|i| run.binary_search(i).is_err())
-                        .collect();
-                    let reads = Default::default();
-                    let full = syntax::Lookup {
-                        project: &|ty, owner, entering| match entering {
-                            Some((decl, _)) => Ok(note_projection(&reads, decl, ty)),
-                            None => types::as_super_in_header(&libraries, ty, owner, None),
-                        },
-                        ..inherited
-                    };
-                    let mut headers = crate::hash::HashMap::default();
-                    for &&i in &rest {
-                        libraries.track_header_reads(Some(i));
-                        sources[i].hierarchy(&declarations[i], &full, &mut headers, &mut None);
-                    }
-                    let reads = reads.into_inner();
-                    let differing = libraries.differing_headers(&headers);
-                    let unprojected: Vec<_> = rest
-                        .iter()
-                        .flat_map(|&&i| &declarations[i])
-                        .filter(|d| reads.get(&d.name) != projected.get(&d.name))
-                        .map(|d| &d.name)
-                        .collect();
-                    assert!(
-                        differing.is_empty() && unprojected.is_empty(),
-                        "incremental header pass diverged: {differing:?} {unprojected:?}"
-                    );
-                }
-            }
-            libraries.track_header_reads(None);
-            let mut readers = vec![];
-            let changed =
-                libraries.refine_headers(refined, pass == HeaderPass::Signatures, &mut readers);
-            if tracked {
-                readers.sort_unstable();
-                readers.dedup();
-                for &i in &readers {
-                    preludes[i] = None;
-                }
-                stale = Some(readers);
-            }
-            if !changed {
-                if pass == HeaderPass::Names {
-                    let projections = if tracked {
-                        std::mem::take(&mut projected)
-                    } else {
-                        projections.into_inner()
-                    };
-                    files.retain(|&i| {
-                        declarations[i]
-                            .iter()
-                            .any(|d| projections.contains_key(&d.name))
-                    });
-                    recursive = libraries.recursive_projections(&projections);
-                }
-                break;
-            }
-        }
-    }
+    let mut preludes = session::headers::resolve(
+        &mut libraries,
+        binary,
+        &sources,
+        &declarations,
+        &declared,
+        &import_roots,
+        duplicate_names,
+    );
     let lookup = syntax::Lookup {
         import_roots: &import_roots,
         historical_signatures: libraries.historical_signatures(),
@@ -1498,13 +1125,15 @@ fn compile_sources(
         parameters: &|n| libraries.class_parameters(n),
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
-        package_type: &|n, mode| package_type(&libraries, n, mode),
+        package_type: &|n, mode| declared.package_type(&libraries, n, mode),
         project: &|ty, owner, entering| types::as_super_in_header(&libraries, ty, owner, entering),
-        flags: &|name| type_flags(&libraries, name),
+        flags: &|name| declared.type_flags(&libraries, name),
         superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
-        inner_depth: &|name| inner_depth(&libraries, name),
+        inner_depth: &|name| declared.inner_depth(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
-        import_member: Some(&|o, n| Ok(import_visible(o, n, libraries.member_type(o, n)?))),
+        import_member: Some(&|o, n| {
+            Ok(declared.import_visible(o, n, libraries.member_type(o, n)?))
+        }),
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
     };
     let mut warnings = Vec::with_capacity(inputs.len());
@@ -1550,7 +1179,7 @@ fn compile_sources(
     console::phase("hierarchy");
     let parse_start = std::time::Instant::now();
     for (i, source) in sources.into_iter().enumerate() {
-        parsing.set(i);
+        declared.parsing.set(i);
         source_checks.push(syntax::SourceChecks {
             coverage_sites: binary.debug.coverage.then(Default::default),
             ..Default::default()
@@ -3036,7 +2665,7 @@ fn compile_sources(
     let reparse = Reparse {
         texts,
         names: &names,
-        flags: &flags,
+        declared: &declared,
         import_roots: &import_roots,
         qualified_parents,
         release,
@@ -4087,7 +3716,7 @@ fn compile_sources(
     std::mem::forget(units);
     std::mem::forget(warnings);
     std::mem::forget(plain_types);
-    std::mem::forget(flags);
+    std::mem::forget(declared);
     std::mem::forget(declarations);
     Ok(Outcome::Done(ExitCode::SUCCESS))
 }
