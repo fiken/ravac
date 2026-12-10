@@ -818,3 +818,40 @@ class A<K> {
         &[],
     );
 }
+
+#[test]
+fn downcasts_from_wildcard_types_project_onto_the_subclass_like_javac() {
+    compare_diagnostics(
+        "wildcard-downcast-projection",
+        &[(
+            "D.java",
+            r#"import java.util.*;
+import java.util.function.Supplier;
+interface Proc<KI, VI, KO, VO> { }
+interface PS<KI, VI, KO, VO> extends Supplier<Proc<KI, VI, KO, VO>> { }
+class Change<T> { }
+interface KT<KI, VI, KO, VO> extends PS<KI, Change<VI>, KO, Change<VO>> { }
+class Filter<K, V> implements KT<K, V, K, V> { public Proc<K, Change<V>, K, Change<V>> get() { return null; } }
+class Src<K, V> implements PS<K, V, K, Change<V>> { public Proc<K, V, K, Change<V>> get() { return null; } }
+class D<K, V> {
+    void ok(PS<K, V, ?, ?> p) {
+        Filter<K, V> f = (Filter<K, V>) p;
+        Src<K, V> s = (Src<K, V>) p;
+    }
+    void bad(PS<Integer, V, ?, ?> p, PS<K, String, ?, ?> q, PS<K, V, ? extends Number, ?> r, List<? extends Number> l, Collection<? super Integer> c) {
+        Object a = (Filter<String, V>) p;
+        Object b = (Filter<K, V>) q;
+        Object b2 = (Src<K, Integer>) q;
+        Object d = (Src<K, V>) r;
+        Object d2 = (Src<String, V>) r;
+        Object e = (ArrayList<String>) l;
+        Object f = (ArrayList<Integer>) l;
+        Object g = (ArrayList<String>) c;
+        Object h = (ArrayList<Number>) c;
+    }
+}
+"#,
+        )],
+        &["-Xlint:-unchecked"],
+    );
+}

@@ -338,6 +338,121 @@ pub(crate) fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<
     )))
 }
 
+/// javac's `Types.asSub` after `rewriteQuantifiers`: captured variables and wildcards in `ty`, and
+/// with `rewrite` its type variables too, become wildcards that `adapt` merges per parameter.
+fn as_sub_quantified(
+    classes: &Classes<'_>,
+    ty: &Type,
+    class: &Class,
+    rewrite: bool,
+) -> Result<Option<Type>> {
+    fn upper(t: &Type) -> Type {
+        match t {
+            Type::Extends(b) => (**b).clone(),
+            Type::Wildcard | Type::Super(_) => Type::Object("java/lang/Object".into()),
+            t => t.clone(),
+        }
+    }
+    fn adapt(
+        classes: &Classes<'_>,
+        pattern: &Type,
+        actual: &Type,
+        vars: &mut [Option<Type>],
+    ) -> Result<bool> {
+        Ok(match (pattern, actual) {
+            (Type::Variable(name, _), value) if name.starts_with("#sub.") => {
+                let index: usize = name["#sub.".len()..].parse().unwrap_or(usize::MAX);
+                let Some(slot) = vars.get_mut(index) else {
+                    return Ok(false);
+                };
+                let Some(prior) = slot.clone() else {
+                    *slot = Some(value.clone());
+                    return Ok(true);
+                };
+                let super_bound = |t: &Type| matches!(t, Type::Wildcard | Type::Super(_));
+                let extends_bound = |t: &Type| matches!(t, Type::Wildcard | Type::Extends(_));
+                if super_bound(&prior) && super_bound(value) {
+                    let lower = |t: &Type| match t {
+                        Type::Super(b) => (**b).clone(),
+                        _ => Type::Null,
+                    };
+                    if assignable(classes, &lower(&prior), &lower(value))? {
+                        *slot = Some(value.clone());
+                    }
+                } else if extends_bound(&prior) && extends_bound(value) {
+                    if !assignable(classes, &upper(&prior), &upper(value))? {
+                        *slot = Some(value.clone());
+                    }
+                } else if !same_instantiation(classes, &prior, value)? {
+                    return Ok(false);
+                }
+                true
+            }
+            (Type::Parameterized(_, xs), Type::Parameterized(_, ys)) => {
+                if xs.len() == ys.len() {
+                    for (x, y) in xs.iter().zip(ys) {
+                        if !adapt(classes, x, y, vars)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                true
+            }
+            (Type::Member(o, i), Type::Member(p, j)) => {
+                adapt(classes, o, p, vars)? && adapt(classes, i, j, vars)?
+            }
+            (Type::Array(x), Type::Array(y)) => adapt(classes, x, y, vars)?,
+            (Type::Extends(x), y) => adapt(classes, x, &upper(y), vars)?,
+            (Type::Super(x), Type::Super(y)) => adapt(classes, x, y, vars)?,
+            _ => true,
+        })
+    }
+    let variables = if rewrite {
+        CastVariables::Rewrite
+    } else {
+        CastVariables::Preserve
+    };
+    let ty = cast_projection(ty, true, variables).unwrap_or_else(|| ty.clone());
+    let (Type::Parameterized(name, _), Type::Parameterized(_, target_args)) =
+        (&ty, instance_type(classes, class)?)
+    else {
+        return Ok(None);
+    };
+    let fresh: Vec<Type> = target_args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| match arg {
+            Type::Variable(_, bound) => Type::Variable(format!("#sub.{i}"), bound.clone()),
+            other => other.clone(),
+        })
+        .collect();
+    let Some(base) = as_super(classes, &Type::Parameterized(class.name.clone(), fresh.clone()), name)?
+    else {
+        return Ok(None);
+    };
+    let mut vars = vec![None; fresh.len()];
+    if !adapt(classes, &base, &ty, &mut vars)? {
+        return Ok(None);
+    }
+    let res = Type::Parameterized(
+        class.name.clone(),
+        fresh
+            .iter()
+            .zip(&vars)
+            .map(|(f, v)| v.clone().unwrap_or_else(|| f.clone()))
+            .collect(),
+    );
+    if !assignable(classes, &res, &ty)? {
+        return Ok(None);
+    }
+    Ok(Some(Type::Parameterized(
+        class.name.clone(),
+        vars.into_iter()
+            .map(|v| v.unwrap_or(Type::Wildcard))
+            .collect(),
+    )))
+}
+
 pub(crate) fn compatible_cast_arguments(
     classes: &Classes<'_>,
     source: &Type,
@@ -358,6 +473,27 @@ pub(crate) fn compatible_cast_arguments(
             }
         }
         return Ok(true);
+    }
+    if let (Type::Parameterized(target_name, target_args), Type::Parameterized(_, source_args)) =
+        (target, source)
+        && source_args
+            .iter()
+            .any(|a| matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_) | Type::Capture(_)))
+        && classes.is_subtype(target_name, &source.class_name().unwrap())?
+    {
+        let class = classes.get(target_name)?;
+        let mut sub = as_sub_quantified(classes, source, class, false)?;
+        if sub.is_none() {
+            sub = as_sub_quantified(classes, source, class, true)?;
+        }
+        if let Some(Type::Parameterized(_, sub_args)) = sub {
+            for (a, b) in target_args.iter().zip(&sub_args) {
+                if !cast_arguments_overlap(classes, a, b, active)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
     }
     let owner = classes.get(&source.class_name().ok_or("expected a class type")?)?;
     let supers = classes.superclasses(&owner.name)?;
