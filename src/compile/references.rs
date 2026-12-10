@@ -4698,9 +4698,18 @@ impl<'a> Context<'a, '_> {
         };
         self.finish_lambda_accesses(depth);
         let sam_owner = functional.descriptor.owner;
-        let serial = functional
-            .serializable()
-            .then(|| self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &[]));
+        // javac 25's lambda captures a bound receiver as `rec$`.
+        let bound_receiver = (self.classes.compiler_level >= 24 && !qualified && super_target.is_none())
+            .then(|| captures.first())
+            .flatten()
+            .map(|ty| ("rec$".to_owned(), ty.clone()));
+        let serial = functional.serializable().then(|| {
+            self.serial_lambda_prefix(
+                LambdaOrigin::MethodReference,
+                sam_owner,
+                bound_receiver.as_slice(),
+            )
+        });
         // javac's `interfaceParameterIsIntersectionOrUnionType` checks only the descriptor's
         // parameters. A signature-polymorphic method keeps its own handle here.
         let intersection_params = params.iter().any(|t| t.intersection_bounds().is_some());
@@ -4780,6 +4789,7 @@ impl<'a> Context<'a, '_> {
                 && package(&method.owner.name) != package(&self.class.name)
             || !self.type_accessible(method.owner)?
         {
+            self.early_lambda = true;
             if self.classes.compiler_level >= 24 && !qualified && super_target.is_none() {
                 let slot = self.scratch_slot();
                 let receiver = &captures[0];

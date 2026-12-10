@@ -2121,6 +2121,8 @@ struct Context<'a, 'p> {
     /// Checks the receiver of a constant field read by simple name without using it, as javac's
     /// `Gen.genExpr` loads only the value.
     constant_receiver: bool,
+    /// Whether the last method reference became a lambda, as javac 25's `TransTypes` makes it.
+    early_lambda: bool,
     discarded_catch: bool,
     /// Number of locals preceding the current `when` guard.
     guard_locals: Option<usize>,
@@ -2243,6 +2245,7 @@ impl<'a, 'p> Context<'a, 'p> {
             lower_condition: false,
             lower_conditional: false,
             constant_receiver: false,
+            early_lambda: false,
             discarded_catch: false,
             guard_locals: None,
             conditional: false,
@@ -8075,7 +8078,13 @@ impl<'a, 'p> Context<'a, 'p> {
                     {
                         return Ok(ty.clone());
                     }
+                    self.early_lambda = false;
                     self.checked_expr(value, ty)?;
+                    // javac 25 types the lambda it makes of a method reference with the cast's
+                    // intersection, which needs no casts.
+                    let typed = self.classes.compiler_level >= 24
+                        && matches!(**value, Expr::MethodReference(..))
+                        && self.early_lambda;
                     if let Type::Intersection(bounds) = ty {
                         let class =
                             Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone());
@@ -8085,7 +8094,9 @@ impl<'a, 'p> Context<'a, 'p> {
                             }
                             return Err(format!("invalid cast from {class:?} to {ty:?}"));
                         }
-                        self.intersection_casts(&class, bounds, target.as_ref())?;
+                        if !typed {
+                            self.intersection_casts(&class, bounds, target.as_ref())?;
+                        }
                     }
                     self.instruction_annotations(annotations)?;
                     return Ok(ty.clone());
