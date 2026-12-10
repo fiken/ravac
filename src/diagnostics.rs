@@ -2064,9 +2064,13 @@ impl<'a> TypePrinter<'a> {
                     };
                     return format!("compiler.misc.anonymous.class: {parent}");
                 }
-                // javac's erroneous type prints its simple name.
-                if self.classes.recover_missing && matches!(self.classes.find(name), Ok(None)) {
-                    return name.rsplit(['/', '$']).next().unwrap().to_owned();
+                // javac's erroneous type for a simple name has no package.
+                if self.classes.recover_missing
+                    && let Some((package, simple)) = name.rsplit_once('/')
+                    && matches!(self.classes.find(name), Ok(None))
+                    && self.classes.has_package(package, false).unwrap_or(false)
+                {
+                    return self.class_name(simple);
                 }
                 self.class_name(name)
             }
