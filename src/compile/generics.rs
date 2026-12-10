@@ -152,8 +152,12 @@ fn capture_arguments(
     enclosing: Option<&Type>,
 ) {
     if let Type::Capture(c) = actual
-        && let Type::Parameterized(_, args) = &c.upper
-        && has_wildcard(args)
+        && match &c.upper {
+            Type::Parameterized(_, args) => has_wildcard(args),
+            // javac checks an argument by its cvarUpperBound.
+            Type::Capture(_) => true,
+            _ => false,
+        }
     {
         capture_arguments(classes, &mut c.upper, site, None);
         return;

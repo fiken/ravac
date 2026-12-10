@@ -3037,3 +3037,26 @@ public class X extends Y {
         &[],
     );
 }
+
+#[test]
+fn arguments_bounded_by_captures_are_checked_by_their_captured_upper_bound() {
+    let output = compare_program(
+        "inference-capture-bounded-by-capture",
+        r#"package demo;
+class Main {
+    static class TypeLiteral<T> {}
+    static class Box<T extends TypeLiteral<?>, U extends T> {
+        U u;
+        Box(U u) { this.u = u; }
+        U getU() { return u; }
+    }
+    static <K> String m(TypeLiteral<K> k) { return "m"; }
+    static <K, V> String m2(TypeLiteral<K> k, TypeLiteral<V> v) { return "m2"; }
+    static String f(Box<?, ?> b) { return m(b.getU()) + m2(b.getU(), b.u); }
+    public static void main(String[] args) {
+        System.out.println(f(new Box<TypeLiteral<String>, TypeLiteral<String>>(new TypeLiteral<String>())));
+    }
+}"#,
+    );
+    assert_eq!(output, b"mm2\n");
+}
