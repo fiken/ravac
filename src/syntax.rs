@@ -1256,6 +1256,7 @@ pub struct Lookup<'a> {
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str, Option<(&str, HeaderPart)>) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
+    pub superclass: &'a dyn Fn(&str) -> Result<Option<String>>,
     pub inner_depth: &'a dyn Fn(&str) -> Result<usize>,
     pub member: &'a dyn Fn(&str, &str) -> Result<Option<String>>,
     pub static_import_types: &'a dyn Fn(&str, &str, &str) -> Result<Vec<String>>,
@@ -8274,6 +8275,25 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a `catch` block after consuming `catch`.
+    /// The least class the valid alternatives of a union type all extend.
+    fn alternatives_lub(&self, alternatives: &[CatchType]) -> Result<Option<String>> {
+        let mut chains = vec![];
+        for alternative in alternatives.iter().filter(|a| !a.erroneous) {
+            let mut chain = vec![alternative.name.clone()];
+            while let Some(parent) = (self.lookup.superclass)(chain.last().unwrap())? {
+                chain.push(parent);
+            }
+            chains.push(chain);
+        }
+        let Some((first, rest)) = chains.split_first() else {
+            return Ok(None);
+        };
+        Ok(first
+            .iter()
+            .find(|class| rest.iter().all(|chain| chain.contains(class)))
+            .cloned())
+    }
+
     fn catch_clause(&mut self) -> Result<Catch> {
         let catch_offset = self.words[self.pos - 1].0;
         self.need("(")?;
@@ -8367,6 +8387,11 @@ impl<'a> Parser<'a> {
             for issue in &mut self.checks.enter_issues[first_issue..] {
                 issue.recover_union_alternative();
             }
+            // javac's union type is the lub of its valid alternatives, the null type for none.
+            if alternatives.iter().all(|a| a.erroneous) {
+                let found = (self.lookup.print_type)(&Type::Null);
+                self.invalid_type_use(catch_type, DeclarationError::InvalidSupertype(found));
+            }
         }
         let readonly = explicit_final || alternatives.len() > 1;
         let name_offset = self.words[self.pos].0;
@@ -8382,6 +8407,23 @@ impl<'a> Parser<'a> {
         } else {
             self.binding_name()?
         };
+        if alternatives.len() > 1
+            && self.peek() == "["
+            && !name.starts_with("<unnamed:")
+            && !name.starts_with("<error:")
+            && let Some(lub) = self.alternatives_lub(&alternatives)?
+        {
+            // javac checks the array of the union's lub as the parameter type.
+            let bracket = self.words[self.pos].0;
+            let (dimensions, _) = self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
+            let ty = self.array_type(Type::Object(lub), dimensions, bracket);
+            let found = (self.lookup.print_type)(&ty);
+            self.invalid_type_use(bracket, DeclarationError::InvalidSupertype(found));
+            for alternative in &mut alternatives {
+                alternative.erroneous = true;
+                alternative.name = "java/lang/Throwable".into();
+            }
+        }
         if let Some((ty, mut pending)) = single.take().filter(|_| alternatives.len() == 1) {
             if self.peek() == "["
                 && !name.starts_with("<unnamed:")

@@ -1252,6 +1252,7 @@ impl Reparse<'_> {
                 compile::as_super_in_header(classes, ty, owner, entering)
             },
             flags: &type_flags,
+            superclass: &|n| Ok(classes.find(n)?.and_then(|c| c.parent.clone())),
             inner_depth: &inner_depth,
             member: &|o, n| classes.member_type(o, n),
             static_import_types: &|o, n, package| classes.static_import_types(o, n, package),
@@ -1599,6 +1600,7 @@ fn compile_sources(
             }
         },
         flags: &|name| type_flags(&libraries, name),
+        superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
         inner_depth: &|name| {
             let depth = inner_depth(&libraries, name);
             if !flags.contains_key(name) {
@@ -1734,6 +1736,7 @@ fn compile_sources(
                     compile::as_super_in_header(&libraries, ty, owner, entering)
                 },
                 flags: &|name| type_flags(&libraries, name),
+                superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
                 inner_depth: &|name| inner_depth(&libraries, name),
                 member: &|o, n| libraries.member_type(o, n),
                 static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
@@ -1850,6 +1853,7 @@ fn compile_sources(
             compile::as_super_in_header(&libraries, ty, owner, entering)
         },
         flags: &|name| type_flags(&libraries, name),
+        superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
         inner_depth: &|name| inner_depth(&libraries, name),
         member: &|o, n| libraries.member_type(o, n),
         static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),

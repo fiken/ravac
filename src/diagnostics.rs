@@ -875,6 +875,7 @@ impl AssignmentError {
                 | Self::AlreadyAssigned
                 | Self::AssignedInLoop
                 | Self::FinalParameter
+                | Self::MultiCatch
         )
     }
 

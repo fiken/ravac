@@ -1826,6 +1826,7 @@ impl<'a> Classes<'a> {
                 check_package,
                 package_type: &|n, mode| self.package_type_flags(n, mode),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
+                superclass: &|n| Ok(self.find(n)?.and_then(|c| c.parent.clone())),
                 inner_depth: &|n| self.inner_type_depth(n),
                 member: &|o, n| self.member_type(o, n),
                 static_import_types: &|o, n, package| self.static_import_types(o, n, package),
