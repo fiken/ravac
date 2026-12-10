@@ -146,7 +146,7 @@ fn same_bounds(a: &[Type], b: &[Type]) -> bool {
     a.len() == b.len() && a.iter().all(|t| b.iter().any(|u| same_type(t, u)))
 }
 
-fn same_type(a: &Type, b: &Type) -> bool {
+pub(super) fn same_type(a: &Type, b: &Type) -> bool {
     match (a, b) {
         (Type::Variable(a, _), Type::Variable(b, _)) => a == b,
         (Type::Wildcard, Type::Extends(t)) | (Type::Extends(t), Type::Wildcard) => {

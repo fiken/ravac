@@ -1055,3 +1055,29 @@ fn explicit_lambdas_report_wildcard_target_inference_like_javac() {
         &[],
     );
 }
+
+#[test]
+fn explicit_lambdas_infer_every_functional_interface_argument() {
+    compare_diagnostics(
+        "explicit-lambda-same-type-inference",
+        &[(
+            "X.java",
+            r#"import java.util.List;
+            public class X {
+                void f() {
+                    J<?, Y> j5 = (C<?, Z> y) -> "";
+                    J<?, Y> j6 = (C<String, Z> y) -> "";
+                    J<?, Z> j7 = (C<?, Y> y) -> "";
+                    K<? extends List<?>> k = (D<? extends List<?>> d) -> "";
+                }
+            }
+            class C<T, U> {}
+            class D<T extends List<T>> {}
+            class Z {}
+            class Y extends Z {}
+            interface J<R, S extends Z> { String m(C<? extends R, S> ya); }
+            interface K<R extends List<R>> { String m(D<? extends R> d); }"#,
+        )],
+        &[],
+    );
+}

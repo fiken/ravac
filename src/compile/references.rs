@@ -1344,6 +1344,20 @@ impl<'a> Context<'a, '_> {
         let functional = self.functional_target(target, lambda.offset)?;
         let component = functional.descriptor.component;
         let ground = generics::explicit_lambda_target(self, component, &lambda.explicit_types);
+        // javac's instantiateFunctionalInterface for explicit parameters and a wildcard target.
+        if ground.is_none()
+            && self.diagnostics.is_some()
+            && !self.probing_types
+            && let Some((reason, _)) =
+                generics::explicit_lambda_problem(self, component, &lambda.explicit_types)
+        {
+            if argument {
+                return Err(reason);
+            }
+            self.attribution_error(lambda.offset, BodyError::FunctionalTarget(reason));
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
         let component = ground.as_ref().unwrap_or(component);
         let Some((sam, params, result)) = self.descriptor_at(
             &functional.descriptor,
@@ -1392,21 +1406,6 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         let invalid_params = wrong_arity || wrong_types;
-        // javac's instantiateFunctionalInterface for explicit parameters and a wildcard target.
-        if wrong_types
-            && ground.is_none()
-            && self.diagnostics.is_some()
-            && !self.probing_types
-            && let Some((reason, _)) =
-                generics::explicit_lambda_problem(self, component, &lambda.explicit_types)
-        {
-            if argument {
-                return Err(reason);
-            }
-            self.attribution_error(lambda.offset, BodyError::FunctionalTarget(reason));
-            self.code.op(0x01, 1);
-            return Ok(());
-        }
         if invalid_params {
             if self.probing_types || (!self.pool.emitting && self.diagnostics.is_none()) {
                 return Err("incompatible parameter types in lambda expression".into());
@@ -4192,7 +4191,8 @@ impl<'a> Context<'a, '_> {
                 self.code.default_value(target);
                 return Ok(());
             }
-            if ty.direct_wildcard().is_some()
+            // javac's checkConstructorRefType, at the type application.
+            if !ty.direct_arguments().is_empty()
                 && let Some(message) = self.instantiation_error(self.reference_class(ty)?, ty)
             {
                 return self.reference_diagnostic(

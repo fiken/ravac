@@ -1786,56 +1786,59 @@ impl TargetBounds {
     }
 }
 
+/// javac's isSameType between a descriptor parameter with inference variables (`#name`) and an
+/// explicit lambda parameter type.
 fn target_bindings(
     classes: &Classes<'_>,
     pattern: &Type,
     target: &Type,
     values: &mut HashMap<String, TargetBounds>,
 ) -> Option<()> {
-    // javac's isSameType takes `?` as `? extends Object`.
-    if target == &Type::Wildcard
-        && let Type::Extends(bound) = pattern
-        && let Type::Variable(name, _) = bound.as_ref()
-        && let Some(name) = name.strip_prefix('#')
-    {
-        return values
-            .entry(name.into())
+    match (pattern, target) {
+        (Type::Variable(name, _), _) if name.starts_with('#') => values
+            .entry(name[1..].into())
             .or_default()
-            .constrain(&Type::Object("java/lang/Object".into()));
-    }
-    if target == &Type::Wildcard
-        || matches!(target, Type::Extends(t) | Type::Super(t) if **t == Type::Wildcard)
-        || pattern == &Type::Wildcard
-    {
-        return Some(());
-    }
-    if let Type::Super(bound) | Type::Extends(bound) = pattern {
-        return target_bindings(classes, bound, target, values);
-    }
-    if let Type::Variable(name, _) = pattern
-        && let Some(name) = name.strip_prefix('#')
-    {
-        return values.entry(name.into()).or_default().constrain(target);
-    }
-    if let Type::Super(bound) | Type::Extends(bound) = target {
-        return target_bindings(classes, pattern, bound, values);
-    }
-    if let (Type::Array(a), Type::Array(b)) = (pattern, target) {
-        return target_bindings(classes, a, b, values);
-    }
-    if let Type::Parameterized(owner, wanted) = target {
-        let Type::Parameterized(_, projected) = as_super(classes, pattern, owner).ok()?? else {
-            return None;
-        };
-        if projected.len() != wanted.len() {
-            return None;
+            .constrain(target),
+        (Type::Parameterized(a, xs), Type::Parameterized(b, ys)) => {
+            if a != b || xs.len() != ys.len() {
+                return None;
+            }
+            for (x, y) in xs.iter().zip(ys) {
+                argument_bindings(classes, x, y, values)?;
+            }
+            Some(())
         }
-        for (a, b) in projected.iter().zip(wanted) {
-            target_bindings(classes, a, b, values)?;
-        }
-        return Some(());
+        (Type::Array(a), Type::Array(b)) => target_bindings(classes, a, b, values),
+        _ => clashes::same_type(pattern, target).then_some(()),
     }
-    assignable(classes, pattern, target).ok()?.then_some(())
+}
+
+fn argument_bindings(
+    classes: &Classes<'_>,
+    pattern: &Type,
+    target: &Type,
+    values: &mut HashMap<String, TargetBounds>,
+) -> Option<()> {
+    let object = |t: &Type| matches!(t, Type::Object(n) if n == "java/lang/Object");
+    match (pattern, target) {
+        (Type::Wildcard, Type::Wildcard) => Some(()),
+        // `?` is `? extends Object`; a variable bounded only from below keeps the target's argument.
+        (Type::Extends(p), Type::Wildcard) | (Type::Wildcard, Type::Extends(p)) => {
+            (object(p) || matches!(p.as_ref(), Type::Variable(n, _) if n.starts_with('#')))
+                .then_some(())
+        }
+        (Type::Extends(p), Type::Extends(t)) | (Type::Super(p), Type::Super(t)) => {
+            target_bindings(classes, p, t, values)
+        }
+        (Type::Variable(name, _), Type::Wildcard | Type::Extends(_) | Type::Super(_))
+            if name.starts_with('#') =>
+        {
+            Some(())
+        }
+        (Type::Wildcard | Type::Extends(_) | Type::Super(_), _)
+        | (_, Type::Wildcard | Type::Extends(_) | Type::Super(_)) => None,
+        _ => target_bindings(classes, pattern, target, values),
+    }
 }
 
 pub(super) fn explicit_lambda_target(
@@ -1907,15 +1910,15 @@ fn explicit_lambda_ground(
     {
         return None;
     }
-    let mut formals = args.clone();
-    for (i, arg) in formals.iter_mut().enumerate() {
-        if matches!(arg, Type::Wildcard | Type::Super(_) | Type::Extends(_)) {
-            *arg = Type::Variable(
+    // javac infers every type argument of the interface; unbound ones keep the target's.
+    let formals = (0..args.len())
+        .map(|i| {
+            Type::Variable(
                 format!("#lambda{i}"),
                 Type::Object("java/lang/Object".into()).into(),
-            );
-        }
-    }
+            )
+        })
+        .collect();
     let (_, params, _) = ctx
         .functional_signature(&Type::Parameterized(owner.clone(), formals))
         .ok()?;
