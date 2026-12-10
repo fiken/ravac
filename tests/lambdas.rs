@@ -1081,3 +1081,31 @@ fn explicit_lambdas_infer_every_functional_interface_argument() {
         &[],
     );
 }
+
+#[test]
+fn implicit_lambdas_with_non_statement_void_bodies_are_reported_twice() {
+    compare_diagnostics(
+        "implicit-void-lambda-recovery",
+        &[(
+            "T.java",
+            r#"public class T {
+              interface L { void doIt(Object o); }
+              static void v() {}
+              static int i() { return 1; }
+              void accept(L l) {}
+              static <X> void gen(X x, L l) {}
+              void t(boolean b) {
+                accept((l) -> (v()));
+                accept((l) -> (i()));
+                accept((Object l) -> (v()));
+                accept(l -> b ? v() : v());
+                accept(l -> b ? i() : i());
+                accept(l -> 1);
+                gen(1, (l) -> (v()));
+                L x = (l) -> (v());
+              }
+            }"#,
+        )],
+        &[],
+    );
+}

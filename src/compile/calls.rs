@@ -3567,8 +3567,6 @@ impl<'a> Context<'a, '_> {
                             }
                             BodyError::VoidTarget(_, Some(_)) => {
                                 lambda.statement_error == Some(error.offset)
-                                    && (lambda.params.is_empty()
-                                        || !lambda.explicit_types.is_empty())
                             }
                             BodyError::MissingLambdaReturn(_, site) => *site == Some(lambda.offset),
                             // javac reports a returned functional expression's target through
@@ -3606,8 +3604,38 @@ impl<'a> Context<'a, '_> {
                         offset,
                     )?)
             {
+                let paren = self.call_parens.last().copied().flatten();
                 let diagnostics = self.diagnostics.as_deref_mut().unwrap();
-                let added = diagnostics.len() - before;
+                let mut added = diagnostics.len() - before;
+                // javac attributes an implicit lambda that failed potential compatibility again
+                // for recovery, which reports its body at the parenthesis.
+                let recovered = body_errors.iter().find_map(|&i| match &diagnostics[i].kind {
+                    BodyError::VoidTarget(why, _)
+                        if args.iter().any(|arg| {
+                            matches!(arg, Expr::Lambda(l) if l.statement_error == Some(diagnostics[i].offset)
+                                && !l.params.is_empty() && l.explicit_types.is_empty())
+                        }) =>
+                    {
+                        Some(why.reason(true))
+                    }
+                    _ => None,
+                });
+                if let (Some(why), Some(paren)) = (recovered, paren)
+                    && added == 1
+                    && let BodyError::Invocation(text) = &diagnostics[before].kind
+                    && let Some((head, tail)) = text.split_once(diagnostics::IMPLICIT_VOID_LAMBDA)
+                    && head.starts_with("compiler.err.cant.apply.symbol: ")
+                {
+                    let text = match head.rfind("(compiler.misc.infer.no.conforming.assignment.exists: ") {
+                        Some(at) => format!("compiler.err.prob.found.req: {}{why}{tail}", &head[at..]),
+                        None => format!("{head}{why}{tail}"),
+                    };
+                    diagnostics.push(BodyDiagnostic {
+                        offset: paren,
+                        kind: BodyError::Invocation(text),
+                    });
+                    added += 1;
+                }
                 for i in body_errors.into_iter().rev() {
                     diagnostics.remove(i);
                 }

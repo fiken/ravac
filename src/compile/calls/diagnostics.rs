@@ -2,6 +2,9 @@ use super::*;
 use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 use crate::diagnostics::{TypePrinter, print_types};
 
+pub(super) const IMPLICIT_VOID_LAMBDA: &str =
+    "(compiler.misc.incompatible.ret.type.in.lambda: (compiler.misc.missing.ret.val: void))";
+
 #[derive(Default)]
 struct Argument<'e> {
     incompatible_block: std::cell::Cell<Option<usize>>,
@@ -756,6 +759,11 @@ impl Context<'_, '_> {
         let explicit = lambda.params.is_empty() || !lambda.explicit_types.is_empty();
         if result == Type::Void && (explicit || lambda.params.len() == params.len()) {
             match &lambda.body {
+                LambdaBody::Value(_) if lambda.statement_error.is_some() && !explicit => {
+                    // javac's potential compatibility check for an implicit lambda.
+                    *site = MismatchSite::Branch(lambda.statement_error.unwrap());
+                    return Ok(Some(IMPLICIT_VOID_LAMBDA.into()));
+                }
                 LambdaBody::Value(value) if let Some(offset) = lambda.statement_error => {
                     *site = MismatchSite::Branch(offset);
                     let mut pool = Pool::default();
