@@ -124,7 +124,11 @@ pub fn attribute(
             .zip(origins)
             .all(|(unit, &origin)| origin != file || unit.name.ends_with("package-info"))
     };
-    let mut order: Vec<_> = (0..checks.len()).collect();
+    let mut order: Vec<_> = if body {
+        (0..checks.len()).collect()
+    } else {
+        crate::syntax::missing::file_completion_order(checks)
+    };
     if !body {
         order.sort_by_key(|&file| classless(file));
     }

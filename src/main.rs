@@ -2644,10 +2644,17 @@ fn compile_sources(
     if enter_issues {
         if entered {
             use syntax::missing::Phase;
-            let import_slots = std::cell::RefCell::new(vec![]);
+            let import_slots = std::cell::RefCell::new(vec![0; source_checks.len()]);
+            let file_order = syntax::missing::file_completion_order(&source_checks);
             let anchored = std::cell::Cell::new(false);
             let mut phases = |diagnostics: &mut Vec<_>, phase| -> Result<()> {
-                for (file, checks) in source_checks.iter().enumerate() {
+                let order: Box<dyn Iterator<Item = usize>> = if phase == Phase::Declaration {
+                    Box::new(file_order.iter().copied())
+                } else {
+                    Box::new(0..source_checks.len())
+                };
+                for file in order {
+                    let checks = &source_checks[file];
                     let mut slot = None;
                     let begin = diagnostics.len();
                     let mut file_anchored = false;
@@ -2686,9 +2693,8 @@ fn compile_sources(
                         .iter()
                         .any(|(_, c)| matches!(c, syntax::imports::Check::Static { .. }));
                     if phase == Phase::Declaration {
-                        import_slots
-                            .borrow_mut()
-                            .push(slot.filter(|_| !static_import).unwrap_or(diagnostics.len()));
+                        import_slots.borrow_mut()[file] =
+                            slot.filter(|_| !static_import).unwrap_or(diagnostics.len());
                     }
                 }
                 Ok(())
@@ -2722,7 +2728,9 @@ fn compile_sources(
             recoverable |= diagnostics.is_empty() && errors.is_empty() && import_count > 0;
             // javac checks a file's imports once its first class is complete.
             let mut imports = std::mem::take(&mut import_errors);
-            for (file, &slot) in import_slots.take().iter().enumerate().rev() {
+            let slots = import_slots.take();
+            for &file in file_order.iter().rev() {
+                let slot = slots[file];
                 // javac checks the imports of files without classes after all classes.
                 let classless = units
                     .iter()

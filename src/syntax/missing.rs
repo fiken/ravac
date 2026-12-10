@@ -342,6 +342,78 @@ pub fn in_completion_order<'a>(
     out
 }
 
+/// Files in the order javac's TypeEnter first completes one of their classes. A class named in a
+/// header completes before the class's members, one named in member signatures before the
+/// remaining members.
+pub fn file_completion_order(checks: &[super::SourceChecks]) -> Vec<usize> {
+    let mut owner = HashMap::default();
+    for (file, checks) in checks.iter().enumerate() {
+        for (_, name, _) in &checks.class_bodies {
+            owner.insert(name.as_str(), file);
+        }
+    }
+    let refs: Vec<Vec<(bool, usize, usize)>> = checks
+        .iter()
+        .enumerate()
+        .map(|(file, checks)| {
+            let bodies: HashMap<usize, usize> =
+                checks.class_bodies.iter().map(|(i, _, body)| (*i, *body)).collect();
+            let mut refs: Vec<_> = checks
+                .signature_refs
+                .iter()
+                .filter_map(|(class, offset, name)| {
+                    let target = *owner.get(name.as_str())?;
+                    let header = *offset < bodies.get(class).copied().unwrap_or(usize::MAX);
+                    (target != file).then_some((header, *offset, target))
+                })
+                .collect();
+            refs.sort_unstable_by_key(|&(_, offset, _)| offset);
+            refs
+        })
+        .collect();
+    let mut order = Vec::with_capacity(checks.len());
+    if refs.iter().all(Vec::is_empty) {
+        order.extend(0..checks.len());
+        return order;
+    }
+    fn header(
+        file: usize,
+        refs: &[Vec<(bool, usize, usize)>],
+        done: &mut [bool],
+        order: &mut Vec<usize>,
+        todo: &mut std::collections::VecDeque<usize>,
+    ) {
+        done[file] = true;
+        order.push(file);
+        for &(is_header, _, target) in &refs[file] {
+            if is_header && !done[target] {
+                header(target, refs, done, order, todo);
+                todo.push_back(target);
+            }
+        }
+    }
+    let mut done = vec![false; checks.len()];
+    for first in 0..checks.len() {
+        if done[first] {
+            continue;
+        }
+        let mut todo = std::collections::VecDeque::new();
+        header(first, &refs, &mut done, &mut order, &mut todo);
+        todo.push_front(first);
+        while let Some(file) = todo.pop_front() {
+            for &(is_header, _, target) in &refs[file] {
+                if !is_header && !done[target] {
+                    let mut nested = std::collections::VecDeque::new();
+                    header(target, &refs, &mut done, &mut order, &mut nested);
+                    todo.push_front(target);
+                    todo.extend(nested);
+                }
+            }
+        }
+    }
+    order
+}
+
 struct Completion<'a> {
     bodies: HashMap<usize, usize>,
     refs: HashMap<usize, Vec<(usize, usize)>>,
