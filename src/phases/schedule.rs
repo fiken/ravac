@@ -170,7 +170,7 @@ impl<'a> Schedule<'a> {
             expected: lint.expected.clone(),
             werror: lint
                 .werror
-                .then(|| lint.unpositioned(crate::lint::warnings_error(raw), raw)),
+                .then(|| lint.unpositioned(&crate::lint::warnings_error(raw), raw)),
         }
     }
 
@@ -314,7 +314,7 @@ impl<'a> Schedule<'a> {
         {
             self.report(Message {
                 text: crate::diagnostics::keys::Message::from(text.to_owned())
-                    .with_raw(crate::lint::warnings_error(true)),
+                    .with_raw(&crate::lint::warnings_error(true)),
                 error: true,
                 pos: 0,
             });

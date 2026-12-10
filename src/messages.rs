@@ -59,7 +59,8 @@ impl Bundle {
             let (index, len) = match code[i] {
                 0x12 => (code.get(i + 1).map(|&b| u16::from(b)), 2),
                 0x13 => (
-                    code.get(i + 1..i + 3).map(|b| u16::from_be_bytes([b[0], b[1]])),
+                    code.get(i + 1..i + 3)
+                        .map(|b| u16::from_be_bytes([b[0], b[1]])),
                     3,
                 ),
                 0x02..=0x08 | 0x32 | 0x53 | 0x59 | 0xb0 => (None, 1),
@@ -107,7 +108,6 @@ impl Chain {
     }
 }
 
-
 static VM_OPTIONS: OnceLock<Vec<String>> = OnceLock::new();
 static COMPILER_BUNDLE: OnceLock<Option<Chain>> = OnceLock::new();
 static LAUNCHER_BUNDLE: OnceLock<Option<Chain>> = OnceLock::new();
@@ -127,7 +127,11 @@ fn image() -> Option<&'static Image> {
     static FOUND: OnceLock<bool> = OnceLock::new();
     let image = image::java_home()?;
     FOUND
-        .get_or_init(|| image.contains(MODULE, &format!("{COMPILER}.class")).unwrap_or(false))
+        .get_or_init(|| {
+            image
+                .contains(MODULE, &format!("{COMPILER}.class"))
+                .unwrap_or(false)
+        })
         .then_some(image)
 }
 
@@ -264,12 +268,29 @@ fn indent(out: &mut String, line: &str, n: usize) {
 
 /// A diagnostic as javac's raw formatter prints it (`key: arg, arg`) when `raw`, else its text.
 pub fn diagnostic(raw: bool, key: &str, args: &[&dyn Display]) -> String {
-    if raw { self::raw(key, args) } else { message(key, args) }
+    if raw {
+        self::raw(key, args)
+    } else {
+        message(key, args)
+    }
+}
+
+/// `diagnostic` behind a kind prefix such as `Note: ` that the layout recognizes.
+pub fn prefixed(raw: bool, prefix: &str, key: &str, args: &[&dyn Display]) -> String {
+    if raw {
+        self::raw(key, args)
+    } else {
+        format!("{prefix}{}", message(key, args))
+    }
 }
 
 /// A nested `compiler.misc` diagnostic as an argument: `(key: args)` when `raw`, else its text.
 pub fn fragment(raw: bool, key: &str, args: &[&dyn Display]) -> String {
-    if raw { format!("({})", self::raw(key, args)) } else { message(key, args) }
+    if raw {
+        format!("({})", self::raw(key, args))
+    } else {
+        message(key, args)
+    }
 }
 
 /// javac's `KindName` argument: `kindname.class` when `raw`, else its localized name.
@@ -369,7 +390,11 @@ mod locale {
         if let Some(value) = option("-Duser.country").or_else(|| option("-Duser.region")) {
             region = value;
         }
-        (language.to_ascii_lowercase(), script, region.to_ascii_uppercase())
+        (
+            language.to_ascii_lowercase(),
+            script,
+            region.to_ascii_uppercase(),
+        )
     }
 
     /// Splits `ll[-_]Ssss[-_]RR...` into language, script and region.
@@ -417,19 +442,24 @@ mod locale {
     #[cfg(target_os = "macos")]
     mod mac {
         use std::path::PathBuf;
-        
+
         /// The first preferred language with the region of the current locale when it names
         /// none, as the JDK's `getMacOSXLocale` builds it.
         pub(super) fn preferred() -> Option<String> {
-            let user = std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join("Library/Preferences/.GlobalPreferences.plist"));
+            let user = std::env::var_os("HOME").map(|home| {
+                PathBuf::from(home).join("Library/Preferences/.GlobalPreferences.plist")
+            });
             let system = PathBuf::from("/Library/Preferences/.GlobalPreferences.plist");
             let files: Vec<Vec<u8>> = user
                 .into_iter()
                 .chain([system])
                 .filter_map(|path| std::fs::read(path).ok())
                 .collect();
-            let lookup = |key: &str| files.iter().find_map(|bytes| Plist::new(bytes)?.string(key));
+            let lookup = |key: &str| {
+                files
+                    .iter()
+                    .find_map(|bytes| Plist::new(bytes)?.string(key))
+            };
             let mut language = lookup("AppleLanguages")?;
             let hyphen = language.find('-');
             if hyphen.is_none_or(|h| language.len() - h == 5)
@@ -466,8 +496,15 @@ mod locale {
                 let count = number(&trailer[8..16]);
                 let top = number(&trailer[16..24]);
                 let table = number(&trailer[24..32]);
-                let offsets = bytes.get(table..table.checked_add(count.checked_mul(offset_size)?)?)?;
-                Some(Self { bytes, offsets, offset_size, ref_size, top })
+                let offsets =
+                    bytes.get(table..table.checked_add(count.checked_mul(offset_size)?)?)?;
+                Some(Self {
+                    bytes,
+                    offsets,
+                    offset_size,
+                    ref_size,
+                    top,
+                })
             }
 
             fn object(&self, index: usize) -> Option<usize> {
@@ -493,7 +530,9 @@ mod locale {
             fn text(&self, index: usize) -> Option<String> {
                 let (kind, len, start) = self.header(index)?;
                 match kind {
-                    0x5 => Some(String::from_utf8_lossy(self.bytes.get(start..start + len)?).into()),
+                    0x5 => {
+                        Some(String::from_utf8_lossy(self.bytes.get(start..start + len)?).into())
+                    }
                     0x6 => {
                         let units = self.bytes.get(start..start + 2 * len)?;
                         let units: Vec<u16> = units

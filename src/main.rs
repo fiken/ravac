@@ -609,7 +609,7 @@ fn run() -> Result<ExitCode> {
     if option_warnings != 0 && lint.werror {
         diagnosticln!(
             "{}",
-            lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics)
+            lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics)
         );
         lint.error_count = 1;
         lint.warning_count = option_warnings;

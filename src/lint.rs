@@ -14,6 +14,7 @@ use crate::annotation::{Annotation, Value};
 use crate::classpath::Classes;
 use crate::diagnostics::TypePrinter;
 use crate::hash::HashSet;
+use crate::messages::frag;
 use crate::syntax::Type;
 use crate::syntax::unicode::Translated;
 use std::collections::BTreeSet;
@@ -48,6 +49,23 @@ pub(crate) struct Lint {
     pub error_count: usize,
 }
 
+/// A warning: `key: args` when `raw`, else `warning: [category] text`.
+pub(crate) fn warn(
+    raw: bool,
+    category: Option<&str>,
+    key: &str,
+    args: &[&dyn std::fmt::Display],
+) -> String {
+    if raw {
+        return crate::messages::diagnostic(true, key, args);
+    }
+    let text = crate::messages::message(key, args);
+    match category {
+        Some(category) => format!("warning: [{category}] {text}"),
+        None => format!("warning: {text}"),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ParseWarning {
     Underscore,
@@ -57,24 +75,22 @@ pub(crate) enum ParseWarning {
 }
 
 impl ParseWarning {
-    pub(crate) fn message(self, raw: bool) -> &'static str {
-        match (self, raw) {
-            (Self::Underscore, true) => "compiler.warn.underscore.as.identifier",
-            (Self::Underscore, false) => {
-                "warning: as of release 9, '_' is a keyword, and may not be used as an identifier"
-            }
-            (Self::YieldTypeName, true) => "compiler.warn.restricted.type.not.allowed: yield, 14",
-            (Self::YieldTypeName, false) => {
-                "warning: as of release 14, 'yield' is a restricted type name and cannot be used for type declarations or as the element type of an array"
-            }
-            (Self::YieldInvocation, true) => "compiler.warn.invalid.yield",
-            (Self::YieldInvocation, false) => {
-                "warning: 'yield' may become a restricted identifier in a future release\n  (to invoke a method called yield, qualify the yield with a receiver or type name)"
-            }
-            (Self::YieldReference, true) => "compiler.warn.illegal.ref.to.restricted.type: yield",
-            (Self::YieldReference, false) => {
-                "warning: illegal reference to restricted type 'yield'"
-            }
+    pub(crate) fn message(self, raw: bool) -> String {
+        match self {
+            Self::Underscore => warn(raw, None, "compiler.warn.underscore.as.identifier", &[]),
+            Self::YieldTypeName => warn(
+                raw,
+                None,
+                "compiler.warn.restricted.type.not.allowed",
+                &[&"yield", &14],
+            ),
+            Self::YieldInvocation => warn(raw, None, "compiler.warn.invalid.yield", &[]),
+            Self::YieldReference => warn(
+                raw,
+                None,
+                "compiler.warn.illegal.ref.to.restricted.type",
+                &[&"yield"],
+            ),
         }
     }
 }
@@ -598,32 +614,29 @@ impl Category {
 
 impl WarningKind {
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
-        let basic = |category, key, message| {
-            Some(if raw {
-                format!("compiler.warn.{key}")
-            } else {
-                format!("warning: [{category}] {message}")
-            })
+        let basic = |category, key: &str| {
+            Some(warn(
+                raw,
+                Some(category),
+                &format!("compiler.warn.{key}"),
+                &[],
+            ))
         };
         let mut printer = TypePrinter::new(classes);
-        let (source, target, key, label) = match self {
+        let (source, target, key) = match self {
             Self::UncheckedNote(_) => return None,
             Self::Proprietary(name) => {
-                return Some(if raw {
-                    format!("compiler.warn.sun.proprietary: {name}")
-                } else {
-                    format!(
-                        "warning: {name} is internal proprietary API and may be removed in a future release"
-                    )
-                });
+                return Some(warn(raw, None, "compiler.warn.sun.proprietary", &[&name]));
             }
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
             Self::PrimitivePattern { .. } => {
-                return Some(if raw {
-                    "compiler.warn.preview.feature.use.plural: (compiler.misc.feature.primitive.patterns)".into()
-                } else {
-                    "warning: [preview] primitive patterns are a preview feature and may be removed in a future release.".into()
-                });
+                let feature = frag!(raw, "compiler.misc.feature.primitive.patterns");
+                return Some(warn(
+                    raw,
+                    Some("preview"),
+                    "compiler.warn.preview.feature.use.plural",
+                    &[&feature],
+                ));
             }
             Self::RestrictedMethod { owner, method, .. } => {
                 let owner = classes.get(owner).ok()?;
@@ -637,7 +650,6 @@ impl WarningKind {
                 return basic(
                     "identity",
                     "attempt.to.use.value.based.where.identity.expected",
-                    "use of a value-based class with an operation that expects reliable identity",
                 );
             }
             Self::Synchronization => {
@@ -648,160 +660,120 @@ impl WarningKind {
                         "synchronization"
                     },
                     "attempt.to.synchronize.on.instance.of.value.based.class",
-                    "attempt to synchronize on an instance of a value-based class",
                 );
             }
             Self::ExplicitClose => {
-                return basic(
-                    "try",
-                    "try.explicit.close.call",
-                    "explicit call to close() on an auto-closeable resource",
-                );
+                return basic("try", "try.explicit.close.call");
             }
             Self::UnusedResource(name, _) => {
-                return Some(if raw {
-                    format!("compiler.warn.try.resource.not.referenced: {name}")
-                } else {
-                    format!(
-                        "warning: [try] auto-closeable resource {name} is never referenced in body of corresponding try statement"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("try"),
+                    "compiler.warn.try.resource.not.referenced",
+                    &[&name],
+                ));
             }
             Self::InterruptedClose(ty, _) => {
                 let name = printer.print(ty);
-                return Some(if raw {
-                    format!("compiler.warn.try.resource.throws.interrupted.exc: {name}")
-                } else {
-                    format!(
-                        "warning: [try] auto-closeable resource {name} has a member method close() that could throw InterruptedException"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("try"),
+                    "compiler.warn.try.resource.throws.interrupted.exc",
+                    &[&name],
+                ));
             }
             Self::SerializableAccess(scope, member) => return Some(scope.message(member, raw)),
             Self::ThisEscape { location, .. } => {
                 return if *location {
-                    basic(
-                        "this-escape",
-                        "possible.this.escape.location",
-                        "previous possible 'this' escape happens here via invocation",
-                    )
+                    basic("this-escape", "possible.this.escape.location")
                 } else {
-                    basic(
-                        "this-escape",
-                        "possible.this.escape",
-                        "possible 'this' escape before subclass is fully initialized",
-                    )
+                    basic("this-escape", "possible.this.escape")
                 };
             }
-            Self::EmptyIf => return basic("empty", "empty.if", "empty statement after if"),
+            Self::EmptyIf => return basic("empty", "empty.if"),
             Self::PotentialLambda => {
-                return Some(if raw {
-                    "compiler.warn.potential.lambda.found".into()
-                } else {
-                    "warning: This anonymous inner class creation can be turned into a lambda expression.".into()
-                });
+                return Some(warn(raw, None, "compiler.warn.potential.lambda.found", &[]));
             }
             Self::RedundantDiamond => {
-                return Some(if raw {
-                    "compiler.warn.diamond.redundant.args".into()
-                } else {
-                    "warning: Redundant type arguments in new expression (use diamond operator instead).".into()
-                });
+                return Some(warn(raw, None, "compiler.warn.diamond.redundant.args", &[]));
             }
             Self::RedundantLocalType => {
-                return Some(if raw {
-                    "compiler.warn.local.redundant.type".into()
-                } else {
-                    "warning: Redundant type for local variable (replace explicit type with 'var')."
-                        .into()
-                });
+                return Some(warn(raw, None, "compiler.warn.local.redundant.type", &[]));
             }
             Self::Fallthrough => {
-                return basic(
-                    "fallthrough",
-                    "possible.fall-through.into.case",
-                    "possible fall-through into case",
-                );
+                return basic("fallthrough", "possible.fall-through.into.case");
             }
             Self::AbruptFinally => {
-                return basic(
-                    "finally",
-                    "finally.cannot.complete",
-                    "finally clause cannot complete normally",
-                );
+                return basic("finally", "finally.cannot.complete");
             }
-            Self::DivisionByZero => return basic("divzero", "div.zero", "division by zero"),
+            Self::DivisionByZero => return basic("divzero", "div.zero"),
             Self::Deprecated(usage) => return Some(usage.message(raw)),
             Self::IneffectiveDeprecated(kind) => {
-                return Some(if raw {
-                    format!("compiler.warn.deprecated.annotation.has.no.effect: kindname.{kind}")
-                } else {
-                    format!(
-                        "warning: [deprecation] @Deprecated annotation has no effect on this {kind} declaration"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("deprecation"),
+                    "compiler.warn.deprecated.annotation.has.no.effect",
+                    &[&crate::messages::kind(raw, kind)],
+                ));
             }
             Self::InitializerReference(kind, field) => {
-                return Some(if raw {
-                    format!("compiler.warn.{}: {field}", kind.key())
-                } else {
-                    format!("warning: {}", kind.description(field))
-                });
+                return Some(warn(
+                    raw,
+                    None,
+                    &format!("compiler.warn.{}", kind.key()),
+                    &[field],
+                ));
             }
             Self::DanglingDocComment(_) => {
-                return Some(if raw {
-                    "compiler.warn.dangling.doc.comment"
-                } else {
-                    "warning: [dangling-doc-comments] documentation comment is not attached to any declaration"
-                }.into());
+                return Some(warn(
+                    raw,
+                    Some("dangling-doc-comments"),
+                    "compiler.warn.dangling.doc.comment",
+                    &[],
+                ));
             }
             Self::MissingDeprecatedAnnotation(_) => {
-                return Some(
-                    if raw {
-                        "compiler.warn.missing.deprecated.annotation"
-                    } else {
-                        "warning: [dep-ann] deprecated item is not annotated with @Deprecated"
-                    }
-                    .into(),
-                );
+                return Some(warn(
+                    raw,
+                    Some("dep-ann"),
+                    "compiler.warn.missing.deprecated.annotation",
+                    &[],
+                ));
             }
             Self::EqualsWithoutHash {
                 owner, anonymous, ..
             } => {
                 let owner = if *anonymous {
-                    if raw {
-                        format!("compiler.misc.anonymous.class: {owner}")
-                    } else {
-                        format!("<anonymous {owner}>")
-                    }
+                    crate::messages::diag!(raw, "compiler.misc.anonymous.class", owner)
                 } else {
                     owner.clone()
                 };
-                return Some(if raw {
-                    format!("compiler.warn.override.equals.but.not.hashcode: {owner}")
-                } else {
-                    format!(
-                        "warning: [overrides] Class {owner} overrides equals, but neither it nor any superclass overrides hashCode method"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("overrides"),
+                    "compiler.warn.override.equals.but.not.hashcode",
+                    &[&owner],
+                ));
             }
             Self::RedundantCast(ty, _) => {
                 let ty = printer.print(ty);
-                return Some(if raw {
-                    format!("compiler.warn.redundant.cast: {ty}")
-                } else {
-                    format!("warning: [cast] redundant cast to {ty}")
-                });
+                return Some(warn(
+                    raw,
+                    Some("cast"),
+                    "compiler.warn.redundant.cast",
+                    &[&ty],
+                ));
             }
             Self::Serial(warning) => return Some(warning.message(raw)),
             Self::UnreachableCatch(types) => {
                 let names = crate::diagnostics::print_types(classes, types);
                 let suffix = if types.len() > 1 { ".1" } else { "" };
-                return Some(if raw {
-                    format!("compiler.warn.unreachable.catch{suffix}: {names}")
-                } else {
-                    format!("warning: preceding catch blocks already handle {names}")
-                });
+                return Some(warn(
+                    raw,
+                    None,
+                    &format!("compiler.warn.unreachable.catch{suffix}"),
+                    &[&names],
+                ));
             }
             Self::FunctionalThrows {
                 diagnostic,
@@ -811,7 +783,9 @@ impl WarningKind {
                 diagnostic,
                 description,
                 ..
-            } => return Some(if raw { diagnostic } else { description }.clone()),
+            } => {
+                return Some(if raw { diagnostic } else { description }.clone());
+            }
             Self::RawType(name, annotations) => {
                 return rawtypes::message(classes, name, annotations, raw);
             }
@@ -819,140 +793,123 @@ impl WarningKind {
                 methods: [(a, owner_a), (b, owner_b)],
                 ..
             } => {
-                return Some(if raw {
-                    format!(
-                        "compiler.warn.potentially.ambiguous.overload: {a}, {owner_a}, {b}, {owner_b}"
-                    )
-                } else {
-                    format!(
-                        "warning: [overloads] {a} in {owner_a} is potentially ambiguous with {b} in {owner_b}"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("overloads"),
+                    "compiler.warn.potentially.ambiguous.overload",
+                    &[&a, &owner_a, &b, &owner_b],
+                ));
             }
             Self::YieldReference => return Some(ParseWarning::YieldReference.message(raw).into()),
             Self::RestrictedType(name) => {
-                return Some(if raw {
-                    match name.as_str() {
-                        "var" => "compiler.warn.restricted.type.not.allowed: var, 10".into(),
-                        "record" => {
-                            "compiler.warn.restricted.type.not.allowed.preview: record, 14".into()
-                        }
-                        _ => {
-                            format!("compiler.warn.restricted.type.not.allowed.preview: {name}, 15")
-                        }
-                    }
-                } else {
-                    format!(
-                        "warning: '{name}' may become a restricted type name in a future release"
-                    )
-                });
+                let (key, release) = match name.as_str() {
+                    "var" => ("compiler.warn.restricted.type.not.allowed", 10),
+                    "record" => ("compiler.warn.restricted.type.not.allowed.preview", 14),
+                    _ => ("compiler.warn.restricted.type.not.allowed.preview", 15),
+                };
+                return Some(warn(raw, None, key, &[name, &release]));
             }
             Self::ExtraneousSemicolon => {
-                return Some(if raw {
-                    "compiler.warn.extraneous.semicolon".into()
-                } else {
-                    "warning: extraneous semicolon".into()
-                });
+                return Some(warn(raw, None, "compiler.warn.extraneous.semicolon", &[]));
             }
             Self::Strictfp => {
-                return Some(if raw {
-                    "compiler.warn.strictfp".into()
-                } else {
-                    "warning: [strictfp] as of release 17, all floating-point expressions are evaluated strictly and 'strictfp' is not required".into()
-                });
+                return Some(warn(raw, Some("strictfp"), "compiler.warn.strictfp", &[]));
             }
             Self::AuxiliaryClass(class, file) => {
-                return Some(if raw {
-                    let file = file.rsplit_once('/').map_or(file.as_str(), |(_, f)| f);
-                    format!(
-                        "compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file: {class}, {file}"
-                    )
+                let file = if raw {
+                    file.rsplit_once('/').map_or(file.as_str(), |(_, f)| f)
                 } else {
-                    format!(
-                        "warning: auxiliary class {class} in {file} should not be accessed from outside its own source file"
-                    )
-                });
+                    file
+                };
+                return Some(warn(
+                    raw,
+                    None,
+                    "compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file",
+                    &[class, &file],
+                ));
             }
             Self::LossyConversion(from, to) => {
                 let (from, to) = (printer.print(from), printer.print(to));
-                return Some(if raw {
-                    format!("compiler.warn.possible.loss.of.precision: {from}, {to}")
-                } else {
-                    format!(
-                        "warning: [lossy-conversions] implicit cast from {from} to {to} in compound assignment is possibly lossy"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("lossy-conversions"),
+                    "compiler.warn.possible.loss.of.precision",
+                    &[&from, &to],
+                ));
             }
             Self::InexactVarargs(ty, _) => {
                 let ty = printer.print(ty);
-                return Some(if raw {
-                    format!("compiler.warn.inexact.non-varargs.call: {ty}, {ty}[]")
-                } else {
-                    format!(
-                        "warning: non-varargs call of varargs method with inexact argument type for last parameter (cast to {ty} for a varargs call or to {ty}[] for a non-varargs call)"
-                    )
-                });
+                let array = format!("{ty}[]");
+                return Some(warn(
+                    raw,
+                    None,
+                    "compiler.warn.inexact.non-varargs.call",
+                    &[&ty, &array],
+                ));
             }
             Self::UnsafeVarargsUse(name) => {
-                return Some(if raw {
-                    format!("compiler.warn.varargs.unsafe.use.varargs.param: {name}")
-                } else {
-                    format!(
-                        "warning: [varargs] Varargs method could cause heap pollution from non-reifiable varargs parameter {name}"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("varargs"),
+                    "compiler.warn.varargs.unsafe.use.varargs.param",
+                    &[&name],
+                ));
             }
             Self::StaticByExpression(kind, owner) => {
                 let owner = owner.as_deref().map(|o| classes.qualified_name(o));
-                return Some(match (owner, raw) {
-                    (Some(owner), true) => {
-                        format!(
-                            "compiler.warn.static.not.qualified.by.type: kindname.{kind}, {owner}"
-                        )
-                    }
-                    (None, true) => {
-                        format!("compiler.warn.static.not.qualified.by.type2: kindname.{kind}")
-                    }
-                    (Some(owner), false) => format!(
-                        "warning: [static] static {kind} should be qualified by type name, {owner}, instead of by an expression"
+                let kind = crate::messages::kind(raw, kind);
+                return Some(match owner {
+                    Some(owner) => warn(
+                        raw,
+                        Some("static"),
+                        "compiler.warn.static.not.qualified.by.type",
+                        &[&kind, &owner],
                     ),
-                    (None, false) => format!(
-                        "warning: [static] static {kind} should not be used as a member of an anonymous class"
+                    None => warn(
+                        raw,
+                        Some("static"),
+                        "compiler.warn.static.not.qualified.by.type2",
+                        &[&kind],
                     ),
                 });
             }
             Self::RedundantSafeVarargs(ty) => {
                 let ty = printer.print(ty);
-                return Some(if raw {
-                    format!(
-                        "compiler.warn.varargs.redundant.trustme.anno: java.lang.SafeVarargs, (compiler.misc.varargs.trustme.on.reifiable.varargs: {ty})"
-                    )
+                let annotation = if raw {
+                    "java.lang.SafeVarargs"
                 } else {
-                    format!(
-                        "warning: [varargs] Redundant SafeVarargs annotation. Varargs element type {ty} is reifiable."
-                    )
-                });
+                    "SafeVarargs"
+                };
+                let reason = frag!(
+                    raw,
+                    "compiler.misc.varargs.trustme.on.reifiable.varargs",
+                    ty
+                );
+                return Some(warn(
+                    raw,
+                    Some("varargs"),
+                    "compiler.warn.varargs.redundant.trustme.anno",
+                    &[&annotation, &reason],
+                ));
             }
             Self::Array(ty, _) => {
                 let ty = printer.print(ty);
-                return Some(if raw {
-                    format!("compiler.warn.unchecked.generic.array.creation: {ty}")
-                } else {
-                    format!(
-                        "warning: unchecked generic array creation for varargs parameter of type {ty}"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("unchecked"),
+                    "compiler.warn.unchecked.generic.array.creation",
+                    &[&ty],
+                ));
             }
             Self::RawField { name, owner } => {
                 let owner =
                     crate::diagnostics::names::SimpleNames::new(!raw).display(classes, owner);
-                return Some(if raw {
-                    format!("compiler.warn.unchecked.assign.to.var: {name}, {owner}")
-                } else {
-                    format!(
-                        "warning: [unchecked] unchecked assignment to variable {name} as member of raw type {owner}"
-                    )
-                });
+                return Some(warn(
+                    raw,
+                    Some("unchecked"),
+                    "compiler.warn.unchecked.assign.to.var",
+                    &[&name, &owner],
+                ));
             }
             Self::RawCall {
                 name,
@@ -983,15 +940,13 @@ impl WarningKind {
                     })
                     .collect::<Vec<_>>()
                     .join(",");
-                return Some(if raw {
-                    format!(
-                        "compiler.warn.unchecked.call.mbr.of.raw.type: {formals}{name}({params}), {owner}"
-                    )
-                } else {
-                    format!(
-                        "warning: unchecked call to {formals}{name}({params}) as a member of raw type {owner}"
-                    )
-                });
+                let method = format!("{formals}{name}({params})");
+                return Some(warn(
+                    raw,
+                    Some("unchecked"),
+                    "compiler.warn.unchecked.call.mbr.of.raw.type",
+                    &[&method, &owner],
+                ));
             }
             Self::UncheckedCall {
                 name,
@@ -1003,12 +958,7 @@ impl WarningKind {
             } => {
                 let [formals, actuals] = [formals, actuals].map(|types| {
                     if types.is_empty() {
-                        return if raw {
-                            "compiler.misc.no.args"
-                        } else {
-                            "no arguments"
-                        }
-                        .into();
+                        return crate::messages::diag!(raw, "compiler.misc.no.args").into();
                     }
                     types
                         .iter()
@@ -1026,48 +976,51 @@ impl WarningKind {
                     .ok()
                     .flatten()
                     .is_some_and(|c| c.anonymous.is_some());
-                let owner = if anonymous && raw {
-                    format!("compiler.misc.anonymous.class: {}", owner.replace('/', "."))
-                } else if anonymous {
-                    format!("<anonymous {}>", owner.replace('/', "."))
+                let owner = if anonymous {
+                    crate::diagnostics::anonymous_class_name(owner, raw)
                 } else {
                     classes.qualified_name(owner)
                 };
-                return Some(if raw {
-                    format!(
-                        "compiler.warn.unchecked.meth.invocation.applied: kindname.{kind}, {name}, {formals}, {actuals}, kindname.{owner_kind}, {owner}"
-                    )
+                let name = if name == "<init>" && !raw {
+                    owner.rsplit('.').next().unwrap_or(&owner).to_owned()
                 } else {
-                    let name = if name == "<init>" {
-                        owner.rsplit('.').next().unwrap_or(&owner).to_owned()
-                    } else {
-                        name.clone()
-                    };
-                    format!(
-                        "warning: unchecked method invocation: {kind} {name} in {owner_kind} {owner} is applied to given types\n  required: {formals}\n  found:    {actuals}"
-                    )
-                });
+                    name.clone()
+                };
+                return Some(warn(
+                    raw,
+                    Some("unchecked"),
+                    "compiler.warn.unchecked.meth.invocation.applied",
+                    &[
+                        &crate::messages::kind(raw, kind),
+                        &name,
+                        &formals,
+                        &actuals,
+                        &crate::messages::kind(raw, owner_kind),
+                        &owner,
+                    ],
+                ));
             }
             Self::Varargs(ty, _) => {
                 let ty = printer.print(ty);
-                return Some(if raw {
-                    format!("compiler.warn.unchecked.varargs.non.reifiable.type: {ty}")
-                } else {
-                    format!("warning: possible heap pollution from parameterized vararg type {ty}")
-                });
+                return Some(warn(
+                    raw,
+                    Some("unchecked"),
+                    "compiler.warn.unchecked.varargs.non.reifiable.type",
+                    &[&ty],
+                ));
             }
-            Self::Cast(source, target, _) => (source, target, "unchecked.cast.to.type", "cast"),
-            Self::Assignment(source, target, _) => {
-                (source, target, "unchecked.assign", "conversion")
-            }
+            Self::Cast(source, target, _) => (source, target, "unchecked.cast.to.type"),
+            Self::Assignment(source, target, _) => (source, target, "unchecked.assign"),
         };
         let from = printer.print(source);
         let to = printer.print(target);
-        Some(if raw {
-            format!("compiler.warn.prob.found.req: (compiler.misc.{key}), {from}, {to}")
-        } else {
-            format!("warning: unchecked {label} from {from} to {to}")
-        })
+        let reason = frag!(raw, &format!("compiler.misc.{key}"));
+        Some(warn(
+            raw,
+            Some("unchecked"),
+            "compiler.warn.prob.found.req",
+            &[&reason, &from, &to],
+        ))
     }
 }
 
@@ -1482,25 +1435,10 @@ impl Lint {
                 }
             }
         }
-        for (k, (key, label, option, enabled)) in [
-            (
-                "deprecated",
-                "a deprecated API",
-                "deprecation",
-                self.enabled(Category::Deprecation, false),
-            ),
-            (
-                "removal",
-                "a deprecated API that is marked for removal",
-                "removal",
-                removal,
-            ),
-            (
-                "unchecked",
-                "unchecked or unsafe operations",
-                "unchecked",
-                self.enabled(Category::Unchecked, false),
-            ),
+        for (k, (key, enabled)) in [
+            ("deprecated", self.enabled(Category::Deprecation, false)),
+            ("removal", removal),
+            ("unchecked", self.enabled(Category::Unchecked, false)),
         ]
         .into_iter()
         .enumerate()
@@ -1511,63 +1449,50 @@ impl Lint {
             let multiple = deferred[k].len() > 1;
             let additional = enabled && (multiple || reported[k].contains(&first));
             let suffix = if additional { ".additional" } else { "" };
+            let subject = if multiple { "plural" } else { "filename" };
             if self.expected.active() {
-                let subject = if multiple { "plural" } else { "filename" };
                 self.expected
                     .report(Some(&format!("compiler.note.{key}.{subject}{suffix}")));
             }
-            let note = if raw {
-                if multiple {
-                    format!("- compiler.note.{key}.plural{suffix}")
-                } else {
-                    format!(
-                        "- compiler.note.{key}.filename{suffix}: {}",
-                        paths[first]
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                    )
-                }
+            let file = if raw {
+                paths[first]
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
             } else {
-                let subject = if multiple {
-                    "Some input files".into()
-                } else {
-                    paths[first].display().to_string()
-                };
-                let verb = match (k, multiple, additional) {
-                    (2, false, true) => "has additional",
-                    (2, true, true) => "additionally use",
-                    (2, false, false) => "uses",
-                    (2, true, false) => "use",
-                    (_, false, false) => "uses or overrides",
-                    (_, true, false) => "use or override",
-                    (_, false, true) => "has additional uses or overrides of",
-                    (_, true, true) => "additionally use or override",
-                };
-                format!("Note: {subject} {verb} {label}.")
+                paths[first].as_os_str().to_string_lossy()
             };
-            result.notes.push(note);
+            let args: &[&dyn std::fmt::Display] = if multiple { &[] } else { &[&file] };
+            let text = note(raw, &format!("compiler.note.{key}.{subject}{suffix}"), args);
+            result.notes.push(text);
             if !enabled {
                 if self.expected.active() {
                     self.expected
                         .report(Some(&format!("compiler.note.{key}.recompile")));
                 }
-                result.notes.push(if raw {
-                    format!("- compiler.note.{key}.recompile")
-                } else {
-                    format!("Note: Recompile with -Xlint:{option} for details.")
-                });
+                result
+                    .notes
+                    .push(note(raw, &format!("compiler.note.{key}.recompile"), &[]));
             }
         }
         result
     }
 }
 
-pub(crate) fn warnings_error(raw: bool) -> &'static str {
+pub(crate) fn warnings_error(raw: bool) -> String {
     if raw {
-        "- compiler.err.warnings.and.werror"
+        "- compiler.err.warnings.and.werror".into()
     } else {
-        "error: warnings found and -Werror specified"
+        crate::messages::prefixed(false, "error: ", "compiler.err.warnings.and.werror", &[])
+    }
+}
+
+/// A note without position: `- key: args` when `raw`, else `Note: text`.
+fn note(raw: bool, key: &str, args: &[&dyn std::fmt::Display]) -> String {
+    if raw {
+        format!("- {}", crate::messages::diagnostic(true, key, args))
+    } else {
+        crate::messages::prefixed(false, "Note: ", key, args)
     }
 }
 

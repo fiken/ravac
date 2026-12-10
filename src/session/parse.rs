@@ -699,9 +699,9 @@ impl ParseState {
                 0,
                 0,
                 diagnostics::keys::Message::from(
-                    lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                    lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
                 )
-                .with_raw(lint::warnings_error(true)),
+                .with_raw(&lint::warnings_error(true)),
             ));
             if !parse_werror || !binary.stop.allows(Phase::Attr, true) {
                 return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(

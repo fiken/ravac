@@ -223,7 +223,7 @@ pub(crate) struct Report {
     pub warnings: Vec<String>,
     keys: Vec<Box<str>>,
     /// Set when `-Werror` turns the warnings into a failure.
-    warnings_error: Option<&'static str>,
+    warnings_error: Option<String>,
 }
 
 impl Report {
@@ -259,7 +259,7 @@ impl Report {
         {
             diagnosticln!("{message}");
         }
-        if let Some(message) = self.warnings_error {
+        if let Some(message) = &self.warnings_error {
             lint.expected
                 .report(Some("compiler.err.warnings.and.werror"));
             diagnosticln!("{message}");

@@ -205,9 +205,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 0,
                 0,
                 diagnostics::keys::Message::from(
-                    lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                    lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
                 )
-                .with_raw(lint::warnings_error(true)),
+                .with_raw(&lint::warnings_error(true)),
             ));
         }
         let mut report = lint.report(
@@ -244,9 +244,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     *file,
                     end.saturating_add(1),
                     diagnostics::keys::Message::from(
-                        lint.unpositioned(lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                        lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
                     )
-                    .with_raw(lint::warnings_error(true)),
+                    .with_raw(&lint::warnings_error(true)),
                 ));
             }
         }
