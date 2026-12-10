@@ -1141,8 +1141,10 @@ impl Context<'_, '_> {
                     // A conditional that is not pertinent to applicability fails in javac's
                     // check phase, which reports at the call's parenthesis.
                     Some(expr @ Expr::Conditional(..))
-                        if matches!(site, MismatchSite::Branch(_) | MismatchSite::LambdaResult(_))
-                            && !super::super::infer::pertinent_result(self, expr) =>
+                        if matches!(
+                            site,
+                            MismatchSite::Branch(_) | MismatchSite::LambdaResult(_)
+                        ) && !super::super::infer::pertinent_result(self, expr) =>
                     {
                         (why, true)
                     }
@@ -1497,7 +1499,8 @@ impl<'a> Context<'a, '_> {
             format!("<{params}>")
         };
         let args = argument_types(&mut printer, actual);
-        let mut text = format!("cannot find symbol\n  symbol:   method {params}{name}({args})");
+        let pad = if location_type.is_some() { "   " } else { " " };
+        let mut text = format!("cannot find symbol\n  symbol:{pad}method {params}{name}({args})");
         if let Some(ty) = location_type {
             let ty = printer.print(ty);
             let location = match variable {

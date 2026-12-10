@@ -2172,7 +2172,9 @@ impl<'a> TypePrinter<'a> {
 }
 
 pub(crate) fn missing_symbol(kind: &str, name: &str, location: Option<(&str, &str)>) -> String {
-    let mut msg = format!("cannot find symbol\n  symbol:   {kind} {name}");
+    // javac pads `symbol:` only to align with a location line.
+    let pad = if location.is_some() { "   " } else { " " };
+    let mut msg = format!("cannot find symbol\n  symbol:{pad}{kind} {name}");
     if let Some((kind, owner)) = location {
         write!(msg, "\n  location: {kind} {owner}").unwrap();
     }
