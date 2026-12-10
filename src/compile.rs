@@ -4090,6 +4090,41 @@ impl<'a, 'p> Context<'a, 'p> {
             };
         }
         let ty = match actual {
+            // javac's array creation carries the annotations of its element type.
+            Some(ty @ Type::Array(_))
+                if let Some(levels) = match receiver {
+                    Some(Expr::NewArray(_, _, levels)) => Some(&levels[..]),
+                    Some(Expr::ArrayInit(_, _, levels, ..)) => Some(&levels[..]),
+                    _ => None,
+                } =>
+            {
+                let mut dimensions = 0;
+                let mut element = ty;
+                while let Type::Array(inner) = element {
+                    dimensions += 1;
+                    element = inner;
+                }
+                let mut printed = vec![];
+                if matches!(element, Type::Object(_)) {
+                    for annotation in levels {
+                        if annotation.type_use.as_ref().is_some_and(|t| {
+                            t.path.len() == dimensions && t.path.iter().all(|s| *s == [0, 0])
+                        }) {
+                            printed.push(format!(
+                                "@{}",
+                                self.classes.qualified_name(&annotation.name)
+                            ));
+                        }
+                    }
+                }
+                printed.push(printer.print(ty));
+                let ty = printed.pop().unwrap_or_default();
+                if printed.is_empty() {
+                    ty
+                } else {
+                    format!("{} {ty}", printed.join(","))
+                }
+            }
             Some(ty) => printer.print(ty.member_lookup_bound()),
             None if raw => location_name(self.classes, owner, receiver.is_some()),
             None => crate::diagnostics::TypePrinter::new(self.classes)
