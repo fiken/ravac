@@ -1752,7 +1752,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     blocker[a].is_none()
                 })
                 .collect();
-            let batch = if ready.is_empty() {
+            let cyclic = ready.is_empty();
+            let batch = if cyclic {
                 let pick = remaining
                     .iter()
                     .copied()
@@ -1807,6 +1808,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             } else {
                 ready
             };
+            let before = cyclic.then(|| (self.clone(), values.clone(), remaining.clone()));
             if let [a] = batch[..]
                 && self.vars[a].capture.is_none()
                 && self.candidate(a, &values).is_none()
@@ -1870,22 +1872,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             // javac's `SubstBounds` checks that the proper upper bounds of every variable have a
             // glb once another variable is instantiated.
-            if let Some(bad) = (0..self.vars.len()).find(|&v| {
-                if self.vars[v].capture.is_some() {
-                    return false;
+            if let Some(bad) = self.upper_glb_violation(&values) {
+                // javac's GraphSolver rolls a failed dependency cycle back and instantiates it
+                // with `instantiateAsUninferredVars`.
+                if let Some((solver, saved, mut rest)) = before
+                    && let set = solver.cycle(batch[0], &rest)
+                    && let Some((solver, saved)) = solver.uninferred_cycle(&set, saved)
+                {
+                    *self = solver;
+                    values = saved;
+                    rest.retain(|&r| values[r].is_none());
+                    remaining = rest;
+                    continue;
                 }
-                let uppers: Vec<_> = self.vars[v]
-                    .upper
-                    .iter()
-                    .map(|t| substitute(t, &values))
-                    .filter(proper)
-                    .collect();
-                uppers.len() > 1
-                    && uppers
-                        .iter()
-                        .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))
-                    && generics::glb(self.classes, uppers).is_none()
-            }) {
                 if self.failure.is_none() {
                     self.failure = Some((bad, Bound::Upper, Bound::Upper));
                     self.upper_glb_failure = true;
@@ -1925,6 +1924,93 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
         }
         Some(values)
+    }
+
+    fn upper_glb_violation(&self, values: &[Option<Type>]) -> Option<usize> {
+        (0..self.vars.len()).find(|&v| {
+            if self.vars[v].capture.is_some() {
+                return false;
+            }
+            let uppers: Vec<_> = self.vars[v]
+                .upper
+                .iter()
+                .map(|t| substitute(t, values))
+                .filter(proper)
+                .collect();
+            uppers.len() > 1
+                && uppers
+                    .iter()
+                    .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))
+                && generics::glb(self.classes, uppers).is_none()
+        })
+    }
+
+    /// javac's `instantiateAsUninferredVars` for a cycle: a variable whose upper bounds mention
+    /// the cycle becomes a fresh type variable, any other the glb of its upper bounds.
+    fn uninferred_cycle(
+        mut self,
+        set: &[usize],
+        mut values: Vec<Option<Type>>,
+    ) -> Option<(Self, Vec<Option<Type>>)> {
+        if set.iter().any(|&a| self.vars[a].capture.is_some()) {
+            return None;
+        }
+        let (mentioning, plain): (Vec<usize>, Vec<usize>) = set.iter().partition(|&&a| {
+            self.vars[a].upper.iter().any(|u| {
+                let mut found = false;
+                visit(u, &mut |i| found |= set.contains(&i));
+                found
+            })
+        });
+        for &a in &plain {
+            let upper: Vec<Type> = self.vars[a]
+                .upper
+                .iter()
+                .map(|t| substitute(t, &values))
+                .collect();
+            if !upper.iter().all(proper) {
+                return None;
+            }
+            let value = if upper.is_empty() {
+                object()
+            } else {
+                generics::glb(self.classes, upper)?
+            };
+            values[a] = Some(value.clone());
+            self.vars[a].eq.push(value);
+        }
+        if !mentioning.is_empty() {
+            let saved_lower: Vec<_> = mentioning
+                .iter()
+                .map(|&a| std::mem::take(&mut self.vars[a].lower))
+                .collect();
+            let prefix = self.fresh_prefix.clone();
+            if prefix.is_none() {
+                self.fresh_prefix = Some(crate::syntax::FRESH_VARIABLE.into());
+            }
+            let fresh = self.fresh_variables(&mentioning);
+            self.fresh_prefix = prefix;
+            for (&a, lower) in mentioning.iter().zip(saved_lower) {
+                self.vars[a].lower = lower;
+            }
+            for (b, t) in fresh? {
+                values[b] = Some(t.clone());
+                self.vars[b].eq.push(t);
+            }
+        }
+        for &a in set {
+            let value = values[a].clone()?;
+            let lower: Vec<Type> = self.vars[a].lower.iter().cloned().collect();
+            for l in lower {
+                if self.subtype(&substitute(&l, &values), &value).is_err() {
+                    return None;
+                }
+            }
+        }
+        if self.upper_glb_violation(&values).is_some() {
+            return None;
+        }
+        Some((self, values))
     }
 
     /// A fresh type variable for `a` when its only bounds are upper bounds that mention it.
