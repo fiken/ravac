@@ -614,6 +614,17 @@ pub(super) fn check_supertype_kinds(
             }
         }
     }
+    for &offset in &sites.repeated_interfaces {
+        report(
+            offset,
+            if raw {
+                "compiler.err.repeated.interface"
+            } else {
+                "repeated interface"
+            }
+            .into(),
+        );
+    }
     attributed.sort_by_key(|(order, ..)| *order);
     for (_, offset, message) in attributed {
         report(offset, message);

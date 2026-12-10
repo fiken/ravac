@@ -866,6 +866,8 @@ pub struct HierarchySites {
     pub parent: Option<SupertypeSite>,
     pub interfaces: Vec<SupertypeSite>,
     pub permits: Vec<usize>,
+    /// Repeated interfaces of a class in a body, which javac reports in Attr.
+    pub repeated_interfaces: Vec<usize>,
 }
 
 pub struct InitializerBlock {
@@ -5645,10 +5647,13 @@ impl<'a> Parser<'a> {
                 };
                 let name = class_name(&ty)?;
                 if interfaces.contains(&name) {
-                    self.header_errors.push((
-                        site.application.unwrap_or(site.offset),
-                        DeclarationError::RepeatedInterface,
-                    ));
+                    let offset = site.application.unwrap_or(site.offset);
+                    if self.block_depth > 0 {
+                        sites.repeated_interfaces.push(offset);
+                    } else {
+                        self.header_errors
+                            .push((offset, DeclarationError::RepeatedInterface));
+                    }
                 }
                 sites.interfaces.push(site);
                 generic |= ty.signature() != ty.descriptor();
