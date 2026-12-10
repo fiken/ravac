@@ -373,20 +373,18 @@ pub(super) fn declared_problem<'a>(
     m: &Member<'_>,
     ancestors: &'a [Member<'a>],
 ) -> Option<(&'a Member<'a>, OverrideProblem)> {
-    // javac's checkOverride walks the superclass chain from the nearest class before
-    // checkImplementations checks abstract methods in closure order.
+    // javac reports an incompatible default method first, then abstract methods in
+    // checkImplementations' closure order, then superclass methods from the nearest class.
     let mut ranks = HashMap::default();
     let mut ordered: Vec<_> = ancestors.iter().collect();
     ordered.sort_by_cached_key(|p| {
         let rank = std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks));
         if p.method.flags & ABSTRACT != 0 {
-            (2, rank, classes.qualified_name(&p.owner.name))
+            (1, rank, classes.qualified_name(&p.owner.name))
+        } else if p.owner.flags & INTERFACE != 0 {
+            (0, rank, String::new())
         } else {
-            (
-                u8::from(p.owner.flags & INTERFACE == 0),
-                rank,
-                String::new(),
-            )
+            (2, rank, String::new())
         }
     });
     ordered.into_iter().find_map(|p| {
