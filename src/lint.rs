@@ -1488,7 +1488,7 @@ pub(crate) fn warnings_error(raw: bool) -> String {
 }
 
 /// A note without position: `- key: args` when `raw`, else `Note: text`.
-fn note(raw: bool, key: &str, args: &[&dyn std::fmt::Display]) -> String {
+pub(crate) fn note(raw: bool, key: &str, args: &[&dyn std::fmt::Display]) -> String {
     if raw {
         format!("- {}", crate::messages::diagnostic(true, key, args))
     } else {

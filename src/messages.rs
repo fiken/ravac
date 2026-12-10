@@ -214,6 +214,11 @@ pub fn text(key: &str, args: &[&dyn Display]) -> String {
     }
 }
 
+/// Whether the user's JDK has a template for `key`.
+pub fn exists(key: &str) -> bool {
+    load(&COMPILER_BUNDLE, COMPILER).is_some_and(|chain| chain.get(key).is_some())
+}
+
 /// A message from javac's launcher bundle (`javac.properties`).
 pub fn launcher(key: &str, args: &[&dyn Display]) -> String {
     match load(&LAUNCHER_BUNDLE, LAUNCHER).and_then(|chain| chain.get(key)) {

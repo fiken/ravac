@@ -3,6 +3,7 @@ use crate::classpath::{Classes, FieldSearch};
 use crate::constant::Constant;
 use crate::syntax::missing::{EnterIssue, Phase};
 use crate::syntax::{Class, ENUM, Expr, Field, PUBLIC, Result, STATIC, Type};
+use crate::messages::{self, diag, frag, msg};
 use std::rc::Rc;
 
 const ANNOTATION_TYPE: &str = "java/lang/annotation/Annotation";
@@ -71,69 +72,34 @@ pub(crate) enum Problem {
 impl Problem {
     pub(crate) fn message(&self, raw: bool) -> String {
         match (self, raw) {
-            (Self::NotAnnotationType(ty), true) => {
-                format!("compiler.err.not.annotation.type: {ty}")
-            }
-            (Self::NotAnnotationType(ty), false) => format!("{ty} is not an annotation type"),
-            (Self::Incompatible(from, to, numeric), true) => {
+            (Self::NotAnnotationType(ty), _) => diag!(raw, "compiler.err.not.annotation.type", ty),
+            (Self::Incompatible(from, to, numeric), _) => {
                 let key = if *numeric {
-                    "possible.loss.of.precision"
+                    "compiler.misc.possible.loss.of.precision"
                 } else {
-                    "inconvertible.types"
+                    "compiler.misc.inconvertible.types"
                 };
-                format!("compiler.err.prob.found.req: (compiler.misc.{key}: {from}, {to})")
+                diag!(raw, "compiler.err.prob.found.req", frag!(raw, key, from, to))
             }
-            (Self::Incompatible(from, to, _), false) => {
-                format!("incompatible types: {from} cannot be converted to {to}")
-            }
-            (Self::ForwardReference, true) => "compiler.err.illegal.forward.ref".into(),
-            (Self::ForwardReference, false) => "illegal forward reference".into(),
-            (Self::MustBeAnnotation, true) => {
-                "compiler.err.annotation.value.must.be.annotation".into()
-            }
-            (Self::MustBeAnnotation, false) => "annotation value must be an annotation".into(),
-            (Self::NotValidForType(ty), true) => {
-                format!("compiler.err.annotation.not.valid.for.type: {ty}")
-            }
-            (Self::NotValidForType(ty), false) => {
-                format!("annotation not valid for an element of type {ty}")
-            }
-            (Self::NotAllowableType, true) => {
-                "compiler.err.annotation.value.not.allowable.type".into()
-            }
-            (Self::NotAllowableType, false) => "annotation value not of an allowable type".into(),
-            (Self::NewNotAllowed, true) => "compiler.err.new.not.allowed.in.annotation".into(),
-            (Self::NewNotAllowed, false) => "'new' not allowed in an annotation".into(),
-            (Self::NotAllowableExpression, true) => {
-                "compiler.err.expression.not.allowable.as.annotation.value".into()
-            }
-            (Self::NotAllowableExpression, false) => {
-                "expression not allowed as annotation value".into()
-            }
-            (Self::MustBeConstant, true) => "compiler.err.attribute.value.must.be.constant".into(),
-            (Self::MustBeConstant, false) => "element value must be a constant expression".into(),
-            (Self::MustBeClassLiteral, true) => {
-                "compiler.err.annotation.value.must.be.class.literal".into()
-            }
-            (Self::MustBeClassLiteral, false) => "annotation value must be a class literal".into(),
-            (Self::MustBeEnumConstant, true) => {
-                "compiler.err.enum.annotation.must.be.enum.constant".into()
-            }
-            (Self::MustBeEnumConstant, false) => {
-                "an enum annotation value must be an enum constant".into()
-            }
-            (Self::NameValue, true) => "compiler.err.annotation.value.must.be.name.value".into(),
-            (Self::NameValue, false) => {
-                "annotation arguments must be named when supplying multiple values".into()
-            }
-            (Self::NoMember(key, owner), true) => {
-                format!("compiler.err.no.annotation.member: {key}, {owner}")
-            }
-            (Self::NoMember(key, owner), false) => format!("no annotation member {key} in {owner}"),
+            (Self::ForwardReference, _) => diag!(raw, "compiler.err.illegal.forward.ref"),
+            (Self::MustBeAnnotation, _) => diag!(raw, "compiler.err.annotation.value.must.be.annotation"),
+            (Self::NotValidForType(ty), _) => diag!(raw, "compiler.err.annotation.not.valid.for.type", ty),
+            (Self::NotAllowableType, _) => diag!(raw, "compiler.err.annotation.value.not.allowable.type"),
+            (Self::NewNotAllowed, _) => diag!(raw, "compiler.err.new.not.allowed.in.annotation"),
+            (Self::NotAllowableExpression, _) => diag!(raw, "compiler.err.expression.not.allowable.as.annotation.value"),
+            (Self::MustBeConstant, _) => diag!(raw, "compiler.err.attribute.value.must.be.constant"),
+            (Self::MustBeClassLiteral, _) => diag!(raw, "compiler.err.annotation.value.must.be.class.literal"),
+            (Self::MustBeEnumConstant, _) => diag!(raw, "compiler.err.enum.annotation.must.be.enum.constant"),
+            (Self::NameValue, _) => diag!(raw, "compiler.err.annotation.value.must.be.name.value"),
+            (Self::NoMember(key, owner), _) => diag!(raw, "compiler.err.no.annotation.member", key, owner),
             (Self::UnknownElement(key, owner), true) => format!(
                 "compiler.err.cant.resolve.location.args: kindname.method, {key}, , , (compiler.misc.location: kindname.annotation, {owner}, null)"
             ),
-            (Self::UnknownElement(key, owner), false) => format!("unknown @{owner} element {key}"),
+            (Self::UnknownElement(key, owner), false) => {
+                let location = location(false, "annotation", owner);
+                let method = messages::kind(false, "method");
+                msg!("compiler.err.cant.resolve.location.args", method, key, "", "", location)
+            }
             (Self::InaccessibleField(name, owner, flags), raw) => {
                 crate::diagnostics::member_access_message(name, owner, *flags, raw)
             }
@@ -144,23 +110,29 @@ impl Problem {
                 "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.{kind}, {owner}, null)"
             ),
             (Self::UnknownVariable(name, None), false) => {
-                format!("cannot find symbol: variable {name}")
+                msg!("compiler.err.cant.resolve", messages::kind(false, "variable"), name, "", "")
             }
             (Self::UnknownVariable(name, Some((kind, owner))), false) => {
-                format!("cannot find symbol: variable {name} in {kind} {owner}")
+                let location = location(false, kind, owner);
+                let variable = messages::kind(false, "variable");
+                msg!("compiler.err.cant.resolve.location", variable, name, "", "", location)
             }
-            (Self::MissingPackage(package), true) => {
-                format!("compiler.err.doesnt.exist: {package}")
-            }
-            (Self::MissingPackage(package), false) => format!("package {package} does not exist"),
+            (Self::MissingPackage(package), _) => diag!(raw, "compiler.err.doesnt.exist", package),
             (Self::UnknownPackageClass(name, package), true) => format!(
                 "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.package, {package}, null)"
             ),
             (Self::UnknownPackageClass(name, package), false) => {
-                format!("cannot find symbol: class {name} in package {package}")
+                let location = location(false, "package", package);
+                let class = messages::kind(false, "class");
+                msg!("compiler.err.cant.resolve.location", class, name, "", "", location)
             }
         }
     }
+}
+
+/// javac's `location` fragment: `kindname symbol`.
+fn location(raw: bool, kind: &str, owner: &str) -> String {
+    frag!(raw, "compiler.misc.location", messages::kind(raw, kind), owner, "null")
 }
 
 enum Member<'c> {

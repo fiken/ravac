@@ -1,5 +1,7 @@
 use crate::{classpath::ModuleOptions, lint::Lint};
 use std::process::ExitCode;
+use crate::messages::{self, frag, msg};
+use std::fmt::Display;
 
 pub(crate) const CURRENT: u8 = 25;
 
@@ -55,20 +57,20 @@ impl<'a> VersionOptions<'a> {
                 self.release = Some(
                     version
                         .filter(|v| *v >= 8 && value == number)
-                        .ok_or_else(|| format!("release version {value} not supported"))?,
+                        .ok_or_else(|| msg!("compiler.err.unsupported.release.version", value))?,
                 );
             }
             "-source" | "--source" => {
                 self.source = Some((
                     version
                         .filter(|v| *v >= 2)
-                        .ok_or_else(|| format!("invalid source release: {value}"))?,
+                        .ok_or_else(|| msg!("compiler.err.invalid.source", value))?,
                     value,
                 ));
             }
             "-target" | "--target" => {
                 self.target = Some((
-                    version.ok_or_else(|| format!("invalid target release: {value}"))?,
+                    version.ok_or_else(|| msg!("compiler.err.invalid.target", value))?,
                     value,
                 ));
             }
@@ -85,7 +87,8 @@ impl<'a> VersionOptions<'a> {
             ("--system", system),
         ] {
             if present {
-                diagnosticln!("error: option {option} cannot be used together with --release");
+                let key = "compiler.err.release.bootclasspath.conflict";
+                diagnosticln!("{}", error_line(false, key, &[&option]));
                 conflict = true;
             }
         }
@@ -121,51 +124,32 @@ impl<'a> VersionOptions<'a> {
         if target < minimum {
             if !lint.quiet {
                 let required = name(minimum);
-                if let Some((_, s)) = self.source {
-                    if raw {
-                        messages.push(format!(
-                            "- compiler.warn.source.target.conflict: {s}, {required}"
-                        ));
-                    } else {
-                        messages.push(format!(
-                            "warning: source release {s} requires target release {required}"
-                        ));
-                    }
-                } else {
-                    let t = self.target.unwrap().1;
-                    if raw {
-                        messages.push(format!(
-                            "- compiler.warn.target.default.source.conflict: {t}, {required}"
-                        ));
-                    } else {
-                        messages.push(format!(
-                            "warning: target release {t} conflicts with default source release {required}"
-                        ));
-                    }
-                }
+                let (key, release) = match self.source {
+                    Some((_, s)) => ("compiler.warn.source.target.conflict", s),
+                    None => (
+                        "compiler.warn.target.default.source.conflict",
+                        self.target.unwrap().1,
+                    ),
+                };
+                messages.push(warning_line(raw, None, key, &[&release, &required]));
             }
             return Err(invalid);
         }
 
         if self.preview {
             if self.source.is_none() && self.release.is_none() {
-                messages.push(
-                    if raw {
-                        "- compiler.err.preview.without.source.or.release"
-                    } else {
-                        "error: --enable-preview must be used with either -source or --release"
-                    }
-                    .into(),
-                );
+                let key = "compiler.err.preview.without.source.or.release";
+                messages.push(error_line(raw, key, &[]));
                 return Err(invalid);
             }
             let latest = self.latest;
             if source != latest {
-                messages.push(if raw { format!("- compiler.err.preview.not.latest: {source}, {latest}") } else { format!("error: invalid source release {source} with --enable-preview\n  (preview language features are only supported for release {latest})") });
+                let key = "compiler.err.preview.not.latest";
+                messages.push(error_line(raw, key, &[&source, &latest]));
                 return Err(invalid);
             }
         }
-        let mut warning = |messages: &mut Vec<String>, key: &str, value: &str, text: &str| {
+        let mut warning = |messages: &mut Vec<String>, key: &str, args: &[&dyn Display]| {
             if lint.quiet || !lint.enabled(crate::lint::Category::Options, true) {
                 return;
             }
@@ -173,15 +157,8 @@ impl<'a> VersionOptions<'a> {
                 lint.expected.report(Some(&format!("compiler.warn.{key}")));
             }
             if lint.warning_count < lint.warning_limit.0 {
-                if raw {
-                    if value.is_empty() {
-                        messages.push(format!("- compiler.warn.{key}"));
-                    } else {
-                        messages.push(format!("- compiler.warn.{key}: {value}"));
-                    }
-                } else {
-                    messages.push(format!("warning: [options] {text}"));
-                }
+                let key = format!("compiler.warn.{key}");
+                messages.push(warning_line(raw, Some("options"), &key, args));
             }
             lint.warning_count += 1;
         };
@@ -190,68 +167,32 @@ impl<'a> VersionOptions<'a> {
             && source < self.latest
             && (source <= 8 || !system)
         {
-            let (key, path) = if source <= 8 {
-                ("source.no.bootclasspath", "bootstrap class path")
+            let key = if source <= 8 {
+                "source.no.bootclasspath"
             } else {
-                ("source.no.system.modules.path", "system modules path")
+                "source.no.system.modules.path"
             };
             let s = name(source);
             if self.latest >= 24 {
-                let path = if source <= 8 {
-                    path
-                } else {
-                    "location of system modules"
+                let detail = match self.target {
+                    Some(_) => {
+                        frag!(raw, &format!("compiler.misc.{key}.with.target"), s, target)
+                    }
+                    None => frag!(raw, &format!("compiler.misc.{key}"), s),
                 };
-                let (detail, options) = match self.target {
-                    Some(_) => (
-                        format!("{key}.with.target: {s}, {target}"),
-                        format!("-source {s} -target {target}"),
-                    ),
-                    None => (format!("{key}: {s}"), format!("-source {s}")),
-                };
-                warning(
-                    messages,
-                    key,
-                    &format!("{s}, (compiler.misc.{detail})"),
-                    &format!(
-                        "{path} is not set in conjunction with -source {s}\n  not setting the {path} may lead to class files that cannot run on JDK {s}\n    --release {s} is recommended instead of {options} because it sets the {path} automatically"
-                    ),
-                );
+                warning(messages, key, &[&s, &detail]);
             } else {
-                warning(
-                    messages,
-                    key,
-                    &s,
-                    &format!("{path} not set in conjunction with -source {s}"),
-                );
+                warning(messages, key, &[&s]);
             }
         }
         let mut errors = false;
         for (option, version) in [("source", source), ("target", target)] {
             if version < 8 {
-                let v = name(version);
-                if raw {
-                    messages.push(format!("- compiler.err.option.removed.{option}: {v}, 8"));
-                } else {
-                    let label = if option == "source" {
-                        "Source"
-                    } else {
-                        "Target"
-                    };
-                    messages.push(format!(
-                        "error: {label} option {v} is no longer supported. Use 8 or later."
-                    ));
-                }
+                let key = format!("compiler.err.option.removed.{option}");
+                messages.push(error_line(raw, &key, &[&name(version), &8]));
                 errors = true;
             } else if version == 8 {
-                warning(
-                    messages,
-                    &format!("option.obsolete.{option}"),
-                    "8",
-                    &format!(
-                        "{option} value 8 is obsolete and will be removed in a future release"
-                    ),
-                );
+                warning(messages, &format!("option.obsolete.{option}"), &[&8]);
             }
         }
         if target < 9 {
@@ -264,27 +205,14 @@ impl<'a> VersionOptions<'a> {
                 ("--add-reads", !modules.reads.is_empty()),
             ] {
                 if present {
-                    let t = name(target);
-                    if raw {
-                        messages.push(format!(
-                            "- compiler.err.option.not.allowed.with.target: {option}, {t}"
-                        ));
-                    } else {
-                        messages.push(format!(
-                            "error: option {option} not allowed with target {t}"
-                        ));
-                    }
+                    let key = "compiler.err.option.not.allowed.with.target";
+                    messages.push(error_line(raw, key, &[&option, &name(target)]));
                     errors = true;
                 }
             }
         }
         if source == 8 || target == 8 {
-            warning(
-                messages,
-                "option.obsolete.suppression",
-                "",
-                "To suppress warnings about obsolete options, use -Xlint:-options.",
-            );
+            warning(messages, "option.obsolete.suppression", &[]);
         }
         if errors {
             return Err(invalid);
@@ -303,5 +231,23 @@ impl<'a> VersionOptions<'a> {
             preview: self.preview,
             latest: self.latest,
         })
+    }
+}
+
+/// An unpositioned error: `- key: args` when `raw`, else `error: text`.
+fn error_line(raw: bool, key: &str, args: &[&dyn Display]) -> String {
+    if raw {
+        format!("- {}", messages::diagnostic(true, key, args))
+    } else {
+        messages::prefixed(false, "error: ", key, args)
+    }
+}
+
+/// An unpositioned warning: `- key: args` when `raw`, else `warning: [category] text`.
+fn warning_line(raw: bool, category: Option<&str>, key: &str, args: &[&dyn Display]) -> String {
+    if raw {
+        format!("- {}", messages::diagnostic(true, key, args))
+    } else {
+        crate::lint::warn(false, category, key, args)
     }
 }

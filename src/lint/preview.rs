@@ -1,3 +1,4 @@
+use crate::messages::{self, diag, frag};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -27,23 +28,11 @@ pub(crate) fn reflective(
 }
 
 pub(crate) fn reflective_message(symbol: &str, raw: bool) -> String {
-    if raw {
-        format!("compiler.warn.is.preview.reflective: {symbol}")
-    } else {
-        format!(
-            "warning: [preview] {symbol} is a reflective preview API and may be removed in a future release."
-        )
-    }
+    super::warn(raw, Some("preview"), "compiler.warn.is.preview.reflective", &[&symbol])
 }
 
 pub(crate) fn disabled_message(symbol: &str, raw: bool) -> String {
-    if raw {
-        format!("compiler.err.is.preview: {symbol}")
-    } else {
-        format!(
-            "{symbol} is a preview API and is disabled by default.\n  (use --enable-preview to enable preview APIs)"
-        )
-    }
+    diag!(raw, "compiler.err.is.preview", symbol)
 }
 
 pub(super) fn historical_api(
@@ -104,47 +93,27 @@ impl Diagnostics {
             let subject = if multiple { "plural" } else { "filename" };
             expected.report(Some(&format!("compiler.note.preview.{subject}{suffix}")));
         }
-        if raw {
-            let version = if additional || self.historical {
-                self.version.to_string()
-            } else {
-                "DEFAULT".into()
-            };
-            if multiple {
-                diagnosticln!("- compiler.note.preview.plural{suffix}: {version}");
-            } else {
-                diagnosticln!(
-                    "- compiler.note.preview.filename{suffix}: {}, {version}",
-                    first.file_name().unwrap_or_default().to_string_lossy()
-                );
-            }
+        let version = if raw && !additional && !self.historical {
+            "DEFAULT".into()
         } else {
-            let subject = if multiple {
-                "Some input files".into()
-            } else {
-                first.display().to_string()
-            };
-            let verb = match (multiple, additional) {
-                (true, true) => "have additional uses of",
-                (false, true) => "has additional uses of",
-                (true, false) => "use",
-                (false, false) => "uses",
-            };
-            diagnosticln!(
-                "Note: {subject} {verb} preview features of Java SE {}.",
-                self.version
-            );
-        }
+            self.version.to_string()
+        };
+        let file = if raw {
+            first.file_name().unwrap_or_default().to_string_lossy()
+        } else {
+            first.as_os_str().to_string_lossy()
+        };
+        let subject = if multiple { "plural" } else { "filename" };
+        let args: &[&dyn std::fmt::Display] = if multiple {
+            &[&version]
+        } else {
+            &[&file, &version]
+        };
+        let key = format!("compiler.note.preview.{subject}{suffix}");
+        diagnosticln!("{}", super::note(raw, &key, args));
         if !self.verbose {
             expected.report(Some("compiler.note.preview.recompile"));
-            diagnosticln!(
-                "{}",
-                if raw {
-                    "- compiler.note.preview.recompile"
-                } else {
-                    "Note: Recompile with -Xlint:preview for details."
-                }
-            );
+            diagnosticln!("{}", super::note(raw, "compiler.note.preview.recompile", &[]));
         }
     }
 }
@@ -165,19 +134,12 @@ impl ClassFile {
             };
             let name = self.name.rsplit('/').next().unwrap();
             format!("- compiler.{key}.classfile: {name}, {}", self.version)
+        } else if enabled {
+            let key = "compiler.warn.preview.feature.use.classfile";
+            super::warn(false, Some("preview"), key, &[&self.full, &self.version])
         } else {
-            let (prefix, hint) = if enabled {
-                ("warning: [preview]", "")
-            } else {
-                (
-                    "error:",
-                    "\n  (use --enable-preview to allow loading of class files which contain preview features)",
-                )
-            };
-            format!(
-                "{prefix} class file for {} uses preview features of Java SE {}.{hint}",
-                self.full, self.version
-            )
+            let key = "compiler.err.preview.feature.disabled.classfile";
+            messages::prefixed(false, "error: ", key, &[&self.full, &self.version])
         }
     }
 }
@@ -222,14 +184,15 @@ impl super::Lint {
         }
         events.sort_unstable_by_key(|e| e.0);
         for (pos, key, label) in events {
+            let key = format!("compiler.misc.feature.{key}");
+            // JDK 25 dropped the names of features it no longer previews.
+            let feature = if raw || messages::exists(&key) {
+                frag!(raw, &key)
+            } else {
+                label.to_owned()
+            };
             if !enabled {
-                let message = if raw {
-                    format!(
-                        "compiler.err.preview.feature.disabled.plural: (compiler.misc.feature.{key})"
-                    )
-                } else {
-                    format!("{label} are a preview feature and are disabled by default.")
-                };
+                let message = diag!(raw, "compiler.err.preview.feature.disabled.plural", feature);
                 let mut entry = locate(pos, message);
                 if self.expected.active() {
                     entry.2.key = Some("compiler.err.preview.feature.disabled.plural".into());
@@ -239,15 +202,8 @@ impl super::Lint {
             }
             let visible = verbose && self.warning_count < self.warning_limit.0;
             if visible {
-                let message = if raw {
-                    format!(
-                        "compiler.warn.preview.feature.use.plural: (compiler.misc.feature.{key})"
-                    )
-                } else {
-                    format!(
-                        "warning: [preview] {label} are a preview feature and may be removed in a future release."
-                    )
-                };
+                let key = "compiler.warn.preview.feature.use.plural";
+                let message = super::warn(raw, Some("preview"), key, &[&feature]);
                 self.expected
                     .report(Some("compiler.warn.preview.feature.use.plural"));
                 self.preview.warnings.push(locate(pos, message).2.text);
