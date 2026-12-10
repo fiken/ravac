@@ -354,6 +354,12 @@ fn subtype_check(
             Ok(true)
         }
         (Type::Null, target) => Ok(target.reference()),
+        // javac's error type is a subtype of every reference type.
+        (Type::Capture(c), target)
+            if target.reference() && generics::erroneous_glb(classes, &c.upper)? =>
+        {
+            Ok(true)
+        }
         (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
         (_, Type::Capture(c)) => {
             if let Type::Intersection(bounds) = actual {
@@ -367,12 +373,6 @@ fn subtype_check(
                 Type::Super(lower) => subtype(actual, lower),
                 _ => Ok(false),
             }
-        }
-        // javac's error type is a subtype of every reference type.
-        (Type::Capture(c), target)
-            if target.reference() && generics::erroneous_glb(classes, &c.upper)? =>
-        {
-            Ok(true)
         }
         (Type::Capture(c), target) => subtype(&c.upper, target),
         (source, Type::Intersection(bounds)) => {

@@ -113,11 +113,17 @@ pub(super) fn erroneous_glb(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
     };
     let mut found = 0;
     for bound in bounds {
-        if let Type::Object(name) | Type::Parameterized(name, _) = bound
-            && classes.get(name)?.flags & INTERFACE == 0
-        {
-            found += 1;
-        }
+        // javac's `glbFlattened` counts type variables, and captures without a lower bound, as
+        // classes.
+        let class = match bound {
+            Type::Object(name) | Type::Parameterized(name, _) => {
+                classes.get(name)?.flags & INTERFACE == 0
+            }
+            Type::Variable(..) => true,
+            Type::Capture(c) => !matches!(c.wildcard, Type::Super(_)),
+            _ => false,
+        };
+        found += usize::from(class);
     }
     Ok(found > 1)
 }
