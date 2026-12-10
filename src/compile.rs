@@ -407,8 +407,15 @@ fn subtype_check(
                     }
                 }
             }
-            match &c.wildcard {
-                Type::Super(lower) => subtype(actual, lower),
+            if let Type::Super(lower) = &c.wildcard
+                && subtype(actual, lower)?
+            {
+                return Ok(true);
+            }
+            match actual {
+                Type::Variable(_, bound) => {
+                    subtype(&generics::upper_bound(&bound.resolved(), actual), wanted)
+                }
                 _ => Ok(false),
             }
         }
