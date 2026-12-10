@@ -2631,11 +2631,11 @@ fn invoked_methods<'a>(
 
 /// Whether the return type of a generic method mentions its own type parameters (JLS 15.12).
 fn generic_result(method: &Method) -> bool {
-    let Some((formals, rest)) = method
-        .binary_signature
-        .as_deref()
-        .and_then(crate::signature::formals)
-    else {
+    generic_result_signature(method.binary_signature.as_deref())
+}
+
+pub(super) fn generic_result_signature(signature: Option<&str>) -> bool {
+    let Some((formals, rest)) = signature.and_then(crate::signature::formals) else {
         return false;
     };
     let result = rest.split_once(')').map_or("", |(_, r)| r);

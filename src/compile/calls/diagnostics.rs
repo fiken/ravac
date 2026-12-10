@@ -2187,6 +2187,42 @@ impl<'a> Context<'a, '_> {
                     .any(|word| word == v)
             })
         {
+            // A standalone call fails on its own; the enclosing call fails with its own
+            // variables on the erroneous argument.
+            if method.generic()
+                && !method.fixed_parameters
+                && let Expr::Call(receiver, name, inner, ..) = &args[index]
+                && self
+                    .argument_methods(receiver.as_deref(), name, inner)?
+                    .is_some_and(|methods| {
+                        !methods.is_empty()
+                            && methods.iter().all(|m| {
+                                !infer::generic_result_signature(m.binary_signature.as_deref())
+                            })
+                    })
+            {
+                let variables = method
+                    .binary_signature
+                    .as_deref()
+                    .and_then(crate::signature::formals)
+                    .map(|(vars, _)| {
+                        vars.into_iter().map(|(name, _)| name).collect::<Vec<_>>().join(",")
+                    })
+                    .unwrap_or_default();
+                let reason = format!(
+                    "(compiler.misc.infer.no.conforming.assignment.exists: {variables}, {reason})"
+                );
+                self.case_error(
+                    outer,
+                    BodyError::Invocation(format!("compiler.err.prob.found.req: {reason}")),
+                )?;
+                if let Some(errors) = self.diagnostics.as_deref_mut()
+                    && errors.len() > first + 1
+                {
+                    errors[first..].rotate_right(1);
+                }
+                return Ok(true);
+            }
             // javac's check of the partially inferred argument fails the enclosing call too.
             (reason.clone(), None, None)
         } else if let Expr::New(_, new, true, _) = &args[index]
