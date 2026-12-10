@@ -1,6 +1,7 @@
 //! Steps of one compilation round: headers, parsing, Enter, the body loop and the report.
 
 pub mod headers;
+pub mod write;
 
 use crate::classpath::Classes;
 use crate::hash::HashMap;
