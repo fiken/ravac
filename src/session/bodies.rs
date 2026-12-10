@@ -324,7 +324,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                             .iter()
                             .any(|w| matches!(w.kind, lint::WarningKind::Deprecated(_)));
                     let carried = (sendable && before == noise!($file))
-                        .then(|| lint::events::encode(added, unchecked_notes))
+                        .then(|| lint::events::encode(added, unchecked_notes, &classes))
                         .flatten();
                     match carried {
                         Some(bytes) if !bytes.is_empty() => split.carry($file, bytes),

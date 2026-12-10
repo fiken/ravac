@@ -1,5 +1,5 @@
-//! Lint warnings sent from child to parent. Only variants without types can be sent. Others mark
-//! the file dirty.
+//! Lint warnings sent from child to parent. Variants with types are sent as printed unchecked
+//! warnings or not at all, which marks the file dirty.
 
 use super::{Warning, WarningKind};
 
@@ -60,7 +60,11 @@ impl Reader<'_> {
 }
 
 /// With `unchecked_notes`, unchecked warnings only produce the note and are sent without types.
-pub(crate) fn encode(events: &[Warning], unchecked_notes: bool) -> Option<Vec<u8>> {
+pub(crate) fn encode(
+    events: &[Warning],
+    unchecked_notes: bool,
+    classes: &crate::classpath::Classes<'_>,
+) -> Option<Vec<u8>> {
     let mut out = Writer::default();
     for event in events {
         out.number(event.offset);
@@ -83,6 +87,23 @@ pub(crate) fn encode(events: &[Warning], unchecked_notes: bool) -> Option<Vec<u8
             WarningKind::Deprecated(usage) => {
                 out.0.push(0);
                 usage.encode(&mut out);
+                continue;
+            }
+            WarningKind::Cast(..)
+            | WarningKind::Assignment(..)
+            | WarningKind::Array(..)
+            | WarningKind::RawCall { .. }
+            | WarningKind::UncheckedCall { .. }
+            | WarningKind::Varargs(..)
+            | WarningKind::RawField { .. } => {
+                let rendered = event.render_unchecked(classes)?;
+                out.0.push(18);
+                out.text(&rendered.text);
+                out.number(rendered.order.0);
+                out.number(rendered.order.1);
+                out.number(rendered.order.2);
+                out.number(rendered.scope);
+                out.flag(rendered.before_errors);
                 continue;
             }
             WarningKind::RawType(name, annotations) if annotations.is_empty() => {
@@ -143,6 +164,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
             15 => WarningKind::UncheckedNote(input.number()?),
             16 => WarningKind::Serial(super::serial::Diagnostic::decode(&mut input)?),
             17 => WarningKind::RawType(input.text()?, Vec::new()),
+            18 => WarningKind::Unchecked(Box::new(super::RenderedUnchecked {
+                text: input.text()?,
+                order: (input.number()?, input.number()?, input.number()?),
+                scope: input.number()?,
+                before_errors: input.flag()?,
+            })),
             _ => return None,
         };
         events.push(Warning { offset, kind });

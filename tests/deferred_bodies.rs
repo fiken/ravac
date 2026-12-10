@@ -401,3 +401,68 @@ fn serial_build_writes_early_and_leaves_failed_output_untouched() {
     assert!(clean.classes.values().all(|bytes| bytes != b"old"));
     assert!(clean.classes == clean_eager.classes);
 }
+
+/// Children print unchecked warnings with types and send the text to the parent. The output must
+/// match serial compilation while the files stay clean.
+#[test]
+fn unchecked_warnings_from_children_match_serial() {
+    let workspace = Workspace::new("forked_unchecked_warnings");
+    let mut files = Vec::new();
+    fs::create_dir_all(workspace.0.join("p")).unwrap();
+    for i in 0..12 {
+        let path = format!("p/U{i}.java");
+        let source = format!(
+            r#"package p;
+
+import java.util.*;
+
+public class U{i} implements java.io.Serializable {{
+    List raw = new ArrayList();
+    Map<String, ? extends Number> wild = new HashMap<>();
+    static class Box<T> {{ Box(T value) {{}} }}
+    static <T> void many(T... values) {{}}
+    static <T extends Comparable<T>> void sort(List<T> list) {{}}
+    void varargs(List<String>... lists) {{}}
+    @SuppressWarnings("unchecked") <T> T quiet(Object o) {{ return (T) o; }}
+    <T> T cast(Object o) {{ return (T) o; }}
+    List<String> assign() {{ List list = raw; return list; }}
+    void call() {{ raw.add("x{i}"); }}
+    void array() {{ many(new ArrayList<String>(), new ArrayList<String>()); }}
+    void invoke() {{ sort(raw); }}
+    void captured() {{ Map<String, Integer> m = (Map<String, Integer>) wild; }}
+    void anonymous() {{ new Box<List<String>>(raw) {{}}; }}
+    void field() {{ U{i} u = new U{i}(); List l = u.raw; l.add(1); }}
+}}
+"#
+        );
+        fs::write(workspace.0.join(&path), source).unwrap();
+        files.push(path);
+    }
+    let flags = [
+        "-Xlint:unchecked",
+        "-Xlint:rawtypes",
+        "-Xlint:serial",
+        "-Xlint:varargs",
+    ];
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    let run = |jobs, out| {
+        let mut compiler = ravac_with(&[("RAVAC_JOBS", jobs)]);
+        compiler.args(flags);
+        let mut result = build(&workspace, compiler, out, &files);
+        let (stats, stderr): (Vec<_>, Vec<_>) = result
+            .stderr
+            .lines()
+            .partition(|line| line.starts_with("ravac-jobs:"));
+        let stats = stats.join("\n");
+        let stderr = stderr.iter().map(|line| format!("{line}\n")).collect();
+        result.stderr = stderr;
+        (result, stats)
+    };
+    let (forked, stats) = run("3", "forked");
+    let (serial, _) = run("1", "serial");
+    assert_eq!(forked.code, Some(0), "{}", forked.stderr);
+    assert!(forked.stderr.contains("[unchecked]"), "{}", forked.stderr);
+    assert_eq!(forked.stderr, serial.stderr);
+    assert!(forked.classes == serial.classes, "class files differ");
+    assert!(stats.contains("clean 12/12 files"), "{stats}");
+}

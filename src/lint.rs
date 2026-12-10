@@ -100,7 +100,37 @@ pub(crate) struct Warning {
     pub kind: WarningKind,
 }
 
+/// What reporting needs from an unchecked warning: its text without raw diagnostics, its order,
+/// its lint scope and whether it is reported before errors.
+pub(crate) struct RenderedUnchecked {
+    pub text: String,
+    pub order: (usize, usize, usize),
+    pub scope: usize,
+    pub before_errors: bool,
+}
+
 impl Warning {
+    /// Prints an unchecked warning for a forked child to send. Forked builds never print raw
+    /// diagnostics.
+    pub(crate) fn render_unchecked(&self, classes: &Classes<'_>) -> Option<RenderedUnchecked> {
+        let scope = match &self.kind {
+            WarningKind::Varargs(_, scope) => *scope,
+            WarningKind::Cast(..)
+            | WarningKind::Assignment(..)
+            | WarningKind::Array(..)
+            | WarningKind::RawCall { .. }
+            | WarningKind::UncheckedCall { .. }
+            | WarningKind::RawField { .. } => self.offset,
+            _ => return None,
+        };
+        Some(RenderedUnchecked {
+            text: self.kind.message(classes, false)?,
+            order: self.order(),
+            scope,
+            before_errors: matches!(self.kind, WarningKind::RawCall { .. }),
+        })
+    }
+
     fn scheduled_order(
         &self,
         source: &SourceWarnings,
@@ -157,6 +187,7 @@ impl Warning {
     }
     fn order(&self) -> (usize, usize, usize) {
         match &self.kind {
+            WarningKind::Unchecked(rendered) => rendered.order,
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
             WarningKind::DanglingDocComment(scope) => (*scope, 0, 0),
             WarningKind::RestrictedMethod { order, .. }
@@ -189,6 +220,8 @@ impl Warning {
 
 pub(crate) enum WarningKind {
     Proprietary(String),
+    /// An unchecked warning printed by a forked child, which sends it to the parent as text.
+    Unchecked(Box<RenderedUnchecked>),
     ProcessorMessage(bool, crate::diagnostics::keys::Message),
     UnusedResource(String, ResourceSite),
     ExplicitClose,
@@ -625,6 +658,7 @@ impl WarningKind {
         let mut printer = TypePrinter::new(classes);
         let (source, target, key) = match self {
             Self::UncheckedNote(_) => return None,
+            Self::Unchecked(rendered) => return Some(rendered.text.clone()),
             Self::Proprietary(name) => {
                 return Some(warn(raw, None, "compiler.warn.sun.proprietary", &[&name]));
             }
@@ -1263,6 +1297,7 @@ impl Lint {
                     WarningKind::Override { scope, .. } => *scope,
                     WarningKind::UncheckedNote(scope) => *scope,
                     WarningKind::Varargs(_, scope) => *scope,
+                    WarningKind::Unchecked(rendered) => rendered.scope,
                     _ => event.offset,
                 };
                 if category != Category::ThisEscape
@@ -1396,7 +1431,8 @@ impl Lint {
                         if matches!(
                             event.kind,
                             WarningKind::FunctionalThrows { .. } | WarningKind::RawCall { .. }
-                        ) {
+                        ) || matches!(&event.kind, WarningKind::Unchecked(r) if r.before_errors)
+                        {
                             result.before_errors.insert((file, anchor));
                         }
                         let (line, col) = texts[i].position(event.offset);
