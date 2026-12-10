@@ -1075,3 +1075,40 @@ class A<K, KO> {
         &[],
     );
 }
+
+#[test]
+fn sibling_diamonds_take_their_targets_from_the_joint_inference() {
+    compare_diagnostics(
+        "sibling-diamond-open-parameters",
+        &[(
+            "A.java",
+            r#"import java.util.concurrent.Executor;
+import java.util.function.Function;
+interface Procedure<T> { void value(T t); }
+interface ProcedureFactory<T> { T create(); }
+interface Combiner<T> { void combine(T t); }
+abstract class APC<BT> implements Combiner<BT> { }
+class M<V> { }
+class A {
+    static <T, BT extends Procedure<? super T>> void forEach(Iterable<T> it, BT p, int a, int b, Executor e) { }
+    static <T, BT extends Procedure<? super T>> void forEach(Iterable<T> it, ProcedureFactory<BT> f, Combiner<BT> c, int a, Executor e) { }
+    static <T, V> M<V> sum(Iterable<T> it, Function<? super T, ? extends V> g) {
+        M<V> r = new M<>();
+        forEach(it, new SP<>(g), new SC<>(r), 1, null);
+        return r;
+    }
+    static final class SP<T, V> implements Procedure<T>, ProcedureFactory<SP<T, V>> {
+        SP(Function<? super T, ? extends V> g) { }
+        public void value(T t) { }
+        public SP<T, V> create() { return null; }
+    }
+    static final class SC<T, V> extends APC<SP<T, V>> {
+        SC(M<V> r) { }
+        public void combine(SP<T, V> t) { }
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

@@ -2409,7 +2409,9 @@ impl<'a> Context<'a, '_> {
             });
             if diamond {
                 if matches!(argument, Expr::New(_, _, true, _)) {
-                    lifted_capture |= types.iter().any(Type::contains_capture);
+                    // A sibling diamond's standalone type can also default the parameters its
+                    // arguments leave open.
+                    lifted_capture = true;
                 } else if !matches!(argument, Expr::Conditional(..) | Expr::Switch(_))
                     && types.iter().any(|ty| ty.direct_wildcard().is_some())
                     && (!matches!(argument, Expr::Call(..))
