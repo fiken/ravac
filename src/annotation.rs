@@ -114,7 +114,19 @@ pub fn attribute(
     mut report: impl FnMut(usize, usize, String),
 ) -> crate::syntax::Result<()> {
     let hosts = hosts(checks, units, origins);
-    for (file, checks) in checks.iter().enumerate() {
+    // javac annotates packages of files without classes once all classes are complete.
+    let classless = |file: usize| {
+        units
+            .iter()
+            .zip(origins)
+            .all(|(unit, &origin)| origin != file || unit.name.ends_with("package-info"))
+    };
+    let mut order: Vec<_> = (0..checks.len()).collect();
+    if !body {
+        order.sort_by_key(|&file| classless(file));
+    }
+    for file in order {
+        let checks = &checks[file];
         let seen = &mut reported[file];
         let mut emit = |offset, message| {
             if seen.insert(offset) {

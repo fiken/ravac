@@ -2718,6 +2718,13 @@ fn compile_sources(
             // javac checks a file's imports once its first class is complete.
             let mut imports = std::mem::take(&mut import_errors);
             for (file, &slot) in import_slots.take().iter().enumerate().rev() {
+                // javac checks the imports of files without classes after all classes.
+                let classless = units.iter().zip(&origins).all(|(unit, &origin)| {
+                    origin != file || unit.name.ends_with("package-info")
+                });
+                if classless {
+                    continue;
+                }
                 let (own, rest) = imports.into_iter().partition(|e| e.0 == file);
                 imports = rest;
                 diagnostics.splice(slot..slot, own);
