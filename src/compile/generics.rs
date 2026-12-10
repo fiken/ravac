@@ -2790,4 +2790,6 @@ pub(super) struct InferredCall {
     /// Why the return type is incompatible with the target type, when inference gave up on
     /// it (javac reports it at the invocation).
     pub target_error: Option<String>,
+    /// The target error holds even though the result converts to the target.
+    pub forced_target: bool,
 }

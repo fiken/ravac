@@ -269,6 +269,8 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Set when applicability needed an unchecked conversion (JLS 18.5.2.1).
     unchecked: bool,
     unchecked_bounds: bool,
+    /// The failure is javac's `checkCompatibleUpperBounds`, reported as is.
+    upper_glb_failure: bool,
     applicability_only: bool,
     infer_captures: bool,
     /// Check a new bound against the proper bounds first, as javac's incorporation queue does.
@@ -400,6 +402,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             trace: None,
             unchecked: false,
             unchecked_bounds: false,
+            upper_glb_failure: false,
             applicability_only: false,
             infer_captures: false,
             proper_first: false,
@@ -1862,6 +1865,30 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
                 remaining.retain(|r| *r != a);
             }
+            // javac's `SubstBounds` checks that the proper upper bounds of every variable have a
+            // glb once another variable is instantiated.
+            if let Some(bad) = (0..self.vars.len()).find(|&v| {
+                if self.vars[v].capture.is_some() {
+                    return false;
+                }
+                let uppers: Vec<_> = self.vars[v]
+                    .upper
+                    .iter()
+                    .map(|t| substitute(t, &values))
+                    .filter(proper)
+                    .collect();
+                uppers.len() > 1
+                    && uppers
+                        .iter()
+                        .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))
+                    && generics::glb(self.classes, uppers).is_none()
+            }) {
+                if self.failure.is_none() {
+                    self.failure = Some((bad, Bound::Upper, Bound::Upper));
+                    self.upper_glb_failure = true;
+                }
+                return None;
+            }
             // Substitute the new instantiations into the remaining bounds and
             // re-incorporate, which can surface new proper bounds.
             let resolved = |t: &Type| {
@@ -2238,6 +2265,7 @@ fn invocation(
     let unchecked = solver.unchecked;
     let mut unchecked_bounds = solver.unchecked_bounds;
     let mut target_error = None;
+    let mut forced_target = false;
     let mut target_values = None;
     if let Some(target) = target
         && !unchecked
@@ -2287,8 +2315,12 @@ fn invocation(
             if target_values.is_some() {
                 unchecked_bounds |= retry.unchecked_bounds;
             } else {
-                target_error =
-                    Some(attempt.resolution_error(declarations, &params, actual, expanded)?);
+                forced_target = attempt.upper_glb_failure;
+                target_error = Some(if attempt.upper_glb_failure {
+                    attempt.failure_message()?
+                } else {
+                    attempt.resolution_error(declarations, &params, actual, expanded)?
+                });
             }
         }
     }
@@ -2312,6 +2344,7 @@ fn invocation(
                     .collect()
             }),
             target_error: None,
+            forced_target: false,
         });
     }
     let mut inferred: Vec<Type> = method.params[..hidden]
@@ -2327,6 +2360,7 @@ fn invocation(
         result: Solver::apply(&result_type, &values),
         exceptions: (!thrown.is_empty()).then_some(thrown),
         target_error,
+        forced_target,
     })
 }
 

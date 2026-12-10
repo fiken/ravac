@@ -3893,6 +3893,7 @@ impl<'a> Context<'a, '_> {
                 }
                 _ => None,
             };
+            let upper_glb = inferred.as_ref().is_some_and(|call| call.forced_target);
             if let Some(call) = inferred
                 && (method.result == method.ret
                     || self.convertible(
@@ -3908,12 +3909,13 @@ impl<'a> Context<'a, '_> {
                 method.params = call.params;
                 method.result = call.result;
                 method.target_error = call.target_error;
+                method.forced_target_error |= call.forced_target;
                 method.unchecked_inference = call.unchecked;
                 if call.exceptions.is_some() {
                     method.inferred_exceptions = call.exceptions;
                 }
             }
-            if failure.is_some() {
+            if failure.is_some() && !upper_glb {
                 // An error the old reduction also found is reported through its paths.
                 method.forced_target_error = method.target_error.is_none();
                 method.target_error = failure;
