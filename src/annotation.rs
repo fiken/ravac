@@ -260,6 +260,7 @@ fn check_uses(
         .filter_map(|g| Some((g.annotations.first()?.offset?, g)))
         .collect();
     let mut validation = Vec::new();
+    let mut scoping_errors = Vec::new();
     let mut emit = |offset, message| {
         let new = reported.insert(offset);
         if new {
@@ -271,7 +272,12 @@ fn check_uses(
         if let Some(group) = scoping.get(&site.offset)
             && let Some(message) = group.message(site, sites, host, classes, raw)?
         {
-            validation.push((site.validation_order(), false, group.offset, message));
+            if site.depth == 0 {
+                // javac's MemberEnter checks the scoping of signature types before Annotate.
+                scoping_errors.push((group.offset, message));
+            } else {
+                validation.push((site.validation_order(), false, group.offset, message));
+            }
             if let Some(source) = host.and_then(|c| c.source.as_ref()) {
                 let dropped = group.dropped.iter().copied();
                 source
@@ -377,6 +383,9 @@ fn check_uses(
         }
     }
     let mut stops = false;
+    for (offset, message) in scoping_errors {
+        emit(offset, message);
+    }
     repeatable::check_groups(
         uses,
         &checks.repeated_groups,
