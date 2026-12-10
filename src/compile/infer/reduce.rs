@@ -1335,3 +1335,94 @@ pub(in crate::compile) struct CapturedCall {
     pub target: Type,
     pub actual: Type,
 }
+
+impl<'e> Solver<'_, '_, 'e> {
+    /// Resolves the given variables (JLS 18.5.2.2 input variables) and records
+    /// their instantiations as equality bounds.
+    pub(super) fn resolve_some(&mut self, wanted: &[usize], through_fixed: bool) -> Option<()> {
+        let mut set = wanted.to_vec();
+        let mut i = 0;
+        while i < set.len() {
+            let variable = set[i];
+            i += 1;
+            if !through_fixed && self.vars[variable].eq.iter().any(proper) {
+                continue;
+            }
+            for d in self.depends(variable) {
+                if !set.contains(&d) {
+                    set.push(d);
+                }
+            }
+        }
+        // A dependency with a proper equality bound resolves to it, and the variables
+        // that mention it need that instantiation.
+        if set.iter().all(|&a| self.vars[a].eq.iter().any(proper)) {
+            return Some(());
+        }
+        self.solve_set(set, false)?;
+        Some(())
+    }
+
+    /// Replaces the legacy inference's `#name` placeholders, which stand for the
+    /// still uninferred type parameters of a nested generic call, by fresh
+    /// inference variables (JLS 18.5.2.2).
+    pub(super) fn lift(&mut self, t: &Type) -> Option<Type> {
+        fn markers(t: &Type, out: &mut Vec<(String, Type)>) {
+            match t {
+                Type::Variable(name, bound) if name.starts_with('#') => {
+                    if !out.iter().any(|(n, _)| n == name) {
+                        out.push((name.clone(), (**bound).clone()));
+                        markers(bound, out);
+                    }
+                }
+                Type::Array(e) | Type::Extends(e) | Type::Super(e) => markers(e, out),
+                Type::Parameterized(_, args) | Type::Intersection(args) => {
+                    args.iter().for_each(|a| markers(a, out));
+                }
+                Type::Member(o, i) => {
+                    markers(o, out);
+                    markers(i, out);
+                }
+                _ => {}
+            }
+        }
+        let mut found = vec![];
+        markers(t, &mut found);
+        if found.is_empty() {
+            return Some(t.clone());
+        }
+        let first = self.vars.len();
+        for (name, _) in &found {
+            self.vars.push(
+                Var {
+                    name: name.trim_start_matches('#').to_owned(),
+                    ..Var::default()
+                }
+                .into(),
+            );
+        }
+        let replace = |t: &Type| {
+            map_variables(t, &|name, _| {
+                let i = found.iter().position(|(n, _)| n == name)?;
+                Some(Type::Variable(
+                    format!("{INFERENCE}{}", first + i),
+                    object().into(),
+                ))
+            })
+        };
+        for (i, (_, bound)) in found.iter().enumerate() {
+            let var = Type::Variable(format!("{INFERENCE}{}", first + i), object().into());
+            self.subtype(&var, &replace(bound)).ok()?;
+        }
+        Some(replace(t))
+    }
+
+    pub(super) fn instantiate(&self, t: &Type) -> Type {
+        let values: Vec<Option<Type>> = self
+            .vars
+            .iter()
+            .map(|v| v.eq.iter().find(|t| proper(t)).cloned())
+            .collect();
+        substitute(t, &values)
+    }
+}
