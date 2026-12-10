@@ -1839,6 +1839,8 @@ fn compile_sources(
     let mut checked = vec![];
     let mut attr_checks = crate::hash::HashSet::default();
     let mut void_parameters = crate::hash::HashMap::default();
+    // javac's Check.Validator reports these while attributing the declaration.
+    let mut validator_errors = crate::hash::HashSet::default();
     let mut syntax_errors = false;
     // Report javac Enter errors only when all files are free of syntax errors.
     let mut enter_errors = vec![];
@@ -1925,6 +1927,12 @@ fn compile_sources(
                     }
                     if let diagnostics::DeclarationError::VoidParameter(declaration) = issue {
                         void_parameters.insert((i, anchor), declaration);
+                    }
+                    if matches!(
+                        issue,
+                        diagnostics::DeclarationError::StaticMemberOfParameterizedType
+                    ) {
+                        validator_errors.insert((i, anchor));
                     }
                     if issue.semantic() {
                         let after_parse = attribute_after_error && issue.annotation_member_check()
@@ -2974,10 +2982,11 @@ fn compile_sources(
     let mut kept = Vec::new();
     let mut deferred: Vec<_> = diagnostics.drain(body_issues.clone()).collect();
     let mut insert_at = body_issues.start;
-    if !void_parameters.is_empty() {
+    if !void_parameters.is_empty() || !validator_errors.is_empty() {
         let mut index = 0;
         deferred.extend(diagnostics.extract_if(.., |(file, offset, _)| {
-            let parameter = void_parameters.contains_key(&(*file, *offset));
+            let parameter = void_parameters.contains_key(&(*file, *offset))
+                || validator_errors.contains(&(*file, *offset));
             if parameter && index < body_issues.start {
                 insert_at -= 1;
             }
