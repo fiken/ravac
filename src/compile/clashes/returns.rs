@@ -339,7 +339,11 @@ impl Inheritance<'_> {
                 if let Some((m, p)) = concrete {
                     let mut warnings = vec![];
                     let problem = override_problem(classes, receiver, m, p, &mut warnings);
-                    let class_receiver = self.class.is_some_and(|c| c.flags & INTERFACE == 0);
+                    // javac checks an intersection as an abstract class extending its bounds.
+                    let class_receiver = self.class.map_or(
+                        matches!(receiver, Type::Intersection(_)),
+                        |c| c.flags & INTERFACE == 0,
+                    );
                     let inherited_warning = class_receiver && problem.is_none();
                     // javac's checkImplementations checks every inherited implementation.
                     let implementation = problem.is_some()

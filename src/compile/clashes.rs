@@ -861,6 +861,10 @@ pub(crate) fn bound_conflict(
     }
     if !has_class {
         types.insert(0, Type::Object("java/lang/Object".into()));
+        // javac's bound class extends Object, whose members it inherits.
+        if let Some(object) = classes.find("java/lang/Object")? {
+            pending.insert(0, object);
+        }
     }
     pending.reverse();
     let mut seen = HashSet::default();

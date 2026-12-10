@@ -758,3 +758,18 @@ fn calls_on_type_variable_class_literals_are_erroneous_arguments() {
         &["-XDrawDiagnostics"],
     );
 }
+
+#[test]
+fn intersection_bounds_inherit_object_members() {
+    compare_diagnostics(
+        "intersection-bound-object-clone",
+        &[(
+            "BaseType.java",
+            r#"public interface BaseType {
+    BaseType clone() throws CloneNotSupportedException;
+}
+interface SubType<T extends BaseType & java.io.Closeable> extends BaseType {}"#,
+        )],
+        &["-XDrawDiagnostics"],
+    );
+}
