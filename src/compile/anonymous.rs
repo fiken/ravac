@@ -1014,6 +1014,7 @@ impl<'a> Context<'a, '_> {
                         .iter()
                         .find(|c| c.local == name)
                 })
+                .or_else(|| scope.copied_captures.get()?.iter().find(|c| c.local == name))
             {
                 return Ok(Some(ScopedField {
                     receiver: scope,

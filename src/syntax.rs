@@ -893,6 +893,9 @@ pub struct Class {
     pub initializer_blocks: Vec<InitializerBlock>,
     pub protected_calls: ProtectedCalls,
     pub local: Option<Box<LocalClass>>,
+    /// Like javac's `Lower.ownerToCopyFreeVarsFrom`, a member class that extends its enclosing
+    /// local class copies that class's captured variables.
+    pub copied_captures: std::cell::OnceCell<Vec<Capture>>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
@@ -1137,6 +1140,13 @@ impl Class {
                     .flatten()
                     .filter(|c| c.used.get() && c.field.constant.get().is_none()),
             )
+            .chain(
+                self.copied_captures
+                    .get()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c.field.constant.get().is_none()),
+            )
     }
 
     /// `package` ends in `/` and is empty for the unnamed package.
@@ -1171,6 +1181,7 @@ impl Class {
             initializer_blocks: vec![],
             protected_calls: Default::default(),
             local: None,
+            copied_captures: Default::default(),
             sealing: Sealing::Open,
             anonymous: None,
             components: None,
@@ -5621,6 +5632,7 @@ impl<'a> Parser<'a> {
             initializer_blocks: vec![],
             protected_calls: Default::default(),
             local: None,
+            copied_captures: Default::default(),
             sealing: Sealing::Open,
             anonymous: None,
             components,
@@ -5759,6 +5771,7 @@ impl<'a> Parser<'a> {
             initializer_blocks: vec![],
             protected_calls: Default::default(),
             local: None,
+            copied_captures: Default::default(),
             sealing: Sealing::Open,
             anonymous: Some(Box::new(Anonymous {
                 first_argument,
@@ -10566,6 +10579,9 @@ impl<'a> Parser<'a> {
                     if let Some(type_use) = &mut annotation.type_use {
                         type_use.target = TypeTarget::New;
                     }
+                }
+                for names in &mut self.lambda_names {
+                    names.insert(format!("<qnew>{member}"));
                 }
                 let (mut args, first_argument) = self.arguments_with_site(*offset)?;
                 args.diamond = (types.as_deref() == Some(&[])).then_some(angle);

@@ -48,6 +48,7 @@ impl<'a> Context<'a, '_> {
                 .bindings
                 .set(bindings)
                 .map_err(|_| "duplicate local class declaration")?;
+            self.copy_captures(class)?;
             let constants = self
                 .locals
                 .iter()
@@ -82,6 +83,60 @@ impl<'a> Context<'a, '_> {
             self.check_capture(c)?;
         }
         Ok(())
+    }
+
+    /// javac 21's `Lower.ownerToCopyFreeVarsFrom`: an inner member class within `local` that
+    /// extends it gets the same captured variables. javac 25 collects each class's own.
+    fn copy_captures(&self, local: &Class) -> Result<()> {
+        if self.classes.compiler_level >= 24 {
+            return Ok(());
+        }
+        let Some(bindings) = local.local.as_ref().and_then(|l| l.bindings.get()) else {
+            return Ok(());
+        };
+        if bindings.is_empty() {
+            return Ok(());
+        }
+        for member in self.classes.local_groups.get(local.name.as_str()).into_iter().flatten() {
+            if member.local.is_some()
+                || member.anonymous.is_some()
+                || member.flags & (STATIC | INTERFACE) != 0
+                || !self.local_owner_is(member, &local.name)?
+                || !self.extends_class(member, &local.name)?
+            {
+                continue;
+            }
+            let copies = bindings
+                .iter()
+                .map(|b| self.capture_binding(&b.local, &b.field.ty, b.field.name.clone()))
+                .collect();
+            let _ = member.copied_captures.set(copies);
+        }
+        Ok(())
+    }
+
+    /// Whether the innermost local or anonymous class enclosing `class` is `local`.
+    fn local_owner_is(&self, class: &Class, local: &str) -> Result<bool> {
+        let mut current = class;
+        while let Some(outer) = current.enclosing.as_deref() {
+            let next = self.classes.get(outer)?;
+            if next.local.is_some() || next.anonymous.is_some() {
+                return Ok(outer == local);
+            }
+            current = next;
+        }
+        Ok(false)
+    }
+
+    fn extends_class(&self, class: &Class, name: &str) -> Result<bool> {
+        let mut parent = class.parent.as_deref();
+        while let Some(current) = parent {
+            if current == name {
+                return Ok(true);
+            }
+            parent = self.classes.get(current)?.parent.as_deref();
+        }
+        Ok(false)
     }
 
     pub(super) fn check_capture_field_names(&self, class: &Class) {
@@ -119,6 +174,28 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn load_capture_argument(&mut self, owner: &Class, c: &Capture) -> Result<()> {
+        let class = self.class;
+        if let Some(binding) = class
+            .copied_captures
+            .get()
+            .and_then(|copies| copies.iter().find(|b| b.local == c.local))
+            .filter(|b| b.field.constant.get().is_none())
+        {
+            if self.before_super {
+                let (slot, ty) = self
+                    .slot(&format!("<capture:{}>", c.local))
+                    .ok_or("missing capture parameter")?;
+                return self.code.load(slot, &ty);
+            }
+            self.load_lexical_this(class)?;
+            let field = self.pool.field(
+                &class.name,
+                &binding.field.name,
+                &binding.field.ty.descriptor(),
+            );
+            self.code.indexed(0xb4, field, binding.field.ty.width() - 1);
+            return Ok(());
+        }
         let mut scope = self.class;
         while Some(&scope.name) != owner.enclosing.as_ref() {
             if scope.local.is_some()

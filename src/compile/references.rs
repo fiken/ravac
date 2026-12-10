@@ -1450,6 +1450,15 @@ impl<'a> Context<'a, '_> {
                 {
                     used.extend(class.local_captures().map(|capture| capture.local.as_str()));
                 }
+            } else if let Some(member) = name.strip_prefix("<qnew>") {
+                // A member class that copies its local class's captured variables.
+                for class in self.classes.local_groups.values().flatten() {
+                    if class.member_name.as_deref() == Some(member)
+                        && let Some(copies) = class.copied_captures.get()
+                    {
+                        used.extend(copies.iter().map(|capture| capture.local.as_str()));
+                    }
+                }
             } else {
                 used.push(name);
             }
