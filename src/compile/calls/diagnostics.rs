@@ -1252,9 +1252,9 @@ impl Context<'_, '_> {
                                 | Expr::Switch(_)
                         )
                     )
-                    && args[i + 1..]
-                        .iter()
-                        .any(|a| matches!(a.expr, Some(Expr::Lambda(_) | Expr::MethodReference(..))))
+                    && args[i + 1..].iter().any(|a| {
+                        matches!(a.expr, Some(Expr::Lambda(_) | Expr::MethodReference(..)))
+                    })
                     && vars.split(',').any(|v| {
                         why.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                             .any(|word| word == v)
@@ -3065,9 +3065,7 @@ impl<'a> Context<'a, '_> {
                         format!("<{vars}>{access_symbol}")
                     };
                 }
-                // javac's isAccessible(env, site) fails for a captured site, whose symbol
-                // has no package.
-                let message = if inaccessible_receiver || matches!(receiver, Some(Type::Capture(_))) {
+                let message = if inaccessible_receiver {
                     let location = if matches!(receiver, Some(Type::Array(_))) && name == "clone" {
                         "Array"
                     } else {

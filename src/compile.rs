@@ -4626,9 +4626,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.op(0x57, -1);
             }
             if matches!(receiver_type, Some(Type::Capture(_)))
+                && matches!(receiver, Some(Expr::Call(..)))
                 && let Some(offset) = offset
             {
-                // javac's isAccessible(env, site) fails for a captured site.
+                // javac's isAccessible(env, site) fails for a captured site. A qualifying field
+                // is not captured.
                 let owner = crate::diagnostics::TypePrinter::new(self.classes)
                     .qualified(true)
                     .class_name(&declaring.name);
@@ -6113,9 +6115,13 @@ impl<'a, 'p> Context<'a, 'p> {
             && let Some(site) = site
         {
             let mut kind = self.method_access_diagnostic(&call.method);
-            // javac's isAccessible(env, site) fails for a captured site.
-            if let (Some(Type::Capture(_)), BodyError::InaccessibleMember(name, owner, _)) =
-                (&receiver_type, &kind)
+            // javac's isAccessible(env, site) fails for a captured site. A qualifying field
+            // is not captured.
+            if let (
+                Some(Type::Capture(_)),
+                Some(Expr::Call(..)),
+                BodyError::InaccessibleMember(name, owner, _),
+            ) = (&receiver_type, receiver, &kind)
             {
                 kind = BodyError::InaccessibleEnclosingType(name.clone(), owner.clone());
             }

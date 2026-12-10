@@ -797,3 +797,26 @@ fn private_members_through_captured_receivers_are_inaccessible_sites() {
         &[],
     );
 }
+
+#[test]
+fn private_members_through_uncaptured_field_qualifiers_report_access() {
+    compare_diagnostics(
+        "uncaptured-field-private-access",
+        &[(
+            "T6711619a.java",
+            r#"class T6711619a {
+                static class A { private A a; }
+                static class B extends A { private B b; }
+                static interface I { void i(); }
+                static interface I1 { void i1(); }
+                static class C<W extends B & I1, T extends W> { T t; W w; }
+                static void test(C<? extends A, ? extends I> arg) {
+                    A ta; B tb;
+                    ta = arg.t.a;
+                    tb = arg.w.b;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
