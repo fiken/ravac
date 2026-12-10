@@ -461,7 +461,7 @@ pub(super) fn functional_problem(
     raw: bool,
 ) -> Result<Option<String>> {
     let symbol =
-        crate::diagnostics::TypePrinter::new(classes).print(&Type::Object(interface.name.clone()));
+        crate::diagnostics::TypePrinter::new(classes).print(&Type::Object(interface.name.clone().into()));
     if interface.flags & (INTERFACE | ANNOTATION) != INTERFACE
         || matches!(interface.sealing, Sealing::Sealed(_))
     {
@@ -1623,7 +1623,7 @@ impl<'a> Context<'a, '_> {
                     }
                     self.load_lexical_this(self.classes.get(owner)?)?;
                     let name = format!("<enclosing:{owner}>");
-                    let ty = Type::Object(owner.clone());
+                    let ty = Type::Object(owner.clone().into());
                     captures.push(ty.clone());
                     method_params.push((name, ty));
                 }
@@ -1722,7 +1722,7 @@ impl<'a> Context<'a, '_> {
         inner.probes = self.probes.clone();
         inner.diagnostics = self.diagnostics.as_deref_mut();
         if !is_static {
-            inner.declare("this", &Type::Object(self.class.name.clone()))?;
+            inner.declare("this", &Type::Object(self.class.name.clone().into()))?;
         }
         for (i, (n, t)) in method.params.iter().enumerate() {
             check_type(t, self.classes)?;
@@ -2008,7 +2008,7 @@ impl<'a> Context<'a, '_> {
     ) -> Result<()> {
         let index = self.pool.lambda_factory(
             &sam.name,
-            &descriptor(captures, &Type::Object(functional.class.clone())),
+            &descriptor(captures, &Type::Object(functional.class.clone().into())),
             &sam.descriptor(),
             implementation.clone(),
             instantiated,
@@ -2847,7 +2847,7 @@ impl<'a> Context<'a, '_> {
         {
             let site = self
                 .reference_class_site(parent, qualifier)
-                .unwrap_or_else(|| Type::Object(qualifier.name.clone()));
+                .unwrap_or_else(|| Type::Object(qualifier.name.clone().into()));
             project(site)?
         } else {
             std::iter::successors(Some(self.class), |scope| {
@@ -2860,7 +2860,7 @@ impl<'a> Context<'a, '_> {
         }
         Some(Type::Member(
             Box::new(enclosing),
-            Box::new(Type::Object(class.name.clone())),
+            Box::new(Type::Object(class.name.clone().into())),
         ))
     }
 
@@ -3812,7 +3812,7 @@ impl<'a> Context<'a, '_> {
         let mut inner = Context::new(self.class, self.classes, &adapter, self.pool);
         inner.method_owners = self.method_owners.clone();
         if from_this {
-            inner.declare("this", &Type::Object(self.class.name.clone()))?;
+            inner.declare("this", &Type::Object(self.class.name.clone().into()))?;
         }
         inner.source_line(Some(offset));
         let base = usize::from(from_this);
@@ -3837,7 +3837,7 @@ impl<'a> Context<'a, '_> {
             }
         } else if instance {
             inner.code.load(0, &inputs[0])?;
-            inner.coerce(&inputs[0], &Type::Object(owner.clone()))?;
+            inner.coerce(&inputs[0], &Type::Object(owner.clone().into()))?;
         }
         let start = usize::from((instance || outer) && !from_this);
         let hidden = if constructor && !via_this {
@@ -3986,7 +3986,7 @@ impl<'a> Context<'a, '_> {
                 _ => {}
             }
         } else if constructor {
-            inner.coerce(&Type::Object(owner.clone()), result)?;
+            inner.coerce(&Type::Object(owner.clone().into()), result)?;
         } else if !result.reference() && target.ret.reference() {
             // For unboxing, javac first casts to the instantiated type.
             let boxed = target.result.erased();
@@ -4130,7 +4130,7 @@ impl<'a> Context<'a, '_> {
                             } else {
                                 "class"
                             };
-                            let owner = Type::Object(owner.name.clone());
+                            let owner = Type::Object(owner.name.clone().into());
                             Qualifier::Missing(
                                 site.selector,
                                 BodyError::Invocation(
@@ -4171,7 +4171,7 @@ impl<'a> Context<'a, '_> {
                     None,
                 ))
             }
-            Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone()), true, None)),
+            Qualifier::Class(owner) => Ok((Type::Object(owner.name.clone().into()), true, None)),
             Qualifier::Value(ty) => Ok((ty, false, None)),
             Qualifier::Missing(offset, kind) => {
                 Err(ReceiverError::Qualifier(BodyDiagnostic { offset, kind }))
@@ -4709,7 +4709,13 @@ impl<'a> Context<'a, '_> {
         }
         let allowed = self
             .checked_functional_throws(target, sam, offset)?
-            .unwrap_or_else(|| sam.exceptions.iter().cloned().map(Type::Object).collect());
+            .unwrap_or_else(|| {
+                sam.exceptions
+                    .iter()
+                    .cloned()
+                    .map(|name| Type::Object(name.into()))
+                    .collect()
+            });
         let exceptions = method.throws();
         for exception in exceptions.iter() {
             let name = exception.class_name().ok_or("invalid exception type")?;
@@ -4750,7 +4756,7 @@ impl<'a> Context<'a, '_> {
         let from_this = outer_from_this || super_target.is_some() && !self.before_super;
         if let Some(receiver) = super_target {
             let capture = if from_this { self.class } else { receiver.host };
-            captures.push(Type::Object(capture.name.clone()));
+            captures.push(Type::Object(capture.name.clone().into()));
         } else if !qualified {
             let mut cast_site = base.member_offset().unwrap_or(offset);
             if self.classes.compiler_level >= 25

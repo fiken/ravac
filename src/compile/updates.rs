@@ -286,7 +286,7 @@ impl<'a> Context<'a, '_> {
                 self.assignment_error(kind, name, offset)?;
             }
         }
-        let owner = (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone()));
+        let owner = (field.flags & STATIC == 0).then(|| Type::Object(owner.name.clone().into()));
         let parts = match &owner {
             Some(owner)
                 if abstract_boxed

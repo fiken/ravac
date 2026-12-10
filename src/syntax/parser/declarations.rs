@@ -592,7 +592,7 @@ impl<'a> Parser<'a> {
         let parent_type = if is_record {
             Type::Object("java/lang/Record".into())
         } else if is_enum {
-            Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone())])
+            Type::Parameterized("java/lang/Enum".into(), vec![Type::Object(name.clone().into())])
         } else if !is_interface && self.take("extends") {
             if let Some((ty, site)) = self.supertype(&name, &mut annotations, u16::MAX)? {
                 sites.parent = Some(site);

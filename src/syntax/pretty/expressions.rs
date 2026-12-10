@@ -146,7 +146,7 @@ impl Printer<'_, '_> {
                     Some(q) => q,
                     None => format!("{}.this", self.object_name(owner)?),
                 };
-                Some(Printed::new(text, Type::Object(owner.clone())))
+                Some(Printed::new(text, Type::Object(owner.clone().into())))
             }
             Expr::Field(base, name, _) => {
                 let dot = tokens.len().checked_sub(2)?;
@@ -362,7 +362,7 @@ impl Printer<'_, '_> {
         } else {
             return None;
         };
-        let mut value = Printed::new(text, Type::Object(member));
+        let mut value = Printed::new(text, Type::Object(member.into()));
         value.nonnull = true;
         Some(value)
     }

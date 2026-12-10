@@ -557,7 +557,7 @@ impl<'a> Source<'a> {
                 .is_some_and(|d| d.owner.as_ref() == Some(&decl.name))
             {
                 let ty = header.as_ref().map_or_else(
-                    || Type::Object(decl.name.clone()),
+                    || Type::Object(decl.name.clone().into()),
                     |c| c.declaration_type_in(parser.generic_owners.last(), &parser.type_variables),
                 );
                 parser.generic_owners.push(ty);

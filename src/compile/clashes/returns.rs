@@ -448,7 +448,7 @@ impl Inheritance<'_> {
                     types::as_super(classes, receiver, &m.owner.name)
                         .ok()
                         .flatten()
-                        .unwrap_or_else(|| Type::Object(m.owner.name.clone()))
+                        .unwrap_or_else(|| Type::Object(m.owner.name.clone().into()))
                 };
                 let message = if erased {
                     clash(classes, receiver, left, right, None, self.raw)

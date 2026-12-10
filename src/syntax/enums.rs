@@ -172,7 +172,7 @@ pub(super) fn lower(
     constants: Vec<Constant>,
     initializers: &mut Vec<Statement>,
 ) -> Result<()> {
-    let own = Type::Object(class.name.clone());
+    let own = Type::Object(class.name.clone().into());
     let array = own.clone().array_of(1);
     let string = Type::Object("java/lang/String".into());
     let subclasses: Vec<_> = constants

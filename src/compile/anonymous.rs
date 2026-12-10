@@ -655,7 +655,7 @@ impl<'a> Context<'a, '_> {
                 .or_else(|| {
                     (!formals.is_empty() && !self.probing_types).then(|| {
                         Type::Parameterized(
-                            parent.name.clone(),
+                            parent.name.clone().into(),
                             vec![Type::Wildcard; formals.len()],
                         )
                     })
@@ -708,7 +708,7 @@ impl<'a> Context<'a, '_> {
                     return Err("anonymous superclass type arguments are not denotable".into());
                 };
                 let print = |t: &Type| crate::diagnostics::TypePrinter::new(self.classes).print(t);
-                let owner = print(&Type::Object(parent.name.clone()));
+                let owner = print(&Type::Object(parent.name.clone().into()));
                 let invalid = crate::diagnostics::print_types(self.classes, &invalid_arguments);
                 let reason = if invalid_arguments.len() == 1 {
                     "arg"
@@ -780,7 +780,7 @@ impl<'a> Context<'a, '_> {
                 }
                 _ => self.enclosing_throws()?,
             };
-            handlers.extend(self.catches.iter().cloned().map(Type::Object));
+            handlers.extend(self.catches.iter().cloned().map(|name| Type::Object(name.into())));
             if let Some(init) = anon.super_constructor.get() {
                 handlers.extend(init.exceptions.iter().cloned());
             }

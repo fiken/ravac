@@ -587,7 +587,7 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         };
         let owner = self.object(declared.clone())?;
-        let mut inferred = Type::Object(owner.name.clone());
+        let mut inferred = Type::Object(owner.name.clone().into());
         for bound in source_bounds(source) {
             // A raw pattern's type arguments must satisfy the bounds (javac's `infer`).
             let Ok(ty) = generics::constructed_type(self.classes, owner, &bound) else {

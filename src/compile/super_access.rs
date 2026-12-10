@@ -217,7 +217,7 @@ impl<'a> Context<'a, '_> {
             .or_else(|| {
                 target
                     .unavailable()
-                    .then(|| Type::Object(target.owner.name.clone()))
+                    .then(|| Type::Object(target.owner.name.clone().into()))
             })
             .ok_or_else(|| {
                 format!(

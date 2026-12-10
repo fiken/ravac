@@ -14,11 +14,11 @@ pub enum Type {
     Int,
     Void,
     Array(Box<Type>),
-    Object(String),
+    Object(ClassRef),
     Variable(String, VariableBound),
     Capture(Box<CapturedType>),
     Intersection(Vec<Type>),
-    Parameterized(String, Vec<Type>),
+    Parameterized(ClassRef, Vec<Type>),
     Member(Box<Type>, Box<Type>),
     Wildcard,
     Extends(Box<Type>),
@@ -30,6 +30,193 @@ pub enum Type {
     /// javac's `noType`, given to some bindings of erroneous patterns. Related like the error
     /// type.
     None,
+}
+
+/// A class name in a type, with the type annotations of that use. Equality, order and hashing
+/// see only the name, like javac's `isSameType`.
+#[derive(Clone, Default)]
+pub struct ClassRef {
+    name: Box<str>,
+    meta: Option<Rc<TypeAnnotations>>,
+}
+
+/// Type annotations as javac prints them. The first `wildcard` belong to an enclosing wildcard,
+/// which javac prints before its bound.
+#[derive(Clone, Default)]
+struct TypeAnnotations {
+    wildcard: usize,
+    list: Vec<Rc<str>>,
+}
+
+impl ClassRef {
+    /// The type annotations, each printed as javac prints it.
+    pub fn annotations(&self) -> &[Rc<str>] {
+        self.meta.as_deref().map_or(&[], |m| m.list.as_slice())
+    }
+
+    pub fn annotate(&mut self, annotation: Rc<str>) {
+        Rc::make_mut(self.meta.get_or_insert_default())
+            .list
+            .push(annotation);
+    }
+
+    /// Annotates the wildcard whose bound this is.
+    pub fn annotate_wildcard(&mut self, annotation: Rc<str>) {
+        let meta = Rc::make_mut(self.meta.get_or_insert_default());
+        meta.list.insert(meta.wildcard, annotation);
+        meta.wildcard += 1;
+    }
+
+    /// The bound without the annotations of its wildcard.
+    pub fn without_wildcard(&self) -> Self {
+        let mut class = self.clone();
+        if let Some(meta) = &mut class.meta
+            && meta.wildcard > 0
+        {
+            let list = meta.list[meta.wildcard..].to_vec();
+            class.meta = (!list.is_empty()).then(|| Rc::new(TypeAnnotations { wildcard: 0, list }));
+        }
+        class
+    }
+
+    /// The same name without type annotations.
+    pub fn plain(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            meta: None,
+        }
+    }
+
+    pub fn into_string(self) -> String {
+        self.name.into_string()
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::ops::Deref for ClassRef {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::borrow::Borrow<str> for ClassRef {
+    fn borrow(&self) -> &str {
+        &self.name
+    }
+}
+
+impl AsRef<str> for ClassRef {
+    fn as_ref(&self) -> &str {
+        &self.name
+    }
+}
+
+impl From<String> for ClassRef {
+    fn from(name: String) -> Self {
+        Self {
+            name: name.into_boxed_str(),
+            meta: None,
+        }
+    }
+}
+
+impl From<&str> for ClassRef {
+    fn from(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            meta: None,
+        }
+    }
+}
+
+impl From<&String> for ClassRef {
+    fn from(name: &String) -> Self {
+        name.as_str().into()
+    }
+}
+
+impl From<ClassRef> for String {
+    fn from(class: ClassRef) -> Self {
+        class.name.into_string()
+    }
+}
+
+impl PartialEq for ClassRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for ClassRef {}
+
+impl PartialEq<str> for ClassRef {
+    fn eq(&self, other: &str) -> bool {
+        *self.name == *other
+    }
+}
+
+impl PartialEq<&str> for ClassRef {
+    fn eq(&self, other: &&str) -> bool {
+        *self.name == **other
+    }
+}
+
+impl PartialEq<String> for ClassRef {
+    fn eq(&self, other: &String) -> bool {
+        *self.name == **other
+    }
+}
+
+impl PartialEq<ClassRef> for str {
+    fn eq(&self, other: &ClassRef) -> bool {
+        *self == *other.name
+    }
+}
+
+impl PartialEq<ClassRef> for &str {
+    fn eq(&self, other: &ClassRef) -> bool {
+        **self == *other.name
+    }
+}
+
+impl PartialEq<ClassRef> for String {
+    fn eq(&self, other: &ClassRef) -> bool {
+        **self == *other.name
+    }
+}
+
+impl PartialOrd for ClassRef {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ClassRef {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.name.cmp(&other.name)
+    }
+}
+
+impl std::hash::Hash for ClassRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+    }
+}
+
+impl std::fmt::Debug for ClassRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
+}
+
+impl std::fmt::Display for ClassRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
 }
 
 pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
@@ -223,7 +410,8 @@ impl std::hash::Hash for Type {
         std::mem::discriminant(self).hash(state);
         match self {
             Self::Array(t) | Self::Extends(t) | Self::Super(t) => t.hash(state),
-            Self::Object(name) | Self::Variable(name, _) => name.hash(state),
+            Self::Object(name) => name.hash(state),
+            Self::Variable(name, _) => name.hash(state),
             Self::Capture(c) => (&c.owner, c.site, c.index, c.pass).hash(state),
             Self::Intersection(ts) => ts.hash(state),
             Self::Parameterized(name, args) => (name, args).hash(state),
@@ -604,6 +792,17 @@ impl Type {
             vec![Self::Extends(Box::new(self.erased()))],
         )
     }
+    /// A wildcard bound without the annotations of its wildcard.
+    pub fn without_wildcard_annotations(&self) -> Self {
+        match self {
+            Self::Object(class) => Self::Object(class.without_wildcard()),
+            Self::Parameterized(class, args) => {
+                Self::Parameterized(class.without_wildcard(), args.clone())
+            }
+            other => other.clone(),
+        }
+    }
+
     pub fn erased(&self) -> Self {
         match self {
             Self::Array(element) => Self::Array(Box::new(element.erased())),
@@ -612,7 +811,7 @@ impl Type {
             Self::Capture(c) => c.upper.erased(),
             Self::Intersection(bounds) => bounds[0].erased(),
             Self::Member(_, inner) => inner.erased(),
-            Self::Parameterized(name, _) => Self::Object(name.clone()),
+            Self::Parameterized(name, _) | Self::Object(name) => Self::Object(name.plain()),
             Self::Super(_) | Self::Wildcard => Self::Object("java/lang/Object".into()),
             Self::Error(Some(original)) => original.erased(),
             other => other.clone(),

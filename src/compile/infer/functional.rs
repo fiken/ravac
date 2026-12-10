@@ -414,7 +414,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         &types::ScopedBounds::default(),
                     )?;
                     output = Type::Parameterized(
-                        call.owner.name.clone(),
+                        call.owner.name.clone().into(),
                         fs.iter().map(|(n, _)| fresh[n].clone()).collect(),
                     );
                 } else if call.generic() && explicit.is_none() {

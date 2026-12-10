@@ -331,7 +331,7 @@ fn bind_result<'a>(
     } else if let Type::Parameterized(name, args) = target {
         *sig = sig
             .strip_prefix('L')?
-            .strip_prefix(name)?
+            .strip_prefix(name.as_str())?
             .strip_prefix('<')?;
         for arg in args {
             bind_result(
@@ -418,7 +418,7 @@ pub(super) fn narrowing_type(
                             return arg.clone();
                         };
                         let index = parameters.len();
-                        parameters.push((owner.clone(), arg.clone()));
+                        parameters.push((owner.to_string(), arg.clone()));
                         Type::Variable(format!("#cast.{index}"), bound.clone())
                     })
                     .collect(),
@@ -501,7 +501,7 @@ pub(super) fn constructed_type(
     {
         return Ok(target.clone());
     }
-    let raw = Type::Object(class.name.clone());
+    let raw = Type::Object(class.name.clone().into());
     let Type::Parameterized(supertype, _) = target else {
         return Ok(raw);
     };
@@ -574,7 +574,7 @@ pub(super) fn uninferred_diamond(
             .collect();
         let scoped = method.map_or_else(types::ScopedBounds::default, |method| {
             types::ScopedBounds::from_site(owner, method, || {
-                let receiver = Type::Parameterized(owner.name.clone(), values.clone());
+                let receiver = Type::Parameterized(owner.name.clone().into(), values.clone());
                 Some(super::infer::qualify_diamond(enclosing, receiver))
             })
         });
@@ -599,7 +599,7 @@ pub(super) fn diamond_from_bounds(owner: &Class) -> Option<Type> {
         vars.insert(name, limit);
     }
     Some(Type::Parameterized(
-        owner.name.clone(),
+        owner.name.clone().into(),
         formals.iter().map(|(n, _)| vars[n].clone()).collect(),
     ))
 }
@@ -653,7 +653,7 @@ fn infer_diamond(
         &types::ScopedBounds::default(),
     )?;
     let inner = Type::Parameterized(
-        owner.name.clone(),
+        owner.name.clone().into(),
         formals.iter().map(|(n, _)| vars[n].clone()).collect(),
     );
     Some(match receiver {
@@ -704,7 +704,7 @@ pub(super) fn declared_throws(
             .exceptions
             .iter()
             .cloned()
-            .map(Type::Object)
+            .map(|name| Type::Object(name.into()))
             .collect()
     })
 }

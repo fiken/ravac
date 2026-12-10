@@ -315,7 +315,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && matches!(*value, Expr::MethodReference(..))
                 && self.early_lambda;
             if let Type::Intersection(bounds) = ty {
-                let class = Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone());
+                let class = Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone().into());
                 if !types::reference_cast(self.classes, &class, ty)? {
                     if self.report_mismatch(&class, ty, Some(site.operand)) {
                         return Ok(ty.clone());

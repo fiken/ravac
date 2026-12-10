@@ -742,7 +742,7 @@ impl<'e> Solver<'_, '_, 'e> {
             }
         }
         let result = Type::Parameterized(
-            owner.name.clone(),
+            owner.name.clone().into(),
             class_formals
                 .iter()
                 .map(|(n, _)| class_vars[n].clone())

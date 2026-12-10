@@ -1641,7 +1641,7 @@ impl<'a> Context<'a, '_> {
         }
         let ty = ty.cloned().unwrap_or_else(|| {
             if receiver.is_some() {
-                Type::Object(owner.name.clone())
+                Type::Object(owner.name.clone().into())
             } else {
                 self.class.declaration_type()
             }
@@ -1821,7 +1821,7 @@ impl<'a> Context<'a, '_> {
                 .map(|t| format!("{},", TypePrinter::new(self.classes).print(t)))
                 .unwrap_or_default();
             let owner =
-                TypePrinter::new(self.classes).print(&Type::Object(candidate.owner.name.clone()));
+                TypePrinter::new(self.classes).print(&Type::Object(candidate.owner.name.clone().into()));
             let formals = print_types(self.classes, &candidate.params);
             let key = if expand && i + 1 >= candidate.params.len() {
                 "varargs.argument.mismatch"

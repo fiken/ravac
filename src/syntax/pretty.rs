@@ -460,7 +460,7 @@ impl Printer<'_, '_> {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&self.ty(&Type::Object(name.clone()))?);
+                out.push_str(&self.ty(&Type::Object(name.clone().into()))?);
             }
         }
         if method.flags & (super::ABSTRACT | super::NATIVE) != 0 {
@@ -565,7 +565,7 @@ impl Printer<'_, '_> {
                 if let Some(owner) = self.classes.find(name).ok()??.enclosing.as_ref() {
                     return Some(format!(
                         "{}.{leaf}",
-                        self.generated_type(&Type::Object(owner.clone()))?
+                        self.generated_type(&Type::Object(owner.clone().into()))?
                     ));
                 }
                 Some(full)

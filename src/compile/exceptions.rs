@@ -235,7 +235,7 @@ impl Context<'_, '_> {
                         self.exception_error(
                             alternative.offset,
                             BodyError::TypeMismatch(
-                                Type::Object(exception.clone()),
+                                Type::Object(exception.clone().into()),
                                 Type::Object("java/lang/Throwable".into()),
                             ),
                             || format!("{exception} is not throwable"),
@@ -371,10 +371,10 @@ impl Context<'_, '_> {
                 frame_type,
                 self.frame_locals(),
             );
-            let alternatives: Vec<_> = valid().map(|a| Type::Object(a.name.clone())).collect();
+            let alternatives: Vec<_> = valid().map(|a| Type::Object(a.name.clone().into())).collect();
             let ty = match alternatives.as_slice() {
                 [] if catch.alternatives.len() > 1 => Type::Null,
-                [] => Type::Object(catch.alternatives[0].name.clone()),
+                [] => Type::Object(catch.alternatives[0].name.clone().into()),
                 [single] => single.clone(),
                 _ => types::common_reference_type(self.classes, &alternatives)
                     .filter(|t| t.erased().declared_name() == common)
@@ -396,7 +396,7 @@ impl Context<'_, '_> {
                         caught.push(if sub {
                             event.ty.clone()
                         } else {
-                            Type::Object(name.clone())
+                            Type::Object(name.clone().into())
                         });
                         handled[i] = sub;
                     }

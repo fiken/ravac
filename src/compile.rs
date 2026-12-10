@@ -893,7 +893,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn compile_method(mut self, delegates: &mut Delegations) -> Result<Option<Code>> {
         let method = self.method;
         if method.flags & STATIC == 0 {
-            self.declare("this", &Type::Object(self.class.name.clone()))?;
+            self.declare("this", &Type::Object(self.class.name.clone().into()))?;
         }
         if method.name == "<init>"
             && let Some(outer) = self.class.outer_instance()
@@ -1330,7 +1330,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         );
                         // javac attributes the qualifier against the superclass type.
                         let site = types::as_super(self.classes, &receiver, &owner.name)?
-                            .unwrap_or_else(|| Type::Object(owner.name.clone()));
+                            .unwrap_or_else(|| Type::Object(owner.name.clone().into()));
                         if let Some(at) = erasure::read_site(base) {
                             let depth = self.code.stack_depth();
                             self.checked_assignment_at(base, &site, Some(at))?;
@@ -1348,7 +1348,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         let required = match types::as_super(self.classes, &receiver, &owner.name)?
                         {
                             Some(Type::Member(enclosing, _)) => *enclosing,
-                            _ => Type::Object(outer.to_owned()),
+                            _ => Type::Object(outer.to_owned().into()),
                         };
                         let qualify = |this: &mut Self| -> Result<()> {
                             // javac attributes the qualifier against the enclosing type.
@@ -1447,7 +1447,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         below.push(Held::Value(ty));
                     } else if let Some(scope) = implicit_outer {
                         self.load_lexical_this(scope)?;
-                        below.push(Held::Value(Type::Object(scope.name.clone())));
+                        below.push(Held::Value(Type::Object(scope.name.clone().into())));
                     } else if owner.outer_instance().is_some() {
                         self.code.op(0x01, 1);
                         below.push(Held::Value(Type::Null));
@@ -3618,9 +3618,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 // javac's TransTypes coerces an intersection-typed selector to the member's owner.
                 if let Some(actual) = &receiver_type
                     && actual.intersection_bounds().is_some()
-                    && !self.needless_checkcast(actual, &Type::Object(owner.name.clone()))?
+                    && !self.needless_checkcast(actual, &Type::Object(owner.name.clone().into()))?
                 {
-                    self.checkcast(&Type::Object(owner.name.clone()))?;
+                    self.checkcast(&Type::Object(owner.name.clone().into()))?;
                 }
                 self.code.op(0x57, -1);
             }
@@ -4002,7 +4002,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let pos = offset.ok_or_else(|| message.clone())?;
             self.case_error(pos, BodyError::Invocation(message))?;
         }
-        let ty = Type::Object(owner.name.clone());
+        let ty = Type::Object(owner.name.clone().into());
         self.checkcast(&ty)?;
         Ok(Some(ty))
     }
@@ -4947,9 +4947,9 @@ impl<'a, 'p> Context<'a, 'p> {
             let held = self.code.held_count();
             let receiver = if has_instance == Some(true) {
                 let ty = super_target
-                    .map(|target| Type::Object(target.host.name.clone()))
+                    .map(|target| Type::Object(target.host.name.clone().into()))
                     .or_else(|| receiver_type.clone())
-                    .unwrap_or_else(|| Type::Object(self.class.name.clone()));
+                    .unwrap_or_else(|| Type::Object(self.class.name.clone().into()));
                 match storage {
                     ArgumentStorage::Buffers => {
                         stacked_receiver = Some(ty);
@@ -4974,7 +4974,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 {
                     let qualifier = candidate.qualifier;
                     if self.try_load_lexical_this(qualifier, site.map(|s| s.selector))? {
-                        self.code.hold_value(&Type::Object(qualifier.name.clone()));
+                        self.code.hold_value(&Type::Object(qualifier.name.clone().into()));
                         preloaded_this = true;
                     }
                 }
@@ -5208,7 +5208,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .map(|ty| types::as_super(self.classes, ty, &owner.name))
                         .transpose()?
                         .flatten()
-                        .unwrap_or_else(|| Type::Object(owner.name.clone()));
+                        .unwrap_or_else(|| Type::Object(owner.name.clone().into()));
                     let message = format!(
                         "compiler.err.illegal.static.intf.meth.call: {}",
                         crate::diagnostics::TypePrinter::new(self.classes).print(&selected)
@@ -5260,7 +5260,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let below = match (has_instance, is_static) {
             (_, true) => vec![],
             (Some(true), false) => stacked_receiver.into_iter().map(Held::Value).collect(),
-            _ => vec![Held::Value(Type::Object(owner.name.clone()))],
+            _ => vec![Held::Value(Type::Object(owner.name.clone().into()))],
         };
         let mut call = call;
         call.stack_arguments(std::mem::take(&mut saved.code), below);
@@ -5508,7 +5508,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     let scope = self
                         .enclosing_instance(anonymous)?
                         .ok_or("missing enclosing instance")?;
-                    below.push(Held::Value(Type::Object(scope.name.clone())));
+                    below.push(Held::Value(Type::Object(scope.name.clone().into())));
                 }
                 let qualified = qualifier.is_some();
                 if let Some((code, ty)) = qualifier {
@@ -5523,7 +5523,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Some(scope) => scope.name.clone(),
                     None => owner.outer_instance().unwrap_or_default().to_owned(),
                 };
-                below.push(Held::Value(Type::Object(scope)));
+                below.push(Held::Value(Type::Object(scope.into())));
                 1
             }
             AllocationOuter::Enclosing => 0,
@@ -5847,7 +5847,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.case_error(name_site, BodyError::Invocation(msg))?;
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
-            return Ok(Type::Object(binary));
+            return Ok(Type::Object(binary.into()));
         }
         // javac's `isAccessible(env, site, sym)` also needs the qualifier's class.
         if let Some(site) = site_class
@@ -5863,7 +5863,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.case_error(name_site, BodyError::Invocation(msg))?;
             self.code.op(0x57, -1);
             self.code.op(0x01, 1);
-            return Ok(Type::Object(binary));
+            return Ok(Type::Object(binary.into()));
         }
         if self.pool.emitting && !self.probing_types {
             crate::lint::api::qualifier(self.classes, self.class, inner, Some(name_site));
@@ -5902,7 +5902,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(target
                 .filter(|t| t.reference())
                 .cloned()
-                .unwrap_or(Type::Object(binary)));
+                .unwrap_or(Type::Object(binary.into())));
         }
         if inner.outer_instance().is_none() {
             self.code.op(0x57, -1);
@@ -5910,9 +5910,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.attribution_error(*type_site, BodyError::StaticMemberOfParameterizedType);
             }
             let parent = if let Some(types) = types.filter(|types| !types.is_empty()) {
-                Type::Parameterized(binary.clone(), types.to_vec())
+                Type::Parameterized(binary.clone().into(), types.to_vec())
             } else {
-                Type::Object(binary.clone())
+                Type::Object(binary.clone().into())
             };
             let interface = inner.flags & INTERFACE != 0;
             self.attribution_error(
@@ -5977,8 +5977,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let parent = types::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?;
         let leaf = match types {
-            Some(args) if !args.is_empty() => Type::Parameterized(binary.clone(), args.to_vec()),
-            _ => Type::Object(binary.clone()),
+            Some(args) if !args.is_empty() => {
+                Type::Parameterized(binary.clone().into(), args.to_vec())
+            }
+            _ => Type::Object(binary.clone().into()),
         };
         let diamond = types == Some(&[]);
         let variable_qualifier = anonymous.is_some() && matches!(receiver, Type::Variable(..));
@@ -6279,7 +6281,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             false
         };
-        let leaf = Type::Object(class.name.clone());
+        let leaf = Type::Object(class.name.clone().into());
         let owner = match outer {
             Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
                 Type::Member(outer.into(), leaf.into())
@@ -6344,7 +6346,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(target
             .filter(|t| t.reference() && **t != Type::Wildcard)
             .cloned()
-            .unwrap_or_else(|| Type::Object(owner.name.clone())))
+            .unwrap_or_else(|| Type::Object(owner.name.clone().into())))
     }
 
     /// javac's ArgumentAttr attributes method invocations and diamond allocations speculatively
@@ -6646,7 +6648,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(target
                     .filter(|t| matches!(t, Type::Parameterized(..) | Type::Member(..)))
                     .cloned()
-                    .unwrap_or_else(|| Type::Object(owner.name.clone())));
+                    .unwrap_or_else(|| Type::Object(owner.name.clone().into())));
             }
             if self.diagnostics.is_some() && !self.probing_types {
                 self.diagnose_argument_expressions(&args.values, false);
@@ -6655,7 +6657,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     BodyError::Invocation("compiler.err.enum.cant.be.instantiated".into()),
                 )?;
                 self.code.op(0x01, 1);
-                return Ok(Type::Object(owner.name.clone()));
+                return Ok(Type::Object(owner.name.clone().into()));
             }
             return Err(format!("cannot instantiate {}", owner.name));
         }
@@ -6664,7 +6666,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if qualifier.is_none() && self.uninitialized_enclosing_instance(owner)? {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
             self.code.op(0x01, 1);
-            return Ok(Type::Object(owner.name.clone()));
+            return Ok(Type::Object(owner.name.clone().into()));
         }
         let inferred = target
             .map(|t| generics::constructed_type(self.classes, owner, t))
@@ -6718,7 +6720,7 @@ impl<'a, 'p> Context<'a, 'p> {
             )
             .ok_or_else(|| format!("cannot infer type arguments for {}", owner.name));
         }
-        Ok(inferred.unwrap_or_else(|| Type::Object(owner.name.clone())))
+        Ok(inferred.unwrap_or_else(|| Type::Object(owner.name.clone().into())))
     }
     fn instruction_annotations(
         &mut self,
@@ -7550,7 +7552,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.move_receiver_below(&field.ty);
         } else if field.flags & STATIC == 0 && rhs.expr.branches_on_stack() {
             self.code
-                .hold_below(vec![Held::Value(Type::Object(owner.name.clone()))])?;
+                .hold_below(vec![Held::Value(Type::Object(owner.name.clone().into()))])?;
             let value = self.field_assignment_value(rhs, &value_type, &field.ty);
             self.code.release(1);
             value?;
@@ -9363,7 +9365,7 @@ pub fn synthetic_conflict(
         if let Some(outer) = owner.outer_instance()
             && classes.emits_outer_this(owner)?
         {
-            synthetic.push((classes.outer_field(owner)?, Type::Object(outer.to_owned())));
+            synthetic.push((classes.outer_field(owner)?, Type::Object(outer.to_owned().into())));
         }
         synthetic.extend(
             owner

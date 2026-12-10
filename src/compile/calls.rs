@@ -703,9 +703,13 @@ impl<'a> Candidate<'a> {
     fn exception_types<'e>(&self, inferred: Option<&'e [Type]>) -> std::borrow::Cow<'e, [Type]> {
         match inferred {
             Some(types) => std::borrow::Cow::Borrowed(types),
-            None => {
-                std::borrow::Cow::Owned(self.exceptions.iter().cloned().map(Type::Object).collect())
-            }
+            None => std::borrow::Cow::Owned(
+                self.exceptions
+                    .iter()
+                    .cloned()
+                    .map(|name| Type::Object(name.into()))
+                    .collect(),
+            ),
         }
     }
 
@@ -1679,11 +1683,11 @@ impl<'a> Context<'a, '_> {
         let held = self.code.held_count();
         if stacked {
             self.code
-                .hold_below(vec![Held::Value(Type::Object(method.owner.name.clone()))])?;
+                .hold_below(vec![Held::Value(Type::Object(method.owner.name.clone().into()))])?;
         }
         let mut saved = vec![];
         if spill {
-            let receiver = Type::Object(method.owner.name.clone());
+            let receiver = Type::Object(method.owner.name.clone().into());
             let slot = self.declare(&format!("<call-receiver:{scope}>"), &receiver)?;
             self.code.store(slot, &receiver)?;
             saved.push((slot, receiver));
@@ -1721,7 +1725,7 @@ impl<'a> Context<'a, '_> {
         descriptor.push_str(&result.descriptor());
         for name in &method.exceptions {
             self.escape(Thrown::new(
-                Type::Object(name.clone()),
+                Type::Object(name.clone().into()),
                 site.map(|s| s.arguments),
             ))?;
         }
@@ -4222,7 +4226,7 @@ impl<'a> Context<'a, '_> {
                         }
                         match arg {
                             Expr::Name(name, _) | Expr::ScopedName(name, ..) => {
-                                Some(Type::Object(name.clone()))
+                                Some(Type::Object(name.clone().into()))
                             }
                             _ => None,
                         }

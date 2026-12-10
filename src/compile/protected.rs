@@ -245,7 +245,7 @@ impl<'a> Context<'a, '_> {
                 let index = bridges.len();
                 let mut params = vec![];
                 if matches!(opcode, 0xb4..=0xb7) {
-                    params.push(("receiver".into(), Type::Object(host.name.clone())));
+                    params.push(("receiver".into(), Type::Object(host.name.clone().into())));
                 }
                 params.extend(
                     args.into_iter()
@@ -492,7 +492,7 @@ pub(super) fn constructor_bridge(
         .collect();
     let mut marker = Type::Object(crate::classfile::synthetic::constructor_tag(
         owner, classes,
-    )?);
+    )?.into());
     while owner.methods.iter().any(|m| {
         m.name == "<init>"
             && m.params.len() == params.len() + 1

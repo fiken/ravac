@@ -2086,6 +2086,16 @@ impl<'a> TypePrinter<'a> {
     }
 
     pub fn print(&mut self, ty: &'a Type) -> String {
+        if let Type::Object(class) | Type::Parameterized(class, _) = ty
+            && !class.annotations().is_empty()
+        {
+            let plain = self.print_unannotated(ty);
+            return format!("{} {plain}", class.annotations().join(" "));
+        }
+        self.print_unannotated(ty)
+    }
+
+    fn print_unannotated(&mut self, ty: &'a Type) -> String {
         match ty {
             Type::Object(name) => {
                 if name.contains('$')

@@ -412,7 +412,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         if site.inaccessible(class, self.host, self.classes)? {
             return Ok(None);
         }
-        let found = Type::Object(class.name.clone());
+        let found = Type::Object(class.name.clone().into());
         if !crate::types::assignable(self.classes, &found, expected)? {
             let problem = Problem::Incompatible(self.print(&found), self.print(expected), false);
             self.report(site.name_offset, problem);

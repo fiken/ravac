@@ -80,7 +80,7 @@ pub(super) fn warn_interrupted_close(
                             .exceptions
                             .iter()
                             .cloned()
-                            .map(Type::Object)
+                            .map(|name| Type::Object(name.into()))
                             .collect()
                     });
                 let mut possible = false;

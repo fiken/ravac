@@ -95,7 +95,7 @@ pub(crate) fn capture_arguments(
         *arg = Type::Capture(Box::new(CapturedType {
             pass: crate::syntax::CapturePass::Checked,
             site,
-            owner: name.clone(),
+            owner: name.to_string(),
             index,
             wildcard: arg.clone(),
             upper,
@@ -135,7 +135,10 @@ pub(crate) fn capture_upper(
             .collect(),
     );
     if let Type::Extends(explicit) = wildcard {
-        upper = glb(classes, vec![(**explicit).clone(), upper]);
+        upper = glb(
+            classes,
+            vec![explicit.without_wildcard_annotations(), upper],
+        );
     }
     upper
 }

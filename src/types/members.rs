@@ -108,7 +108,7 @@ impl<'a> Member<'a> {
                 .exceptions
                 .iter()
                 .cloned()
-                .map(Type::Object)
+                .map(|name| Type::Object(name.into()))
                 .collect()
         };
         let plain = |erase: bool| {

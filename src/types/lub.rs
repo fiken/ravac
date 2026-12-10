@@ -142,7 +142,7 @@ pub(crate) fn common_type(
             if owners.iter().any(|c: &&Class| c.name == owner.name) {
                 continue;
             }
-            let erased = Type::Object(owner.name.clone());
+            let erased = Type::Object(owner.name.clone().into());
             if inputs
                 .iter()
                 .all(|t| assignable(classes, t, &erased).unwrap_or(false))
@@ -192,7 +192,7 @@ pub(crate) fn common_type(
             })
             .collect::<Option<Vec<_>>>();
         let Some(arg_lists) = arg_lists else {
-            minimal.push(Type::Object(owner.name.clone()));
+            minimal.push(Type::Object(owner.name.clone().into()));
             continue;
         };
         let arity = arg_lists[0].len();
@@ -217,7 +217,7 @@ pub(crate) fn common_type(
             visiting.remove(&pair);
             args
         };
-        let merged = Type::Parameterized(owner.name.clone(), args);
+        let merged = Type::Parameterized(owner.name.clone().into(), args);
         minimal.push(match outer {
             Some(outer) => Type::Member(Box::new(outer), Box::new(merged)),
             None => merged,

@@ -558,7 +558,7 @@ impl<'a> Parser<'a> {
                 }
             };
             alternatives.push(CatchType {
-                name,
+                name: name.into_string(),
                 erroneous,
                 annotations,
                 offset: site.offset,
@@ -601,7 +601,7 @@ impl<'a> Parser<'a> {
             // javac checks the array of the union's lub as the parameter type.
             let bracket = self.words[self.pos].0;
             let (dimensions, _) = self.declared_dimensions(&mut vec![], DimensionMode::Type)?;
-            let ty = self.array_type(Type::Object(lub), dimensions, bracket);
+            let ty = self.array_type(Type::Object(lub.into()), dimensions, bracket);
             let found = (self.lookup.print_type)(&ty);
             self.invalid_type_use(bracket, DeclarationError::InvalidSupertype(found));
             for alternative in &mut alternatives {

@@ -51,9 +51,9 @@ fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Opt
                 *s = &s[1..];
             }
             let inner = if args.is_empty() {
-                Type::Object(name)
+                Type::Object(name.into())
             } else {
-                Type::Parameterized(name, args)
+                Type::Parameterized(name.into(), args)
             };
             let value = match owner {
                 Some(outer) => Type::Member(Box::new(outer), Box::new(inner)),

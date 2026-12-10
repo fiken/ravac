@@ -236,10 +236,10 @@ pub(crate) fn instance_type_in(
         };
         crate::signature::qualified_parameters(signature, &[], &enclosing, &declaration)
             .map_or_else(
-                || Type::Object(class.name.clone()),
+                || Type::Object(class.name.clone().into()),
                 |params| {
                     Type::Parameterized(
-                        class.name.clone(),
+                        class.name.clone().into(),
                         params.into_iter().map(|(_, ty)| ty).collect(),
                     )
                 },
@@ -424,7 +424,7 @@ pub(crate) fn direct_parents(
             .iter()
             .chain(&class.interfaces)
             .cloned()
-            .map(Type::Object)
+            .map(|name| Type::Object(name.into()))
             .collect());
     }
     instantiated_parents(classes, class, actual)
@@ -468,7 +468,7 @@ pub(crate) fn instantiated_parents(
             if let Some(declared) = declared {
                 return map_variables(declared, &|name, _| vars.get(name).cloned());
             }
-            Type::Object(name.clone())
+            Type::Object(name.clone().into())
         })
         .collect())
 }

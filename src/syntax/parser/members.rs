@@ -1225,7 +1225,7 @@ impl<'a> Parser<'a> {
                                     .into_owned(),
                             );
                         }
-                        Type::Object(name) => exceptions.push(name),
+                        Type::Object(name) => exceptions.push(name.to_string()),
                         _ => return Err("invalid exception type".into()),
                     }
                     if !self.take(",") {
@@ -1553,7 +1553,7 @@ impl<'a> Parser<'a> {
                 .ok_or("missing assertion host")?;
             let enabled = Expr::Call(
                 Some(Box::new(Expr::ClassLiteral(
-                    Type::Object(top.clone()),
+                    Type::Object(top.clone().into()),
                     None,
                 ))),
                 "desiredAssertionStatus".into(),

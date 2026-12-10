@@ -332,7 +332,7 @@ impl Context<'_, '_> {
                 .iter()
                 .any(|f| &f.name == name && f.flags & ENUM != 0)
         {
-            let ty = Type::Object(owner.name.clone());
+            let ty = Type::Object(owner.name.clone().into());
             if self.classes.source_level < 21 && matches!(expr, Expr::Field(..)) {
                 self.case_error(
                     offset,
@@ -400,7 +400,7 @@ impl Context<'_, '_> {
             Some(value) => Some(value.ty()),
             // Attr checks the type a type name denotes against the selector first.
             None if let Some(class) = self.class_qualifier(expr).ok().flatten() => {
-                let ty = Type::Object(class.name.clone());
+                let ty = Type::Object(class.name.clone().into());
                 if !self.convertible(&ty, selector, true)? {
                     self.case_error(offset, BodyError::TypeMismatch(ty, selector.clone()))?;
                     return Ok(None);
@@ -1288,7 +1288,7 @@ impl Context<'_, '_> {
         for (owner, labels) in enum_counts {
             let class = self.classes.get(&owner)?;
             if labels == class.fields.iter().filter(|f| f.flags & ENUM != 0).count() {
-                prior_patterns.push(TypedPattern::binding(&Type::Object(owner)));
+                prior_patterns.push(TypedPattern::binding(&Type::Object(owner.into())));
             }
         }
         let exhaustive = default.is_some()
@@ -1705,7 +1705,7 @@ impl Context<'_, '_> {
         while let Some(item) = self.code.held_items().last() {
             let ty = match item {
                 Held::Value(ty) => ty.clone(),
-                Held::Class(_) => Type::Object(self.class.name.clone()),
+                Held::Class(_) => Type::Object(self.class.name.clone().into()),
                 _ => return Err("uninitialized operand below a switch expression with try".into()),
             };
             self.code.release(1);

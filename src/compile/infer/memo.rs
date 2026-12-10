@@ -292,11 +292,7 @@ impl<'e> Solver<'_, '_, 'e> {
             vec![]
         } else {
             (0..record.first + record.vars.len())
-                .map(|i| {
-                    (i >= record.first).then(|| {
-                        inference(shift(i))
-                    })
-                })
+                .map(|i| (i >= record.first).then(|| inference(shift(i))))
                 .collect()
         };
         let map = |t: &Type| {

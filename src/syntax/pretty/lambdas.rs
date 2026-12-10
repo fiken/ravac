@@ -160,7 +160,7 @@ impl Printer<'_, '_> {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&self.generated_type(&Type::Object(ex.clone()))?);
+                out.push_str(&self.generated_type(&Type::Object(ex.clone().into()))?);
             }
         }
         out.push_str(" {\n");

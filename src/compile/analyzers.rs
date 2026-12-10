@@ -300,7 +300,7 @@ impl<'a> Context<'a, '_> {
                             && a.offset == args
                             && let Some(name) = ty.class_name()
                         {
-                            *ty = Type::Object(name.into_owned());
+                            *ty = Type::Object(name.into_owned().into());
                             a.diamond = Some(angle);
                             a.type_arguments = None;
                             *diamond = true;

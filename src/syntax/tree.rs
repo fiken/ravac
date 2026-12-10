@@ -415,10 +415,10 @@ impl Class {
             .as_deref()
             .and_then(crate::signature::declaration_parameters)
         else {
-            return Type::Object(self.name.clone());
+            return Type::Object(self.name.clone().into());
         };
         Type::Parameterized(
-            self.name.clone(),
+            self.name.clone().into(),
             params.into_iter().map(|(_, ty)| ty).collect(),
         )
     }
@@ -445,7 +445,7 @@ impl Class {
             })
             .map_or_else(
                 || self.declaration_type(),
-                |args| Type::Parameterized(self.name.clone(), args),
+                |args| Type::Parameterized(self.name.clone().into(), args),
             );
         if let Some(parent @ (Type::Parameterized(..) | Type::Member(..))) = enclosing
             && self

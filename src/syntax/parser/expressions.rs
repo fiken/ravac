@@ -1209,7 +1209,7 @@ impl<'a> Parser<'a> {
                         == Some(&local.binary)
                 {
                     let binary = local.binary.clone();
-                    Expr::ScopedName(name, Type::Object(binary), self.words[self.pos - 1].0)
+                    Expr::ScopedName(name, Type::Object(binary.into()), self.words[self.pos - 1].0)
                 } else {
                     Expr::Name(name, Some(self.words[self.pos - 1].0))
                 }
@@ -1576,8 +1576,12 @@ impl<'a> Parser<'a> {
                     {
                         *site = self.type_position(first, qualifier_end);
                     }
-                    if let Expr::ScopedName(_, Type::Object(name), _) | Expr::Name(name, _) = &expr
-                    {
+                    let constructor = match &expr {
+                        Expr::ScopedName(_, Type::Object(name), _) => Some(name.as_str()),
+                        Expr::Name(name, _) => Some(name.as_str()),
+                        _ => None,
+                    };
+                    if let Some(name) = constructor {
                         self.note_constructor(name);
                     } else if !matches!(expr, Expr::TypeQualifier(Type::Array(_), _)) {
                         self.variable_use("this");

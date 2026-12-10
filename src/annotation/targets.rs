@@ -271,7 +271,7 @@ impl super::ScopingType {
                 let class = classes.get(name)?;
                 let owner = if let Some(outer) = &class.enclosing {
                     annotated_scoping_type(
-                        &Type::Object(outer.clone()),
+                        &Type::Object(outer.clone().into()),
                         classes.get(outer)?,
                         "",
                         false,

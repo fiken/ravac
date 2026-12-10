@@ -319,7 +319,7 @@ pub(crate) fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<
             other => other.clone(),
         })
         .collect();
-    let declared = Type::Parameterized(class.name.clone(), fresh.clone());
+    let declared = Type::Parameterized(class.name.clone().into(), fresh.clone());
     let Some(base) = as_super(classes, &declared, name)? else {
         return Ok(None);
     };
@@ -328,7 +328,7 @@ pub(crate) fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<
         return Ok(None);
     }
     Ok(Some(Type::Parameterized(
-        class.name.clone(),
+        class.name.clone().into(),
         vars.into_iter()
             .map(|v| v.unwrap_or(Type::Wildcard))
             .collect(),

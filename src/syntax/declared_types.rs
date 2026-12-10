@@ -1155,7 +1155,7 @@ impl Parser<'_> {
         self.raw_validations.push(offset);
         self.warnings.events.push(crate::lint::Warning {
             offset,
-            kind: crate::lint::WarningKind::RawType(name.clone(), Vec::new()),
+            kind: crate::lint::WarningKind::RawType(name.to_string(), Vec::new()),
         });
         Ok(())
     }
@@ -1286,15 +1286,15 @@ impl Parser<'_> {
                     && self.take(">")
                 {
                     c.diamond = true;
-                    Type::Object(binary)
+                    Type::Object(binary.into())
                 } else {
                     Type::Parameterized(
-                        binary,
+                        binary.into(),
                         self.declared_arguments_at(annotations, false, true, &mut positions)?,
                     )
                 }
             } else {
-                Type::Object(binary)
+                Type::Object(binary.into())
             };
             erroneous = erroneous || self.check_arity(&mut member, application)?;
             if erroneous {
@@ -1430,7 +1430,7 @@ impl Parser<'_> {
                 .map(|i| self.words[*i].1)
                 .collect::<Vec<_>>()
                 .join("/");
-            let qualifier = Type::Object(self.qualified(&name)?);
+            let qualifier = Type::Object(self.qualified(&name)?.into());
             let qualifier = self.named_member_path(prefix, qualifier, None)?;
             return self.member_of(
                 &qualifier,
@@ -1460,7 +1460,7 @@ impl Parser<'_> {
                 && index < self.static_boundary
                 && index + 1 < self.generic_owners.len()
             {
-                Type::Object(outer.to_string())
+                Type::Object(outer.to_string().into())
             } else {
                 map_variable_bounds(owner, &mut |name, bound| {
                     let owner = bound.lexical_owner()?;
@@ -1475,7 +1475,7 @@ impl Parser<'_> {
             };
             return self.member_of(&qualifier, value, None, application);
         }
-        let qualifier = Type::Object(outer.to_string());
+        let qualifier = Type::Object(outer.to_string().into());
         self.member_of(&qualifier, value, None, application)
     }
 

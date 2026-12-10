@@ -1088,7 +1088,7 @@ impl Code {
         let entry = self.position();
         let frame = self.frame(locals);
         frame.held.clear();
-        frame.stack = Some(Held::Value(Type::Object(common.to_owned())));
+        frame.stack = Some(Held::Value(Type::Object(common.to_owned().into())));
         self.handlers
             .extend(ranges.into_iter().map(|(start, end, exception)| Handler {
                 start,
