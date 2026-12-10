@@ -9788,6 +9788,7 @@ ProblemTypeAndMethodTest.test069
 ProblemTypeAndMethodTest.test070
 ProblemTypeAndMethodTest.test071
 ProblemTypeAndMethodTest.test072
+ProblemTypeAndMethodTest.test073
 ProblemTypeAndMethodTest.test074
 ProblemTypeAndMethodTest.test075
 ProblemTypeAndMethodTest.test076
