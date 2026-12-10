@@ -565,7 +565,12 @@ pub(super) fn may_share_subtype<'a>(
         if classes.is_subtype(&a.name, &b.name)? || classes.is_subtype(&b.name, &a.name)? {
             return Ok(true);
         }
-        if a.flags & FINAL != 0 || b.flags & FINAL != 0 || (a.flags | b.flags) & INTERFACE == 0 {
+        // javac's `areDisjoint` takes unrelated classes below a sealed type as overlapping.
+        let initial = a.name == left.name && b.name == right.name;
+        if a.flags & FINAL != 0
+            || b.flags & FINAL != 0
+            || initial && (a.flags | b.flags) & INTERFACE == 0
+        {
             continue;
         }
         if let Sealing::Sealed(children) = &a.sealing {
