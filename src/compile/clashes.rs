@@ -895,6 +895,7 @@ pub(crate) fn bound_conflict(
         roots: &roots,
         site: Some(offset),
         class: None,
+        compound: true,
         raw,
     };
     let mut best = None;
@@ -1069,6 +1070,7 @@ pub(super) fn check(
         roots: &branches,
         site: class.hierarchy_sites.as_ref().map(|s| s.declaration),
         class: Some(class),
+        compound: false,
         raw,
     };
     let mut inherited_problem = None;
