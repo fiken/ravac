@@ -263,8 +263,20 @@ pub(in crate::compile) fn poly_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bo
         Expr::Lambda(_) | Expr::MethodReference(..) | Expr::ArrayConstructor(..) => true,
         Expr::New(_, _, true, _) | Expr::Switch(_) => true,
         Expr::Call(receiver, name, args, None, _) => {
-            invoked_methods(ctx, receiver.as_deref(), name, args)
-                .is_some_and(|(_, methods)| methods.iter().any(|m| generic_result(m)))
+            invoked_methods(ctx, receiver.as_deref(), name, args).is_some_and(|(receiver, methods)| {
+                if methods.iter().all(|m| generic_result(m)) {
+                    return true;
+                }
+                if !methods.iter().any(|m| generic_result(m)) {
+                    return false;
+                }
+                // The invoked method decides (JLS 15.12), when overload resolution settles it
+                // without a target.
+                match ctx.applicable_overload(receiver.as_ref(), &methods, args) {
+                    Ok(Some((index, _, None))) => generic_result(&methods[index]),
+                    _ => true,
+                }
+            })
         }
         Expr::Conditional(_, yes, no, _) => !standalone_conditional(ctx, yes, no),
         _ => ctx.diamond_allocation(arg).is_some(),

@@ -4834,7 +4834,7 @@ impl<'a> Context<'a, '_> {
     /// JLS 15.12.2.2–.5 before any argument is typed against a candidate: the most specific
     /// of the candidates applicable in the first phase that has any. `None` leaves the choice
     /// and its diagnostics to the selection by typed arguments.
-    fn applicable_overload(
+    pub(super) fn applicable_overload(
         &self,
         receiver: Option<&Type>,
         methods: &[Candidate<'a>],

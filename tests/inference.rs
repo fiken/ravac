@@ -3087,3 +3087,45 @@ public class Test {
         &[],
     );
 }
+
+#[test]
+fn binary_overloads_make_an_argument_call_poly_only_when_the_chosen_method_is_generic() {
+    let work = common::Workspace::new("binary-chosen-overload-poly");
+    let api = work.0.join("Api.java");
+    std::fs::write(
+        &api,
+        r#"interface F<T> {}
+interface P<T> extends F<T> {}
+class Api {
+    static <T> F<T> nvl(T value, F<T> defaultValue) { return null; }
+    static <T> F<T> nvl(F<T> value, F<T> defaultValue) { return null; }
+    static <T> P<T> inline(T value) { return null; }
+    static P<String> inline(String value) { return null; }
+}"#,
+    )
+    .unwrap();
+    let lib = work.0.join("lib");
+    common::success(
+        common::jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&lib)
+            .arg(api),
+    );
+    let client = work.0.join("Client.java");
+    std::fs::write(
+        &client,
+        "class Client { F<String> run(F<String> v) { return Api.nvl(v, Api.inline(\"\")); } }",
+    )
+    .unwrap();
+    for mut compiler in [common::jdk("javac"), common::ravac()] {
+        let output = compiler
+            .args(["--release", "21", "-cp"])
+            .arg(&lib)
+            .arg("-d")
+            .arg(&work.0)
+            .arg(&client)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+}
