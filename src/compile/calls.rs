@@ -4405,6 +4405,7 @@ impl<'a> Context<'a, '_> {
             && method.flags & ABSTRACT != 0
             && other.flags & ABSTRACT == 0
             && (method.flags ^ other.flags) & BRIDGE == 0
+            && (other.owner.flags & INTERFACE == 0 || method.owner.flags & INTERFACE != 0)
         {
             return Ok(false);
         }
