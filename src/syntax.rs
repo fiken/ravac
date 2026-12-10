@@ -9897,6 +9897,9 @@ impl<'a> Parser<'a> {
                 if self.peek() == "&" {
                     // javac's `Attr.checkIntersection` requires class bounds and stops after an
                     // invalid first bound.
+                    // Attr attributes every bound before `checkIntersection`.
+                    let first = self.checks.enter_issues.len();
+                    let mut checks = vec![];
                     let mut invalid_head = self.array_cast_bound(cast_type_start, &ty);
                     if !ty.reference() && ty != Type::Void {
                         let found = (self.lookup.print_type)(&ty);
@@ -9906,6 +9909,7 @@ impl<'a> Parser<'a> {
                         );
                         invalid_head = true;
                     }
+                    checks.extend(first..self.checks.enter_issues.len());
                     let mut bounds = vec![ty];
                     while self.take("&") {
                         let index = u8::try_from(bounds.len()).map_err(|_| "too many bounds")?;
@@ -9913,12 +9917,25 @@ impl<'a> Parser<'a> {
                         let bound = self.locate_type_arguments(None, |p| {
                             p.positioned_type(&mut annotations, TypeTarget::Cast(index), false)
                         })?;
+                        let before = self.checks.enter_issues.len();
                         if !invalid_head && !self.array_cast_bound(bound_start, &bound) {
                             invalid_head =
                                 self.interface_cast_bound(bound_start, &bound, &bounds)?;
                         }
+                        checks.extend(before..self.checks.enter_issues.len());
                         bounds.push(bound);
                     }
+                    let issues = self.checks.enter_issues.split_off(first);
+                    let (checked, attributed): (Vec<_>, Vec<_>) = issues
+                        .into_iter()
+                        .enumerate()
+                        .partition(|(i, _)| checks.contains(&(first + i)));
+                    self.checks.enter_issues.extend(
+                        attributed
+                            .into_iter()
+                            .chain(checked)
+                            .map(|(_, issue)| issue),
+                    );
                     ty = Type::Intersection(bounds);
                 }
                 self.record_identity_type(&ty, cast_type_start);
