@@ -7073,6 +7073,7 @@ NegativeLambdaExpressionsTest.test035
 NegativeLambdaExpressionsTest.test036
 NegativeLambdaExpressionsTest.test037
 NegativeLambdaExpressionsTest.test038
+NegativeLambdaExpressionsTest.test039
 NegativeLambdaExpressionsTest.test040
 NegativeLambdaExpressionsTest.test041
 NegativeLambdaExpressionsTest.test042
