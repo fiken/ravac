@@ -3231,6 +3231,7 @@ GenericTypeTest.test1039
 GenericTypeTest.test1040
 GenericTypeTest.test1041
 GenericTypeTest.test1042
+GenericTypeTest.test1043
 GenericTypeTest.test1044
 GenericTypeTest.test1045
 GenericTypeTest.test1046
