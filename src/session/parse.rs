@@ -1,5 +1,6 @@
 //! Parsing the source files into classes, with the errors javac reports before Enter.
 
+use super::print_diagnostics;
 use super::{Declared, Locate, Session};
 use crate::classpath::{self, Classes};
 use crate::hash::{HashMap, HashSet};
@@ -7,7 +8,7 @@ use crate::lint::{self, Lint, Located};
 use crate::phases::Phase;
 use crate::restart::{Outcome, Reason};
 use crate::syntax::{self, Class, ImportPrelude, Result, Source};
-use crate::{class_names, console, diagnostics, module, options, print_diagnostics, restart};
+use crate::{class_names, compile, console, diagnostics, module, options, restart};
 use std::ops::ControlFlow;
 use std::ops::Range;
 use std::rc::Rc;
@@ -719,4 +720,37 @@ impl ParseState {
             annotations,
         }))
     }
+}
+
+/// The qualifier q determines the member type in q.new I() {}. Finds it by compiling the hosts of
+/// `unresolved` against a probe class table, for a restart that binds names in the class bodies.
+pub fn resolve_qualified_parents<'u>(
+    libraries: Classes<'u>,
+    units: &'u [Class],
+    unresolved: &[&Class],
+    qualified_parents: &mut HashMap<String, Option<syntax::Type>>,
+) -> Result<Outcome> {
+    let mut probe = libraries.bind(units)?;
+    probe.qualified_parents = Some(Default::default());
+    let mut hosts = HashSet::default();
+    for class in unresolved {
+        let mut host = *class;
+        while host.local.is_some() || host.anonymous.is_some() {
+            host = probe.get(host.enclosing.as_deref().ok_or("missing enclosing class")?)?;
+        }
+        if hosts.insert(&host.name) {
+            let _ = compile::compile(host, &probe, Some(&mut vec![]));
+        }
+    }
+    let mut found = probe.qualified_parents.take().unwrap().into_inner();
+    let prior = qualified_parents.len();
+    for class in unresolved {
+        if let Some(ty) = found.remove(&class.name) {
+            qualified_parents.insert(class.name.clone(), Some(ty));
+        }
+    }
+    if prior == qualified_parents.len() {
+        qualified_parents.extend(unresolved.iter().map(|class| (class.name.clone(), None)));
+    }
+    Ok(Outcome::Restart(Reason::QualifiedParents))
 }

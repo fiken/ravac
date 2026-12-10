@@ -1,16 +1,14 @@
 //! javac's Enter: binding the class table and the errors reported before attribution.
 
 use super::parse::{ParseChecks, ParseState};
+use super::print_diagnostics;
 use super::{Locate, Session};
 use crate::classpath::{self, Classes};
 use crate::hash::{HashMap, HashSet};
 use crate::lint::{self, Lint, Located};
 use crate::restart::{Outcome, Reason};
 use crate::syntax::{self, Class, Result};
-use crate::{
-    anchor_body_annotations, annotation, class_names, compile, diagnostics, module, parallel,
-    print_diagnostics,
-};
+use crate::{annotation, class_names, compile, diagnostics, module, parallel};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
@@ -877,5 +875,16 @@ impl<'u> Entered<'u> {
                 after_parse_werror,
             },
         }))
+    }
+}
+
+fn anchor_body_annotations(
+    entries: &mut [(usize, usize, impl Sized)],
+    anchors: Vec<(usize, usize, usize)>,
+) {
+    for (file, offset, anchor) in anchors {
+        if let Some(entry) = entries.iter_mut().find(|e| e.0 == file && e.1 == offset) {
+            entry.1 = anchor;
+        }
     }
 }

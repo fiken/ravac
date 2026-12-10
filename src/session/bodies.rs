@@ -1063,9 +1063,6 @@ fn parallel_safe(units: &[Class], origins: &[usize], emit_count: usize) -> bool 
     })
 }
 
-/// Compile classes nested inside anonymous or local classes immediately after the class whose
-/// method contains them. Only then is it known whether their enclosing classes have an enclosing
-/// instance.
 /// For each position in `sequence`, the top-level class whose attribution ends there. Local
 /// static classes compile after their host but belong to its top-level class.
 fn group_ends(units: &[Class], sequence: &[usize], classes: &Classes) -> Vec<Option<usize>> {
@@ -1113,6 +1110,9 @@ fn group_ends(units: &[Class], sequence: &[usize], classes: &Classes) -> Vec<Opt
     ends
 }
 
+/// Compile classes nested inside anonymous or local classes immediately after the class whose
+/// method contains them. Only then is it known whether their enclosing classes have an enclosing
+/// instance.
 fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
     let index: HashMap<_, _> = units
         .iter()

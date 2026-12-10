@@ -11,10 +11,235 @@ use crate::classpath::{Classes, Libraries};
 use crate::diagnostics::{self, layout::Layout};
 use crate::hash::{HashMap, HashSet};
 use crate::lint::{Lint, Located};
+use crate::restart::{Outcome, Reason};
 use crate::syntax::{self, Declaration, PackageLookup, Result, unicode::Translated};
-use crate::{class_names, module};
+use crate::{class_names, console, module, types};
 use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Compiles one round. Restarts when deferred bodies, qualified parents or newly found sources
+/// need another.
+pub fn compile(
+    session: &Session,
+    lint: &mut Lint,
+    qualified_parents: &mut HashMap<String, Option<syntax::Type>>,
+) -> Result<Outcome> {
+    let Session {
+        inputs,
+        texts,
+        binary,
+        dest,
+        emit_count,
+        draw_diagnostics,
+        duplicates,
+        ..
+    } = *session;
+    let mut libraries = session.classes(lint);
+    let release = binary.source_level;
+    let compiler_release = binary.compiler_level;
+    let names = elsa::sync::FrozenVec::new();
+    let mut headers = headers::Headers::read(session, &names, &mut libraries, lint)?;
+    let defer = headers.defer;
+    let locate = Locate::new(session, lint);
+    let declared = Declared::new(&headers.declarations);
+    libraries.check_requested_sources(|name| {
+        headers.hidden.contains(name)
+            || declared
+                .flags
+                .get(name)
+                .is_some_and(|d| d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0)
+    });
+    let duplicate_names =
+        declared.flags.len() != headers.declarations.iter().map(Vec::len).sum::<usize>();
+    let initial_lint = (lint.preview.clone(), lint.warning_count);
+    // Lives until `bind`. The process exits shortly afterward, and releasing it takes measurable
+    // time.
+    let import_roots = std::mem::ManuallyDrop::new(syntax::ImportRoots::default());
+    let class_count = headers.declarations.iter().map(Vec::len).sum();
+    let preludes = headers.resolve(
+        &mut libraries,
+        binary,
+        &declared,
+        &import_roots,
+        duplicate_names,
+    );
+    let lookup = syntax::Lookup {
+        import_roots: &import_roots,
+        historical_signatures: libraries.historical_signatures(),
+        verify_builtins: binary.fail_complete.is_some(),
+        bad_class: &|n| libraries.is_bad_class(n),
+        bad_sources: &libraries.bad_sources,
+        print_type: &|t| diagnostics::TypePrinter::new(&libraries).print(t),
+        arity: &|n| libraries.class_arity(n),
+        parameters: &|n| libraries.class_parameters(n),
+        has_package: &|p| libraries.has_package(p, true),
+        check_package: &|p| libraries.check_package(p),
+        package_type: &|n, mode| declared.package_type(&libraries, n, mode),
+        project: &|ty, owner, entering| types::as_super_in_header(&libraries, ty, owner, entering),
+        flags: &|name| declared.type_flags(&libraries, name),
+        superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
+        inner_depth: &|name| declared.inner_depth(&libraries, name),
+        member: &|o, n| libraries.member_type(o, n),
+        import_member: Some(&|o, n| {
+            Ok(declared.import_visible(o, n, libraries.member_type(o, n)?))
+        }),
+        static_import_types: &|o, n, package| libraries.static_import_types(o, n, package),
+    };
+    let parsed = parse::Parsed::parse(
+        session,
+        headers.sources,
+        &mut headers.line_starts,
+        preludes,
+        &lookup,
+        &libraries,
+        &declared,
+        qualified_parents,
+        &locate,
+        lint,
+        class_count,
+        duplicate_names,
+        defer,
+    )?;
+    let parse::Parsed {
+        units,
+        origins,
+        printable,
+        mut state,
+    } = parsed;
+    let rejected = if duplicates.is_empty() && state.duplicate_names {
+        class_names::duplicates(&units, &origins, inputs, draw_diagnostics)
+    } else {
+        Vec::new()
+    };
+    // The qualifier q determines the member type in q.new I() {}. Resolve it before binding names
+    // in the class body.
+    let unresolved: Vec<_> = units
+        .iter()
+        .filter(|c| {
+            c.anonymous.as_ref().is_some_and(|a| a.qualified)
+                && !qualified_parents.contains_key(&c.name)
+        })
+        .collect();
+    if defer && (!rejected.is_empty() || !unresolved.is_empty()) {
+        return Ok(Outcome::Restart(Reason::Deferred));
+    }
+    if rejected.is_empty() && !unresolved.is_empty() {
+        return parse::resolve_qualified_parents(libraries, &units, &unresolved, qualified_parents);
+    }
+    let checks = match state.before_enter(session, lint, &locate, &lookup, &names)? {
+        ControlFlow::Continue(checks) => checks,
+        ControlFlow::Break(outcome) => return Ok(outcome),
+    };
+    if !rejected.is_empty() {
+        // Parsing errors have already been reported. Enter sees only the first declaration of each
+        // name.
+        (lint.preview, lint.warning_count) = initial_lint;
+        let session = Session {
+            duplicates: &rejected,
+            ..*session
+        };
+        return compile(&session, lint, qualified_parents);
+    }
+    let entered = match enter::Entered::enter(
+        session, &units, &origins, libraries, state, checks, &locate, lint, defer,
+    )? {
+        ControlFlow::Continue(entered) => entered,
+        ControlFlow::Break(outcome) => return Ok(outcome),
+    };
+    let enter::Entered {
+        classes,
+        module,
+        emit_descriptor,
+        state,
+    } = entered;
+    let reparse = bodies::Reparse {
+        texts,
+        names: &names,
+        declared: &declared,
+        import_roots: &import_roots,
+        qualified_parents,
+        release,
+        compiler_release,
+        rawtypes: lint.enabled(crate::lint::Category::Rawtypes, false),
+        serial: lint.enabled(crate::lint::Category::Serial, false),
+        draw_diagnostics,
+        warn_internal: !lint.ignore_symbol_file,
+    };
+    let bodies = match bodies::Bodies::compile(
+        session, &units, &origins, &classes, state, &reparse, &locate, lint, defer,
+    )? {
+        ControlFlow::Continue(bodies) => bodies,
+        ControlFlow::Break(outcome) => return Ok(outcome),
+    };
+    let finished = match bodies.report(
+        session,
+        &units,
+        &origins,
+        &classes,
+        module.as_ref(),
+        emit_descriptor,
+        &printable,
+        &locate,
+        lint,
+    )? {
+        ControlFlow::Continue(finished) => finished,
+        ControlFlow::Break(outcome) => return Ok(outcome),
+    };
+    let descriptor = module.as_ref().filter(|_| emit_descriptor);
+    finished.outputs.write(
+        &units, &origins, emit_count, &classes, descriptor, binary, dest,
+    )?;
+    // The process exits shortly. Releasing syntax trees and the class table takes measurable time.
+    std::mem::forget(finished.deferred_bodies);
+    std::mem::forget(finished.source_checks);
+    std::mem::forget(finished.warnings);
+    std::mem::forget(finished.plain_types);
+    std::mem::forget(classes);
+    std::mem::forget(units);
+    std::mem::forget(declared);
+    std::mem::forget(headers.declarations);
+    Ok(Outcome::Done(ExitCode::SUCCESS))
+}
+
+/// Prints diagnostics of a round that stops before the report.
+pub fn print_diagnostics(
+    diagnostics: &[Located],
+    errors: &[String],
+    warnings: &[Located],
+    lint: &mut Lint,
+) -> ExitCode {
+    for (_, _, msg) in diagnostics.iter().chain(warnings) {
+        lint.expected.report(msg.key.as_deref());
+    }
+    let leading = lint.preview.leading_errors;
+    for (index, message) in diagnostics
+        .iter()
+        .map(|(_, _, msg)| &msg.text)
+        .take(lint.error_limit.0)
+        .enumerate()
+    {
+        if index == leading {
+            lint.preview.flush_warnings();
+        }
+        diagnosticln!("{message}");
+    }
+    lint.preview.flush_warnings();
+    let shown = diagnostics.len().min(lint.error_limit.0);
+    for message in errors.iter().take(lint.error_limit.0 - shown) {
+        if console::raw() {
+            diagnosticln!("{message}");
+        } else {
+            diagnosticln!("{}", console::ravac_error(message));
+        }
+    }
+    for (_, _, message) in warnings {
+        diagnosticln!("{message}");
+    }
+    lint.error_count = diagnostics.len() + errors.len();
+    ExitCode::FAILURE
+}
 
 /// Inputs fixed for one compilation round.
 #[derive(Clone, Copy)]
