@@ -245,7 +245,8 @@ impl Context<'_, '_> {
                     rejected.push(alternative.offset);
                     continue;
                 }
-                for index in outer..self.catches.len() {
+                // Attr checks the alternatives of one catch before Flow checks earlier catches.
+                for index in (group..self.catches.len()).chain(outer..group) {
                     let previous = &self.catches[index];
                     let sub = self.classes.is_subtype(exception, previous)?;
                     if index >= group && (sub || self.classes.is_subtype(previous, exception)?) {

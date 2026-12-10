@@ -2028,9 +2028,11 @@ impl<'a> Context<'a, '_> {
         match arg {
             Expr::Name(name, _) => self.erroneous_local(name),
             Expr::Erroneous(..) => true,
-            Expr::Field(base, ..) | Expr::Call(Some(base), ..) | Expr::Index(base, ..) => {
-                self.erroneous_argument(base)
+            // A field of a missing type.
+            Expr::Field(base, ..) => {
+                self.erroneous_argument(base) || matches!(self.evidence(arg), Some(Type::Null))
             }
+            Expr::Call(Some(base), ..) | Expr::Index(base, ..) => self.erroneous_argument(base),
             _ => false,
         }
     }

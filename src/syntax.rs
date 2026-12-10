@@ -8006,6 +8006,7 @@ impl<'a> Parser<'a> {
                 Type::Object(name) => name,
                 Type::Variable(variable, _) => {
                     self.invalid_type_use(site.offset, DeclarationError::ClassRequired(variable));
+                    erroneous = self.peek() == "|" || !alternatives.is_empty();
                     "java/lang/Throwable".into()
                 }
                 Type::Parameterized(name, _) => name,

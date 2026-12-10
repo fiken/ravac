@@ -8647,7 +8647,16 @@ impl<'a, 'p> Context<'a, 'p> {
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
-                    self.check_local_write(name, lhs.member_offset())?;
+                    // AssignAnalyzer checks a blank final after the right side.
+                    let blank_final = !self.lambda_inputs.contains_key(name.as_str())
+                        && !self.erroneous_local(name)
+                        && matches!(
+                            self.final_locals.get(name.as_str()),
+                            Some((_, AssignmentError::AlreadyAssigned))
+                        );
+                    if !blank_final {
+                        self.check_local_write(name, lhs.member_offset())?;
+                    }
                     if self.erroneous_local(name) {
                         self.check_erroneous_initializer(&rhs.expr)?;
                         if keep {
@@ -8657,6 +8666,9 @@ impl<'a, 'p> Context<'a, 'p> {
                         return Ok(Type::Null);
                     }
                     self.located_assignment(rhs, &ty)?;
+                    if blank_final {
+                        self.check_local_write(name, lhs.member_offset())?;
+                    }
                     self.finals.unassigned.remove(name);
                     if keep {
                         self.code
