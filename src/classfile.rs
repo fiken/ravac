@@ -112,6 +112,10 @@ fn verification_type(table: &mut Vec<u8>, ty: &Type, pool: &mut ConstantPool) ->
             table.push(7);
             u2(table, pool.class(name));
         }
+        Type::Error => {
+            table.push(7);
+            u2(table, pool.class("java/lang/Object"));
+        }
         Type::Array(_) => {
             table.push(7);
             u2(table, pool.class(&ty.descriptor()));

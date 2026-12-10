@@ -3204,7 +3204,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.discard_failed_value(expr, ty) {
             return Ok(true);
         }
-        if types::erroneous_glb(self.classes, ty.member_lookup_bound())? {
+        if ty.is_error() {
             self.code.op(0x57, -1);
             return Ok(true);
         }
@@ -5401,6 +5401,10 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn checkcast(&mut self, ty: &Type) -> Result<()> {
+        // Code with javac's error type is never written.
+        if ty.erased() == Type::Error {
+            return Ok(());
+        }
         let name = ty.class_name().ok_or("expected reference cast")?;
         self.code.indexed(0xc0, self.pool.class(&name), 0);
         Ok(())

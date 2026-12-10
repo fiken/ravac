@@ -135,13 +135,7 @@ pub(crate) fn capture_upper(
             .collect(),
     );
     if let Type::Extends(explicit) = wildcard {
-        // javac's `glb(explicit, upper)`; two classes stay an intersection.
-        let mut bounds = glb_bounds(classes, vec![(**explicit).clone(), upper]);
-        upper = if bounds.len() == 1 {
-            bounds.pop().unwrap()
-        } else {
-            Type::from_bounds(bounds)
-        };
+        upper = glb(classes, vec![(**explicit).clone(), upper]);
     }
     upper
 }

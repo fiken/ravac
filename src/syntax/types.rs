@@ -24,6 +24,8 @@ pub enum Type {
     Extends(Box<Type>),
     Super(Box<Type>),
     Null,
+    /// javac's error type: related to every reference type, without members.
+    Error,
 }
 
 pub(crate) const FRESH_VARIABLE: &str = "#fresh.";
@@ -215,6 +217,16 @@ impl PartialEq for CapturedType {
 }
 
 impl Type {
+    /// javac's error type, or a variable or capture bounded by it.
+    pub fn is_error(&self) -> bool {
+        *self.member_lookup_bound() == Self::Error
+    }
+
+    /// `None` for the error type.
+    pub fn non_error(self) -> Option<Self> {
+        (self != Self::Error).then_some(self)
+    }
+
     pub fn from_bounds(mut bounds: Vec<Type>) -> Self {
         match bounds.len() {
             0 => Self::Object("java/lang/Object".into()),
@@ -531,6 +543,7 @@ impl Type {
                 out.push(';');
             }
             Self::Null => out.push_str("null"),
+            Self::Error => out.push_str("Ljava/lang/Object;"),
             Self::Member(_, t) | Self::Extends(t) => t.push_descriptor(out),
             Self::Variable(_, bound) => bound.push_descriptor(out),
             Self::Capture(c) => c.upper.push_descriptor(out),
@@ -629,6 +642,7 @@ impl Type {
                 | Self::Parameterized(..)
                 | Self::Array(_)
                 | Self::Null
+                | Self::Error
                 | Self::Extends(_)
                 | Self::Super(_)
                 | Self::Wildcard

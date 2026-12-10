@@ -1594,3 +1594,44 @@ fn arguments_are_rechecked_against_uninferred_variables() {
         compare_diagnostics("uninferred-recheck", &[("T.java", overloads)], flags);
     }
 }
+
+#[test]
+fn captures_with_an_erroneous_glb_suppress_follow_up_errors() {
+    // `? extends B` against the bound `A` captures with javac's error type as upper bound.
+    let source = r#"import java.util.List;
+class T<X extends A> {
+    X x;
+    X get() { return x; }
+    List<X> all() { return null; }
+    static <Y> Y id(Y y) { return y; }
+    static void takesInt(int i) {}
+    static void takesB(B b) {}
+    void check(T<? extends B> t, T<? extends Runnable> ok) {
+        t.get().a();
+        t.get().missing();
+        t.x.a();
+        String s = t.get();
+        Object o = (String) t.get();
+        var v = t.get();
+        v.anything();
+        id(t.get()).other();
+        for (B b : t.all()) { b.b(); }
+        takesInt(t.get());
+        takesB(t.get());
+        int sum = t.get() + 1;
+        long wide = t.get();
+        String text = "" + t.get();
+        Object first = t.get()[0];
+        t.get().x.y.z();
+        boolean flag = t.get();
+        if (t.get()) {}
+        boolean not = !t.get();
+        ok.get().run();
+        ok.get().nothing();
+    }
+}
+class A { void a() {} }
+class B { void b() {} }
+"#;
+    compare_diagnostics("erroneous-glb-capture", &[("T.java", source)], &[]);
+}

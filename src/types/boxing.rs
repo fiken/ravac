@@ -19,6 +19,8 @@ pub(crate) fn unboxed(ty: &Type) -> Option<Type> {
         Type::Variable(_, upper) => unboxed(upper),
         Type::Capture(c) => unboxed(&c.upper),
         Type::Intersection(bounds) => bounds.iter().find_map(unboxed),
+        // javac's `unboxedType` finds the error type below every box, `Byte` first.
+        Type::Error => Some(Type::Byte),
         _ => wrapper_primitive(ty),
     }
 }

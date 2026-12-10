@@ -239,7 +239,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             );
             return Some(Type::Variable(var.name.clone(), upper));
         }
-        types::glb(self.classes, upper)
+        types::glb(self.classes, upper).non_error()
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
@@ -388,7 +388,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         .map(|t| substitute(t, &values))
                         .filter(proper)
                         .collect();
-                    value = types::glb(self.classes, partial);
+                    value = types::glb(self.classes, partial).non_error();
                 }
                 if value.is_none() && self.vars[a].upper.iter().filter(|t| proper(t)).count() > 1 {
                     self.failure.get_or_insert((a, Bound::Upper, Bound::Upper));
@@ -520,7 +520,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && uppers
                     .iter()
                     .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))
-                && types::glb(self.classes, uppers).is_none()
+                && types::glb(self.classes, uppers).non_error().is_none()
         })
     }
 
@@ -554,7 +554,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let value = if upper.is_empty() {
                 object()
             } else {
-                types::glb(self.classes, upper).ok_or(Uninferred::Other)?
+                types::glb(self.classes, upper)
+                    .non_error()
+                    .ok_or(Uninferred::Other)?
             };
             values[a] = Some(value.clone());
             self.vars[a].eq.push(value);
@@ -658,6 +660,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.classes,
                 self.vars[a].upper.iter().map(Type::erased).collect(),
             )
+            .non_error()
             .unwrap_or_else(object);
             inner[a] = Some(Type::Variable(
                 name(a),
@@ -679,7 +682,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let upper = if upper.is_empty() {
                     object()
                 } else {
-                    types::glb(self.classes, upper).ok_or(Some(a))?
+                    types::glb(self.classes, upper).non_error().ok_or(Some(a))?
                 };
                 Ok((
                     a,

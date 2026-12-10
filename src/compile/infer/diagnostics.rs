@@ -320,7 +320,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !upper.iter().all(proper) {
                     return None;
                 }
-                types::glb(self.classes, upper)
+                types::glb(self.classes, upper).non_error()
             })
             .collect()
     }
@@ -716,7 +716,7 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
         let value = if upper.is_empty() {
             object()
         } else {
-            types::glb(ctx.classes, upper)?
+            types::glb(ctx.classes, upper).non_error()?
         };
         solver.vars[a].eq.push(value);
     }

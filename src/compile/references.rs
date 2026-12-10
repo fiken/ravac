@@ -944,7 +944,9 @@ impl<'a> Context<'a, '_> {
                     (Type::Extends(upper), Some(mut bounds)) => {
                         bounds.retain(|b| !matches!(b, Type::Object(n) if n == "java/lang/Object"));
                         bounds.push((**upper).clone());
-                        types::glb(self.classes, bounds).unwrap_or_else(|| (**upper).clone())
+                        types::glb(self.classes, bounds)
+                            .non_error()
+                            .unwrap_or_else(|| (**upper).clone())
                     }
                     (Type::Extends(upper), None) => (**upper).clone(),
                     (_, bounds) => Type::from_bounds(bounds.unwrap_or_default()),

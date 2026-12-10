@@ -614,7 +614,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 .iter()
                 .map(|u| substitute(u, &fresh))
                 .collect();
-            let upper = types::glb(self.classes, bounds).ok_or(i)?;
+            let upper = types::glb(self.classes, bounds).non_error().ok_or(i)?;
             if let Some(Type::Variable(_, bound)) = &mut fresh[i] {
                 *bound = upper.into();
             }
