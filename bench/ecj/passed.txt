@@ -407,6 +407,7 @@ AnnotationTest.test222
 AnnotationTest.test223
 AnnotationTest.test224
 AnnotationTest.test225
+AnnotationTest.test226
 AnnotationTest.test227
 AnnotationTest.test228
 AnnotationTest.test229
@@ -417,6 +418,7 @@ AnnotationTest.test233
 AnnotationTest.test234
 AnnotationTest.test235
 AnnotationTest.test236
+AnnotationTest.test237
 AnnotationTest.test238
 AnnotationTest.test239
 AnnotationTest.test240
@@ -1663,6 +1665,7 @@ EnumTest.test088
 EnumTest.test089
 EnumTest.test090
 EnumTest.test091
+EnumTest.test092
 EnumTest.test093
 EnumTest.test094
 EnumTest.test095
@@ -6081,6 +6084,7 @@ LocalEnumTest.test088
 LocalEnumTest.test089
 LocalEnumTest.test090
 LocalEnumTest.test091
+LocalEnumTest.test092
 LocalEnumTest.test093
 LocalEnumTest.test094
 LocalEnumTest.test097
@@ -9674,6 +9678,7 @@ ProblemTypeAndMethodTest.test059
 ProblemTypeAndMethodTest.test060
 ProblemTypeAndMethodTest.test061
 ProblemTypeAndMethodTest.test062
+ProblemTypeAndMethodTest.test063
 ProblemTypeAndMethodTest.test064
 ProblemTypeAndMethodTest.test065
 ProblemTypeAndMethodTest.test066
@@ -11445,6 +11450,7 @@ SuperAfterStatementsTest.test003
 SuperAfterStatementsTest.test004
 SuperAfterStatementsTest.test005
 SuperAfterStatementsTest.test006
+SuperAfterStatementsTest.test007
 SuperAfterStatementsTest.test007b
 SuperAfterStatementsTest.test007c
 SuperAfterStatementsTest.test007d
