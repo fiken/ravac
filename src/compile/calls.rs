@@ -3846,6 +3846,11 @@ impl<'a> Context<'a, '_> {
                 method.driver_inapplicable = None;
             }
         }
+        self.report_no_selection(owner, receiver, methods, args, context, offset, check, receiver_type, first, &actual, &errors)
+    }
+
+    /// `select_at` step 7: no phase chose a candidate; reports why, or fails when nothing explains it.
+    fn report_no_selection(&mut self, owner: &'a Class, receiver: ReceiverType, methods: &[Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, first: usize, actual: &[Type], errors: &ArgumentErrors) -> Result<Option<SelectedAt>> {
         if errors.failed_value && actual.contains(&Type::Void) {
             for (i, (ty, arg)) in actual.iter().zip(args).enumerate() {
                 // A call javac fails to resolve has an erroneous type, not void.
@@ -3903,7 +3908,7 @@ impl<'a> Context<'a, '_> {
             receiver,
             check.rejected(methods),
             args,
-            Some((&actual, &errors)),
+            Some((actual, errors)),
             offset,
         )? {
             return Ok(None);
@@ -3913,7 +3918,7 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         if methods.len() == 1 {
-            for (expected, got) in methods[0].params.iter().zip(&actual) {
+            for (expected, got) in methods[0].params.iter().zip(actual) {
                 expect(self.classes, got, expected)?;
             }
         }
