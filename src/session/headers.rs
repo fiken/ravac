@@ -171,7 +171,19 @@ impl<'s> Headers<'s> {
                         .package_in_other_module(&name.replace('.', "/"))
                         .is_some()
                 {
-                    hidden.extend(decls.drain(..).map(|d| d.name));
+                    // A class that shadows a system class needs its own identity, which the
+                    // name-keyed class table lacks. Drop the file's classes then.
+                    let mut collides = false;
+                    for d in decls.iter() {
+                        collides |= libraries.find(&d.name)?.is_some();
+                    }
+                    if collides {
+                        hidden.extend(decls.drain(..).map(|d| d.name));
+                    } else {
+                        let top = decls.iter().filter(|d| d.owner.is_none());
+                        libraries.hidden_sources.extend(top.map(|d| d.name.clone()));
+                        hidden.extend(decls.iter().map(|d| d.name.clone()));
+                    }
                 }
             }
         }

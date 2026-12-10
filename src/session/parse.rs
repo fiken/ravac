@@ -252,7 +252,9 @@ impl<'s> Parsed<'s> {
                             // javac enters the classes in the unnamed module's package, which the
                             // module's own package hides from every lookup.
                             hidden_classes |= !group.is_empty();
-                            group.clear();
+                            if !group.iter().any(|c| libraries.hidden_sources.contains(&c.name)) {
+                                group.clear();
+                            }
                         }
                         for class in &group {
                             duplicate_names |= class.local.as_ref().is_some_and(|local| local.is_duplicate());

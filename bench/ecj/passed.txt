@@ -2932,6 +2932,7 @@ GenericTypeTest.test0739
 GenericTypeTest.test0740
 GenericTypeTest.test0741
 GenericTypeTest.test0743
+GenericTypeTest.test0744
 GenericTypeTest.test0745
 GenericTypeTest.test0746
 GenericTypeTest.test0747

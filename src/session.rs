@@ -452,7 +452,9 @@ impl<'d> Declared<'d> {
         name: &str,
         mode: PackageLookup,
     ) -> Result<Option<u16>> {
-        if let Some(d) = self.flags.get(name) {
+        if let Some(d) = self.flags.get(name)
+            && !classes.hidden_sources.contains(name)
+        {
             Ok((d.owner.is_none() && d.flags & syntax::SYNTHETIC == 0).then_some(d.flags))
         } else {
             classes.package_type_flags(name, mode)

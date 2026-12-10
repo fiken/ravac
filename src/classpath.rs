@@ -1187,6 +1187,9 @@ pub struct Classes<'a> {
     pub simple_names: Option<Box<RefCell<crate::diagnostics::names::SimpleNames>>>,
     pub diagnostic_sources: HashMap<&'a str, &'a crate::syntax::unicode::Translated>,
     pub bad_sources: HashMap<String, BadSource>,
+    /// Top-level source classes in a package of another module. javac enters them in the unnamed
+    /// module, where package lookups never find them.
+    pub hidden_sources: crate::hash::HashSet<String>,
     recovered_supers: FrozenMap<String, Box<Class>>,
     pub recover_missing: bool,
     pub entered_with_errors: bool,
@@ -1339,6 +1342,7 @@ impl<'a> Classes<'a> {
             disambiguate_tvars: _,
             simple_names: _,
             diagnostic_sources: _,
+            hidden_sources: _,
             recover_missing: _,
             entered_with_errors: _,
             annotation_errors: _,
@@ -1432,6 +1436,7 @@ impl<'a> Classes<'a> {
             simple_names: None,
             diagnostic_sources: Default::default(),
             bad_sources: Default::default(),
+            hidden_sources: Default::default(),
             recovered_supers: FrozenMap::default(),
             recover_missing: false,
             entered_with_errors: false,
@@ -1902,6 +1907,9 @@ impl<'a> Classes<'a> {
 
     /// javac can load a member type directly from a class file during simple name lookup.
     pub fn package_type_flags(&self, name: &str, mode: PackageLookup) -> Result<Option<u16>> {
+        if self.hidden_sources.contains(name) {
+            return Ok(None);
+        }
         Ok(self
             .find(name)?
             .filter(|class| {
