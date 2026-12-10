@@ -79,10 +79,7 @@ pub fn jobs(files: usize) -> usize {
     if !cfg!(unix) {
         return 1;
     }
-    match std::env::var("RAVAC_JOBS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-    {
+    match crate::options::env().jobs {
         Some(n) if n > 0 => n.min(64),
         _ if files < MIN_FILES => 1,
         _ => std::thread::available_parallelism()
@@ -809,7 +806,7 @@ mod unix {
                     reported: Vec::new(),
                     draft: None,
                     started: start,
-                    private: std::env::var_os("RAVAC_JOBS_STATS").map(|_| ()),
+                    private: crate::options::env().jobs_stats.then_some(()),
                     carried: Default::default(),
                     // SAFETY: the child exclusively owns these ends.
                     report: unsafe { File::from_raw_fd(report_write) },
@@ -841,17 +838,15 @@ mod unix {
         if workers.is_empty() {
             return Split::Serial;
         }
-        let stats = std::env::var_os("RAVAC_JOBS_STATS")
-            .is_some()
-            .then(|| Stats {
-                start,
-                forked: start.elapsed().as_secs_f64(),
-                waited: 0.0,
-                wrote: 0.0,
-                children: Vec::new(),
-                private: Vec::new(),
-                footprints: Vec::new(),
-            });
+        let stats = crate::options::env().jobs_stats.then(|| Stats {
+            start,
+            forked: start.elapsed().as_secs_f64(),
+            waited: 0.0,
+            wrote: 0.0,
+            children: Vec::new(),
+            private: Vec::new(),
+            footprints: Vec::new(),
+        });
         Split::Parent(Parent {
             workers,
             board,

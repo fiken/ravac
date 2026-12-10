@@ -54,7 +54,7 @@ impl DiagnosticLimit {
     pub fn report_count(self, total: usize, label: &str) {
         let shown = total.min(self.0);
         if shown > 0 {
-            if std::env::var_os("RAVAC_PLATFORM_MESSAGES").is_some_and(|mode| mode == "keys") {
+            if crate::options::env().platform_message_keys {
                 let key = if label == "warning" { "warn" } else { label };
                 diagnosticln!(
                     "compiler.misc.count.{key}{}",

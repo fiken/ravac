@@ -112,7 +112,7 @@ static CLOCK: OnceLock<Option<std::sync::Mutex<(std::time::Instant, std::time::I
 pub fn phase(label: &str) {
     let clock = CLOCK.get_or_init(|| {
         let now = std::time::Instant::now();
-        std::env::var_os("RAVAC_JOBS_STATS").map(|_| (now, now).into())
+        crate::options::env().jobs_stats.then(|| (now, now).into())
     });
     if let Some(clock) = clock {
         let (start, last) = &mut *clock.lock().unwrap();

@@ -303,8 +303,7 @@ pub struct ImportPrelude {
 
 /// For debugging, `RAVAC_CHECK_IMPORTS=1` resolves imports again and stops on a mismatch.
 fn check_preludes() -> bool {
-    static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CHECK.get_or_init(|| std::env::var_os("RAVAC_CHECK_IMPORTS").is_some())
+    crate::options::env().check_imports
 }
 
 impl Parser<'_> {

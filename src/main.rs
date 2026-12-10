@@ -27,7 +27,7 @@ mod versions;
 use phases::Phase;
 use restart::{Outcome, Reason};
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::ExitCode,
     thread,
@@ -386,10 +386,10 @@ fn run() -> Result<ExitCode> {
         lint.print_counts();
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     };
-    if from_provider && let Some(path) = env::var_os("RAVAC_PLATFORM_DEPRECATED") {
+    if from_provider && let Some(path) = &options::env().platform_deprecated {
         lint.round_deprecations.read(Path::new(&path))?;
     }
-    if from_provider && let Some(path) = env::var_os("RAVAC_PLATFORM_LISTENER_MESSAGES") {
+    if from_provider && let Some(path) = &options::env().platform_listener_messages {
         lint.listener_messages.read(Path::new(&path))?;
     }
     let scratch;
@@ -743,7 +743,7 @@ fn run() -> Result<ExitCode> {
         match result {
             Ok(Outcome::Restart(Reason::Deferred)) => {
                 defer_allowed = false;
-                if env::var_os("RAVAC_JOBS_STATS").is_some() {
+                if options::env().jobs_stats {
                     eprintln!("ravac-jobs: restarted without deferred bodies");
                 }
                 continue;
@@ -1029,7 +1029,7 @@ fn compile_sources(
         && !binary.debug.coverage
         && parallel::defers(inputs.len().min(emit_count))
         && defer_allowed
-        && env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0");
+        && options::env().defer;
     let imported = std::sync::Mutex::new(crate::hash::HashSet::default());
     let mut sources: Vec<_> = map_source_files(inputs.len(), |i| {
         let mut source = syntax::Source::with_doc_comments(
@@ -1348,7 +1348,7 @@ fn compile_sources(
     };
     let mut files = (0..sources.len()).collect::<Vec<_>>();
     let mut recursive = false;
-    let check_incremental = env::var_os("RAVAC_CHECK_INCREMENTAL").is_some();
+    let check_incremental = options::env().check_incremental;
     for pass in [
         HeaderPass::Names,
         HeaderPass::CompletionOrder,
@@ -1872,7 +1872,7 @@ fn compile_sources(
         }
     }
     syntax::release_token_pages();
-    if env::var_os("RAVAC_JOBS_STATS").is_some() {
+    if options::env().jobs_stats {
         let methods = units.iter().map(|c| c.methods.len()).sum::<usize>();
         let deferred: usize = deferred_bodies.iter().map(Vec::len).sum();
         eprintln!(
@@ -4114,7 +4114,7 @@ fn splittable(
         && binary.fail_complete.is_none()
         && binary.stop.allows(Phase::Generate, false)
         && !this_escape
-        && env::var_os("RAVAC_INFER_DEBUG").is_none()
+        && !options::env().infer_debug
 }
 
 /// Fork conditions independent of flags. Class file names differing only in case make output

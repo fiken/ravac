@@ -10,6 +10,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::OnceLock,
 };
 
 pub const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
@@ -23,6 +24,53 @@ pub const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
              [-version] [--enable-preview] [--release 8..25 | [-source 8..25] [-target 8..25] [--system jdk-home]]
              Class.java [Other.java ...]";
+
+/// Developer switches and platform host settings from `RAVAC_*` variables.
+pub struct Env {
+    /// `RAVAC_JOBS`: child count. See `parallel::jobs`.
+    pub jobs: Option<usize>,
+    /// `RAVAC_JOBS_STATS`: print phase times and fork statistics.
+    pub jobs_stats: bool,
+    /// `RAVAC_DEFER=0` parses all method bodies before attribution.
+    pub defer: bool,
+    /// `RAVAC_INFER_DEBUG`: trace inference. Compilation stays serial.
+    pub infer_debug: bool,
+    /// `RAVAC_CHECK_INCREMENTAL`: check every file in each name resolution round.
+    pub check_incremental: bool,
+    /// `RAVAC_CHECK_IMPORTS`: resolve imports again and stop on a mismatch.
+    pub check_imports: bool,
+    /// `RAVAC_PLATFORM_SYSTEM`: system image when run by the platform host for another release.
+    pub platform_system: Option<OsString>,
+    /// `RAVAC_PLATFORM_DEPRECATED`: deprecations from the host's annotation processing rounds.
+    pub platform_deprecated: Option<OsString>,
+    /// `RAVAC_PLATFORM_LISTENER_MESSAGES`: messages from the host's task listeners.
+    pub platform_listener_messages: Option<OsString>,
+    /// `RAVAC_PLATFORM_MESSAGES=keys`: print counts as message keys.
+    pub platform_message_keys: bool,
+}
+
+/// Reads the `RAVAC_*` variables once.
+pub fn env() -> &'static Env {
+    static ENV: OnceLock<Env> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let set = |name| env::var_os(name).is_some();
+        Env {
+            jobs: env::var("RAVAC_JOBS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok()),
+            jobs_stats: set("RAVAC_JOBS_STATS"),
+            defer: env::var_os("RAVAC_DEFER").is_none_or(|v| v != "0"),
+            infer_debug: set("RAVAC_INFER_DEBUG"),
+            check_incremental: set("RAVAC_CHECK_INCREMENTAL"),
+            check_imports: set("RAVAC_CHECK_IMPORTS"),
+            platform_system: env::var_os("RAVAC_PLATFORM_SYSTEM"),
+            platform_deprecated: env::var_os("RAVAC_PLATFORM_DEPRECATED"),
+            platform_listener_messages: env::var_os("RAVAC_PLATFORM_LISTENER_MESSAGES"),
+            platform_message_keys: env::var_os("RAVAC_PLATFORM_MESSAGES")
+                .is_some_and(|mode| mode == "keys"),
+        }
+    })
+}
 
 /// Options read from the command line, before validation.
 pub struct Options<'a> {
@@ -120,7 +168,7 @@ impl<'a> Options<'a> {
         let mut explicit_system = false;
         let mut null_check_outer_this = None;
         let mut optimize_outer_this = false;
-        let provider_system = env::var_os("RAVAC_PLATFORM_SYSTEM");
+        let provider_system = self::env().platform_system.clone();
         let from_provider = provider_system.is_some();
         let mut platform = provider_system
             .or_else(|| env::var_os("JAVA_HOME"))
