@@ -1038,3 +1038,27 @@ class Main {
     );
     assert_eq!(output, b"2\n");
 }
+
+#[test]
+fn narrowing_reference_returns_are_inconvertible_types() {
+    compare_diagnostics(
+        "mref-narrowing-return",
+        &[(
+            "X.java",
+            r#"interface I { int foo(); }
+            interface J { Integer foo(); }
+            public class X {
+                public long foo() { return 0; }
+                static void goo(I i) {}
+                static void goo(J j) {}
+                static void hoo(I i) {}
+                void test() {
+                    goo(new X()::foo);
+                    hoo(new X()::foo);
+                    I i = new X()::foo;
+                }
+            }"#,
+        )],
+        &[],
+    );
+}

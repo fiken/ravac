@@ -350,6 +350,21 @@ impl Context<'_, '_> {
         )))
     }
 
+    /// javac's checkReferenceCompatible reports any return mismatch as inconvertible types.
+    pub(in crate::compile) fn reference_return_reason(
+        &self,
+        from: &Type,
+        to: &Type,
+    ) -> Result<Option<String>> {
+        Ok(self.conversion_reason(from, to)?.map(|reason| {
+            reason.replacen(
+                "(compiler.misc.possible.loss.of.precision:",
+                "(compiler.misc.inconvertible.types:",
+                1,
+            )
+        }))
+    }
+
     fn expression_conversion_reason(
         &self,
         expr: Option<&Expr>,
@@ -726,7 +741,7 @@ impl Context<'_, '_> {
             && let Some(from) = from
         {
             return Ok(self
-                .conversion_reason(&from, &result)?
+                .reference_return_reason(&from, &result)?
                 .map(|why| format!("(compiler.misc.incompatible.ret.type.in.mref: {why})")));
         }
         let Some(Expr::Lambda(lambda)) = arg.expr else {

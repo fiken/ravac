@@ -4458,7 +4458,7 @@ impl<'a> Context<'a, '_> {
             if !argument
                 && !self.probing_types
                 && self.diagnostics.is_some()
-                && let Some(reason) = self.conversion_reason(&method.result, &result)?
+                && let Some(reason) = self.reference_return_reason(&method.result, &result)?
             {
                 return self.reference_diagnostic(
                     offset,
