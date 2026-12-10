@@ -1,5 +1,7 @@
 //! javac's `Types.firstUnimplementedAbstract` for `checkAllDefined`.
 use super::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 type Symbol<'a> = (&'a Class, &'a Method);
 
@@ -7,6 +9,7 @@ struct Finder<'a, 'l> {
     classes: &'a Classes<'l>,
     origin: &'a Class,
     site: Type,
+    adapted: RefCell<HashMap<(*const Method, Type), Option<Rc<Signature>>>>,
 }
 
 fn package(name: &str) -> &str {
@@ -32,6 +35,7 @@ pub(in crate::compile) fn first_unimplemented_abstract(
         classes,
         origin,
         site: types::instance_type(classes, origin).ok()?,
+        adapted: Default::default(),
     };
     let (owner, method) = finder.first(origin, 0)?;
     Some(missing_method(classes, origin, owner, method, raw))
@@ -56,6 +60,7 @@ pub(in crate::compile) fn overridden_in(
         classes,
         origin,
         site,
+        adapted: Default::default(),
     };
     let sym = (owner, method);
     let Some(implementation) = finder.implementation(sym) else {
@@ -79,58 +84,84 @@ pub(in crate::compile) fn override_clash(
     clashed: &[*const Method],
     raw: bool,
 ) -> Option<String> {
-    let finder = Finder {
-        classes,
-        origin,
-        site: receiver.clone(),
-    };
-    let mut members = finder.members();
-    if sym.name.starts_with('<') {
-        return None;
+    OverrideClashes::new(classes, origin, receiver).check(sym, clashed, raw)
+}
+
+/// `override_clash` for several methods of one class, sharing members and signatures.
+pub(in crate::compile) struct OverrideClashes<'a, 'l> {
+    finder: Finder<'a, 'l>,
+    by_name: HashMap<&'a str, Vec<Symbol<'a>>>,
+}
+
+impl<'a, 'l> OverrideClashes<'a, 'l> {
+    pub(in crate::compile) fn new(
+        classes: &'a Classes<'l>,
+        origin: &'a Class,
+        receiver: &Type,
+    ) -> Self {
+        let finder = Finder {
+            classes,
+            origin,
+            site: receiver.clone(),
+            adapted: Default::default(),
+        };
+        let mut by_name: HashMap<&'a str, Vec<Symbol<'a>>> = HashMap::default();
+        for (owner, m) in finder.members() {
+            if m.flags & SYNTHETIC == 0 && finder.inherited_in((owner, m), origin) {
+                by_name.entry(m.name.as_str()).or_default().push((owner, m));
+            }
+        }
+        Self { finder, by_name }
     }
-    members.retain(|&(owner, m)| {
-        m.name == sym.name
-            && m.flags & SYNTHETIC == 0
-            && !(std::ptr::eq(owner, origin)
+
+    pub(in crate::compile) fn check(
+        &self,
+        sym: &'a Method,
+        clashed: &[*const Method],
+        raw: bool,
+    ) -> Option<String> {
+        if sym.name.starts_with('<') {
+            return None;
+        }
+        let finder = &self.finder;
+        let (classes, origin, receiver) = (finder.classes, finder.origin, &finder.site);
+        let mut members = self.by_name.get(sym.name.as_str())?.clone();
+        members.retain(|&(owner, m)| {
+            !(std::ptr::eq(owner, origin)
                 && (clashed.contains(&std::ptr::from_ref(m))
                     || classes.duplicate_method(owner, m).is_some()))
-            && finder.inherited_in((owner, m), origin)
-    });
-    let this = (origin, sym);
-    let mut own = None;
-    let mut others: Vec<Option<Option<Signature>>> = (0..members.len()).map(|_| None).collect();
-    for &m1 in &members {
-        if !finder.overrides_with(this, m1, false) {
-            continue;
-        }
-        for (i, &m2) in members.iter().enumerate() {
-            if same(m1, m2) || !m2.1.same_erased_parameters(m1.1) {
+        });
+        let this = (origin, sym);
+        let mut own = None;
+        for &m1 in &members {
+            if !finder.overrides_with(this, m1, false) {
                 continue;
             }
-            let Some(own) = own
-                .get_or_insert_with(|| Member::new(this.0, this.1).adapt(classes, receiver, "M"))
-            else {
-                return None;
-            };
-            let Some(other) = others[i]
-                .get_or_insert_with(|| Member::new(m2.0, m2.1).adapt(classes, receiver, "M"))
-            else {
-                continue;
-            };
-            if !own.subsignature(other) {
-                let direct = same(m1, this);
-                return Some(clash(
-                    classes,
-                    receiver,
-                    &Member::new(m1.0, m1.1),
-                    &Member::new(m2.0, m2.1),
-                    (!direct).then_some(origin),
-                    raw,
-                ));
+            for &m2 in &members {
+                if same(m1, m2) || !m2.1.same_erased_parameters(m1.1) {
+                    continue;
+                }
+                let Some(own) = own.get_or_insert_with(|| finder.adapt(receiver, this)) else {
+                    return None;
+                };
+                let Some(other) = finder.adapt(receiver, m2) else {
+                    continue;
+                };
+                if !own.subsignature(&other) {
+                    let direct = same(m1, this);
+                    return Some(clash(
+                        classes,
+                        receiver,
+                        &Member::new(m1.0, m1.1),
+                        &Member::new(m2.0, m2.1),
+                        (!direct).then_some(origin),
+                        raw,
+                    ));
+                }
             }
         }
+        None
     }
-    None
 }
 
 /// The name clash javac's `checkCompatibleSupertypes` reports for `origin`, if its first
@@ -175,6 +206,7 @@ fn first_supertype_incompatibility<'a>(
         classes,
         origin,
         site: receiver.clone(),
+        adapted: Default::default(),
     };
     let mut supertypes: Vec<&Class> = origin
         .interfaces
@@ -459,10 +491,18 @@ impl<'a> Finder<'a, '_> {
         site: &Type,
         a: Symbol<'_>,
         b: Symbol<'_>,
-    ) -> Option<(Signature, Signature)> {
-        let a = Member::new(a.0, a.1).adapt(self.classes, site, "M")?;
-        let b = Member::new(b.0, b.1).adapt(self.classes, site, "M")?;
-        Some((a, b))
+    ) -> Option<(Rc<Signature>, Rc<Signature>)> {
+        Some((self.adapt(site, a)?, self.adapt(site, b)?))
+    }
+
+    fn adapt(&self, site: &Type, (owner, m): Symbol<'_>) -> Option<Rc<Signature>> {
+        let key = (std::ptr::from_ref(m), site.clone());
+        if let Some(known) = self.adapted.borrow().get(&key) {
+            return known.clone();
+        }
+        let adapted = Member::new(owner, m).adapt(self.classes, site, "M").map(Rc::new);
+        self.adapted.borrow_mut().insert(key, adapted.clone());
+        adapted
     }
 
     /// `MethodSymbol.overrides` with `requireConcreteIfInherited`.

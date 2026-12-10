@@ -850,6 +850,7 @@ pub(super) fn check(
     let mut inherited_position = 0;
     let mut clashed = vec![];
     let mut supertypes_checked = false;
+    let overrides = unimplemented::OverrideClashes::new(classes, class, &receiver);
     for group in groups.members.iter().filter(|g| g.len() > 1) {
         let mut name_clash = false;
         let n = group
@@ -869,7 +870,7 @@ pub(super) fn check(
         for m in &group[..n] {
             let site = m.site();
             let clash = if m.method.flags & STATIC == 0 {
-                unimplemented::override_clash(classes, class, &receiver, m.method, &clashed, raw)
+                overrides.check(m.method, &clashed, raw)
             } else {
                 declared_clash(classes, &receiver, m, &group[n..], raw)
             };
