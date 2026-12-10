@@ -1,0 +1,353 @@
+//! Memoization of inference work across probes: lifted calls and argument targets.
+
+use super::*;
+
+struct LiftStart {
+    deferred: usize,
+    captured: usize,
+    trace: usize,
+    incomplete: usize,
+    steps: usize,
+    failure: Option<(usize, Bound, Bound)>,
+    node_failure: bool,
+    lifted_from: Option<usize>,
+}
+
+/// The variables, bounds and pending nodes one nested call added to a bound set.
+pub(in crate::compile) struct LiftRecord {
+    first: usize,
+    method: usize,
+    vars: Vec<SharedVar>,
+    deferred: Vec<DeferredRecord>,
+    captured: Vec<CapturedCall>,
+    result: Type,
+    steps: usize,
+    unchecked: bool,
+    unchecked_bounds: bool,
+    failure: Option<(usize, Bound, Bound)>,
+    lifted_from: Option<usize>,
+}
+
+struct DeferredRecord {
+    expr: *const Expr,
+    scopes: BranchScopes,
+    formal: Type,
+    variables: std::ops::Range<usize>,
+    varargs: bool,
+}
+
+pub(super) fn cached_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    args: &[Expr],
+    target: Option<&Type>,
+    fixed: bool,
+) -> Option<Type> {
+    let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
+    types.extend(prefix.iter().map(Some));
+    let salt = (
+        if fixed { "fixed target" } else { "target" },
+        method.owner.name.as_str(),
+        method.name.as_str(),
+        method.binary_signature.as_deref().unwrap_or(""),
+    );
+    ctx.memo(args.as_ptr() as usize, salt, &types, || {
+        let result = argument_target_uncached(
+            ctx,
+            method,
+            receiver,
+            prefix,
+            args,
+            target,
+            fixed.then_some(false),
+        )
+        .or_else(|| {
+            (!fixed && method.flags & VARARGS != 0)
+                .then(|| {
+                    argument_target_uncached(
+                        ctx,
+                        method,
+                        receiver,
+                        prefix,
+                        args,
+                        target,
+                        Some(true),
+                    )
+                })
+                .flatten()
+        });
+        if debug() {
+            eprintln!(
+                "target {}.{} arg#{} -> {}",
+                method.owner.name,
+                method.name,
+                prefix.len(),
+                result.as_ref().map_or("-".into(), Type::signature)
+            );
+        }
+        result
+    })
+}
+
+pub(super) fn covered_key(ctx: &Context<'_, '_>, method: usize, args: &[Expr], target: &Type) -> (usize, u64) {
+    ctx.memo_key(args.as_ptr() as usize, ("covered", method), &[Some(target)])
+}
+
+/// Whether the invocation type of the call with `args` was inferred against `target` as
+/// part of the enclosing invocation: javac checks a nested generic call only within the
+/// enclosing inference context, so its own inference cannot fail against that target.
+pub(in crate::compile) fn inferred_by_enclosing(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    args: &[Expr],
+    target: &Type,
+) -> bool {
+    !args.is_empty()
+        && ctx.probes.get().is_some_and(|probes| {
+            probes.borrow().covered.contains(&covered_key(
+                ctx,
+                std::ptr::from_ref(method.method) as usize,
+                args,
+                target,
+            ))
+        })
+}
+
+impl Context<'_, '_> {
+    pub(super) fn memo_key(
+        &self,
+        site: usize,
+        salt: impl std::hash::Hash,
+        types: &[Option<&Type>],
+    ) -> (usize, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = crate::hash::FxHasher::default();
+        salt.hash(&mut hasher);
+        self.method.name.hash(&mut hasher);
+        for (name, ty) in self.locals.iter() {
+            name.hash(&mut hasher);
+            ty.hash(&mut hasher);
+        }
+        types.hash(&mut hasher);
+        (site, hasher.finish())
+    }
+
+    pub(super) fn memo(
+        &self,
+        site: usize,
+        salt: impl std::hash::Hash,
+        types: &[Option<&Type>],
+        compute: impl FnOnce() -> Option<Type>,
+    ) -> Option<Type> {
+        let key = self.memo_key(site, salt, types);
+        let probes = self.probes.get_or_init(Default::default);
+        if let Some(cached) = probes.borrow().evidence.get(&key) {
+            return cached.clone();
+        }
+        let result = compute();
+        probes.borrow_mut().evidence.insert(key, result.clone());
+        result
+    }
+}
+
+impl<'e> Solver<'_, '_, 'e> {
+    /// `lift_call_result` for a call whose lifted variables, as javac's argument cache
+    /// keeps a nested call's partially inferred type, are reused by later lifts of the
+    /// same call in the same scope; renumbered when other variables precede them.
+    pub(super) fn lift_call_cached(&mut self, ctx: &Context<'_, '_>, call: &'e Expr) -> Option<(Type, usize)> {
+        let scoped_variables = ctx.locals.iter().any(|(_, ty)| !proper(ty));
+        // A replayed lift does not record the origins of its variables.
+        if scoped_variables || self.origins.is_some() {
+            return self.lift_call_method(ctx, call, |_| true);
+        }
+        let key = ctx.memo_key(
+            std::ptr::from_ref(call) as usize,
+            (
+                "lift",
+                [
+                    self.applicability_only,
+                    self.infer_captures,
+                    self.proper_first,
+                    self.jls,
+                    self.trace.is_some(),
+                    self.declared_first,
+                    self.unchecked,
+                    self.unchecked_bounds,
+                    self.captured_calls.is_some(),
+                    self.lifted_from.is_some(),
+                    self.incomplete_bounds.is_some(),
+                ],
+                self.fresh_prefix.as_deref(),
+            ),
+            &[],
+        );
+        let probes = ctx.probes.get_or_init(Default::default);
+        let cached = probes.borrow().lifts.get(&key).cloned();
+        if let Some(record) = cached
+            && self.steps + record.steps <= MAX_STEPS
+        {
+            return Some((self.replay(&record), record.method));
+        }
+        let held = self.vars.clone();
+        let start = LiftStart {
+            deferred: self.deferred.len(),
+            captured: self.captured_calls.as_ref().map_or(0, Vec::len),
+            trace: self.trace.as_ref().map_or(0, |t| t.methods.len()),
+            incomplete: self.incomplete_bounds.as_ref().map_or(0, |b| b.len()),
+            steps: self.steps,
+            failure: self.failure,
+            node_failure: self.node_failure.is_some(),
+            lifted_from: self.lifted_from,
+        };
+        let (result, method) = self.lift_call_method(ctx, call, |_| true)?;
+        if let Some(record) = self.record_lift(held, &start, &result, method) {
+            probes
+                .borrow_mut()
+                .lifts
+                .insert(key, std::rc::Rc::new(record));
+        }
+        Some((result, method))
+    }
+
+    fn record_lift(
+        &self,
+        held: Vec<SharedVar>,
+        start: &LiftStart,
+        result: &Type,
+        method: usize,
+    ) -> Option<LiftRecord> {
+        let first = held.len();
+        let unchanged = held
+            .iter()
+            .zip(&self.vars)
+            .all(|(a, b)| std::rc::Rc::ptr_eq(&a.0, &b.0));
+        let own = |t: &Type| {
+            let mut own = true;
+            visit(t, &mut |i| own &= i >= first);
+            own
+        };
+        let captured = self.captured_calls.as_deref().unwrap_or_default();
+        let closed = unchanged
+            && self.deferred.len() >= start.deferred
+            && captured.len() >= start.captured
+            && self.trace.as_ref().map_or(0, |t| t.methods.len()) == start.trace
+            && self.incomplete_bounds.as_ref().map_or(0, |b| b.len()) == start.incomplete
+            && (start.failure.is_none() || self.failure == start.failure)
+            && start.node_failure == self.node_failure.is_some()
+            && (start.lifted_from.is_none() || self.lifted_from == start.lifted_from)
+            && self
+                .failure
+                .is_none_or(|(a, ..)| a >= first || start.failure.is_some())
+            && self
+                .lifted_from
+                .is_none_or(|a| a >= first || start.lifted_from.is_some())
+            && own(result)
+            && self.vars[first..].iter().all(|v| {
+                v.capture.is_none() && v.eq.iter().chain(&v.upper).chain(&v.lower).all(own)
+            })
+            && self.deferred[start.deferred..]
+                .iter()
+                .all(|d| own(&d.formal) && (d.variables.is_empty() || d.variables.start >= first))
+            && captured[start.captured..]
+                .iter()
+                .all(|c| own(&c.target) && own(&c.actual));
+        closed.then(|| LiftRecord {
+            first,
+            method,
+            vars: self.vars[first..].to_vec(),
+            deferred: self.deferred[start.deferred..]
+                .iter()
+                .map(|d| DeferredRecord {
+                    expr: std::ptr::from_ref(d.expr),
+                    scopes: d.scopes.clone(),
+                    formal: d.formal.clone(),
+                    variables: d.variables.clone(),
+                    varargs: d.varargs,
+                })
+                .collect(),
+            captured: captured[start.captured..].to_vec(),
+            result: result.clone(),
+            steps: self.steps - start.steps,
+            unchecked: self.unchecked,
+            unchecked_bounds: self.unchecked_bounds,
+            failure: if start.failure.is_none() {
+                self.failure
+            } else {
+                None
+            },
+            lifted_from: if start.lifted_from.is_none() {
+                self.lifted_from
+            } else {
+                None
+            },
+        })
+    }
+
+    fn replay(&mut self, record: &LiftRecord) -> Type {
+        let first = self.vars.len();
+        let shift = |i: usize| i + first - record.first;
+        let values: Vec<Option<Type>> = if first == record.first {
+            vec![]
+        } else {
+            (0..record.first + record.vars.len())
+                .map(|i| {
+                    (i >= record.first).then(|| {
+                        Type::Variable(format!("{INFERENCE}{}", shift(i)), object().into())
+                    })
+                })
+                .collect()
+        };
+        let map = |t: &Type| {
+            if values.is_empty() {
+                t.clone()
+            } else {
+                substitute(t, &values)
+            }
+        };
+        for var in &record.vars {
+            if values.is_empty() {
+                self.vars.push(var.clone());
+            } else {
+                let mut var = (**var).clone();
+                for list in [&mut var.eq, &mut var.upper, &mut var.lower] {
+                    *list = list.iter().map(map).collect();
+                }
+                self.vars.push(var.into());
+            }
+        }
+        for d in &record.deferred {
+            self.deferred.push(Deferred {
+                // SAFETY: the record is keyed by the call it was lifted from, which owns
+                // the nested expressions and outlives this solver.
+                expr: unsafe { &*d.expr },
+                scopes: d.scopes.clone(),
+                formal: map(&d.formal),
+                variables: if d.variables.is_empty() {
+                    d.variables.clone()
+                } else {
+                    shift(d.variables.start)..shift(d.variables.end)
+                },
+                varargs: d.varargs,
+            });
+        }
+        if let Some(calls) = &mut self.captured_calls {
+            calls.extend(record.captured.iter().map(|c| CapturedCall {
+                site: c.site,
+                target: map(&c.target),
+                actual: map(&c.actual),
+            }));
+        }
+        self.steps += record.steps;
+        self.unchecked |= record.unchecked;
+        self.unchecked_bounds |= record.unchecked_bounds;
+        if self.failure.is_none() {
+            self.failure = record.failure.map(|(a, x, y)| (shift(a), x, y));
+        }
+        if self.lifted_from.is_none() {
+            self.lifted_from = record.lifted_from.map(shift);
+        }
+        map(&record.result)
+    }
+}
