@@ -139,8 +139,9 @@ pub(crate) fn encode_module(
     pool.referenced_classes(0..pool.items.len(), false, &mut referenced);
     let mut seen = crate::hash::HashSet::default();
     let mut nested = vec![];
-    for name in referenced {
-        super::enter_inner(&name, classes, &mut seen, &mut nested);
+    // Looking up `module-info` would request it from the source path and restart the build.
+    for name in referenced.iter().filter(|n| *n != "module-info") {
+        super::enter_inner(name, classes, &mut seen, &mut nested);
     }
     attribute_count += super::write_inner_classes(&mut attributes, &mut pool, nested, None)?;
 
