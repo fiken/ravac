@@ -2597,53 +2597,18 @@ impl<'a> Context<'a, '_> {
                 && (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                     || self.observe == Some(arguments.offset))
             {
-                let discovered = if self.classes.qualified_parents.is_some()
-                    && let Expr::MemberNew(base, new) = arg
-                {
-                    let receiver = self.type_probe(&mut Pool::default()).expr(base)?;
-                    self.classes
-                        .member_type(&self.object(receiver)?.name, &new.member)?
-                } else {
-                    None
-                };
-                let parent = discovered.as_deref().unwrap_or(class.anonymous_parent());
-                let mut target = None;
-                for method in methods.iter() {
-                    let param = if !method.fixed_parameters && method.result == method.ret {
-                        infer::argument_target(
-                            self,
-                            method,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            invocation_target,
-                        )
-                    } else {
-                        None
-                    }
-                    .or_else(|| method.params.get(index).cloned());
-                    if let Some(param @ (Type::Parameterized(..) | Type::Member(..))) = param
-                        && self
-                            .classes
-                            .is_subtype(parent, &param.class_name().unwrap())?
-                    {
-                        if target.as_ref().is_some_and(|t| *t != param) {
-                            return Err("ambiguous target for anonymous diamond".into());
-                        }
-                        target = Some(param);
-                    }
-                }
-                let ty = match arg {
-                    Expr::MemberNew(base, new) => self.member_new(base, new, target.as_ref())?,
-                    _ => self.new_anonymous(name, arguments, target.as_ref(), None)?,
-                };
-                // javac types a diamond argument by its inferred superclass, not the anonymous class.
-                class
-                    .anonymous
-                    .as_ref()
-                    .filter(|a| a.diamond)
-                    .and_then(|a| a.attributed_parent())
-                    .unwrap_or(ty)
+                self.anonymous_argument(
+                    class,
+                    name,
+                    arguments,
+                    methods,
+                    args,
+                    receiver_type,
+                    invocation_target,
+                    &actual,
+                    index,
+                    arg,
+                )?
             } else if independent_diamond
                 || matches!(
                     arg,
@@ -3565,6 +3530,69 @@ impl<'a> Context<'a, '_> {
                 }
             },
         ))
+    }
+
+    /// Types an anonymous class argument whose diamond takes its target from the candidates.
+    fn anonymous_argument(
+        &mut self,
+        class: &Class,
+        name: &str,
+        arguments: &InvocationArgs,
+        methods: &[Candidate<'a>],
+        args: &[Expr],
+        receiver_type: Option<&Type>,
+        invocation_target: Option<&Type>,
+        actual: &[Type],
+        index: usize,
+        arg: &Expr,
+    ) -> Result<Type> {
+        let discovered = if self.classes.qualified_parents.is_some()
+            && let Expr::MemberNew(base, new) = arg
+        {
+            let receiver = self.type_probe(&mut Pool::default()).expr(base)?;
+            self.classes
+                .member_type(&self.object(receiver)?.name, &new.member)?
+        } else {
+            None
+        };
+        let parent = discovered.as_deref().unwrap_or(class.anonymous_parent());
+        let mut target = None;
+        for method in methods.iter() {
+            let param = if !method.fixed_parameters && method.result == method.ret {
+                infer::argument_target(
+                    self,
+                    method,
+                    receiver_type,
+                    &actual,
+                    &args[index..],
+                    invocation_target,
+                )
+            } else {
+                None
+            }
+            .or_else(|| method.params.get(index).cloned());
+            if let Some(param @ (Type::Parameterized(..) | Type::Member(..))) = param
+                && self
+                    .classes
+                    .is_subtype(parent, &param.class_name().unwrap())?
+            {
+                if target.as_ref().is_some_and(|t| *t != param) {
+                    return Err("ambiguous target for anonymous diamond".into());
+                }
+                target = Some(param);
+            }
+        }
+        let ty = match arg {
+            Expr::MemberNew(base, new) => self.member_new(base, new, target.as_ref())?,
+            _ => self.new_anonymous(name, arguments, target.as_ref(), None)?,
+        };
+        // javac types a diamond argument by its inferred superclass, not the anonymous class.
+        Ok(class
+            .anonymous
+            .as_ref()
+            .filter(|a| a.diamond)
+            .and_then(|a| a.attributed_parent())
+            .unwrap_or(ty))
     }
 
     /// javac's `generateReturnConstraints` rejects the enclosing call when the nested call's
