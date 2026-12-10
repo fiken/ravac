@@ -2639,6 +2639,7 @@ GenericTypeTest.test0469
 GenericTypeTest.test0469#2
 GenericTypeTest.test0470
 GenericTypeTest.test0471
+GenericTypeTest.test0472
 GenericTypeTest.test0473
 GenericTypeTest.test0474
 GenericTypeTest.test0475
