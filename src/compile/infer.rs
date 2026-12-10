@@ -106,7 +106,7 @@ fn is_object(t: &Type) -> bool {
 }
 
 fn boxed(t: &Type) -> Option<Type> {
-    conversions::wrapper(t).map(|(name, _)| Type::Object(name.into()))
+    types::wrapper(t).map(|(name, _)| Type::Object(name.into()))
 }
 
 enum ReturnError {
@@ -226,7 +226,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         formals: &[(&'a str, Vec<&'a str>)],
         outer: &Bindings<'a>,
         erroneous: &[u8],
-        scoped: &generics::ScopedBounds<'_>,
+        scoped: &types::ScopedBounds<'_>,
     ) -> Option<Bindings<'a>> {
         let mut vars = outer.clone();
         let first = self.vars.len();
@@ -323,7 +323,7 @@ impl<'e> Solver<'_, '_, 'e> {
         method: &Method,
     ) -> Option<MethodType> {
         let (formals, signature) = formals(method.binary_signature.as_deref()?)?;
-        let mut outer = generics::receiver_bindings(self.classes, owner, receiver)?;
+        let mut outer = types::receiver_bindings(self.classes, owner, receiver)?;
         for (name, _) in &formals {
             outer.remove(name);
         }
@@ -332,7 +332,7 @@ impl<'e> Solver<'_, '_, 'e> {
             &formals,
             &outer,
             owner.erroneous_formals(Some(method)),
-            &generics::ScopedBounds::method(self.classes, owner, method, receiver),
+            &types::ScopedBounds::method(self.classes, owner, method, receiver),
         )?;
         let traced = self.trace.is_some()
             && (self.classes.where_clauses || self.classes.disambiguate_tvars);

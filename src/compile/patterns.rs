@@ -416,7 +416,7 @@ impl<'a> Context<'a, '_> {
             pattern.misses.extend(misses);
             return self.primitive_binding_value(slot, source, target);
         }
-        if !reference_cast(self.classes, source, target)? {
+        if !types::reference_cast(self.classes, source, target)? {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
         let name = target.class_name().ok_or("expected reference pattern")?;
@@ -635,7 +635,7 @@ impl<'a> Context<'a, '_> {
         if bound {
             // An enclosing merged switch bound the record.
         } else if mismatch.is_none() && case_selector.is_some() {
-            if !assignable(self.classes, &source.erased(), &target.erased())? {
+            if !types::assignable(self.classes, &source.erased(), &target.erased())? {
                 self.checkcast(target)?;
             }
             self.code.store(slot, target)?;
@@ -751,7 +751,7 @@ impl<'a> Context<'a, '_> {
                         && *target != Type::Null
                         && !(ty.reference()
                             && target.reference()
-                            && assignable(self.classes, ty, target)?)
+                            && types::assignable(self.classes, ty, target)?)
                     {
                         let primitive = self.classes.compiler_level >= 23
                             && (!ty.reference() || !target.reference());
@@ -885,13 +885,13 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         }
         let castable = match (from.reference(), to.reference()) {
-            (true, true) => reference_cast(self.classes, from, to)?,
+            (true, true) => types::reference_cast(self.classes, from, to)?,
             (false, false) => (*from == Type::Boolean) == (*to == Type::Boolean),
             (false, true) => self.convertible(from, to, true)?,
             (true, false) => {
                 self.convertible(from, to, true)?
-                    || match conversions::wrapper(to) {
-                        Some((class, _)) => assignable(
+                    || match types::wrapper(to) {
+                        Some((class, _)) => types::assignable(
                             self.classes,
                             &Type::Object(class.into()),
                             from.member_lookup_bound(),
@@ -915,7 +915,7 @@ impl<'a> Context<'a, '_> {
             ))
         } else if unchecked && {
             // javac's `isCastable` converts a primitive by boxing first.
-            let boxed = match conversions::wrapper(from) {
+            let boxed = match types::wrapper(from) {
                 Some((class, _)) if to.reference() => Type::Object(class.into()),
                 _ => from.clone(),
             };
@@ -964,7 +964,7 @@ impl<'a> Context<'a, '_> {
                 && self.classes.source_level < 21
                 && !source.reference()
                 && source != Type::Void
-                && assignable(self.classes, &source, ty)?
+                && types::assignable(self.classes, &source, ty)?
             {
                 self.legacy_pattern_feature(
                     2,
@@ -1056,7 +1056,7 @@ fn covers_columns(
         return Ok(true);
     };
     let erased = first.erased();
-    let unboxed = conversions::unboxed(&erased);
+    let unboxed = types::unboxed(&erased);
     let mut wildcards = Vec::new();
     let mut records = Vec::new();
     for row in rows {
@@ -1126,7 +1126,8 @@ fn covers_columns(
     for child in children {
         let subclass = classes.get(child)?;
         let ty = generics::constructed_type(classes, subclass, first)?;
-        if !reference_cast(classes, first, &ty)? || !instantiable(classes, subclass, first)? {
+        if !types::reference_cast(classes, first, &ty)? || !instantiable(classes, subclass, first)?
+        {
             continue;
         }
         specialized[0] = ty;
@@ -1162,7 +1163,7 @@ fn instantiable(classes: &Classes<'_>, subclass: &Class, selector: &Type) -> Res
         return Ok(true);
     };
     let Some(Type::Parameterized(_, projected)) =
-        generics::as_super(classes, &subclass.declaration_type(), name)?
+        types::as_super(classes, &subclass.declaration_type(), name)?
     else {
         return Ok(true);
     };

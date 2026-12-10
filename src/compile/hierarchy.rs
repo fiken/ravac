@@ -286,8 +286,8 @@ pub(super) fn class_bound_conflict(
     class: &Class,
     raw: bool,
 ) -> Result<Option<String>> {
-    let actual = generics::instance_type(classes, class)?;
-    let mut parents = generics::direct_parents(classes, class, &actual)?;
+    let actual = types::instance_type(classes, class)?;
+    let mut parents = types::direct_parents(classes, class, &actual)?;
     if class.parent.is_some() {
         parents.rotate_left(1);
     }
@@ -312,9 +312,7 @@ pub(crate) fn check_interface_bounds(
             continue;
         };
         if let Some(previous) = seen.get(name.as_ref()) {
-            if class.flags & INTERFACE != 0
-                && !generics::same_instantiation(classes, previous, &ty)?
-            {
+            if class.flags & INTERFACE != 0 && !types::same_instantiation(classes, previous, &ty)? {
                 let args = |t: &Type| match t {
                     Type::Parameterized(_, args) => crate::diagnostics::print_types(classes, args),
                     _ => String::new(),
@@ -332,16 +330,16 @@ pub(crate) fn check_interface_bounds(
             }
             continue;
         }
-        let mut parents = generics::direct_parents(classes, class, &ty)?;
+        let mut parents = types::direct_parents(classes, class, &ty)?;
         if class.parent.is_some() && !parents.is_empty() {
             parents.rotate_left(1);
         }
         if let Type::Parameterized(..) = &ty
             && let Some(sites) = &class.hierarchy_sites
             && !sites.wildcard_interfaces.is_empty()
-            && !generics::has_erased_supertypes(classes, class, &ty)?
+            && !types::has_erased_supertypes(classes, class, &ty)?
         {
-            let vars = generics::bindings(classes, class, &ty)?;
+            let vars = types::bindings(classes, class, &ty)?;
             for (index, interface) in sites.wildcard_interfaces.iter().rev() {
                 let interface =
                     crate::syntax::map_variables(interface, &|name, _| vars.get(name).cloned());
@@ -680,45 +678,6 @@ fn inherits_package_member(receiver: &Class, declaring: &Class, supers: &[&Class
             .all(|s| package(&s.name) == pkg)
 }
 
-pub(super) fn may_share_subtype<'a>(
-    classes: &'a Classes<'_>,
-    left: &'a Class,
-    right: &'a Class,
-) -> Result<bool> {
-    let mut pending = vec![(left, right)];
-    let mut seen = HashSet::default();
-    while let Some((a, b)) = pending.pop() {
-        if !seen.insert((&a.name, &b.name)) {
-            continue;
-        }
-        if classes.is_subtype(&a.name, &b.name)? || classes.is_subtype(&b.name, &a.name)? {
-            return Ok(true);
-        }
-        // javac's `areDisjoint` takes unrelated classes below a sealed type as overlapping.
-        let initial = a.name == left.name && b.name == right.name;
-        if a.flags & FINAL != 0
-            || b.flags & FINAL != 0
-            || initial && (a.flags | b.flags) & INTERFACE == 0
-        {
-            continue;
-        }
-        // Before Java 17 an enum with constant bodies is not sealed.
-        let sealed = classes.source_level >= 17;
-        if sealed && let Sealing::Sealed(children) = &a.sealing {
-            for child in children {
-                pending.push((classes.get(child)?, b));
-            }
-        } else if sealed && let Sealing::Sealed(children) = &b.sealing {
-            for child in children {
-                pending.push((a, classes.get(child)?));
-            }
-        } else {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn missing_super_site(class: &Class, name: &str, classes: &Classes<'_>) -> Result<usize> {
     let sites = class.hierarchy_sites.as_ref().unwrap();
     for (base, site) in class
@@ -736,26 +695,18 @@ fn missing_super_site(class: &Class, name: &str, classes: &Classes<'_>) -> Resul
     Ok(sites.declaration)
 }
 
-pub(super) fn interfaces<'a>(
-    class: &'a Class,
-    supers: &[&'a Class],
-    classes: &'a Classes<'_>,
-) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
-    Ok(interface_closure(class, supers, classes)?.0)
-}
-
 pub(super) fn method_interfaces<'a>(
     class: &'a Class,
     supers: &[&'a Class],
     classes: &'a Classes<'_>,
 ) -> crate::classpath::HierarchyResult<Vec<&'a Class>> {
-    let (mut interfaces, default_only) = interface_closure(class, supers, classes)?;
+    let (mut interfaces, default_only) = types::interface_closure(class, supers, classes)?;
     // javac merges the closures in `TypeSymbol.precedes` order: higher rank first, then by name.
     let split = default_only.unwrap_or(interfaces.len());
     let mut ranks = HashMap::default();
     let mut key = |c: &&'a Class| {
         (
-            std::cmp::Reverse(generics::hierarchy_rank(classes, &c.name, &mut ranks)),
+            std::cmp::Reverse(types::hierarchy_rank(classes, &c.name, &mut ranks)),
             classes.qualified_name(&c.name),
         )
     };
@@ -774,52 +725,6 @@ pub(super) fn method_interfaces<'a>(
     Ok(interfaces)
 }
 
-pub(super) fn interface_closure<'a>(
-    class: &'a Class,
-    supers: &[&'a Class],
-    classes: &'a Classes<'_>,
-) -> crate::classpath::HierarchyResult<(Vec<&'a Class>, Option<usize>)> {
-    fn visit<'a>(
-        owner: &Class,
-        name: &str,
-        classes: &'a Classes<'_>,
-        active: &mut HashSet<String>,
-        result: &mut Vec<&'a Class>,
-    ) -> crate::classpath::HierarchyResult<()> {
-        if active.contains(name) {
-            return Err(format!("cyclic interface {name}").into());
-        }
-        if result.iter().any(|c| c.name == name) {
-            return Ok(());
-        }
-        let interface = classes.supertype(owner, name, true)?;
-        // javac's TypeEnter drops a class named as an interface.
-        if interface.flags & INTERFACE == 0 {
-            return Ok(());
-        }
-        result.push(interface);
-        active.insert(name.to_owned());
-        for parent in &interface.interfaces {
-            visit(interface, parent, classes, active, result)?;
-        }
-        active.remove(name);
-        Ok(())
-    }
-
-    let mut result = vec![];
-    let mut active = HashSet::default();
-    let mut default_only = None;
-    for owner in std::iter::once(class).chain(supers.iter().copied()) {
-        if owner.flags & (ABSTRACT | INTERFACE | ENUM) == 0 {
-            default_only.get_or_insert(result.len());
-        }
-        for name in &owner.interfaces {
-            visit(owner, name, classes, &mut active, &mut result)?;
-        }
-    }
-    Ok((result, default_only))
-}
-
 pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> Result<()> {
     for class in units {
         if !class.is_enum_declaration()
@@ -830,7 +735,7 @@ pub(crate) fn resolve_enum_modifiers(units: &[Class], classes: &Classes<'_>) -> 
             continue;
         }
         let supers = classes.superclasses(&class.name)?;
-        let interfaces = interfaces(class, &supers, classes)?;
+        let interfaces = types::interfaces(class, &supers, classes)?;
         let inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
         let mut pool = Pool::default();
         let mut bridges = Bridges::default();
@@ -918,11 +823,11 @@ pub(super) fn check_implementations<'a>(
         if owner.flags & INTERFACE == 0 {
             return Ok(false);
         }
-        let reachable = self::interfaces(class, &supers[..cut], classes)?;
+        let reachable = types::interfaces(class, &supers[..cut], classes)?;
         Ok(reachable.iter().any(|c| c.name == owner.name))
     };
     let object = classes.find("java/lang/Object")?;
-    let receiver = generics::instance_type(classes, class)?;
+    let receiver = types::instance_type(classes, class)?;
     for owner in supers.iter().chain(interfaces) {
         for required in owner
             .methods
@@ -1031,7 +936,7 @@ pub(super) fn check_implementations<'a>(
                         || !classes.is_subtype(&parent.name, &owner.name)?
                         || !clashes::adapted_return(
                             classes,
-                            &generics::instance_type(classes, parent)?,
+                            &types::instance_type(classes, parent)?,
                             declaring,
                             target,
                             owner,
@@ -1050,7 +955,7 @@ pub(super) fn check_implementations<'a>(
                         && c.methods.iter().any(|m| {
                             m.name == required.name
                                 && m.flags & (PRIVATE | STATIC | ABSTRACT) == ABSTRACT
-                                && generics::instance_type(classes, c).is_ok_and(|site| {
+                                && types::instance_type(classes, c).is_ok_and(|site| {
                                     clashes::adapted_return(classes, &site, c, m, owner, required)
                                 })
                         })
@@ -1095,7 +1000,7 @@ pub(super) fn check_implementations<'a>(
                         let own = classes
                             .is_subtype(&c.name, &owner.name)
                             .unwrap_or(false)
-                            .then(|| generics::instance_type(classes, c).ok())
+                            .then(|| types::instance_type(classes, c).ok())
                             .flatten();
                         let mut found = c.methods.iter().filter(|m| {
                             std::ptr::eq(*m, required)
@@ -1261,7 +1166,7 @@ fn interface_candidate(
     }
     let mut order = vec![];
     visit(class, classes, &mut vec![], &mut order)?;
-    let receiver = generics::instance_type(classes, class)?;
+    let receiver = types::instance_type(classes, class)?;
     let params = |c: &Class, m: &Method| -> Result<Vec<String>> {
         let types = match generics::method_types(classes, c, Some(&receiver), m)? {
             Some((params, _)) => params,
@@ -1306,8 +1211,8 @@ fn return_substitutable(classes: &Classes<'_>, actual: &Type, required: &Type) -
     Ok(actual == required
         || actual.reference()
             && required.reference()
-            && (assignable(classes, actual, required)?
-                || conversions::unchecked_conversion(classes, actual, required)?))
+            && (types::assignable(classes, actual, required)?
+                || types::unchecked_conversion(classes, actual, required)?))
 }
 
 fn inherited_implementation<'a>(
@@ -1417,7 +1322,7 @@ pub(super) fn overrides<'a>(
         return Ok(false);
     }
     let mut found = false;
-    let receiver = generics::instance_type(classes, class)?;
+    let receiver = types::instance_type(classes, class)?;
     for owner in inherited {
         for prior in owner.methods.iter().filter(|m| {
             !(class.flags & INTERFACE != 0
@@ -1580,7 +1485,7 @@ fn bridge(
         code.load(slot, from)?;
         slot += from.width() as usize;
         if from.descriptor() != to.descriptor()
-            && !assignable(classes, &from.erased(), &to.erased())?
+            && !types::assignable(classes, &from.erased(), &to.erased())?
         {
             let name = to.class_name().ok_or("unsupported bridge conversion")?;
             code.indexed(0xc0, pool.class(&name), 0);
@@ -1602,7 +1507,7 @@ fn bridge(
     }
     if erased.ret.reference()
         && erased.ret.descriptor() != target.ret.descriptor()
-        && !assignable(classes, &target.ret.erased(), &erased.ret.erased())?
+        && !types::assignable(classes, &target.ret.erased(), &erased.ret.erased())?
     {
         code.indexed(
             0xc0,

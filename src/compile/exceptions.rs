@@ -66,7 +66,7 @@ impl Context<'_, '_> {
             None => generics::declared_throws(
                 self.classes,
                 self.class,
-                Some(&generics::instance_type(self.classes, self.class)?),
+                Some(&types::instance_type(self.classes, self.class)?),
                 self.method,
             ),
         })
@@ -98,7 +98,7 @@ impl Context<'_, '_> {
                 }
                 if !self.method.exceptions.is_empty() {
                     for allowed in self.enclosing_throws()? {
-                        if assignable(self.classes, &event.ty, &allowed)? {
+                        if types::assignable(self.classes, &event.ty, &allowed)? {
                             return Ok(());
                         }
                     }
@@ -151,7 +151,7 @@ impl Context<'_, '_> {
         }
         let mut handled = false;
         for allowed in handlers {
-            handled |= assignable(self.classes, &event.ty, allowed)?;
+            handled |= types::assignable(self.classes, &event.ty, allowed)?;
         }
         let mut thrown = anon.initializer_thrown.borrow_mut();
         if !thrown.contains(event) {
@@ -376,7 +376,7 @@ impl Context<'_, '_> {
                 [] if catch.alternatives.len() > 1 => Type::Null,
                 [] => Type::Object(catch.alternatives[0].name.clone()),
                 [single] => single.clone(),
-                _ => generics::common_reference_type(self.classes, &alternatives)
+                _ => types::common_reference_type(self.classes, &alternatives)
                     .filter(|t| t.erased().declared_name() == common)
                     .unwrap_or_else(|| Type::Object(frame_type.into())),
             };

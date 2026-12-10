@@ -43,7 +43,7 @@ fn recovery_type(operand: Option<&Type>, natural: Type) -> Type {
 /// numeric or boolean comparison has matching operands after unboxing.
 pub(super) fn equality_comparable(left: &Type, right: &Type) -> Option<bool> {
     let primitive = |t: &Type| !t.reference() && *t != Type::Null;
-    let unary = |t: &Type| conversions::unboxed(t).unwrap_or_else(|| t.clone());
+    let unary = |t: &Type| types::unboxed(t).unwrap_or_else(|| t.clone());
     let (left, right) = match (primitive(left), primitive(right)) {
         (false, false) => return Some(true),
         (true, true) => (left.clone(), right.clone()),
@@ -57,7 +57,7 @@ pub(super) fn equality_comparable(left: &Type, right: &Type) -> Option<bool> {
 
 /// Whether an operand of `!`, `&&` or `||` is boolean after unboxing.
 pub(super) fn boolean(ty: &Type) -> bool {
-    conversions::unboxed(ty).as_ref().unwrap_or(ty) == &Type::Boolean
+    types::unboxed(ty).as_ref().unwrap_or(ty) == &Type::Boolean
 }
 
 fn integral(ty: &Type) -> bool {
@@ -215,7 +215,7 @@ impl Context<'_, '_> {
         let declared = self.expr(value)?;
         let operand_failed = self.failed_value(value);
         let (ty, stacked) = if op == UnaryOp::Complement {
-            let unboxed = conversions::unboxed(&declared).unwrap_or_else(|| declared.clone());
+            let unboxed = types::unboxed(&declared).unwrap_or_else(|| declared.clone());
             (unboxed, declared.clone())
         } else {
             let unboxed = self.unbox_operand(&declared)?;

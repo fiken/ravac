@@ -299,11 +299,7 @@ impl Checker<'_> {
             element = t;
         }
         if element.reference()
-            && !crate::compile::assignable(
-                self.classes,
-                element,
-                &Type::Object(SERIALIZABLE.into()),
-            )?
+            && !crate::types::assignable(self.classes, element, &Type::Object(SERIALIZABLE.into()))?
         {
             if element == ty {
                 self.warn(

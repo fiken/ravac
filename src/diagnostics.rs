@@ -1200,7 +1200,7 @@ pub(crate) fn missing_lexical_variable(
     }
     let kind = owner.location_kind();
     if raw {
-        let location = crate::compile::location_name(classes, owner, false);
+        let location = crate::diagnostics::location_name(classes, owner, false);
         format!(
             "compiler.err.cant.resolve.location: kindname.variable, {name}, , , (compiler.misc.location: kindname.{kind}, {location}, null)"
         )
@@ -2233,4 +2233,15 @@ pub(crate) fn missing_symbol(kind: &str, name: &str, location: Option<(&str, &st
         write!(msg, "\n  location: {kind} {owner}").unwrap();
     }
     msg
+}
+
+/// Class name as rendered in javac's `compiler.misc.location`.
+pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -> String {
+    if let Some(local) = &owner.local {
+        local.name.clone()
+    } else if qualified {
+        classes.qualified_name(&owner.name)
+    } else {
+        TypePrinter::new(classes).print(&owner.declaration_type())
+    }
 }

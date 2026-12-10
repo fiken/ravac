@@ -1,8 +1,8 @@
 mod abstracts;
 mod diagnostics;
 use super::*;
-use std::ops::ControlFlow;
 use abstracts::{AbstractArity, MethodGroups};
+use std::ops::ControlFlow;
 
 pub type MethodOwners<'a> = std::rc::Rc<std::cell::RefCell<ClassLookups<'a>>>;
 
@@ -403,7 +403,7 @@ impl SelectedCall<'_, '_> {
             return;
         }
         let method = self.method;
-        let hidden = generics::hidden_parameters(method.owner, method);
+        let hidden = types::hidden_parameters(method.owner, method);
         let params = method.params.get(hidden..).unwrap_or_default();
         let declared: Vec<Type> = method
             .binary_signature
@@ -578,8 +578,8 @@ impl SelectedCall<'_, '_> {
             (self.method.params.last(), self.actual.last())
             && actual != array
             && actual.erased() != array.erased()
-            && (assignable(classes, actual, element)?
-                || conversions::unchecked_conversion(classes, actual, element)?)
+            && (types::assignable(classes, actual, element)?
+                || types::unchecked_conversion(classes, actual, element)?)
         {
             classes.warnings.borrow_mut().push(crate::lint::Warning {
                 offset,
@@ -725,7 +725,7 @@ impl<'a> Candidate<'a> {
         use crate::lint::{Warning, WarningKind};
         let method = self;
         // Without the name and ordinal of an enum constructor.
-        let hidden = generics::hidden_parameters(method.owner, method);
+        let hidden = types::hidden_parameters(method.owner, method);
         let hidden = if actual
             .starts_with(&[Type::Object("java/lang/String".into()), Type::Int][..hidden])
         {
@@ -780,7 +780,7 @@ impl<'a> Candidate<'a> {
             } else {
                 declared.get(i).unwrap_or(param)
             };
-            if conversions::unchecked_warning(classes, actual, param).unwrap_or(false) {
+            if types::unchecked_warning(classes, actual, param).unwrap_or(false) {
                 warnings.push(Warning {
                     offset: position,
                     kind: WarningKind::Assignment(shown_argument(actual), formal.clone(), end),
@@ -1036,13 +1036,13 @@ pub(super) fn signature_subtype(
         && required.reifiable()
         && let Some(name) = required.class_name()
         && matches!(
-            generics::as_super(classes, actual, &name)?,
+            types::as_super(classes, actual, &name)?,
             Some(Type::Object(_))
         )
     {
         return Ok(false);
     }
-    assignable(classes, actual, required)
+    types::assignable(classes, actual, required)
 }
 
 pub(super) fn maximally_specific<T>(
@@ -1180,7 +1180,7 @@ impl<'a> Context<'a, '_> {
             && match receiver {
                 None => true,
                 Some(ty) => matches!(
-                    generics::as_super(self.classes, ty, &owner.name)?,
+                    types::as_super(self.classes, ty, &owner.name)?,
                     Some(Type::Object(_))
                 ),
             }
@@ -1288,7 +1288,7 @@ impl<'a> Context<'a, '_> {
                                 || candidate.generic())
                     }) {
                         if prior.result != candidate.result
-                            && assignable(self.classes, &candidate.result, &prior.result)?
+                            && types::assignable(self.classes, &candidate.result, &prior.result)?
                         {
                             *prior = candidate;
                         }
@@ -1435,7 +1435,7 @@ impl<'a> Context<'a, '_> {
                 let unrelated = !std::ptr::eq(first_owner, declaring)
                     && (first_method.binary_signature.is_some()
                         || method.binary_signature.is_some())
-                    && !clashes::declared_subsignature(
+                    && !types::declared_subsignature(
                         self.classes,
                         first_owner,
                         first_method,
@@ -1513,7 +1513,7 @@ impl<'a> Context<'a, '_> {
                                 .iter()
                                 .map(|(_, t)| t.erased())
                                 .eq(erased)
-                                || clashes::declared_subsignature(
+                                || types::declared_subsignature(
                                     self.classes,
                                     prior_owner,
                                     prior_method,
@@ -1526,7 +1526,7 @@ impl<'a> Context<'a, '_> {
                                 .classes
                                 .is_subtype(&prior_owner.name, &declaring.name)?
                             && (matching_parameters && declared()
-                                || clashes::declared_subsignature(
+                                || types::declared_subsignature(
                                     self.classes,
                                     prior_owner,
                                     prior_method,
@@ -1608,7 +1608,7 @@ impl<'a> Context<'a, '_> {
                         && self.generic_member_class(declaring)
                         && let Some(ty) = receiver
                         && matches!(
-                            generics::as_super(self.classes, ty, &declaring.name)?,
+                            types::as_super(self.classes, ty, &declaring.name)?,
                             Some(Type::Object(_))
                         )
                     {
@@ -1832,7 +1832,7 @@ impl<'a> Context<'a, '_> {
             }
             None => match self.lexical_method_owner(name)? {
                 Some(owner) => {
-                    let ty = generics::instance_type(self.classes, owner)?;
+                    let ty = types::instance_type(self.classes, owner)?;
                     self.lookup_candidates(owner, Some(&ty), name, Some(args.len()))?
                 }
                 None => self.imported_methods(name, Some(args.len()))?,
@@ -2244,7 +2244,7 @@ impl<'a> Context<'a, '_> {
                         m.method
                             .params
                             .iter()
-                            .skip(generics::hidden_parameters(m.owner, m))
+                            .skip(types::hidden_parameters(m.owner, m))
                             .map(|(_, t)| t.clone())
                             .collect(),
                     )
@@ -2451,7 +2451,7 @@ impl<'a> Context<'a, '_> {
                     return types
                         .iter()
                         .cloned()
-                        .map(|ty| generics::capture_conversion(self.classes, ty, argument))
+                        .map(|ty| types::capture_conversion(self.classes, ty, argument))
                         .collect();
                 }
             }
@@ -2666,7 +2666,7 @@ impl<'a> Context<'a, '_> {
                     && !inferred_branch_target
                     && !functional
                 {
-                    generics::capture_conversion(self.classes, ty, arg)
+                    types::capture_conversion(self.classes, ty, arg)
                 } else {
                     ty
                 },
@@ -3663,9 +3663,10 @@ impl<'a> Context<'a, '_> {
         let Some(recovered) = infer::recovered_result(self, nested, None) else {
             return Ok(false);
         };
-        if recovered.class_name().is_none_or(|from| {
-            self.classes.is_subtype(&from, &to).unwrap_or(true)
-        }) {
+        if recovered
+            .class_name()
+            .is_none_or(|from| self.classes.is_subtype(&from, &to).unwrap_or(true))
+        {
             return Ok(false);
         }
         // Only an applicable nested call is typed before its own check fails.
@@ -4208,7 +4209,7 @@ impl<'a> Context<'a, '_> {
             ) || functional_unchecked;
             if !selected.raw_receiver {
                 for (from, to) in actual.iter().zip(params.iter()) {
-                    if conversions::unchecked_warning(self.classes, from, to)? {
+                    if types::unchecked_warning(self.classes, from, to)? {
                         unchecked = true;
                         break;
                     }
@@ -4984,7 +4985,7 @@ impl<'a> Context<'a, '_> {
                 self.classes.duplicate_method(m.owner, m.method).is_none()
                     && !(self.attributed_before(m.owner, m.method)
                         && m.method.flags & STATIC == 0
-                        && generics::instance_type(self.classes, m.owner).is_ok_and(|site| {
+                        && types::instance_type(self.classes, m.owner).is_ok_and(|site| {
                             clashes::override_clash(
                                 self.classes,
                                 m.owner,
@@ -5059,7 +5060,7 @@ impl<'a> Context<'a, '_> {
             Ok(!std::ptr::eq(m1.owner, m2.owner)
                 && self.classes.is_subtype(&m1.owner.name, &m2.owner.name)?
                 && (m1.owner.flags & INTERFACE == 0 || m2.owner.flags & INTERFACE != 0)
-                && clashes::declared_subsignature(
+                && types::declared_subsignature(
                     self.classes,
                     m1.owner,
                     m1.method,
@@ -5118,7 +5119,7 @@ impl<'a> Context<'a, '_> {
                 most &= result == other_result
                     || result.reference()
                         && other_result.reference()
-                        && assignable(self.classes, result, other_result)?;
+                        && types::assignable(self.classes, result, other_result)?;
             }
             if most {
                 return Ok(vec![i]);
@@ -5178,7 +5179,7 @@ impl<'a> Context<'a, '_> {
             && !std::ptr::eq(method.method, other.method)
         {
             for ((_, a), (_, b)) in method.method.params.iter().zip(&other.method.params) {
-                if !assignable(self.classes, &a.erased(), &b.erased())? {
+                if !types::assignable(self.classes, &a.erased(), &b.erased())? {
                     return Ok(false);
                 }
             }

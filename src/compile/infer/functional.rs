@@ -411,7 +411,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         &fs,
                         &Bindings::default(),
                         call.owner.erroneous_formals(None),
-                        &generics::ScopedBounds::default(),
+                        &types::ScopedBounds::default(),
                     )?;
                     output = Type::Parameterized(
                         call.owner.name.clone(),
@@ -430,9 +430,7 @@ impl<'e> Solver<'_, '_, 'e> {
                         let params: Vec<Type> = params
                             .iter()
                             .enumerate()
-                            .map(|(i, p)| {
-                                generics::capture_at(ctx.classes, p.clone(), site + 1 + i)
-                            })
+                            .map(|(i, p)| types::capture_at(ctx.classes, p.clone(), site + 1 + i))
                             .collect();
                         let fixed = (method.params.len() == params.len())
                             .then(|| {
@@ -468,9 +466,9 @@ impl<'e> Solver<'_, '_, 'e> {
             // (JLS 18.2.1).
             let output = if wildcarded(&output) && proper(&output) {
                 match arg {
-                    Expr::Lambda(_) => generics::capture_conversion(ctx.classes, output, arg),
+                    Expr::Lambda(_) => types::capture_conversion(ctx.classes, output, arg),
                     Expr::MethodReference(base, ..) => {
-                        generics::capture_at(ctx.classes, output, reference_result_site(base))
+                        types::capture_at(ctx.classes, output, reference_result_site(base))
                     }
                     _ => output,
                 }

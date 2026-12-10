@@ -75,7 +75,7 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
     }
     let primitives: Vec<_> = exits
         .iter()
-        .map(|e| conversions::unboxed(&e.ty).unwrap_or_else(|| e.ty.clone()))
+        .map(|e| types::unboxed(&e.ty).unwrap_or_else(|| e.ty.clone()))
         .collect();
     if primitives.iter().all(|t| *t == Type::Boolean) {
         return Ok(Type::Boolean);
@@ -107,11 +107,10 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
         .iter()
         .filter(|e| e.ty != Type::Null)
         .map(|e| {
-            conversions::wrapper(&e.ty)
-                .map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into()))
+            types::wrapper(&e.ty).map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into()))
         })
         .collect();
-    generics::common_reference_type(classes, &boxed)
+    types::common_reference_type(classes, &boxed)
         .ok_or_else(|| "cannot determine switch result type".into())
 }
 
@@ -344,7 +343,7 @@ impl Context<'_, '_> {
                 )?;
                 return Ok(None);
             }
-            if assignable(self.classes, &ty, selector)? {
+            if types::assignable(self.classes, &ty, selector)? {
                 return Ok(Some((Key::Enum(owner.name.clone(), name.clone()), ty)));
             }
             self.case_error(offset, BodyError::TypeMismatch(ty, selector.clone()))?;
@@ -354,7 +353,7 @@ impl Context<'_, '_> {
             Some(known) => Some(known),
             None => self.constant(expr)?,
         };
-        let primitive = conversions::wrapper_primitive(selector);
+        let primitive = types::wrapper_primitive(selector);
         let target = primitive.as_ref().unwrap_or(selector);
         let text = matches!(selector, Type::Object(n) if n == "java/lang/String");
         if text && let Some(Constant::Text(s)) = constant {
@@ -803,7 +802,7 @@ impl Context<'_, '_> {
             .groups
             .iter()
             .any(|g| matches!(g.labels.first(), Some(CaseLabel::Pattern(..))));
-        let primitive = conversions::wrapper_primitive(ty).filter(|p| {
+        let primitive = types::wrapper_primitive(ty).filter(|p| {
             !patterns && matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
         });
         let enum_selector = match ty {
@@ -896,7 +895,7 @@ impl Context<'_, '_> {
                                 .primitive_label(PrimitiveLabel::Class(erased.descriptor()))?
                         } else {
                             let principal = if ty.reference()
-                                && assignable(self.classes, &ty.erased(), &erased)?
+                                && types::assignable(self.classes, &ty.erased(), &erased)?
                             {
                                 ty.erased()
                             } else {
@@ -1662,7 +1661,7 @@ impl Context<'_, '_> {
             return Ok(pt.clone());
         }
         let mut ty = self.expr(expr)?;
-        if let Some(primitive) = conversions::unboxed(&ty) {
+        if let Some(primitive) = types::unboxed(&ty) {
             self.convert(&ty, &primitive)?;
             ty = primitive;
             if ty != *own && own.numeric() {
@@ -1738,7 +1737,7 @@ impl Context<'_, '_> {
         Ok(ty == result
             || ty.reference()
                 && result.reference()
-                && assignable(self.classes, &ty.erased(), &result.erased())?
+                && types::assignable(self.classes, &ty.erased(), &result.erased())?
             || ty.numeric() && result.numeric() && ty.numeric_kind() == result.numeric_kind())
     }
 
@@ -2003,7 +2002,7 @@ impl Context<'_, '_> {
         let primitive = self.primitive_type_switch();
         // Constants of these wrappers are primitive patterns, which ravac lowers itself.
         let primitive_constants = !primitive
-            && conversions::wrapper_primitive(ty).is_some_and(|p| {
+            && types::wrapper_primitive(ty).is_some_and(|p| {
                 matches!(p, Type::Long | Type::Float | Type::Double | Type::Boolean)
             })
             && switch.groups.iter().any(|g| {
@@ -2188,7 +2187,7 @@ impl Context<'_, '_> {
                 }
             } else {
                 self.code.load(slot, selector)?;
-                if !assignable(self.classes, &selector.erased(), &ty.erased())? {
+                if !types::assignable(self.classes, &selector.erased(), &ty.erased())? {
                     self.checkcast(&ty)?;
                 }
             }
@@ -2423,7 +2422,7 @@ impl Context<'_, '_> {
                 Type::Object(n) => {
                     n == "java/lang/String"
                         || self.classes.get(n)?.flags & ENUM != 0
-                        || conversions::wrapper_primitive(ty).is_some_and(|p| {
+                        || types::wrapper_primitive(ty).is_some_and(|p| {
                             matches!(p, Type::Int | Type::Short | Type::Byte | Type::Char)
                         })
                 }
@@ -3319,7 +3318,7 @@ impl Context<'_, '_> {
                 if exit.ty == result
                     || exit.ty.reference()
                         && result.reference()
-                        && assignable(self.classes, &exit.ty.erased(), &result.erased())?
+                        && types::assignable(self.classes, &exit.ty.erased(), &result.erased())?
                     || exit.ty.numeric()
                         && result.numeric()
                         && exit.ty.numeric_kind() == result.numeric_kind()

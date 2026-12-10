@@ -172,7 +172,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             _ => return None,
         };
         for input in inputs.iter().filter(|t| wildcarded(t)) {
-            let captured = generics::capture_at(
+            let captured = types::capture_at(
                 self.classes,
                 input.clone(),
                 std::ptr::from_ref(input) as usize,
@@ -320,7 +320,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !upper.iter().all(proper) {
                     return None;
                 }
-                generics::glb(self.classes, upper)
+                types::glb(self.classes, upper)
             })
             .collect()
     }
@@ -386,8 +386,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     "varargs.argument.mismatch"
                 };
                 // javac's argument types are captured.
-                let a =
-                    generics::capture_at(self.classes, a.clone(), std::ptr::from_ref(a) as usize);
+                let a = types::capture_at(self.classes, a.clone(), std::ptr::from_ref(a) as usize);
                 return Some(format!(
                     "(compiler.misc.infer.{key}: {vars}, (compiler.misc.inconvertible.types: {}, {}))",
                     self.show(&a),
@@ -667,7 +666,7 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
     solver.origins = Some(vec![]);
     let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
     let own = solver.vars.len();
-    let hidden = generics::hidden_parameters(method.owner, method);
+    let hidden = types::hidden_parameters(method.owner, method);
     let args = args.get(hidden..)?;
     let varargs = method.flags & VARARGS != 0;
     let fixed = params.len().checked_sub(usize::from(varargs))?;
@@ -717,7 +716,7 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
         let value = if upper.is_empty() {
             object()
         } else {
-            generics::glb(ctx.classes, upper)?
+            types::glb(ctx.classes, upper)?
         };
         solver.vars[a].eq.push(value);
     }
@@ -764,8 +763,7 @@ fn javac_subtype(classes: &Classes<'_>, s: &Type, t: &Type) -> Option<bool> {
     }
     match (s, t) {
         (Type::Parameterized(..), Type::Parameterized(name, formals)) => {
-            let Type::Parameterized(_, actuals) = generics::as_super(classes, s, name).ok()??
-            else {
+            let Type::Parameterized(_, actuals) = types::as_super(classes, s, name).ok()?? else {
                 return None;
             };
             for (actual, formal) in actuals.iter().zip(formals) {
@@ -793,7 +791,7 @@ fn javac_subtype(classes: &Classes<'_>, s: &Type, t: &Type) -> Option<bool> {
         (Type::Variable(name, bound), _) if name.starts_with(crate::syntax::FRESH_VARIABLE) => {
             javac_subtype(classes, bound, t)
         }
-        _ => assignable(classes, s, t).ok(),
+        _ => types::assignable(classes, s, t).ok(),
     }
 }
 
@@ -1300,7 +1298,7 @@ pub(in crate::compile) fn applicability_error(
             ))
         })
     };
-    let hidden = generics::hidden_parameters(owner, method);
+    let hidden = types::hidden_parameters(owner, method);
     let actual = match actual.len().checked_sub(params.len()) {
         Some(0) => actual,
         Some(n) if n == hidden => &actual[hidden..],
@@ -1449,7 +1447,7 @@ impl Solver<'_, '_, '_> {
         let mut derived: Vec<Type> = vec![];
         for lower in lowers.iter().rev() {
             let Ok(Some(Type::Parameterized(_, args))) =
-                generics::as_super(self.classes, lower, class)
+                types::as_super(self.classes, lower, class)
             else {
                 return None;
             };
@@ -1466,9 +1464,9 @@ impl Solver<'_, '_, '_> {
         let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
         // The declared bound's check goes on to the equality bounds it derived.
         if eq
-            && derived.iter().any(|bound| {
-                !matches!(generics::as_super(self.classes, bound, class), Ok(Some(_)))
-            })
+            && derived
+                .iter()
+                .any(|bound| !matches!(types::as_super(self.classes, bound, class), Ok(Some(_))))
         {
             let derived = printer.print_types(&derived).to_string();
             return Some(format!(
@@ -1627,7 +1625,7 @@ fn capture_mismatch_at_arity(
     let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
     let outer = 0..solver.vars.len();
     let mut variables = outer.clone().collect::<Vec<_>>();
-    let hidden = generics::hidden_parameters(method.owner, method);
+    let hidden = types::hidden_parameters(method.owner, method);
     let args = args.get(hidden..)?;
     if expand {
         calls::expand_varargs(&mut params, args.len())?;
@@ -1760,7 +1758,7 @@ pub(in crate::compile) fn captured_call_argument<'e>(
     let outer = first..solver.vars.len();
     let index = prefix.len();
     let arity = index + args.len();
-    let hidden = generics::hidden_parameters(method.owner, method);
+    let hidden = types::hidden_parameters(method.owner, method);
     let prefix = prefix.get(hidden..)?;
     let previous = previous.get(hidden..)?;
     let total = prefix.len() + args.len();

@@ -71,8 +71,8 @@ fn abstract_return_subtype(
     if !unchecked {
         return signature_subtype(classes, result, required);
     }
-    Ok(assignable(classes, result, required)?
-        || conversions::unchecked_conversion(classes, result, required)?)
+    Ok(types::assignable(classes, result, required)?
+        || types::unchecked_conversion(classes, result, required)?)
 }
 
 impl<'a> Candidate<'a> {
@@ -167,7 +167,7 @@ impl<'a> Candidate<'a> {
                     if current != inherited {
                         selected.inferred_exceptions =
                             Some(intersect_throws(&current, &inherited, |a, b| {
-                                assignable(classes, a, b)
+                                types::assignable(classes, a, b)
                             })?);
                     }
                 }

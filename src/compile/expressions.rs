@@ -190,7 +190,7 @@ impl<'a, 'p> Context<'a, 'p> {
 
     fn template_processor(&mut self, receiver: &Expr) -> Result<Type> {
         let actual = self.materialized_expr(receiver)?;
-        match generics::as_super(self.classes, &actual, "java/lang/StringTemplate$Processor")? {
+        match types::as_super(self.classes, &actual, "java/lang/StringTemplate$Processor")? {
             Some(ty @ Type::Parameterized(..)) => Ok(ty),
             Some(_) => Err("template processor type cannot be raw".into()),
             None => {
@@ -277,9 +277,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let wrapper = if *ty == Type::Void {
                 "java/lang/Void"
             } else {
-                conversions::wrapper(ty)
-                    .ok_or("unsupported class literal")?
-                    .0
+                types::wrapper(ty).ok_or("unsupported class literal")?.0
             };
             let field = self.pool.field(wrapper, "TYPE", "Ljava/lang/Class;");
             self.code.indexed(0xb2, field, 1);
@@ -318,7 +316,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self.early_lambda;
             if let Type::Intersection(bounds) = ty {
                 let class = Type::Object(self.functional_descriptor(ty, None)?.owner.name.clone());
-                if !reference_cast(self.classes, &class, ty)? {
+                if !types::reference_cast(self.classes, &class, ty)? {
                     if self.report_mismatch(&class, ty, Some(site.operand)) {
                         return Ok(ty.clone());
                     }
@@ -354,14 +352,14 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.narrow_integer(ty);
                 }
             } else if actual == *ty
-                || conversions::unboxed(&actual)
-                    .is_some_and(|p| assignable(self.classes, &p, ty).unwrap_or(false))
+                || types::unboxed(&actual)
+                    .is_some_and(|p| types::assignable(self.classes, &p, ty).unwrap_or(false))
             {
                 self.convert(&actual, ty)?;
             } else {
-                let (name, _) = conversions::wrapper(ty).unwrap();
+                let (name, _) = types::wrapper(ty).unwrap();
                 let boxed = Type::Object(name.into());
-                if actual == Type::Null || !reference_cast(self.classes, &actual, &boxed)? {
+                if actual == Type::Null || !types::reference_cast(self.classes, &actual, &boxed)? {
                     if self.report_mismatch(&actual, ty, Some(site.operand)) {
                         return Ok(ty.clone());
                     }
@@ -374,13 +372,13 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(ty.clone());
         }
         let name = ty.class_name().ok_or("expected reference cast")?;
-        if conversions::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
+        if types::wrapper(&actual).is_some() && self.convertible(&actual, ty, true)? {
             self.convert(&actual, ty)?;
             self.instruction_annotations(annotations)?;
             return Ok(ty.clone());
         }
-        if !reference_cast(self.classes, &actual, ty)? {
-            let captured = generics::capture_value(self.classes, actual.clone(), value);
+        if !types::reference_cast(self.classes, &actual, ty)? {
+            let captured = types::capture_value(self.classes, actual.clone(), value);
             if self.report_mismatch(&captured, ty, Some(site.operand)) {
                 // javac's failed cast has an erroneous type.
                 self.failed_value_site = Some(site.cast);
@@ -390,7 +388,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
         if self.pool.emitting && conversions::unchecked_cast(self, &actual, ty)? {
-            let from = generics::capture_value(self.classes, actual.clone(), value);
+            let from = types::capture_value(self.classes, actual.clone(), value);
             self.classes
                 .warnings
                 .borrow_mut()

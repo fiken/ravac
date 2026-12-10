@@ -1234,7 +1234,7 @@ pub struct Classes<'a> {
     pub rawtypes: bool,
     pub overrides: bool,
     pub lint_cast: bool,
-    pub analyzers: crate::compile::Analyzers,
+    pub analyzers: crate::lint::Analyzers,
     pub lint_try: bool,
     pub lint_identity: bool,
     pub lint_serial: bool,
@@ -1259,7 +1259,7 @@ pub struct Classes<'a> {
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
     /// `is_subtype` by target and source. Used only after `bind` fixes the source class hierarchy.
     subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
-    /// `generics::as_super` by target and actual type, under the same conditions.
+    /// `crate::types::as_super` by target and actual type, under the same conditions.
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
     /// Functional method by interface (interface address, owner, method index).
     pub(crate) functional_cache: Layered<HashMap<String, (usize, String, usize)>>,
@@ -1587,7 +1587,7 @@ impl<'a> Classes<'a> {
                 .insert(m.name.clone(), Box::new((m.name, m.flags)));
         }
         let declaration = class.declaration_type();
-        let types = crate::compile::direct_parents(self, class, &declaration)?;
+        let types = crate::types::direct_parents(self, class, &declaration)?;
         self.local_parents.insert(
             class.name.clone(),
             Box::new(LocalParents { declaration, types }),
@@ -1971,7 +1971,7 @@ impl<'a> Classes<'a> {
                 import_member: None,
                 static_import_types: &|o, n, package| self.static_import_types(o, n, package),
                 project: &|ty, owner, entering| {
-                    crate::compile::as_super_in_header(self, ty, owner, entering)
+                    crate::types::as_super_in_header(self, ty, owner, entering)
                 },
             },
             None,

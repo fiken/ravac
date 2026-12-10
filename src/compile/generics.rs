@@ -2,302 +2,6 @@ use super::*;
 
 use crate::signature::{Bindings, formals, ty};
 
-fn bind_formals<'a>(vars: &mut Bindings<'a>, parameters: &[(&'a str, Vec<&str>)], args: &[Type]) {
-    vars.extend(
-        parameters
-            .iter()
-            .map(|(name, _)| *name)
-            .zip(args.iter().cloned())
-            .rev(),
-    );
-}
-
-pub(super) fn hierarchy_rank<'a>(
-    classes: &'a Classes<'_>,
-    name: &'a str,
-    ranks: &mut HashMap<&'a str, usize>,
-) -> usize {
-    if let Some(&rank) = ranks.get(name) {
-        return rank;
-    }
-    ranks.insert(name, 0);
-    let rank = classes
-        .get(name)
-        .ok()
-        .filter(|c| c.name != "java/lang/Object")
-        .map_or(0, |c| {
-            c.parent
-                .iter()
-                .chain(&c.interfaces)
-                .map(|n| hierarchy_rank(classes, n, ranks))
-                .max()
-                .unwrap_or(0)
-                + 1
-        });
-    ranks.insert(name, rank);
-    rank
-}
-
-pub(super) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
-    let mut ranks = HashMap::default();
-    bounds.sort_by_cached_key(|ty| {
-        let class = ty.declared_name().and_then(|n| classes.get(n).ok());
-        class.map(|c| {
-            (
-                c.flags & INTERFACE != 0,
-                std::cmp::Reverse(hierarchy_rank(classes, &c.name, &mut ranks)),
-                classes.qualified_name(&c.name),
-            )
-        })
-    });
-}
-
-pub(super) fn glb(classes: &Classes, mut types: Vec<Type>) -> Option<Type> {
-    let subtype = |a: &Type, b: &Type| assignable(classes, a, b).unwrap_or(false);
-    types.dedup();
-    let mut minimal: Vec<Type> = vec![];
-    for t in &types {
-        if types.iter().any(|o| {
-            o != t
-                && (subtype(o, t)
-                    || conversions::unchecked_conversion(classes, o, t).unwrap_or(false))
-                && (!subtype(t, o) || matches!(o, Type::Capture(c) if c.upper == *t))
-        }) {
-            continue;
-        }
-        if minimal.iter().any(|m| m == t || subtype(m, t)) {
-            continue;
-        }
-        minimal.push(t.clone());
-    }
-    match minimal.len() {
-        0 => Some(Type::from_bounds(vec![])),
-        1 => minimal.pop(),
-        _ => {
-            let interface = |t: &Type| {
-                !matches!(t, Type::Variable(..) | Type::Capture(_))
-                    && t.class_name()
-                        .and_then(|n| classes.get(&n).ok())
-                        .is_some_and(|c| c.flags & INTERFACE != 0)
-            };
-            if minimal.iter().any(|ty| matches!(ty, Type::Array(_)))
-                || minimal.iter().filter(|t| !interface(t)).count() > 1
-            {
-                // As javac does, retry with lower-bounded capture variables
-                // replaced by their lower bounds.
-                let lowered: Vec<Type> = minimal
-                    .iter()
-                    .map(|t| match t {
-                        Type::Capture(c) => match &c.wildcard {
-                            Type::Super(lower) => (**lower).clone(),
-                            _ => t.clone(),
-                        },
-                        _ => t.clone(),
-                    })
-                    .collect();
-                return (lowered != minimal)
-                    .then(|| glb(classes, lowered))
-                    .flatten();
-            }
-            order_intersection(classes, &mut minimal);
-            Some(Type::Intersection(minimal))
-        }
-    }
-}
-
-/// javac's `glbFlattened` gives two unrelated classes an error type, whose members are
-/// erroneous without further errors.
-pub(super) fn erroneous_glb(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
-    let Type::Intersection(bounds) = ty else {
-        return Ok(false);
-    };
-    let mut found = 0;
-    for bound in bounds {
-        // javac's `glbFlattened` counts type variables, and captures without a lower bound, as
-        // classes.
-        let class = match bound {
-            Type::Object(name) | Type::Parameterized(name, _) => {
-                classes.get(name)?.flags & INTERFACE == 0
-            }
-            Type::Variable(..) => true,
-            Type::Capture(c) => !matches!(c.wildcard, Type::Super(_)),
-            _ => false,
-        };
-        found += usize::from(class);
-    }
-    Ok(found > 1)
-}
-
-/// The type javac's `visitIndexed` gives a read array element: uncaptured. Method arguments
-/// are still captured by `MethodResultInfo.check`.
-pub(super) fn capture_value(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
-    if matches!(expr, Expr::Index(..)) {
-        return actual;
-    }
-    capture_conversion(classes, actual, expr)
-}
-
-pub(super) fn capture_conversion(classes: &Classes<'_>, actual: Type, expr: &Expr) -> Type {
-    capture_at(classes, actual, std::ptr::from_ref(expr) as usize)
-}
-
-pub(super) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: &Expr) -> Type {
-    let mut base = &mut receiver;
-    loop {
-        match base {
-            Type::Variable(_, bound) => match &**bound {
-                Type::Variable(..) | Type::Capture(_) | Type::Member(..) => base = bound,
-                Type::Parameterized(_, args) if has_wildcard(args) => base = bound,
-                _ => return receiver,
-            },
-            Type::Capture(c) => base = &mut c.upper,
-            _ => break,
-        }
-    }
-    capture_arguments(classes, base, std::ptr::from_ref(expr) as usize, None);
-    receiver
-}
-
-pub(super) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: usize) -> Type {
-    capture_arguments(classes, &mut actual, site, None);
-    actual
-}
-
-pub(super) fn has_wildcard(args: &[Type]) -> bool {
-    args.iter()
-        .any(|t| matches!(t, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
-}
-
-fn capture_arguments(
-    classes: &Classes<'_>,
-    actual: &mut Type,
-    site: usize,
-    enclosing: Option<&Type>,
-) {
-    if let Type::Capture(c) = actual
-        && match &c.upper {
-            Type::Parameterized(_, args) => has_wildcard(args),
-            // javac checks an argument by its cvarUpperBound.
-            Type::Capture(_) => true,
-            _ => false,
-        }
-    {
-        capture_arguments(classes, &mut c.upper, site, None);
-        return;
-    }
-    if let Type::Member(outer, inner) = actual {
-        capture_arguments(classes, outer, site, None);
-        capture_arguments(classes, inner, site, Some(outer));
-        return;
-    }
-    let Type::Parameterized(name, args) = actual else {
-        return;
-    };
-    if !has_wildcard(args) {
-        return;
-    }
-    let parameters = classes
-        .get(name)
-        .ok()
-        .and_then(|class| class.signature.as_deref())
-        .and_then(formals)
-        .map(|(parameters, _)| parameters)
-        .unwrap_or_default();
-    let mut vars = enclosing
-        .and_then(|outer| {
-            let class = classes.get(&outer.class_name()?).ok()?;
-            bindings(classes, class, outer).ok()
-        })
-        .unwrap_or_default();
-    bind_formals(&mut vars, &parameters, args);
-    let mut dependent = Vec::new();
-    for (index, arg) in args.iter_mut().enumerate() {
-        if !matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
-            continue;
-        }
-        let bounds = parameters.get(index).map_or(&[][..], |p| p.1.as_slice());
-        let upper = capture_upper(classes, arg, bounds, &vars);
-        if bounds.iter().any(|sig| sig.contains('T')) {
-            dependent.push((index, bounds));
-        }
-        *arg = Type::Capture(Box::new(CapturedType {
-            pass: crate::syntax::CapturePass::Checked,
-            site,
-            owner: name.clone(),
-            index,
-            wildcard: arg.clone(),
-            upper,
-        }));
-    }
-    // javac's captured variables refer to each other; unfold the cycle twice so the
-    // captures inside a bound carry bounds of their own.
-    for _ in 0..if dependent.is_empty() { 0 } else { 2 } {
-        bind_formals(&mut vars, &parameters, args);
-        for &(index, bounds) in &dependent {
-            if let Type::Capture(c) = &mut args[index] {
-                c.upper = capture_upper(classes, &c.wildcard, bounds, &vars);
-            }
-        }
-    }
-    // javac's `Types.capture` keeps the bound itself when both bounds are the same type.
-    for arg in args.iter_mut() {
-        if let Type::Capture(c) = arg
-            && let Type::Super(lower) = &c.wildcard
-            && **lower == c.upper
-        {
-            *arg = c.upper.clone();
-        }
-    }
-}
-
-fn capture_upper(
-    classes: &Classes<'_>,
-    wildcard: &Type,
-    bounds: &[&str],
-    vars: &Bindings<'_>,
-) -> Type {
-    let mut upper = Type::from_bounds(
-        bounds
-            .iter()
-            .filter_map(|sig| ty(&mut &**sig, vars))
-            .collect(),
-    );
-    if let Type::Extends(explicit) = wildcard {
-        // javac's `glb` compares with `isSubtypeNoCapture`.
-        if cast_assignable(classes, explicit, &upper).unwrap_or(false) {
-            upper = (**explicit).clone();
-        } else if !cast_assignable(classes, &upper, explicit).unwrap_or(false) {
-            // javac's glb orders the bounds as its closures (classes before interfaces).
-            let mut bounds = match upper {
-                Type::Intersection(bounds) => bounds,
-                other => vec![other],
-            };
-            // javac's closure union keeps one parameterization per class, the explicit
-            // bound's first, and `closureMin` keeps the lowest classes.
-            let below = |a: &Type, b: &Type| {
-                let class = |t: &Type| matches!(t, Type::Object(_) | Type::Parameterized(..));
-                class(a)
-                    && class(b)
-                    && cast_assignable(classes, &a.erased(), &b.erased()).unwrap_or(false)
-            };
-            if !bounds
-                .iter()
-                .any(|b| below(b, explicit) && b.erased() != explicit.erased())
-            {
-                bounds.retain(|b| !below(explicit, b));
-                bounds.push((**explicit).clone());
-            }
-            upper = if bounds.len() == 1 {
-                bounds.pop().unwrap()
-            } else {
-                order_intersection(classes, &mut bounds);
-                Type::Intersection(bounds)
-            };
-        }
-    }
-    upper
-}
-
 fn interface_bound(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
     match ty.declared_name() {
         Some(name) => Ok(classes.get(name)?.flags & INTERFACE != 0),
@@ -306,7 +10,7 @@ fn interface_bound(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
 }
 
 fn compatible_upper_bounds(classes: &Classes<'_>, a: &Type, b: &Type) -> Result<bool> {
-    if assignable(classes, a, b)? || assignable(classes, b, a)? {
+    if types::assignable(classes, a, b)? || types::assignable(classes, b, a)? {
         return Ok(true);
     }
     if let Type::Intersection(bounds) = a {
@@ -375,7 +79,7 @@ pub(super) fn argument_within_bound(
             } else {
                 limit
             };
-            if !reference_cast(classes, from, upper)? {
+            if !types::reference_cast(classes, from, upper)? {
                 return Ok(false);
             }
             if wild || member_variable {
@@ -397,41 +101,13 @@ pub(super) fn argument_within_bound(
                 if matches!(limit, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
                     return Ok(false);
                 }
-                reference_cast(classes, bound, relaxed)
+                types::reference_cast(classes, bound, relaxed)
             } else {
-                assignable(classes, lower, relaxed)
+                types::assignable(classes, lower, relaxed)
             }
         }
-        _ => assignable(classes, arg, limit),
+        _ => types::assignable(classes, arg, limit),
     }
-}
-
-pub(super) fn bindings<'a>(
-    classes: &'a Classes<'_>,
-    class: &'a Class,
-    actual: &Type,
-) -> Result<Bindings<'a>> {
-    let (mut vars, actual) = if let Type::Member(outer, inner) = actual {
-        let parent = classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
-        (bindings(classes, parent, outer)?, inner.as_ref())
-    } else {
-        (Bindings::default(), actual)
-    };
-    if let Type::Parameterized(_, args) = actual
-        && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
-    {
-        bind_formals(&mut vars, &parameters, args);
-        for ((name, bounds), arg) in parameters.iter().zip(args) {
-            if *arg == Type::Wildcard
-                && let Some(bound) = bounds.first().filter(|b| **b != "Ljava/lang/Object;")
-                && let Some(upper) = ty(&mut &**bound, &vars)
-                && !matches!(upper, Type::Wildcard | Type::Super(_) | Type::Extends(_))
-            {
-                vars.insert(name, Type::Extends(Box::new(upper)));
-            }
-        }
-    }
-    Ok(vars)
 }
 
 // A classfile signature uses the same name for a hidden enclosing parameter and the visible one.
@@ -446,141 +122,6 @@ pub(super) fn plain_arguments(args: &[Type]) -> bool {
     })
 }
 
-/// A class formal's bound as declared, when it names variables the class's own formals hide.
-pub(super) fn declared_class_bound(
-    classes: &Classes<'_>,
-    class: &Class,
-    name: &str,
-    index: usize,
-    site: &Type,
-    vars: &Bindings<'_>,
-) -> Option<Type> {
-    let source = class
-        .source
-        .as_ref()
-        .filter(|s| !s.scoped_bounds.is_empty())?;
-    let formals = class.hierarchy_sites.as_ref()?.formals.clone();
-    let (_, bounds) = source.scoped_bounds.range(formals).next()?;
-    let declared = bounds
-        .iter()
-        .find(|b| b.parameter == name && b.index == index)?;
-    source_instantiation(classes, || Some(site), &declared.ty, vars)
-}
-
-fn source_instantiation<'t>(
-    classes: &Classes<'_>,
-    receiver: impl FnOnce() -> Option<&'t Type>,
-    declared: &Type,
-    vars: &Bindings<'_>,
-) -> Option<Type> {
-    if !declared.has_hidden_owner() {
-        return None;
-    }
-    let receiver = receiver()?;
-    Some(crate::syntax::map_variable_bounds(
-        declared,
-        &mut |name, bound| {
-            let Some(owner) = bound.hidden_owner() else {
-                return vars.get(name).cloned();
-            };
-            hidden_binding(classes, receiver, owner, name)
-        },
-    ))
-}
-
-fn hidden_binding(classes: &Classes<'_>, mut site: &Type, owner: &str, name: &str) -> Option<Type> {
-    while site.class_name().as_deref() != Some(owner) {
-        let Type::Member(outer, _) = site else {
-            return None;
-        };
-        site = outer;
-    }
-    bindings(classes, classes.get(owner).ok()?, site)
-        .ok()?
-        .get(name)
-        .cloned()
-}
-
-#[derive(Default)]
-pub(super) struct ScopedBounds<'a> {
-    declarations: &'a [crate::syntax::ScopedTypeBound],
-    receiver: Option<Type>,
-}
-
-impl<'a> ScopedBounds<'a> {
-    pub(super) fn method(
-        classes: &Classes<'_>,
-        owner: &'a Class,
-        method: &Method,
-        receiver: Option<&Type>,
-    ) -> Self {
-        Self::from_site(owner, method, || {
-            as_super(classes, receiver?, &owner.name).ok().flatten()
-        })
-    }
-
-    pub(super) fn from_site(
-        owner: &'a Class,
-        method: &Method,
-        site: impl FnOnce() -> Option<Type>,
-    ) -> Self {
-        let declarations = Self::source_bounds(owner, method);
-        declarations.map_or_else(Self::default, |bounds| Self {
-            declarations: bounds,
-            receiver: site(),
-        })
-    }
-
-    pub(super) fn source_bounds(
-        owner: &'a Class,
-        method: &Method,
-    ) -> Option<&'a [crate::syntax::ScopedTypeBound]> {
-        let source = owner
-            .source
-            .as_ref()
-            .filter(|s| !s.scoped_bounds.is_empty())?;
-        let span = method.source_span.as_deref()?;
-        source
-            .scoped_bounds
-            .range(span.start..span.name)
-            .next()
-            .map(|(_, bounds)| bounds.as_slice())
-    }
-
-    pub(super) fn read(
-        &self,
-        classes: &Classes<'_>,
-        name: &str,
-        index: usize,
-        signature: &str,
-        vars: &Bindings<'_>,
-    ) -> Option<Type> {
-        if let Some(declared) = self
-            .declarations
-            .iter()
-            .find(|b| b.parameter == name && b.index == index)
-            && let Some(bound) =
-                source_instantiation(classes, || self.receiver.as_ref(), &declared.ty, vars)
-        {
-            return Some(bound);
-        }
-        ty(&mut &*signature, vars)
-    }
-    pub(super) fn resolve(
-        &self,
-        classes: &Classes<'_>,
-        name: &str,
-        bounds: &[&str],
-        vars: &Bindings<'_>,
-    ) -> Option<Vec<Type>> {
-        bounds
-            .iter()
-            .enumerate()
-            .map(|(i, s)| self.read(classes, name, i, s, vars))
-            .collect()
-    }
-}
-
 pub(super) fn specialize_method(
     classes: &Classes<'_>,
     owner: &Class,
@@ -593,10 +134,13 @@ pub(super) fn specialize_method(
     if receiver.is_none() || owner.hierarchy_sites.is_none() {
         return;
     }
-    let actual =
-        std::cell::LazyCell::new(|| as_super(classes, receiver?, &owner.name).ok().flatten());
+    let actual = std::cell::LazyCell::new(|| {
+        types::as_super(classes, receiver?, &owner.name)
+            .ok()
+            .flatten()
+    });
     let specialize = |declared: &Type, to: &mut Type| {
-        if let Some(ty) = source_instantiation(classes, || actual.as_ref(), declared, vars) {
+        if let Some(ty) = types::source_instantiation(classes, || actual.as_ref(), declared, vars) {
             *to = ty;
         }
     };
@@ -604,385 +148,6 @@ pub(super) fn specialize_method(
     for (value, (_, declared)) in params.iter_mut().rev().zip(method.params.iter().rev()) {
         specialize(declared, value);
     }
-}
-
-pub(super) fn wildcard_upper(
-    classes: &Classes<'_>,
-    owner: &str,
-    args: &[Type],
-    index: usize,
-) -> Option<Type> {
-    let class = classes.get(owner).ok()?;
-    let (parameters, _) = formals(class.signature.as_deref()?)?;
-    let bounds = &parameters.get(index)?.1;
-    let mut vars = Bindings::default();
-    bind_formals(&mut vars, &parameters, args);
-    Some(Type::from_bounds(
-        bounds
-            .iter()
-            .map(|sig| ty(&mut &**sig, &vars))
-            .collect::<Option<_>>()?,
-    ))
-}
-
-pub(super) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type> {
-    instance_type_in(classes, class, None)
-}
-
-pub(super) fn instance_type_in(
-    classes: &Classes<'_>,
-    class: &Class,
-    scope: Option<crate::diagnostics::where_clauses::Declaration<'_>>,
-) -> Result<Type> {
-    let outer = if class.member_name.is_some()
-        && let Some(name) = class.outer_instance()
-    {
-        let owner = classes.get(name)?;
-        Some((owner, instance_type_in(classes, owner, scope)?))
-    } else {
-        None
-    };
-    let member = if let Some(scope) = scope
-        && let Some(signature) = class.signature.as_deref().filter(|s| s.starts_with('<'))
-    {
-        let shadowed = scope.shadowing_parameters(classes, class);
-        let enclosing = std::cell::LazyCell::new(|| {
-            let (owner, site) = outer.as_ref()?;
-            bindings(classes, owner, site).ok()
-        });
-        let enclosing = |name: &str, _: Option<&str>| enclosing.as_ref()?.get(name).cloned();
-        let owner: std::rc::Rc<str> = class.name.as_str().into();
-        let declaration = |name: &str| {
-            Some(VariableDeclaration::lexical(
-                owner.clone(),
-                shadowed.contains(name),
-            ))
-        };
-        crate::signature::qualified_parameters(signature, &[], &enclosing, &declaration)
-            .map_or_else(
-                || Type::Object(class.name.clone()),
-                |params| {
-                    Type::Parameterized(
-                        class.name.clone(),
-                        params.into_iter().map(|(_, ty)| ty).collect(),
-                    )
-                },
-            )
-    } else {
-        class.declaration_type()
-    };
-    if let Some((_, parent)) = outer
-        && !matches!(parent, Type::Object(_))
-    {
-        return Ok(Type::Member(Box::new(parent), Box::new(member)));
-    }
-    Ok(member)
-}
-
-pub(super) fn upper_bound(bound: &Type, variable: &Type) -> Type {
-    if let Type::Variable(name, _) = variable {
-        return replace_variable(bound, name, variable);
-    }
-    bound.clone()
-}
-
-fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
-    map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
-}
-
-pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
-    as_super_in_header(classes, actual, target, None)
-}
-
-pub(crate) fn as_super_in_header(
-    classes: &Classes<'_>,
-    actual: &Type,
-    target: &str,
-    entering: Option<(&str, crate::syntax::HeaderPart)>,
-) -> Result<Option<Type>> {
-    if matches!(
-        actual,
-        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-    ) && actual.class_name().as_deref() == Some(target)
-    {
-        return Ok(Some(actual.clone()));
-    }
-    // The result depends only on the type and a fixed hierarchy. Equality ignores some variable and
-    // capture data, and local classes acquire parents during compilation.
-    let cacheable = entering.is_none() && classes.hierarchy_bound() && fixed_type(actual);
-    if cacheable
-        && let Some(known) = classes
-            .super_cache
-            .find(target, |types| types.get(actual).cloned())
-    {
-        return Ok(known);
-    }
-    let mut stable = true;
-    let result = as_super_uncached(classes, actual, target, entering, &mut stable)?;
-    // Results containing type variables share their declarations with copies and cannot be cached.
-    if cacheable && stable && result.as_ref().is_none_or(fixed_type) {
-        classes.super_cache.update(target, |types| {
-            types.insert(actual.clone(), result.clone());
-        });
-    }
-    Ok(result)
-}
-
-fn fixed_type(ty: &Type) -> bool {
-    match ty {
-        Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) => false,
-        Type::Array(t) | Type::Extends(t) | Type::Super(t) => fixed_type(t),
-        Type::Parameterized(_, args) => args.iter().all(fixed_type),
-        Type::Member(outer, inner) => fixed_type(outer) && fixed_type(inner),
-        _ => true,
-    }
-}
-
-fn as_super_uncached(
-    classes: &Classes<'_>,
-    actual: &Type,
-    target: &str,
-    entering: Option<(&str, crate::syntax::HeaderPart)>,
-    stable: &mut bool,
-) -> Result<Option<Type>> {
-    let mut pending = vec![(actual.clone(), false)];
-    let mut seen = HashSet::default();
-    while let Some((t, erased)) = pending.pop() {
-        if let Type::Capture(c) = t {
-            pending.push((c.upper, erased));
-            continue;
-        }
-        if let Type::Variable(_, bound) = &t {
-            pending.push((upper_bound(bound, &t), erased));
-            continue;
-        }
-        if let Type::Intersection(bounds) = t {
-            pending.extend(bounds.into_iter().rev().map(|b| (b, erased)));
-            continue;
-        }
-        if !matches!(
-            t,
-            Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-        ) {
-            continue;
-        }
-        let Some(name) = t.class_name() else {
-            continue;
-        };
-        if name == target {
-            return Ok(Some(if erased { t.erased() } else { t }));
-        }
-        if !seen.insert(name.to_string()) {
-            continue;
-        }
-        if let Some(local) = classes.local_parents.get(name.as_ref()) {
-            *stable = false;
-            let raw = erased
-                || matches!(
-                    (&local.declaration, &t),
-                    (Type::Parameterized(..), Type::Object(_))
-                );
-            for parent in local.types.iter().rev() {
-                if raw {
-                    pending.push((parent.erased(), true));
-                    continue;
-                }
-                let parent = match (&local.declaration, &t) {
-                    (Type::Parameterized(_, vars), Type::Parameterized(_, args)) => {
-                        map_variables(parent, &|n, _| {
-                            vars.iter().zip(args).find_map(|(v, a)| {
-                                matches!(v, Type::Variable(id, _) if id == n).then(|| a.clone())
-                            })
-                        })
-                    }
-                    _ => parent.clone(),
-                };
-                pending.push((parent, false));
-            }
-            continue;
-        }
-        if !classes.is_subtype(&name, target)? {
-            continue;
-        }
-        let class = classes.get(&name)?;
-        *stable &= class.source.is_none() || !classes.is_lexically_local(class)?;
-        if erased
-            || entering.is_some_and(|h| classes.header_pending(h, &name))
-            || has_erased_supertypes(classes, class, &t)?
-        {
-            return Ok(Some(Type::Object(target.into())));
-        }
-        // javac's asSuper searches the superclass, then the interfaces in order, depth first.
-        pending.extend(
-            instantiated_parents(classes, class, &t)?
-                .into_iter()
-                .rev()
-                .map(|p| (p, false)),
-        );
-    }
-    Ok(None)
-}
-
-pub(super) fn has_erased_supertypes(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<bool> {
-    Ok(matches!(actual, Type::Object(_))
-        && (class
-            .signature
-            .as_deref()
-            .is_some_and(|s| s.starts_with('<'))
-            || class.outer_instance().is_some()
-                && matches!(instance_type(classes, class)?, Type::Member(..))))
-}
-
-pub(crate) fn direct_parents(
-    classes: &Classes<'_>,
-    class: &Class,
-    actual: &Type,
-) -> Result<Vec<Type>> {
-    if has_erased_supertypes(classes, class, actual)? {
-        return Ok(class
-            .parent
-            .iter()
-            .chain(&class.interfaces)
-            .cloned()
-            .map(Type::Object)
-            .collect());
-    }
-    instantiated_parents(classes, class, actual)
-}
-
-fn instantiated_parents(classes: &Classes<'_>, class: &Class, actual: &Type) -> Result<Vec<Type>> {
-    if let Some(parent) = class.anonymous.as_ref().and_then(|a| a.attributed_parent()) {
-        return Ok(vec![parent]);
-    }
-    let parents = class.parent.iter().chain(&class.interfaces);
-    let mut signature = class.signature.as_deref().unwrap_or("");
-    if signature.starts_with('<') {
-        signature = formals(signature).map_or("", |(_, tail)| tail);
-    }
-    let vars = bindings(classes, class, actual)?;
-    Ok(parents
-        .enumerate()
-        .map(|(i, name)| {
-            let declared = class.hierarchy_sites.as_ref().and_then(|sites| {
-                let site = if i == 0 && class.parent.is_some() {
-                    sites.parent.as_ref()
-                } else {
-                    sites
-                        .interfaces
-                        .get(i - usize::from(class.parent.is_some()))
-                };
-                site?.declared_type.as_deref()
-            });
-            if let Some(parent) = crate::signature::bound(&mut signature)
-                .and_then(|mut sig| ty(&mut sig, &vars))
-                .filter(|t| t.class_name().as_deref() == Some(name))
-            {
-                return declared
-                    .and_then(|d| source_instantiation(classes, || Some(actual), d, &vars))
-                    .unwrap_or(parent);
-            }
-            if let Some(declared) = declared {
-                return map_variables(declared, &|name, _| vars.get(name).cloned());
-            }
-            Type::Object(name.clone())
-        })
-        .collect())
-}
-
-pub(super) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
-    if let (Type::Variable(a, x), Type::Variable(b, y)) = (left, right) {
-        return Ok(a == b && x.same_lexical_owner(y).unwrap_or_else(|| x.same_scope(y)));
-    }
-    if left == right {
-        return Ok(true);
-    }
-    match (left, right) {
-        (Type::Array(a), Type::Array(b))
-        | (Type::Super(a), Type::Super(b))
-        | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),
-        (Type::Member(a, inner), Type::Member(b, other)) => {
-            Ok(same_instantiation(classes, a, b)? && same_instantiation(classes, inner, other)?)
-        }
-        (Type::Parameterized(name, a), Type::Parameterized(other, b))
-            if name == other && a.len() == b.len() =>
-        {
-            for (index, (left, right)) in a.iter().zip(b).enumerate() {
-                if same_instantiation(classes, left, right)? {
-                    continue;
-                }
-                let (wildcard, args, other) = if matches!(left, Type::Wildcard | Type::Super(_)) {
-                    (left, a, right)
-                } else {
-                    (right, b, left)
-                };
-                let upper = || wildcard_upper(classes, name, args, index);
-                let equivalent = match (wildcard, other) {
-                    (Type::Wildcard, Type::Extends(limit)) => {
-                        matches!(limit.as_ref(), Type::Object(n) if n == "java/lang/Object")
-                            || match upper() {
-                                Some(bound) => assignable(classes, &bound, limit)?,
-                                None => false,
-                            }
-                    }
-                    (Type::Super(lower), concrete)
-                        if !matches!(
-                            concrete,
-                            Type::Extends(_) | Type::Super(_) | Type::Wildcard
-                        ) =>
-                    {
-                        same_instantiation(classes, lower, concrete)?
-                            && match upper() {
-                                Some(bound) => same_instantiation(classes, &bound, concrete)?,
-                                None => false,
-                            }
-                    }
-                    _ => false,
-                };
-                if !equivalent {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
-pub(crate) fn field_type(
-    classes: &Classes<'_>,
-    owner: &Class,
-    receiver: &Type,
-    field: &Field,
-) -> Result<(Type, bool)> {
-    if field.flags & STATIC == 0
-        && (owner.outer_instance().is_some()
-            || owner.signature.as_ref().is_some_and(|s| s.starts_with('<')))
-    {
-        let signature = field
-            .binary_signature
-            .clone()
-            .map_or_else(|| field.ty.signature(), String::from);
-        if signature != field.ty.descriptor() {
-            match as_super(classes, receiver, &owner.name)? {
-                Some(actual @ (Type::Parameterized(..) | Type::Member(..))) => {
-                    let vars = bindings(classes, owner, &actual)?;
-                    if let Some(ty) =
-                        source_instantiation(classes, || Some(&actual), &field.ty, &vars)
-                            .or_else(|| ty(&mut signature.as_str(), &vars))
-                    {
-                        return Ok((ty, false));
-                    }
-                }
-                Some(actual @ Type::Object(_))
-                    if has_erased_supertypes(classes, owner, &actual)? =>
-                {
-                    return Ok((field.ty.erased(), true));
-                }
-                _ => (),
-            }
-        }
-    }
-    Ok((field.ty.clone(), false))
 }
 
 /// Member signature with the receiver's type arguments and the method's own type variables.
@@ -996,21 +161,21 @@ pub(super) fn member_signature(
         return Ok(None);
     };
     let mut vars = Bindings::default();
-    let actual = as_super(classes, receiver, &owner.name)?;
+    let actual = types::as_super(classes, receiver, &owner.name)?;
     if let Some(actual) = &actual {
-        vars = bindings(classes, owner, actual)?;
+        vars = types::bindings(classes, owner, actual)?;
     }
     let mut rest = signature;
     if signature.starts_with('<') {
         let enclosing = |name: &str, hidden: Option<&str>| match hidden {
-            Some(owner) => hidden_binding(classes, actual.as_ref()?, owner, name),
+            Some(owner) => types::hidden_binding(classes, actual.as_ref()?, owner, name),
             None => vars.get(name).cloned(),
         };
         let Some((formals, tail)) = formals(signature) else {
             return Ok(None);
         };
         let erroneous = owner.erroneous_formals(Some(method));
-        let declarations = ScopedBounds::source_bounds(owner, method).unwrap_or_default();
+        let declarations = types::ScopedBounds::source_bounds(owner, method).unwrap_or_default();
         let Some(own) =
             crate::signature::qualified_parameters(signature, declarations, &enclosing, &|name| {
                 erroneous
@@ -1030,7 +195,7 @@ pub(super) fn member_signature(
         method,
         rest,
         &vars,
-        hidden_parameters(owner, method),
+        types::hidden_parameters(owner, method),
     ))
 }
 
@@ -1048,11 +213,11 @@ pub(super) fn method_types(
         return Ok(None);
     };
     let actual = receiver
-        .map(|r| as_super(classes, r, &owner.name))
+        .map(|r| types::as_super(classes, r, &owner.name))
         .transpose()?
         .flatten();
     let vars = match &actual {
-        Some(actual) => bindings(classes, owner, actual)?,
+        Some(actual) => types::bindings(classes, owner, actual)?,
         None => Bindings::default(),
     };
     Ok(read_member_types(
@@ -1075,7 +240,7 @@ fn read_member_types(
 ) -> Option<(Vec<Type>, Type)> {
     let mut rest = signature.strip_prefix('(')?;
     let specialize = |declared: &Type, parsed: Type| {
-        source_instantiation(classes, || receiver, declared, vars).unwrap_or(parsed)
+        types::source_instantiation(classes, || receiver, declared, vars).unwrap_or(parsed)
     };
     let mut params = Vec::with_capacity(method.params.len());
     for (_, declared) in &method.params {
@@ -1110,10 +275,10 @@ fn bind_result<'a>(
         let mut rest = *sig;
         let compatible = match ty(&mut rest, vars) {
             Some(Type::Super(lower)) => match target {
-                Type::Super(actual) => assignable(classes, &lower, actual),
-                _ => assignable(classes, &lower, target),
+                Type::Super(actual) => types::assignable(classes, &lower, actual),
+                _ => types::assignable(classes, &lower, target),
             },
-            Some(Type::Extends(upper)) => assignable(classes, target, &upper),
+            Some(Type::Extends(upper)) => types::assignable(classes, target, &upper),
             Some(Type::Wildcard) => {
                 // The wildcard supplied no equality bound. Infer the variable from this argument.
                 let (name, _) = sig[1..].strip_prefix('T')?.split_once(';')?;
@@ -1208,7 +373,7 @@ pub(super) fn local_cast_type(classes: &Classes<'_>, ty: &Type) -> Result<Option
         return Ok(None);
     }
     let parent = classes.get(parent)?;
-    let declaration = instance_type_in(
+    let declaration = types::instance_type_in(
         classes,
         parent,
         Some(crate::diagnostics::where_clauses::Declaration(class, None)),
@@ -1226,7 +391,7 @@ pub(super) fn cast_supertype(
     from: &Type,
     name: &str,
 ) -> Result<Option<Type>> {
-    let Some(projected) = as_super(classes, from, name)? else {
+    let Some(projected) = types::as_super(classes, from, name)? else {
         return Ok(None);
     };
     Ok(Some(
@@ -1287,7 +452,7 @@ pub(super) fn narrowing_type(
     };
     let classes = ctx.classes;
     let owner = classes.get(&target.class_name().ok_or("missing narrowing type")?)?;
-    let declared = instance_type(classes, owner)?;
+    let declared = types::instance_type(classes, owner)?;
     let declared = local_cast_type(classes, &declared)?.unwrap_or(declared);
     let mut parameters = vec![];
     let declared = freshen(&declared, &mut parameters);
@@ -1319,7 +484,7 @@ pub(super) fn narrowing_type(
         )
     };
     Ok(
-        assignable(classes, &map_variables(&pattern, &instantiate), source)?
+        types::assignable(classes, &map_variables(&pattern, &instantiate), source)?
             .then(|| map_variables(&declared, &instantiate)),
     )
 }
@@ -1341,7 +506,7 @@ pub(super) fn constructed_type(
         return Ok(raw);
     };
     let declared = class.declaration_type();
-    let Some(projected) = as_super(classes, &declared, supertype)? else {
+    let Some(projected) = types::as_super(classes, &declared, supertype)? else {
         return Ok(raw);
     };
     let signature = projected.signature();
@@ -1386,7 +551,9 @@ pub(super) fn uninferred_diamond(
 ) -> Option<Vec<Type>> {
     let (class_parameters, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match enclosing {
-        Some(outer) => bindings(classes, classes.get(&outer.class_name()?).ok()?, outer).ok()?,
+        Some(outer) => {
+            types::bindings(classes, classes.get(&outer.class_name()?).ok()?, outer).ok()?
+        }
         None => Bindings::default(),
     };
     let mut values = Vec::new();
@@ -1405,8 +572,8 @@ pub(super) fn uninferred_diamond(
             .filter(|(name, _)| !vars.contains_key(name))
             .map(|(name, bounds)| (*name, bounds.as_slice()))
             .collect();
-        let scoped = method.map_or_else(ScopedBounds::default, |method| {
-            ScopedBounds::from_site(owner, method, || {
+        let scoped = method.map_or_else(types::ScopedBounds::default, |method| {
+            types::ScopedBounds::from_site(owner, method, || {
                 let receiver = Type::Parameterized(owner.name.clone(), values.clone());
                 Some(super::infer::qualify_diamond(enclosing, receiver))
             })
@@ -1446,7 +613,7 @@ fn infer_diamond(
 ) -> Option<Type> {
     let (formals, _) = formals(owner.signature.as_deref()?)?;
     let mut vars = match receiver {
-        Some(t @ Type::Member(..)) => bindings(classes, owner, t).ok()?,
+        Some(t @ Type::Member(..)) => types::bindings(classes, owner, t).ok()?,
         _ => Bindings::default(),
     };
     for (name, _) in &formals {
@@ -1483,7 +650,7 @@ fn infer_diamond(
         &vars,
         false,
         owner.erroneous_formals(None),
-        &ScopedBounds::default(),
+        &types::ScopedBounds::default(),
     )?;
     let inner = Type::Parameterized(
         owner.name.clone(),
@@ -1493,64 +660,6 @@ fn infer_diamond(
         Some(Type::Member(outer, _)) => Type::Member(outer.clone(), Box::new(inner)),
         _ => inner,
     })
-}
-
-pub(super) fn lexical_parameters<'a>(
-    classes: &'a Classes<'_>,
-    owner: &'a Class,
-) -> Option<Bindings<'a>> {
-    let mut scopes = vec![];
-    let mut current = owner;
-    while current.hierarchy_sites.is_some() {
-        let Some(name) = current.enclosing.as_deref() else {
-            break;
-        };
-        let outer = classes.find(name).ok()??;
-        if let Some((name, descriptor)) = current.enclosing_method()
-            && let Some(method) = outer
-                .methods
-                .iter()
-                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
-        {
-            scopes.extend(method.binary_signature.as_deref());
-        }
-        scopes.extend(outer.signature.as_deref());
-        current = outer;
-    }
-    let mut vars = Bindings::default();
-    for sig in scopes.into_iter().rev() {
-        if let Some(parameters) =
-            crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())
-        {
-            vars.extend(parameters);
-        }
-    }
-    Some(vars)
-}
-
-pub(super) fn receiver_bindings<'a>(
-    classes: &'a Classes<'_>,
-    owner: &'a Class,
-    receiver: Option<&Type>,
-) -> Option<Bindings<'a>> {
-    let mut vars = match receiver {
-        Some(r) => bindings(classes, owner, &as_super(classes, r, &owner.name).ok()??).ok(),
-        None => Some(Bindings::default()),
-    }?;
-    let mut scope = owner;
-    while scope.hierarchy_sites.is_some() {
-        if scope.local.is_some() || scope.anonymous.is_some() {
-            for (name, ty) in lexical_parameters(classes, scope)? {
-                vars.entry(name).or_insert(ty);
-            }
-            break;
-        }
-        let Some(outer) = scope.enclosing.as_deref() else {
-            break;
-        };
-        scope = classes.find(outer).ok()??;
-    }
-    Some(vars)
 }
 
 fn throws_types(signature: &str, vars: &Bindings<'_>) -> Option<Vec<Type>> {
@@ -1568,7 +677,7 @@ pub(super) fn receiver_throws(
     if !sig.starts_with('(') || !sig.contains('^') {
         return None;
     }
-    throws_types(sig, &receiver_bindings(classes, owner, receiver)?)
+    throws_types(sig, &types::receiver_bindings(classes, owner, receiver)?)
 }
 
 pub(super) fn declared_throws(
@@ -1582,7 +691,7 @@ pub(super) fn declared_throws(
         if !sig.contains('^') {
             return None;
         }
-        let mut vars = receiver_bindings(classes, owner, receiver)?;
+        let mut vars = types::receiver_bindings(classes, owner, receiver)?;
         if sig.starts_with('<') {
             let parameters =
                 crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())?;
@@ -1629,12 +738,12 @@ fn infer_argument<'a>(
         && !owner.contains(';')
         && (matches!(arg, Type::Capture(_)) || arg.class_name().is_some_and(|name| name != owner))
     {
-        as_super(classes, arg, owner).ok()?
+        types::as_super(classes, arg, owner).ok()?
     } else {
         None
     };
     let boxed = if next.starts_with('T') {
-        conversions::wrapper(arg).map(|(name, _)| Type::Object(name.into()))
+        types::wrapper(arg).map(|(name, _)| Type::Object(name.into()))
     } else {
         None
     };
@@ -1673,14 +782,6 @@ fn infer_argument<'a>(
     Some(())
 }
 
-pub(super) fn hidden_parameters(owner: &Class, method: &Method) -> usize {
-    if owner.flags & ENUM != 0 && method.name == "<init>" {
-        2
-    } else {
-        0
-    }
-}
-
 fn inference_variable(name: &str, bounds: &[&str], vars: &Bindings<'_>) -> Type {
     let upper = bounds.iter().filter_map(|s| ty(&mut &**s, vars)).collect();
     Type::Variable(format!("#{name}"), Type::from_bounds(upper).into())
@@ -1700,7 +801,7 @@ pub(super) fn runtime_exception_bound<'t>(
     let runtime = Type::Object("java/lang/RuntimeException".into());
     upper
         .into_iter()
-        .all(|t| assignable(classes, &runtime, t).unwrap_or(false))
+        .all(|t| types::assignable(classes, &runtime, t).unwrap_or(false))
         .then_some(runtime)
 }
 
@@ -1737,14 +838,14 @@ pub(super) fn input_context(
     let (parameters, sig) = formals(method.binary_signature.as_deref()?)?;
     let inputs = sig.strip_prefix('(')?.split_once(')')?.0;
     let mut sig = inputs;
-    let mut vars = receiver_bindings(classes, method.owner, receiver)?;
+    let mut vars = types::receiver_bindings(classes, method.owner, receiver)?;
     let mut unresolved = vars.clone();
     for (name, _) in &parameters {
         vars.remove(name);
         unresolved.insert(name, Type::Wildcard);
     }
     let mut lower = HashMap::default();
-    for input in prefix.get(hidden_parameters(method.owner, method)..)? {
+    for input in prefix.get(types::hidden_parameters(method.owner, method)..)? {
         if infer_argument(classes, &mut sig, input, &mut vars, Some(&mut lower)).is_none() {
             ty(&mut sig, &unresolved)?;
         }
@@ -1782,7 +883,7 @@ pub(super) fn input_context(
         if !vars.contains_key(name) {
             let provisional = lower
                 .get(name)
-                .and_then(|types| common_reference_type(classes, types));
+                .and_then(|types| types::common_reference_type(classes, types));
             vars.insert(name, provisional.unwrap_or(Type::Wildcard));
         }
     }
@@ -1826,16 +927,16 @@ impl TargetBounds {
         let fits = |t: &Type| {
             self.lower
                 .iter()
-                .all(|a| assignable(classes, a, t).unwrap_or(false))
+                .all(|a| types::assignable(classes, a, t).unwrap_or(false))
                 && self
                     .upper
                     .iter()
-                    .all(|b| assignable(classes, t, b).unwrap_or(false))
+                    .all(|b| types::assignable(classes, t, b).unwrap_or(false))
         };
         if let Some(t) = self.exact {
             return fits(&t).then_some(t);
         }
-        common_reference_type(classes, &self.lower)
+        types::common_reference_type(classes, &self.lower)
             .filter(&fits)
             .or_else(|| self.upper.iter().find(|t| fits(t)).cloned())
     }
@@ -1864,7 +965,7 @@ fn target_bindings(
             Some(())
         }
         (Type::Array(a), Type::Array(b)) => target_bindings(classes, a, b, values),
-        _ => clashes::same_type(pattern, target).then_some(()),
+        _ => types::same_type(pattern, target).then_some(()),
     }
 }
 
@@ -1878,10 +979,9 @@ fn argument_bindings(
     match (pattern, target) {
         (Type::Wildcard, Type::Wildcard) => Some(()),
         // `?` is `? extends Object`; a variable bounded only from below keeps the target's argument.
-        (Type::Extends(p), Type::Wildcard) | (Type::Wildcard, Type::Extends(p)) => {
-            (object(p) || matches!(p.as_ref(), Type::Variable(n, _) if n.starts_with('#')))
-                .then_some(())
-        }
+        (Type::Extends(p), Type::Wildcard) | (Type::Wildcard, Type::Extends(p)) => (object(p)
+            || matches!(p.as_ref(), Type::Variable(n, _) if n.starts_with('#')))
+        .then_some(()),
         (Type::Extends(p), Type::Extends(t)) | (Type::Super(p), Type::Super(t)) => {
             target_bindings(classes, p, t, values)
         }
@@ -1902,8 +1002,9 @@ pub(super) fn explicit_lambda_target(
     declared: &[Type],
 ) -> Option<Type> {
     let ground = explicit_lambda_parameterization(ctx, target, declared)?;
-    (assignable(ctx.classes, &ground, target).ok()? && check_type(&ground, ctx.classes).is_ok())
-        .then_some(ground)
+    (types::assignable(ctx.classes, &ground, target).ok()?
+        && check_type(&ground, ctx.classes).is_ok())
+    .then_some(ground)
 }
 
 pub(super) fn explicit_lambda_parameterization(
@@ -1934,7 +1035,7 @@ pub(super) fn explicit_lambda_problem(
             ));
         }
     };
-    if assignable(ctx.classes, &ground, target).ok()? {
+    if types::assignable(ctx.classes, &ground, target).ok()? {
         return None;
     }
     // javac's getTargetInfo removes the wildcards left in the inferred type.
@@ -2000,7 +1101,7 @@ fn explicit_lambda_ground(
 
 fn default_bounds<'a>(
     classes: &Classes<'_>,
-    scoped: &ScopedBounds<'_>,
+    scoped: &types::ScopedBounds<'_>,
     mut pending: Vec<(&'a str, &[&str])>,
     result: &str,
     vars: &mut Bindings<'a>,
@@ -2031,7 +1132,7 @@ fn check_bounds(
     vars: &Bindings<'_>,
     allow_pending: bool,
     erroneous: &[u8],
-    scoped: &ScopedBounds<'_>,
+    scoped: &types::ScopedBounds<'_>,
 ) -> Option<()> {
     for (index, (name, bounds)) in parameters.iter().enumerate() {
         if erroneous.contains(&(index as u8)) {
@@ -2066,8 +1167,8 @@ fn check_argument_bounds(
         if allow_pending && limit.signature().contains("T#") {
             continue;
         }
-        if !assignable(classes, actual, &limit).ok()? {
-            *unchecked.as_deref_mut()? |= conversions::unchecked_bound(classes, actual, &limit)?;
+        if !types::assignable(classes, actual, &limit).ok()? {
+            *unchecked.as_deref_mut()? |= types::unchecked_bound(classes, actual, &limit)?;
         }
     }
     Some(())
@@ -2099,12 +1200,12 @@ pub(super) fn explicit_arguments(
     if formals.len() != args.len() {
         return Err(ExplicitArgumentError::Count(formals.len()));
     }
-    let mut vars = receiver_bindings(classes, method.owner, receiver)
+    let mut vars = types::receiver_bindings(classes, method.owner, receiver)
         .ok_or(ExplicitArgumentError::Signature)?;
-    bind_formals(&mut vars, &formals, args);
+    types::bind_formals(&mut vars, &formals, args);
     let mut unchecked = false;
     let erroneous = method.owner.erroneous_formals(Some(method));
-    let scoped = ScopedBounds::method(classes, method.owner, method, receiver);
+    let scoped = types::ScopedBounds::method(classes, method.owner, method, receiver);
     for (i, ((name, bounds), arg)) in formals.iter().zip(args).enumerate() {
         if erroneous.contains(&(i as u8)) {
             continue;
@@ -2167,617 +1268,10 @@ pub(super) fn explicit_bounds(
     i: usize,
 ) -> Option<Vec<Type>> {
     let (formals, _) = formals(method.binary_signature.as_deref()?)?;
-    let mut vars = receiver_bindings(classes, method.owner, receiver)?;
-    bind_formals(&mut vars, &formals, args);
-    let scoped = ScopedBounds::method(classes, method.owner, method, receiver);
+    let mut vars = types::receiver_bindings(classes, method.owner, receiver)?;
+    types::bind_formals(&mut vars, &formals, args);
+    let scoped = types::ScopedBounds::method(classes, method.owner, method, receiver);
     scoped.resolve(classes, formals[i].0, &formals[i].1, &vars)
-}
-
-fn mentions_cast_variable(ty: &Type, variable: &Type) -> bool {
-    ty.contains_variable(&|v| same_type_reference(v, variable))
-}
-
-#[derive(Clone, Copy)]
-enum CastVariables<'a> {
-    Preserve,
-    Rewrite,
-    Expanding(&'a Type, &'a CastVariables<'a>),
-}
-
-impl CastVariables<'_> {
-    fn expanding(&self, variable: &Type) -> bool {
-        matches!(self, Self::Expanding(current, parent) if same_type_reference(current, variable) || parent.expanding(variable))
-    }
-}
-
-// javac checks disjointness with both the high and low forms of captured wildcards.
-fn cast_projection(ty: &Type, high: bool, variables: CastVariables<'_>) -> Option<Type> {
-    fn wildcard(ty: &Type, bound: Type, high: bool) -> Type {
-        match (ty, high) {
-            (Type::Variable(..) | Type::Extends(_), true) => match bound.read_type() {
-                Type::Object(n) if n == "java/lang/Object" => Type::Wildcard,
-                t => Type::Extends(t.into()),
-            },
-            (Type::Super(_), false) => match bound {
-                Type::Super(t) => Type::Super(t),
-                Type::Extends(_) | Type::Wildcard => Type::Wildcard,
-                t => Type::Super(t.into()),
-            },
-            _ => Type::Wildcard,
-        }
-    }
-    match ty {
-        Type::Variable(_, bound) => {
-            if matches!(variables, CastVariables::Preserve) {
-                return None;
-            }
-            if !high {
-                return Some(Type::Wildcard);
-            }
-            let bound = bound.resolved();
-            let upper = if variables.expanding(ty) || mentions_cast_variable(&bound, ty) {
-                bound.erased()
-            } else {
-                cast_projection(&bound, high, CastVariables::Expanding(ty, &variables))
-                    .unwrap_or_else(|| (*bound).clone())
-            };
-            Some(wildcard(ty, upper, high))
-        }
-        Type::Capture(c) => Some(match &c.wildcard {
-            Type::Extends(t) | Type::Super(t) => wildcard(
-                &c.wildcard,
-                cast_projection(t, high, variables).unwrap_or_else(|| (**t).clone()),
-                high,
-            ),
-            _ => Type::Wildcard,
-        }),
-        Type::Extends(t) | Type::Super(t) => {
-            cast_projection(t, high, variables).map(|b| wildcard(ty, b, high))
-        }
-        Type::Parameterized(name, args) => {
-            let mut projected = None;
-            for (i, arg) in args.iter().enumerate() {
-                if let Some(t) = cast_projection(arg, high, variables) {
-                    projected.get_or_insert_with(|| args.clone())[i] = t;
-                }
-            }
-            projected.map(|args| Type::Parameterized(name.clone(), args))
-        }
-        Type::Member(owner, inner) => {
-            match (
-                cast_projection(owner, high, variables),
-                cast_projection(inner, high, variables),
-            ) {
-                (None, None) => None,
-                (outer, member) => Some(Type::Member(
-                    outer.map(Box::new).unwrap_or_else(|| owner.clone()),
-                    member.map(Box::new).unwrap_or_else(|| inner.clone()),
-                )),
-            }
-        }
-        _ => None,
-    }
-}
-
-fn cast_argument_forms(arg: &Type) -> impl Iterator<Item = std::borrow::Cow<'_, Type>> {
-    use std::borrow::Cow;
-    let high = cast_projection(arg, true, CastVariables::Preserve);
-    let low = high
-        .as_ref()
-        .and_then(|h| cast_projection(arg, false, CastVariables::Preserve).filter(|l| l != h));
-    std::iter::once(high.map_or(Cow::Borrowed(arg), Cow::Owned)).chain(low.map(Cow::Owned))
-}
-
-fn cast_argument_bounds(ty: &Type) -> (Option<&Type>, Option<&Type>) {
-    match ty {
-        Type::Extends(t) => (None, Some(t)),
-        Type::Variable(_, t) => (None, Some(t)),
-        Type::Super(t) => (Some(t), None),
-        Type::Wildcard => (None, None),
-        Type::Capture(c) => (
-            match &c.wildcard {
-                Type::Super(t) => Some(t.as_ref()),
-                _ => None,
-            },
-            Some(&c.upper),
-        ),
-        _ => (Some(ty), Some(ty)),
-    }
-}
-
-fn within_cast_bound(
-    classes: &Classes<'_>,
-    lower: &Type,
-    upper: &Type,
-    argument: &Type,
-    active: &BoundCheck,
-) -> Result<bool> {
-    if assignable(classes, lower, upper)? {
-        return Ok(true);
-    }
-    // javac's notSoftSubtype casts from a type variable's upper bound; a
-    // recursive bound revisiting the same pair is not disjoint.
-    if let Type::Variable(_, bound) = lower {
-        let mut enclosing = Some(active);
-        while let Some(pair) = enclosing {
-            if same_type_reference(pair.variable, lower) && same_type_reference(pair.target, upper)
-            {
-                return Ok(true);
-            }
-            enclosing = pair.parent;
-        }
-        let pair = BoundCheck {
-            variable: lower,
-            target: upper,
-            parent: Some(active),
-        };
-        return reference_cast_in(
-            classes,
-            &upper_bound(&bound.resolved(), lower),
-            upper,
-            Some(&pair),
-        );
-    }
-    // A wildcard's or captured variable's variable bound is relaxed (javac's `relaxBound`).
-    if matches!(argument, Type::Extends(_) | Type::Capture(_))
-        && matches!(upper, Type::Variable(..))
-    {
-        let mut bound = std::rc::Rc::new(upper.clone());
-        while let Type::Variable(_, b) = &*bound {
-            bound = b.resolved();
-        }
-        let relaxed = cast_projection(&bound, true, CastVariables::Rewrite)
-            .unwrap_or_else(|| (*bound).clone());
-        return assignable(classes, lower, &relaxed);
-    }
-    if let Type::Variable(name, _) = argument {
-        if assignable(classes, lower, &replace_variable(upper, name, lower))? {
-            return Ok(true);
-        }
-        // relaxBound rewrites the variables of the bound to wildcards.
-        return match cast_projection(upper, true, CastVariables::Rewrite) {
-            Some(relaxed) => assignable(classes, lower, &relaxed),
-            None => Ok(false),
-        };
-    }
-    Ok(false)
-}
-
-fn cast_arguments_overlap(
-    classes: &Classes<'_>,
-    a: &Type,
-    b: &Type,
-    active: Option<&BoundCheck>,
-) -> Result<bool> {
-    let mut enclosing = active;
-    while let Some(pair) = enclosing {
-        if same_type_reference(pair.variable, a) && same_type_reference(pair.target, b) {
-            return Ok(true);
-        }
-        enclosing = pair.parent;
-    }
-    let pair = BoundCheck {
-        variable: a,
-        target: b,
-        parent: active,
-    };
-    if a == b {
-        return Ok(true);
-    }
-    let (a_min, a_max) = cast_argument_bounds(a);
-    let (b_min, b_max) = cast_argument_bounds(b);
-    let resolved = |t: &Type| match t {
-        Type::Variable(_, bound) => Some(bound.resolved()),
-        _ => None,
-    };
-    let a_bound = resolved(a);
-    let b_bound = resolved(b);
-    let a_max = a_bound.as_deref().or(a_max);
-    let b_max = b_bound.as_deref().or(b_max);
-    if a_min == Some(a) && b_min == Some(b) {
-        return Ok(false);
-    }
-    if let (Some(lower), Some(upper)) = (a_min, b_max)
-        && !within_cast_bound(classes, lower, upper, b, &pair)?
-    {
-        return Ok(false);
-    }
-    if let (Some(lower), Some(upper)) = (b_min, a_max)
-        && !within_cast_bound(classes, lower, upper, a, &pair)?
-    {
-        return Ok(false);
-    }
-    if let (None, Some(a), None, Some(b)) = (a_min, a_max, b_min, b_max) {
-        return reference_cast_in(classes, a, b, Some(&pair));
-    }
-    Ok(true)
-}
-
-pub(super) fn same_class_cast_arguments(
-    classes: &Classes<'_>,
-    source: &Type,
-    target: &Type,
-    active: Option<&BoundCheck>,
-) -> Result<bool> {
-    match (source, target) {
-        (Type::Member(owner, inner), Type::Member(other, member)) => {
-            Ok(same_class_cast_arguments(classes, owner, other, active)?
-                && same_class_cast_arguments(classes, inner, member, active)?)
-        }
-        (Type::Member(_, inner), other) | (other, Type::Member(_, inner)) => {
-            same_class_cast_arguments(classes, inner, other, active)
-        }
-        (Type::Parameterized(_, a), Type::Parameterized(_, b)) => {
-            if a.len() != b.len() {
-                return Ok(false);
-            }
-            for (a, b) in a.iter().zip(b) {
-                for left in cast_argument_forms(a) {
-                    for right in cast_argument_forms(b) {
-                        if !cast_arguments_overlap(classes, &left, &right, active)? {
-                            return Ok(false);
-                        }
-                    }
-                }
-            }
-            Ok(true)
-        }
-        _ => Ok(true),
-    }
-}
-
-fn projected_supertype_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
-    let (sub, sup, name) = match (source, target) {
-        (Type::Object(name), _) => (source, target, name),
-        (_, Type::Object(name)) => (target, source, name),
-        _ => return Ok(false),
-    };
-    // With no subtype arguments to infer, asSub only needs to check the projected supertype.
-    if !matches!(instance_type(classes, classes.get(name)?)?, Type::Object(_)) {
-        return Ok(false);
-    }
-    for high in [true, false] {
-        let Some(bound) = cast_projection(sup, high, CastVariables::Rewrite) else {
-            return Ok(false);
-        };
-        if !assignable(classes, sub, &bound)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// javac's `Types.asSub` for a type without wildcards: `class` instantiated so that its supertype is
-/// `ty`, with unconstrained parameters as `?`.
-fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<Option<Type>> {
-    fn unify(pattern: &Type, actual: &Type, vars: &mut Vec<Option<Type>>) -> bool {
-        match (pattern, actual) {
-            // A wildcard argument fails javac's `isSubtype(res, t)` check.
-            (Type::Variable(..), Type::Wildcard | Type::Extends(_) | Type::Super(_)) => false,
-            (Type::Variable(name, _), value) if name.starts_with("#sub.") => {
-                let index: usize = name["#sub.".len()..].parse().unwrap_or(usize::MAX);
-                match vars.get_mut(index) {
-                    Some(Some(prior)) => prior == value,
-                    Some(slot) => {
-                        *slot = Some(value.clone());
-                        true
-                    }
-                    None => false,
-                }
-            }
-            (Type::Parameterized(a, xs), Type::Parameterized(b, ys)) => {
-                a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| unify(x, y, vars))
-            }
-            (Type::Array(x), Type::Array(y)) => unify(x, y, vars),
-            (x, y) => x == y,
-        }
-    }
-    let (Type::Parameterized(name, args), Type::Parameterized(_, target_args)) =
-        (ty, instance_type(classes, class)?)
-    else {
-        return Ok(None);
-    };
-    if has_wildcard(args) {
-        return Ok(None);
-    }
-    let fresh: Vec<Type> = target_args
-        .iter()
-        .enumerate()
-        .map(|(i, arg)| match arg {
-            Type::Variable(_, bound) => Type::Variable(format!("#sub.{i}"), bound.clone()),
-            other => other.clone(),
-        })
-        .collect();
-    let declared = Type::Parameterized(class.name.clone(), fresh.clone());
-    let Some(base) = as_super(classes, &declared, name)? else {
-        return Ok(None);
-    };
-    let mut vars = vec![None; fresh.len()];
-    if !unify(&base, ty, &mut vars) {
-        return Ok(None);
-    }
-    Ok(Some(Type::Parameterized(
-        class.name.clone(),
-        vars.into_iter()
-            .map(|v| v.unwrap_or(Type::Wildcard))
-            .collect(),
-    )))
-}
-
-pub(super) fn compatible_cast_arguments(
-    classes: &Classes<'_>,
-    source: &Type,
-    target: &Type,
-    active: Option<&BoundCheck>,
-) -> Result<bool> {
-    // javac's `isCastable` compares a downcast's arguments with the source projected onto the
-    // target class.
-    if let Type::Parameterized(target_name, target_args) = target
-        && let Some(source_name) = source.class_name()
-        && classes.is_subtype(target_name, &source_name)?
-        && let Some(Type::Parameterized(_, sub_args)) =
-            as_sub(classes, source, classes.get(target_name)?)?
-    {
-        for (a, b) in target_args.iter().zip(&sub_args) {
-            if !cast_arguments_overlap(classes, a, b, active)? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-    let owner = classes.get(&source.class_name().ok_or("expected a class type")?)?;
-    let supers = classes.superclasses(&owner.name)?;
-    let interfaces = hierarchy::interfaces(owner, &supers, classes)?;
-    for class in std::iter::once(owner).chain(supers).chain(interfaces) {
-        if !class.signature.as_ref().is_some_and(|s| s.starts_with('<')) {
-            continue;
-        }
-        let args = |ty: Option<Type>| match ty {
-            Some(Type::Parameterized(_, a)) => Some(a),
-            Some(Type::Member(_, member)) => match *member {
-                Type::Parameterized(_, a) => Some(a),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(a) = args(as_super(classes, source, &class.name)?)
-            && let Some(b) = args(as_super(classes, target, &class.name)?)
-        {
-            if a.len() != b.len() {
-                return Ok(false);
-            }
-            for (a, b) in a.iter().zip(&b) {
-                if !cast_arguments_overlap(classes, a, b, active)? {
-                    return projected_supertype_cast(classes, source, target);
-                }
-            }
-        }
-    }
-    Ok(true)
-}
-
-pub(super) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
-    common_type(classes, inputs, &mut HashSet::default())
-}
-
-fn common_argument(classes: &Classes<'_>, args: &[Type], visiting: &mut HashSet<String>) -> Type {
-    let first = &args[0];
-    if args.iter().all(|arg| arg == first) {
-        return first.clone();
-    }
-    let mut args: Vec<_> = args.iter().collect();
-    // A capture bounded by another capture meets the others at its bound's bound.
-    for _ in 0..8 {
-        if !args.iter().any(|arg| matches!(arg, Type::Capture(_))) {
-            break;
-        }
-        args = args
-            .into_iter()
-            .map(|arg| match arg {
-                Type::Capture(c) => &c.upper,
-                other => other,
-            })
-            .collect();
-        if args.iter().all(|arg| *arg == args[0]) {
-            break;
-        }
-    }
-    if args.contains(&&Type::Wildcard) {
-        return Type::Wildcard;
-    }
-    if args.iter().any(|arg| matches!(arg, Type::Super(_))) {
-        if args.iter().any(|arg| matches!(arg, Type::Extends(_))) {
-            return Type::Wildcard;
-        }
-        let bounds: Vec<_> = args
-            .iter()
-            .map(|arg| match arg {
-                Type::Super(bound) => bound.as_ref(),
-                other => *other,
-            })
-            .collect();
-        return bounds
-            .iter()
-            .find(|t| {
-                bounds
-                    .iter()
-                    .all(|b| assignable(classes, t, b).unwrap_or(false))
-            })
-            .map_or(Type::Wildcard, |t| Type::Super(Box::new((**t).clone())));
-    }
-    let bounds: Vec<_> = args.into_iter().map(|t| t.clone().read_type()).collect();
-    // javac's `merge` keeps `? extends Object`.
-    match common_type(classes, &bounds, visiting) {
-        Some(upper) => Type::Extends(Box::new(upper)),
-        None => Type::Wildcard,
-    }
-}
-
-fn class_bound(t: &Type) -> Type {
-    match t {
-        Type::Variable(_, bound) => class_bound(&upper_bound(bound, t)),
-        Type::Capture(c) => class_bound(&c.upper),
-        t => t.clone(),
-    }
-}
-
-/// javac's `Subst.visitWildcardType`: `? extends` a wildcard is bounded by its upper bound.
-fn collapse_wildcards(t: &Type) -> Type {
-    match t {
-        Type::Parameterized(name, args) => {
-            Type::Parameterized(name.clone(), args.iter().map(collapse_wildcards).collect())
-        }
-        Type::Member(outer, inner) => Type::Member(
-            collapse_wildcards(outer).into(),
-            collapse_wildcards(inner).into(),
-        ),
-        Type::Array(element) => collapse_wildcards(element).array_of(1),
-        Type::Super(bound) => Type::Super(collapse_wildcards(bound).into()),
-        Type::Extends(bound) => match collapse_wildcards(bound) {
-            nested @ (Type::Extends(_) | Type::Wildcard) => nested,
-            bound => Type::Extends(bound.into()),
-        },
-        _ => t.clone(),
-    }
-}
-
-fn common_type(
-    classes: &Classes<'_>,
-    inputs: &[Type],
-    visiting: &mut HashSet<String>,
-) -> Option<Type> {
-    let first = inputs.first()?;
-    if inputs.iter().all(|t| t == first) {
-        return Some(first.clone());
-    }
-    // Type variables count as their upper bounds; javac's `lub` can also keep a shared bound variable.
-    if inputs
-        .iter()
-        .any(|t| matches!(t, Type::Variable(..) | Type::Capture(_)))
-    {
-        let bounds: Vec<Type> = inputs.iter().map(class_bound).collect();
-        return common_type(classes, &bounds, visiting);
-    }
-    if let Type::Array(_) = first
-        && let Some(components) = inputs
-            .iter()
-            .map(|t| match t {
-                Type::Array(element) if element.reference() => Some((**element).clone()),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-    {
-        return Some(common_type(classes, &components, visiting)?.array_of(1));
-    }
-    if inputs.iter().any(|t| matches!(t, Type::Array(_))) {
-        let mut bounds = Vec::new();
-        for name in ["java/io/Serializable", "java/lang/Cloneable"] {
-            let bound = Type::Object(name.into());
-            if inputs
-                .iter()
-                .all(|t| assignable(classes, t, &bound).unwrap_or(false))
-            {
-                bounds.push(bound);
-            }
-        }
-        return Some(Type::from_bounds(bounds));
-    }
-    let mut owners = Vec::new();
-    for bound in first
-        .intersection_bounds()
-        .unwrap_or(std::slice::from_ref(first))
-    {
-        let class = classes.find(&bound.class_name()?).ok()??;
-        let supers = classes.superclasses(&class.name).ok()?;
-        let interfaces = hierarchy::interfaces(class, &supers, classes).ok()?;
-        for owner in std::iter::once(class).chain(supers).chain(interfaces) {
-            if owners.iter().any(|c: &&Class| c.name == owner.name) {
-                continue;
-            }
-            let erased = Type::Object(owner.name.clone());
-            if inputs
-                .iter()
-                .all(|t| assignable(classes, t, &erased).unwrap_or(false))
-            {
-                owners.push(owner);
-            }
-        }
-    }
-    let mut minimal = Vec::new();
-    for owner in &owners {
-        if owners.iter().any(|c| {
-            c.name != owner.name && classes.is_subtype(&c.name, &owner.name).unwrap_or(false)
-        }) {
-            continue;
-        }
-        let projections = inputs
-            .iter()
-            .map(|t| as_super(classes, t, &owner.name).ok().flatten())
-            .map(|t| t.map(|t| collapse_wildcards(&t)))
-            .collect::<Option<Vec<_>>>()?;
-        if inputs
-            .iter()
-            .all(|t| assignable(classes, t, &projections[0]).unwrap_or(false))
-        {
-            minimal.push(projections[0].clone());
-            continue;
-        }
-        // Member types of one enclosing parameterization merge their own arguments.
-        let members = projections
-            .iter()
-            .map(|t| match t {
-                Type::Member(outer, inner) => Some((&**outer, (**inner).clone())),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()
-            .filter(|parts| parts.iter().all(|(outer, _)| *outer == parts[0].0));
-        let outer = members.as_ref().map(|parts| parts[0].0.clone());
-        let projections = match members {
-            Some(parts) => parts.into_iter().map(|(_, inner)| inner).collect(),
-            None => projections,
-        };
-        let arg_lists = projections
-            .iter()
-            .map(|t| match t {
-                Type::Parameterized(_, args) => Some(args),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(arg_lists) = arg_lists else {
-            minimal.push(Type::Object(owner.name.clone()));
-            continue;
-        };
-        let arity = arg_lists[0].len();
-        if arg_lists.iter().any(|args| args.len() != arity) {
-            return None;
-        }
-        // javac's mergeCache: a pair of parameterizations already being merged yields `?`.
-        let pair = projections
-            .iter()
-            .map(Type::signature)
-            .collect::<Vec<_>>()
-            .join("|");
-        let args = if !visiting.insert(pair.clone()) {
-            vec![Type::Wildcard; arity]
-        } else {
-            let args = (0..arity)
-                .map(|i| {
-                    let column: Vec<_> = arg_lists.iter().map(|ts| ts[i].clone()).collect();
-                    common_argument(classes, &column, visiting)
-                })
-                .collect();
-            visiting.remove(&pair);
-            args
-        };
-        let merged = Type::Parameterized(owner.name.clone(), args);
-        minimal.push(match outer {
-            Some(outer) => Type::Member(Box::new(outer), Box::new(merged)),
-            None => merged,
-        });
-    }
-    // javac's closureMin: classes, then interfaces, each by descending rank, then name.
-    order_intersection(classes, &mut minimal);
-    Some(Type::from_bounds(minimal))
 }
 
 #[derive(Clone)]

@@ -6,45 +6,14 @@ mod unimplemented;
 use super::*;
 use crate::classpath::DuplicateMethod;
 use crate::diagnostics::print_types;
-use crate::signature::{formals, ty};
+use crate::types::{Member, Signature};
 use overrides::declared_problem;
 use returns::Inheritance;
 pub(super) use returns::{class_label, missing_method};
 use std::cell::OnceCell;
 pub(super) use unimplemented::{first_unimplemented_abstract, overridden_in, override_clash};
 
-struct Signature {
-    throws: Vec<Type>,
-    result: Type,
-    params: Vec<Type>,
-    /// `params` with wildcards bounded by their formal's bound made unbounded.
-    keys: Vec<Type>,
-    bounds: Vec<Vec<Type>>,
-    names: Vec<String>,
-}
-
 impl Signature {
-    fn same(&self, other: &Self) -> bool {
-        same_types(&self.keys, &other.keys) && self.same_bounds(other)
-    }
-    fn same_bounds(&self, other: &Self) -> bool {
-        self.bounds.len() == other.bounds.len()
-            && self
-                .bounds
-                .iter()
-                .zip(&other.bounds)
-                .all(|(a, b)| same_bounds(a, b))
-    }
-    fn subsignature(&self, other: &Self) -> bool {
-        self.same(other)
-            || self.bounds.is_empty()
-                && self.params.len() == other.params.len()
-                && self
-                    .params
-                    .iter()
-                    .zip(&other.params)
-                    .all(|(a, b)| same_type(a, &b.erased()))
-    }
     fn params_text(&self, classes: &Classes<'_>) -> String {
         self.types_text(classes, &self.params)
     }
@@ -79,100 +48,6 @@ impl Signature {
     }
 }
 
-/// javac's `containsTypeEquivalent`: `? extends B` and `?` are the same argument when the
-/// formal's bound is a subtype of B.
-fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
-    match t {
-        Type::Parameterized(name, args) => {
-            let formals = classes
-                .get(name)
-                .ok()
-                .and_then(|class| class.signature.as_deref())
-                .and_then(formals)
-                .map(|(parameters, _)| parameters)
-                .unwrap_or_default();
-            // The formals in a bound stand for any type, so a wildcard covers them.
-            let wildcards: crate::signature::Bindings<'_> = formals
-                .iter()
-                .map(|(name, _)| (*name, Type::Wildcard))
-                .collect();
-            let args = args
-                .iter()
-                .enumerate()
-                .map(|(i, arg)| match arg {
-                    Type::Extends(bound)
-                        if formals.get(i).is_some_and(|(_, bounds)| {
-                            bounds.iter().any(|sig| {
-                                ty(&mut &**sig, &wildcards).is_some_and(|declared| {
-                                    cast_assignable(classes, &declared, bound).unwrap_or(false)
-                                })
-                            })
-                        }) =>
-                    {
-                        Type::Wildcard
-                    }
-                    other => unbounded_wildcards(classes, other),
-                })
-                .collect();
-            Type::Parameterized(name.clone(), args)
-        }
-        Type::Array(item) => Type::Array(unbounded_wildcards(classes, item).into()),
-        Type::Extends(bound) => Type::Extends(unbounded_wildcards(classes, bound).into()),
-        Type::Super(bound) => Type::Super(unbounded_wildcards(classes, bound).into()),
-        Type::Member(outer, inner) => Type::Member(
-            unbounded_wildcards(classes, outer).into(),
-            unbounded_wildcards(classes, inner).into(),
-        ),
-        other => other.clone(),
-    }
-}
-
-pub(super) fn same_types(a: &[Type], b: &[Type]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_type(a, b))
-}
-
-fn same_bounds(a: &[Type], b: &[Type]) -> bool {
-    fn interface_bounds(bounds: &[Type]) -> &[Type] {
-        match bounds {
-            [Type::Object(name), rest @ ..] if name == "java/lang/Object" => rest,
-            _ => bounds,
-        }
-    }
-    let (a, b) = if a.len() > 1 && b.len() > 1 {
-        (interface_bounds(a), interface_bounds(b))
-    } else {
-        (a, b)
-    };
-    a.len() == b.len() && a.iter().all(|t| b.iter().any(|u| same_type(t, u)))
-}
-
-pub(super) fn same_type(a: &Type, b: &Type) -> bool {
-    match (a, b) {
-        (Type::Variable(a, _), Type::Variable(b, _)) => a == b,
-        (Type::Wildcard, Type::Extends(t)) | (Type::Extends(t), Type::Wildcard) => {
-            matches!(t.as_ref(),Type::Object(n) if n=="java/lang/Object")
-        }
-        (Type::Array(a), Type::Array(b))
-        | (Type::Extends(a), Type::Extends(b))
-        | (Type::Super(a), Type::Super(b)) => same_type(a, b),
-        (Type::Parameterized(a, x), Type::Parameterized(b, y)) => a == b && same_types(x, y),
-        (Type::Member(a, x), Type::Member(b, y)) => same_type(a, b) && same_type(x, y),
-        (Type::Member(outer, inner), t) | (t, Type::Member(outer, inner))
-            if **outer == outer.erased() =>
-        {
-            same_type(inner, t)
-        }
-        (Type::Intersection(a), Type::Intersection(b)) => same_bounds(a, b),
-        _ => a == b,
-    }
-}
-
-struct Member<'a> {
-    owner: &'a Class,
-    method: &'a Method,
-    signature: OnceCell<Option<Signature>>,
-}
-
 impl<'a> Member<'a> {
     /// The method's name, or the enum declaration for javac's generated `values`/`valueOf` trees.
     fn site(&self) -> usize {
@@ -185,14 +60,6 @@ impl<'a> Member<'a> {
             },
             |s| s.name,
         )
-    }
-
-    fn new(owner: &'a Class, method: &'a Method) -> Self {
-        Self {
-            owner,
-            method,
-            signature: OnceCell::new(),
-        }
     }
 
     fn name(&self, classes: &Classes<'_>) -> String {
@@ -209,126 +76,6 @@ impl<'a> Member<'a> {
     }
     fn erased_matches(&self, other: &Self) -> bool {
         self.method.same_erased_parameters(other.method)
-    }
-    fn signature(&self, classes: &Classes<'_>, receiver: &Type) -> Option<&Signature> {
-        self.signature
-            .get_or_init(|| self.adapt(classes, receiver, "M"))
-            .as_ref()
-    }
-    fn adapt(
-        &self,
-        classes: &Classes<'_>,
-        receiver: &Type,
-        variable_prefix: &str,
-    ) -> Option<Signature> {
-        let declared_params = self
-            .method
-            .params
-            .get(generics::hidden_parameters(self.owner, self.method)..)?;
-        let exceptions = || {
-            self.method
-                .exceptions
-                .iter()
-                .cloned()
-                .map(Type::Object)
-                .collect()
-        };
-        let plain = |erase: bool| {
-            let params: Vec<Type> = declared_params
-                .iter()
-                .map(|(_, t)| if erase { t.erased() } else { t.clone() })
-                .collect();
-            Signature {
-                throws: exceptions(),
-                result: if erase {
-                    self.method.ret.erased()
-                } else {
-                    self.method.ret.clone()
-                },
-                keys: params.clone(),
-                params,
-                bounds: vec![],
-                names: vec![],
-            }
-        };
-        let Some(sig) = self.method.binary_signature.as_deref() else {
-            return Some(plain(false));
-        };
-        let projected = generics::as_super(classes, receiver, &self.owner.name).ok()??;
-        if self.method.flags & STATIC == 0
-            && self
-                .owner
-                .signature
-                .as_deref()
-                .is_some_and(|s| s.starts_with('<'))
-            && matches!(projected, Type::Object(_))
-        {
-            return Some(plain(true));
-        }
-        let mut vars = generics::bindings(classes, self.owner, &projected).ok()?;
-        if self.owner.enclosing.is_some() && self.owner.hierarchy_sites.is_some() {
-            for (name, t) in generics::lexical_parameters(classes, self.owner)? {
-                vars.entry(name).or_insert(t);
-            }
-        }
-        let (parameters, rest) = formals(sig).unwrap_or_else(|| (vec![], sig));
-        let mut names = vec![];
-        for (name, _) in &parameters {
-            vars.remove(name);
-        }
-        let declared =
-            crate::signature::resolve_parameters(&parameters, vars.clone(), "", &|_| None)?;
-        for (i, (name, _)) in parameters.iter().enumerate() {
-            names.push((*name).into());
-            vars.insert(
-                name,
-                Type::Variable(
-                    format!("#{variable_prefix}{i}#"),
-                    declared.get(name)?.erased().into(),
-                ),
-            );
-        }
-        let mut bounds = vec![];
-        let scoped = generics::ScopedBounds::from_site(self.owner, self.method, || Some(projected));
-        for (name, list) in &parameters {
-            bounds.push(scoped.resolve(classes, name, list, &vars)?);
-        }
-        for ((name, _), limits) in parameters.iter().zip(&bounds) {
-            if let Some(Type::Variable(_, bound)) = vars.get_mut(*name) {
-                **bound = Type::from_bounds(limits.clone());
-            }
-        }
-        let mut rest = rest.strip_prefix('(')?;
-        let mut params = vec![];
-        while !rest.starts_with(')') {
-            params.push(ty(&mut rest, &vars)?);
-        }
-        if params.len() != declared_params.len() {
-            return None;
-        }
-        let mut rest = &rest[1..];
-        let result = ty(&mut rest, &vars)?;
-        let throws = if rest.starts_with('^') {
-            let mut types = vec![];
-            while let Some(next) = rest.strip_prefix('^') {
-                rest = next;
-                types.push(ty(&mut rest, &vars)?);
-            }
-            types
-        } else {
-            exceptions()
-        };
-        Some(Signature {
-            throws,
-            result,
-            keys: params
-                .iter()
-                .map(|t| unbounded_wildcards(classes, t))
-                .collect(),
-            params,
-            bounds,
-            names,
-        })
     }
 }
 
@@ -376,7 +123,7 @@ pub(super) fn descriptor_conflict(
     };
     let mut descriptors = Vec::new();
     for &(owner, method) in methods {
-        let receiver = generics::instance_type(classes, owner)?;
+        let receiver = types::instance_type(classes, owner)?;
         let sig = Member::new(owner, method)
             .adapt(classes, &receiver, "M")
             .ok_or("invalid descriptor signature")?;
@@ -524,22 +271,6 @@ pub(super) fn inherited_subsignature(
     inherited_signatures_match(classes, receiver, a, b, Signature::subsignature)
 }
 
-pub(crate) fn declared_subsignature(
-    classes: &Classes<'_>,
-    class: &Class,
-    method: &Method,
-    owner: &Class,
-    inherited: &Method,
-) -> bool {
-    let Ok(site) = generics::instance_type(classes, class) else {
-        return false;
-    };
-    Member::new(class, method)
-        .signature(classes, &site)
-        .zip(Member::new(owner, inherited).signature(classes, &site))
-        .is_some_and(|(a, b)| a.subsignature(b))
-}
-
 pub(super) fn adapted_return(
     classes: &Classes<'_>,
     receiver: &Type,
@@ -565,7 +296,7 @@ pub(super) fn adapted_return(
     let declaration = classes
         .is_subtype(&class.name, &owner.name)
         .unwrap_or(false)
-        .then(|| generics::instance_type(classes, class).ok())
+        .then(|| types::instance_type(classes, class).ok())
         .flatten()
         .filter(|site| site != receiver);
     declaration.is_some_and(|site| holds(&site)) || holds(receiver)
@@ -631,7 +362,7 @@ pub(crate) fn check_duplicate_methods(
     let cache = OnceCell::new();
     let receiver = || {
         cache
-            .get_or_init(|| generics::instance_type(classes, owner))
+            .get_or_init(|| types::instance_type(classes, owner))
             .as_ref()
             .map_err(Clone::clone)
     };
@@ -762,8 +493,8 @@ fn duplicate(
     let name = classes.qualified_name(&class.name);
     let varargs = (m.method.flags ^ prior.method.flags) & VARARGS != 0;
     // javac's non-strict `hasSameArgs` matches a later generic method with a plain one.
-    let same =
-        a.same(b) || !a.bounds.is_empty() && b.bounds.is_empty() && same_types(&a.keys, &b.keys);
+    let same = a.same(b)
+        || !a.bounds.is_empty() && b.bounds.is_empty() && types::same_types(&a.keys, &b.keys);
     let kind = if !varargs && same {
         DuplicateMethod::Hidden
     } else {
@@ -891,8 +622,7 @@ pub(crate) fn bound_conflict(
         let Some(owner) = classes.find(&name)? else {
             return Ok(None);
         };
-        let actual =
-            generics::capture_at(classes, bound.clone(), std::ptr::from_ref(bound) as usize);
+        let actual = types::capture_at(classes, bound.clone(), std::ptr::from_ref(bound) as usize);
         roots.push(owner.name.clone());
         // javac's members closure of the bound class sees a repeated interface last.
         pending.retain(|p: &&Class| p.name != owner.name);
@@ -987,7 +717,7 @@ pub(super) fn check(
     raw: bool,
 ) -> Result<ClashDiagnostics> {
     let mut groups = Groups::default();
-    let receiver = generics::instance_type(classes, class)?;
+    let receiver = types::instance_type(classes, class)?;
     let mut errors = vec![];
     let mut implementations = vec![];
     let mut override_errors = vec![];
@@ -1004,7 +734,7 @@ pub(super) fn check(
     let generic_class = |c: &Class| {
         c.signature.as_deref().is_some_and(|s| s.starts_with('<'))
             || c.outer_instance().is_some()
-                && matches!(generics::instance_type(classes, c), Ok(Type::Member(..)))
+                && matches!(types::instance_type(classes, c), Ok(Type::Member(..)))
     };
     let generic_supers = &inherited[..inherited
         .iter()
@@ -1321,7 +1051,7 @@ pub(super) fn check(
     let mut ranks = HashMap::default();
     implementations.sort_by_cached_key(|(owner, index, _)| {
         (
-            std::cmp::Reverse(generics::hierarchy_rank(classes, &owner.name, &mut ranks)),
+            std::cmp::Reverse(types::hierarchy_rank(classes, &owner.name, &mut ranks)),
             classes.qualified_name(&owner.name),
             *index,
         )
@@ -1341,7 +1071,7 @@ pub(super) fn check(
                 .as_deref()
                 .is_some_and(|p| p != "java/lang/Object"))
     {
-        let mut parents = generics::direct_parents(classes, class, &receiver)?;
+        let mut parents = types::direct_parents(classes, class, &receiver)?;
         if class.parent.is_some() {
             parents.rotate_left(1);
         }

@@ -31,7 +31,7 @@ pub(in crate::compile) fn first_unimplemented_abstract(
     let finder = Finder {
         classes,
         origin,
-        site: generics::instance_type(classes, origin).ok()?,
+        site: types::instance_type(classes, origin).ok()?,
     };
     let (owner, method) = finder.first(origin, 0)?;
     Some(missing_method(classes, origin, owner, method, raw))
@@ -49,7 +49,7 @@ pub(in crate::compile) fn overridden_in(
     if method.flags & STATIC != 0 || method.name.starts_with('<') {
         return false;
     }
-    let Ok(site) = generics::instance_type(classes, origin) else {
+    let Ok(site) = types::instance_type(classes, origin) else {
         return false;
     };
     let finder = Finder {
@@ -264,7 +264,7 @@ impl<'a> Finder<'a, '_> {
                     continue;
                 };
                 if a.subsignature(&b) || b.subsignature(&a) {
-                    let compatible = same_type(&a.result, &b.result)
+                    let compatible = types::same_type(&a.result, &b.result)
                         || a.result.reference()
                             && b.result.reference()
                             && (returns::can_return(classes, &a, &b)
@@ -474,7 +474,7 @@ impl<'a> Finder<'a, '_> {
             && classes
                 .is_subtype(&this.0.name, &other.0.name)
                 .unwrap_or(false)
-            && let Ok(site) = generics::instance_type(classes, this.0)
+            && let Ok(site) = types::instance_type(classes, this.0)
             && let Some((mt, ot)) = self.signatures(&site, this, other)
             && mt.subsignature(&ot)
             && (!check_result || returns::can_return(classes, &mt, &ot))

@@ -253,7 +253,7 @@ impl Operand {
         } else if erased == Some(CLASS) {
             if let Some(found) = &self.ty
                 && (found.class_name().as_deref() != Some(CLASS)
-                    || !crate::compile::assignable(classes, found, expected)?)
+                    || !crate::types::assignable(classes, found, expected)?)
             {
                 return Ok(Some(incompatible(classes, found, expected)));
             } else if !matches!(expr, Expr::ClassLiteral(..)) {
@@ -263,7 +263,7 @@ impl Operand {
             && classes.find(name)?.is_some_and(|c| c.flags & ENUM != 0)
         {
             if let Some(found) = &self.ty
-                && !crate::compile::assignable(classes, found, expected)?
+                && !crate::types::assignable(classes, found, expected)?
             {
                 return Ok(Some(incompatible(classes, found, expected)));
             } else if !self.enum_constant {
@@ -294,9 +294,9 @@ fn constant_compatible(
     if let Some(value) = constant {
         return Ok(value.into_field(expected).is_some());
     }
-    Ok(crate::compile::assignable(classes, found, expected)?
-        || crate::compile::unboxed(found)
-            .map(|p| crate::compile::assignable(classes, &p, expected))
+    Ok(crate::types::assignable(classes, found, expected)?
+        || crate::types::unboxed(found)
+            .map(|p| crate::types::assignable(classes, &p, expected))
             .transpose()?
             .unwrap_or(false))
 }
@@ -413,7 +413,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             return Ok(None);
         }
         let found = Type::Object(class.name.clone());
-        if !crate::compile::assignable(self.classes, &found, expected)? {
+        if !crate::types::assignable(self.classes, &found, expected)? {
             let problem = Problem::Incompatible(self.print(&found), self.print(expected), false);
             self.report(site.name_offset, problem);
             return Ok(None);
@@ -684,7 +684,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
             if !self.resolved(ty)? {
                 return Ok(AttributedOperand::Invalid);
             }
-            let argument = match crate::compile::wrapper(ty) {
+            let argument = match crate::types::wrapper(ty) {
                 Some((wrapper, _)) => Type::Object(wrapper.into()),
                 None if *ty == Type::Void => Type::Object("java/lang/Void".into()),
                 None => ty.clone(),
@@ -823,7 +823,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
                             name.clone(),
                             Some((
                                 owner.location_kind(),
-                                crate::compile::location_name(self.classes, owner, true),
+                                crate::diagnostics::location_name(self.classes, owner, true),
                             )),
                         ),
                     ),
@@ -913,7 +913,7 @@ impl<'u, 'c, 'e> Attribution<'u, 'c, 'e> {
         let location = scope
             .filter(|class| class.anonymous.is_none())
             .map(|class| {
-                let name = crate::compile::location_name(self.classes, class, false);
+                let name = crate::diagnostics::location_name(self.classes, class, false);
                 (class.location_kind(), name)
             });
         Ok(Member::Unbound(

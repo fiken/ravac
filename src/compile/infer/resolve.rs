@@ -222,7 +222,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             {
                 return Some(top.clone());
             }
-            return generics::common_reference_type(self.classes, &lower);
+            return types::common_reference_type(self.classes, &lower);
         }
         let upper: Vec<_> = var.upper.iter().filter(|t| proper(t)).cloned().collect();
         if var.throws
@@ -239,7 +239,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             );
             return Some(Type::Variable(var.name.clone(), upper));
         }
-        generics::glb(self.classes, upper)
+        types::glb(self.classes, upper)
     }
 
     /// Resolves every inference variable, returning the instantiation of each.
@@ -388,7 +388,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         .map(|t| substitute(t, &values))
                         .filter(proper)
                         .collect();
-                    value = generics::glb(self.classes, partial);
+                    value = types::glb(self.classes, partial);
                 }
                 if value.is_none() && self.vars[a].upper.iter().filter(|t| proper(t)).count() > 1 {
                     self.failure.get_or_insert((a, Bound::Upper, Bound::Upper));
@@ -421,25 +421,27 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                     } else {
                         let set = self.cycle(a, &remaining);
-                        let (solver, saved) = match self.clone().uninferred_cycle(&set, values.clone(), false) {
-                            Ok(solved) => solved,
-                            Err(_) => {
-                                // javac rolls the failed node back and instantiates it with
-                                // `instantiateAsUninferredVars` before it gives up.
-                                match self.clone().uninferred_cycle(&set, values, true) {
-                                    Err(Uninferred::Eq(value, bound)) => {
-                                        self.uninferred_failure = Some(Box::new((value, bound)));
+                        let (solver, saved) =
+                            match self.clone().uninferred_cycle(&set, values.clone(), false) {
+                                Ok(solved) => solved,
+                                Err(_) => {
+                                    // javac rolls the failed node back and instantiates it with
+                                    // `instantiateAsUninferredVars` before it gives up.
+                                    match self.clone().uninferred_cycle(&set, values, true) {
+                                        Err(Uninferred::Eq(value, bound)) => {
+                                            self.uninferred_failure =
+                                                Some(Box::new((value, bound)));
+                                        }
+                                        // `reportBoundError` for a fresh variable's bound.
+                                        Err(Uninferred::Upper(b)) => {
+                                            self.failure = Some((b, Bound::Upper, Bound::Upper));
+                                            self.uninferred_upper = true;
+                                        }
+                                        _ => {}
                                     }
-                                    // `reportBoundError` for a fresh variable's bound.
-                                    Err(Uninferred::Upper(b)) => {
-                                        self.failure = Some((b, Bound::Upper, Bound::Upper));
-                                        self.uninferred_upper = true;
-                                    }
-                                    _ => {}
+                                    return None;
                                 }
-                                return None;
-                            }
-                        };
+                            };
                         *self = solver;
                         values = saved;
                         remaining.retain(|r| !set.contains(r));
@@ -518,7 +520,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 && uppers
                     .iter()
                     .all(|t| matches!(t, Type::Object(_) | Type::Parameterized(..)))
-                && generics::glb(self.classes, uppers).is_none()
+                && types::glb(self.classes, uppers).is_none()
         })
     }
 
@@ -552,7 +554,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let value = if upper.is_empty() {
                 object()
             } else {
-                generics::glb(self.classes, upper).ok_or(Uninferred::Other)?
+                types::glb(self.classes, upper).ok_or(Uninferred::Other)?
             };
             values[a] = Some(value.clone());
             self.vars[a].eq.push(value);
@@ -652,7 +654,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let mut links = vec![];
         for &a in set {
             let link = std::rc::Rc::new(crate::syntax::VariableDeclaration::default());
-            let erased = generics::glb(
+            let erased = types::glb(
                 self.classes,
                 self.vars[a].upper.iter().map(Type::erased).collect(),
             )
@@ -677,7 +679,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 let upper = if upper.is_empty() {
                     object()
                 } else {
-                    generics::glb(self.classes, upper).ok_or(Some(a))?
+                    types::glb(self.classes, upper).ok_or(Some(a))?
                 };
                 Ok((
                     a,

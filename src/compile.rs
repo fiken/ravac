@@ -1,5 +1,4 @@
 mod analyzers;
-pub use analyzers::Analyzers;
 mod anonymous;
 mod local_classes;
 use crate::diagnostics::{CaptureKind, CaptureSites};
@@ -9,21 +8,17 @@ pub use calls::MethodOwners as SharedLookups;
 use class::*;
 pub use class::{ClassOutput, compile, compile_shared};
 mod clashes;
-pub(crate) use clashes::{
-    bound_conflict, check_duplicate_methods, declared_subsignature, overloads,
-};
+pub(crate) use clashes::{bound_conflict, check_duplicate_methods, overloads};
 mod conversions;
-mod erasure;
-pub(crate) use conversions::{unboxed, wrapper};
 mod enums;
+mod erasure;
 mod exceptions;
 mod expressions;
 pub(crate) use exceptions::Thrown;
 mod generics;
+mod hierarchy;
 mod infer;
 mod inferred_locals;
-pub(crate) use generics::{as_super_in_header, direct_parents, field_type};
-mod hierarchy;
 mod inner_statics;
 mod jumps;
 pub(crate) use hierarchy::{
@@ -64,6 +59,7 @@ pub use strings::{ConcatMode, resolve_constants};
 
 use crate::classfile::{self, AnnotationScope, Code, Held, Pool};
 use crate::syntax::*;
+use crate::types;
 
 fn late_argument(arg: &Expr) -> bool {
     match arg {
@@ -136,9 +132,10 @@ fn validate_type(
         // `Validator` on the tree.
         let written = sites.peek().map(|site| &site.ty).filter(|written| {
             matches!(written, Type::Parameterized(..))
-                && written.class_name().zip(outer.class_name()).is_some_and(|(w, o)| {
-                    w != o && classes.is_subtype(&w, &o).unwrap_or(false)
-                })
+                && written
+                    .class_name()
+                    .zip(outer.class_name())
+                    .is_some_and(|(w, o)| w != o && classes.is_subtype(&w, &o).unwrap_or(false))
         });
         match written.cloned() {
             Some(written) => validate_type(&written, classes, sites, diagnostics)?,
@@ -253,7 +250,7 @@ fn invalid_type_bound(
     formals: &[(&str, Vec<&str>)],
     args: &[Type],
 ) -> Result<Option<(usize, Type)>> {
-    let bindings = generics::bindings(classes, class, ty)?;
+    let bindings = types::bindings(classes, class, ty)?;
     let erroneous = class.erroneous_formals(None);
     for (index, ((name, bounds), arg)) in formals.iter().zip(args).enumerate() {
         if *arg == Type::Wildcard || erroneous.contains(&(index as u8)) {
@@ -261,7 +258,7 @@ fn invalid_type_bound(
         }
         for (bound_index, sig) in bounds.iter().enumerate() {
             let declared = |site: &Type, bindings: &crate::signature::Bindings<'_>| {
-                generics::declared_class_bound(classes, class, name, bound_index, site, bindings)
+                types::declared_class_bound(classes, class, name, bound_index, site, bindings)
             };
             let limit = match declared(ty, &bindings) {
                 Some(limit) => limit,
@@ -273,14 +270,14 @@ fn invalid_type_bound(
             }
             let captured_bound = || {
                 let mut captured =
-                    generics::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
+                    types::capture_at(classes, ty.clone(), std::ptr::from_ref(ty) as usize);
                 // Capture checks the inner formal against the enclosing declaration (Types.capture).
                 if let Type::Member(outer, _) = &mut captured {
                     let enclosing =
                         classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
-                    **outer = generics::instance_type(classes, enclosing)?;
+                    **outer = types::instance_type(classes, enclosing)?;
                 }
-                let bindings = generics::bindings(classes, class, &captured)?;
+                let bindings = types::bindings(classes, class, &captured)?;
                 if let Some(limit) = declared(&captured, &bindings) {
                     return Ok(limit);
                 }
@@ -300,337 +297,6 @@ fn invalid_type_bound(
         }
     }
     Ok(None)
-}
-
-pub(crate) fn assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
-    subtype_check(classes, actual, wanted, None, true, true)
-}
-
-/// Subtyping as javac's cast check uses it: supertypes by substitution, without capture.
-fn cast_assignable(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<bool> {
-    subtype_check(classes, actual, wanted, None, true, false)
-}
-
-struct BoundCheck<'a> {
-    variable: &'a Type,
-    target: &'a Type,
-    parent: Option<&'a BoundCheck<'a>>,
-}
-
-fn same_type_reference(a: &Type, b: &Type) -> bool {
-    if let (Type::Variable(left, x), Type::Variable(right, y)) = (a, b) {
-        if let Some(same_owner) = x.same_lexical_owner(y) {
-            return left == right && same_owner;
-        }
-        if x.same_declaration(y) {
-            return true;
-        }
-    }
-    a == b
-}
-
-fn equal_with_missing(classes: &Classes<'_>, a: &Type, b: &Type) -> bool {
-    if same_type_reference(a, b) || classes.missing_type(a) || classes.missing_type(b) {
-        return true;
-    }
-    match (a, b) {
-        (Type::Array(x), Type::Array(y))
-        | (Type::Extends(x), Type::Extends(y))
-        | (Type::Super(x), Type::Super(y)) => equal_with_missing(classes, x, y),
-        (Type::Parameterized(x, xs), Type::Parameterized(y, ys)) => {
-            x == y
-                && xs.len() == ys.len()
-                && xs
-                    .iter()
-                    .zip(ys)
-                    .all(|(u, v)| equal_with_missing(classes, u, v))
-        }
-        (Type::Member(x, u), Type::Member(y, v)) => {
-            equal_with_missing(classes, x, y) && equal_with_missing(classes, u, v)
-        }
-        _ => false,
-    }
-}
-
-/// A class type parameter whose bound is missing has javac's error type as its bound.
-fn erroneous_class_formal(
-    classes: &Classes<'_>,
-    name: &str,
-    bound: &crate::syntax::VariableBound,
-) -> bool {
-    let Some(class) = bound
-        .lexical_owner()
-        .and_then(|owner| classes.find(owner).ok().flatten())
-    else {
-        return false;
-    };
-    let erroneous = class.erroneous_formals(None);
-    !erroneous.is_empty()
-        && class
-            .signature
-            .as_deref()
-            .and_then(crate::signature::formals)
-            .and_then(|(formals, _)| formals.iter().position(|(n, _)| *n == name))
-            .is_some_and(|i| erroneous.contains(&(i as u8)))
-}
-
-fn subtype_check(
-    classes: &Classes<'_>,
-    actual: &Type,
-    wanted: &Type,
-    active: Option<&BoundCheck<'_>>,
-    allow_raw: bool,
-    capture: bool,
-) -> Result<bool> {
-    let subtype =
-        |from: &Type, to: &Type| subtype_check(classes, from, to, active, allow_raw, capture);
-    if same_type_reference(actual, wanted)
-        || classes.missing_type(actual)
-        || classes.missing_type(wanted)
-    {
-        return Ok(true);
-    }
-    match (actual, wanted) {
-        (Type::Variable(name, bound), _)
-            if wanted.reference()
-                && (bound.incomplete() || erroneous_class_formal(classes, name, bound)) =>
-        {
-            Ok(true)
-        }
-        (Type::Null, target) => Ok(target.reference()),
-        // javac's error type is a subtype of every reference type.
-        (Type::Capture(c), target)
-            if target.reference() && generics::erroneous_glb(classes, &c.upper)? =>
-        {
-            Ok(true)
-        }
-        (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
-        (_, Type::Capture(c)) => {
-            if let Type::Intersection(bounds) = actual {
-                for bound in bounds {
-                    if subtype(bound, wanted)? {
-                        return Ok(true);
-                    }
-                }
-            }
-            if let Type::Super(lower) = &c.wildcard
-                && subtype(actual, lower)?
-            {
-                return Ok(true);
-            }
-            match actual {
-                Type::Variable(_, bound) => {
-                    subtype(&generics::upper_bound(&bound.resolved(), actual), wanted)
-                }
-                _ => Ok(false),
-            }
-        }
-        (Type::Capture(c), target) => subtype(&c.upper, target),
-        (source, Type::Intersection(bounds)) => {
-            for bound in bounds {
-                if !subtype(source, bound)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        (Type::Intersection(bounds), target) => {
-            for bound in bounds {
-                if subtype(bound, target)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        (a, b) if a.numeric() && b.numeric() && a.numeric_kind() < b.numeric_kind() => Ok(true),
-        (Type::Byte, Type::Short) | (Type::Byte | Type::Char | Type::Short, Type::Int) => Ok(true),
-        (source, Type::Super(lower)) => subtype(source, lower),
-        (Type::Extends(upper), target) => subtype(upper, target),
-        (Type::Variable(_, bound), wanted) => {
-            let mut entry = active;
-            while let Some(check) = entry {
-                if check.variable == actual && check.target == wanted {
-                    return Ok(false);
-                }
-                entry = check.parent;
-            }
-            let check = BoundCheck {
-                variable: actual,
-                target: wanted,
-                parent: active,
-            };
-            subtype_check(
-                classes,
-                &generics::upper_bound(&bound.resolved(), actual),
-                wanted,
-                Some(&check),
-                allow_raw,
-                capture,
-            )
-        }
-        (_, Type::Member(outer, inner)) => {
-            let name = inner.class_name().ok_or("expected member class")?;
-            Ok(match generics::as_super(classes, actual, &name)? {
-                Some(Type::Member(owner, member)) => {
-                    subtype(&owner, outer)? && subtype(&member, inner)?
-                }
-                Some(Type::Object(_)) => allow_raw && wanted.reifiable(),
-                _ => false,
-            })
-        }
-        (
-            Type::Member(..) | Type::Parameterized(..) | Type::Object(_),
-            Type::Parameterized(target, args),
-        ) => Ok(match captured_as_super(classes, actual, target, capture)? {
-            Some(Type::Parameterized(_, got)) => {
-                if got.len() != args.len() {
-                    return Ok(false);
-                }
-                // Type argument containment requires subtyping without unchecked conversion.
-                let subtype = |from: &Type, to: &Type| {
-                    subtype_check(classes, from, to, active, false, capture)
-                };
-                for (i, (arg, bound)) in got.iter().zip(args).enumerate() {
-                    let compatible = match bound {
-                        Type::Wildcard => true,
-                        Type::Extends(t) => match arg {
-                            Type::Extends(a) => subtype(a, t)?,
-                            Type::Wildcard | Type::Super(_) => {
-                                matches!(t.as_ref(), Type::Object(n) if n == "java/lang/Object")
-                                    || match generics::wildcard_upper(classes, target, &got, i) {
-                                        Some(upper) => subtype(&upper, t)?,
-                                        None => false,
-                                    }
-                            }
-                            _ => subtype(arg, t)?,
-                        },
-                        Type::Super(t) => match arg {
-                            Type::Super(a) => subtype(t, a)?,
-                            _ => subtype(t, arg)?,
-                        },
-                        Type::Parameterized(name, _) if matches!(arg, Type::Parameterized(n, _) if n == name) => {
-                            subtype(arg, bound)? && subtype(bound, arg)?
-                        }
-                        t => {
-                            same_type_reference(arg, t)
-                                || classes.recover_missing && equal_with_missing(classes, arg, t)
-                        }
-                    };
-                    if !compatible {
-                        return Ok(false);
-                    }
-                }
-                true
-            }
-            // javac compares the enclosing types separately; a raw one holds any outer type.
-            Some(Type::Member(_, member)) => subtype(&member, wanted)?,
-            Some(Type::Object(_)) => allow_raw && args.iter().all(|t| *t == Type::Wildcard),
-            _ => false,
-        }),
-        (Type::Object(source) | Type::Parameterized(source, _), Type::Object(target)) => {
-            classes.is_subtype(source, target)
-        }
-        (Type::Member(_, inner), Type::Object(_)) => subtype(inner, wanted),
-        (Type::Array(a), Type::Array(b)) if a.reference() && b.reference() => subtype(a, b),
-        (Type::Array(_), Type::Object(target)) => Ok(matches!(
-            target.as_str(),
-            "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"
-        )),
-        _ => Ok(false),
-    }
-}
-
-/// JLS 4.10.2: the supertypes of a wildcard-parameterized type are those of its capture.
-fn captured_as_super(
-    classes: &Classes<'_>,
-    actual: &Type,
-    target: &str,
-    capture: bool,
-) -> Result<Option<Type>> {
-    match actual {
-        Type::Parameterized(name, args)
-            if capture && name != target && generics::has_wildcard(args) =>
-        {
-            let site = std::ptr::from_ref(actual) as usize;
-            let captured = generics::capture_at(classes, actual.clone(), site);
-            generics::as_super(classes, &captured, target)
-        }
-        _ => generics::as_super(classes, actual, target),
-    }
-}
-
-fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
-    reference_cast_in(classes, source, target, None)
-}
-
-fn reference_cast_in(
-    classes: &Classes<'_>,
-    source: &Type,
-    target: &Type,
-    active: Option<&BoundCheck>,
-) -> Result<bool> {
-    if !source.reference() {
-        return Ok(false);
-    }
-    if let Type::Intersection(bounds) = target {
-        for bound in bounds {
-            if !reference_cast_in(classes, source, bound, active)? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-    if cast_assignable(classes, source, target)? || cast_assignable(classes, target, source)? {
-        return Ok(true);
-    }
-    if let Type::Variable(_, upper) = source {
-        return reference_cast_in(
-            classes,
-            &generics::upper_bound(upper, source),
-            target,
-            active,
-        );
-    }
-    if let Type::Capture(capture) = source {
-        return reference_cast_in(classes, &capture.upper, target, active);
-    }
-    if let Type::Variable(_, upper) = target {
-        return reference_cast_in(
-            classes,
-            source,
-            &generics::upper_bound(upper, target),
-            active,
-        );
-    }
-    if let Type::Intersection(bounds) = source {
-        for bound in bounds {
-            if !reference_cast_in(classes, bound, target, active)? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-    if let (Type::Array(a), Type::Array(b)) = (source, target) {
-        return reference_cast_in(classes, a, b, active);
-    }
-    if matches!(
-        source,
-        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-    ) && matches!(
-        target,
-        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-    ) {
-        let left = source.class_name().unwrap();
-        let right = target.class_name().unwrap();
-        if left == right {
-            return generics::same_class_cast_arguments(classes, source, target, active);
-        }
-        if !hierarchy::may_share_subtype(classes, classes.get(&left)?, classes.get(&right)?)? {
-            return Ok(false);
-        }
-        return generics::compatible_cast_arguments(classes, source, target, active);
-    }
-    Ok(false)
 }
 
 /// An unresolved name or call gets the `null` type in place of javac's error type.
@@ -675,7 +341,7 @@ fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
 }
 
 fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
-    if !assignable(classes, actual, wanted)? {
+    if !types::assignable(classes, actual, wanted)? {
         return Err(format!(
             "expected {}, found {}",
             wanted.signature(),
@@ -1241,7 +907,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             self.declare("<outer>", &Type::Object(outer.into()))?;
         }
-        let hidden = generics::hidden_parameters(self.class, method);
+        let hidden = types::hidden_parameters(self.class, method);
         // javac does not validate the parameters of an anonymous class's synthetic constructor.
         let synthetic = method.name == "<init>" && self.class.anonymous.is_some();
         for (index, (name, ty)) in method.params.iter().enumerate() {
@@ -1670,7 +1336,7 @@ impl<'a, 'p> Context<'a, 'p> {
                             BodyError::IllegalQualifiedSuper(owner.name.clone()),
                         );
                         // javac attributes the qualifier against the superclass type.
-                        let site = generics::as_super(self.classes, &receiver, &owner.name)?
+                        let site = types::as_super(self.classes, &receiver, &owner.name)?
                             .unwrap_or_else(|| Type::Object(owner.name.clone()));
                         if let Some(at) = erasure::read_site(base) {
                             let depth = self.code.stack_depth();
@@ -1686,11 +1352,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         let outer = owner.outer_instance().ok_or_else(|| {
                             format!("{} does not take an enclosing instance", owner.name)
                         })?;
-                        let required =
-                            match generics::as_super(self.classes, &receiver, &owner.name)? {
-                                Some(Type::Member(enclosing, _)) => *enclosing,
-                                _ => Type::Object(outer.to_owned()),
-                            };
+                        let required = match types::as_super(self.classes, &receiver, &owner.name)?
+                        {
+                            Some(Type::Member(enclosing, _)) => *enclosing,
+                            _ => Type::Object(outer.to_owned()),
+                        };
                         let qualify = |this: &mut Self| -> Result<()> {
                             // javac attributes the qualifier against the enclosing type.
                             if this.diagnostics.is_some()
@@ -1699,8 +1365,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 let actual =
                                     this.deferring_read(base, |s| s.target_expr(base, &required))?;
                                 this.coerce_erased_read(base, &required)?;
-                                let actual =
-                                    generics::capture_conversion(this.classes, actual, base);
+                                let actual = types::capture_conversion(this.classes, actual, base);
                                 this.convert_assignment_at(&actual, &required, base, Some(at))?;
                                 this.check_not_null(None);
                                 return Ok(());
@@ -2308,7 +1973,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn lexical_instance_type(&self, class: &Class) -> Result<Type> {
         let scope =
             crate::diagnostics::where_clauses::Declaration(self.class, Some(self.lexical_method));
-        generics::instance_type_in(self.classes, class, Some(scope))
+        types::instance_type_in(self.classes, class, Some(scope))
     }
 
     fn constructor_placement(&mut self, offset: usize, error: ConstructorPlacement) {
@@ -2418,7 +2083,7 @@ impl<'a, 'p> Context<'a, 'p> {
             s.conditional_arm(&value.expr, ConditionalContext::Argument(ty))
         })?;
         self.coerce_erased_read(&value.expr, ty)?;
-        let actual = generics::capture_value(self.classes, actual, &value.expr);
+        let actual = types::capture_value(self.classes, actual, &value.expr);
         self.record_unchecked(&actual, ty, value.offset, None, true)?;
         self.convert_assignment(&actual, ty, &value.expr)
     }
@@ -2566,7 +2231,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.assignment_value_site = saved;
         let actual = actual?;
         self.coerce_erased_read(&value.expr, erased_target)?;
-        let actual = generics::capture_value(self.classes, actual, &value.expr);
+        let actual = types::capture_value(self.classes, actual, &value.expr);
         self.convert_assignment_at(&actual, ty, &value.expr, value.offset)
     }
 
@@ -2944,7 +2609,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !self.convertible(ty, target, true)?
                         && !(ty == &Type::Int && self.int_constant_fits(expr, target)?)
                     {
-                        let found = generics::capture_conversion(self.classes, ty.clone(), expr);
+                        let found = types::capture_conversion(self.classes, ty.clone(), expr);
                         self.report_body_error(
                             pos,
                             BodyError::TypeMismatch(found, target.clone()),
@@ -2983,7 +2648,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
         // javac's Gen generates each arm for the consumer's type, which may widen the conditional's.
-        if let Some(pt) = pt.filter(|pt| !self.probing_types && *pt != &ty && widens(&ty, pt)) {
+        if let Some(pt) =
+            pt.filter(|pt| !self.probing_types && *pt != &ty && types::widens(&ty, pt))
+        {
             self.within_code(&mut right_code, |s| {
                 s.coerce_erased_read(no, &ty)?;
                 s.coerce_arm(no, &right, pt)
@@ -3029,7 +2696,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         self.within_code(&mut right_code, |s| {
             s.coerce_erased_read(no, &ty)?;
-            let right = generics::capture_conversion(s.classes, right.clone(), no);
+            let right = types::capture_conversion(s.classes, right.clone(), no);
             s.convert_assignment_at(&right, &ty, no, arm_site(!reverse))
         })?;
         self.finals.merge(yes_state);
@@ -3037,13 +2704,13 @@ impl<'a, 'p> Context<'a, 'p> {
             || left != ty
                 && (left.reference() != ty.reference()
                     || left.numeric_kind() != ty.numeric_kind()
-                    || !assignable(self.classes, &left, &ty)?)
+                    || !types::assignable(self.classes, &left, &ty)?)
         {
             self.within_code(&mut left_code, |s| {
                 if let Some(read) = left_erased {
                     s.coerce_read(&read, &ty)?;
                 }
-                let left = generics::capture_conversion(s.classes, left.clone(), yes);
+                let left = types::capture_conversion(s.classes, left.clone(), yes);
                 s.convert_assignment_at(&left, &ty, yes, arm_site(reverse))
             })?;
         }
@@ -3063,7 +2730,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.numeric_constant(value, pt, self.pool);
             return Ok(());
         }
-        let primitive = conversions::unboxed(ty).unwrap_or_else(|| ty.clone());
+        let primitive = types::unboxed(ty).unwrap_or_else(|| ty.clone());
         if primitive != *ty {
             self.convert(ty, &primitive)?;
         }
@@ -3215,7 +2882,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Some(ty) => printer.print(ty.member_lookup_bound()),
-            None if raw => location_name(self.classes, owner, receiver.is_some()),
+            None if raw => {
+                crate::diagnostics::location_name(self.classes, owner, receiver.is_some())
+            }
             None => crate::diagnostics::TypePrinter::new(self.classes)
                 .qualified(false)
                 .print(&owner.declaration_type()),
@@ -3535,7 +3204,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.discard_failed_value(expr, ty) {
             return Ok(true);
         }
-        if generics::erroneous_glb(self.classes, ty.member_lookup_bound())? {
+        if types::erroneous_glb(self.classes, ty.member_lookup_bound())? {
             self.code.op(0x57, -1);
             return Ok(true);
         }
@@ -3768,7 +3437,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         self.code.op(0x57, -1);
                         return Ok(Member::Missing);
                     }
-                    let ty = generics::capture_receiver(self.classes, ty, base);
+                    let ty = types::capture_receiver(self.classes, ty, base);
                     let owner = if matches!(ty.member_lookup_bound(), Type::Array(_)) {
                         if name == "length" {
                             return Ok(Member::ArrayLength);
@@ -3980,7 +3649,7 @@ impl<'a, 'p> Context<'a, 'p> {
         usage: FieldUse,
         offset: Option<usize>,
     ) -> Result<Type> {
-        let (ty, erased) = generics::field_type(self.classes, owner, receiver, field)?;
+        let (ty, erased) = types::field_type(self.classes, owner, receiver, field)?;
         if erased
             && usage == FieldUse::Write
             && self.pool.emitting
@@ -4030,7 +3699,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.recover_access_error(offset, kind)?;
         if usage == FieldUse::Write && self.diagnostics.is_some() {
             self.inaccessible_write = match site {
-                Some(site) => Some(generics::field_type(self.classes, owner, site, field)?.0),
+                Some(site) => Some(types::field_type(self.classes, owner, site, field)?.0),
                 None => Some(field.ty.clone()),
             };
         }
@@ -4605,7 +4274,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(ty.clone());
         }
         let actual = if ty.captures_from(arg) {
-            generics::capture_conversion(self.classes, actual, arg)
+            types::capture_conversion(self.classes, actual, arg)
         } else {
             actual
         };
@@ -5006,7 +4675,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         }
                         return Ok(self.failed_call_value(context, &Type::Null, Some(site), None));
                     }
-                    let ty = generics::capture_receiver(self.classes, ty, expr);
+                    let ty = types::capture_receiver(self.classes, ty, expr);
                     let owner = if matches!(ty.member_lookup_bound(), Type::Array(_)) {
                         inaccessible_array = self.inaccessible_receiver_class(&ty)?.is_some();
                         if name == "clone" && args.is_empty() {
@@ -5531,7 +5200,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if owner.flags & INTERFACE != 0 {
                     let selected = receiver_type
                         .as_ref()
-                        .map(|ty| generics::as_super(self.classes, ty, &owner.name))
+                        .map(|ty| types::as_super(self.classes, ty, &owner.name))
                         .transpose()?
                         .flatten()
                         .unwrap_or_else(|| Type::Object(owner.name.clone()));
@@ -5667,9 +5336,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)
                 )
                 && target.erased().descriptor() != result.erased().descriptor()
-                && assignable(self.classes, &result, target)?
+                && types::assignable(self.classes, &result, target)?
             {
-                if !assignable(self.classes, &method.ret.erased(), &target.erased())? {
+                if !types::assignable(self.classes, &method.ret.erased(), &target.erased())? {
                     self.read_cast(target, &method.ret, site.map(|s| s.arguments))?;
                 }
                 return Ok(target.clone());
@@ -6022,7 +5691,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Switch(switch) => self.switch_value(switch, YieldContext::AnonymousQualifier),
             _ => {
                 let ty = self.expr(expr)?;
-                Ok(generics::capture_conversion(self.classes, ty, expr))
+                Ok(types::capture_conversion(self.classes, ty, expr))
             }
         }
     }
@@ -6083,7 +5752,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let argument_error = if !self.probing_types
             && matches!(receiver, Type::Parameterized(..) | Type::Member(..))
         {
-            let captured = generics::capture_conversion(self.classes, receiver.clone(), base);
+            let captured = types::capture_conversion(self.classes, receiver.clone(), base);
             self.qualifier_argument_error(&captured)?
         } else {
             None
@@ -6297,7 +5966,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if !known_instance {
             self.within_code(&mut base_code, |s| s.check_not_null(None));
         }
-        let parent = generics::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?;
+        let parent = types::as_super(self.classes, &receiver, inner.outer_instance().unwrap())?;
         let leaf = match types {
             Some(args) if !args.is_empty() => Type::Parameterized(binary.clone(), args.to_vec()),
             _ => Type::Object(binary.clone()),
@@ -6541,7 +6210,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let declared = class.declaration_type();
         let outer = qualifier
             .zip(class.outer_instance())
-            .and_then(|(q, outer)| generics::as_super(self.classes, q, outer).ok().flatten());
+            .and_then(|(q, outer)| types::as_super(self.classes, q, outer).ok().flatten());
         let ty = match outer {
             Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
                 let inner = match declared {
@@ -6590,7 +6259,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 None
             };
             receiver
-                .map(|ty| generics::as_super(self.classes, ty, name))
+                .map(|ty| types::as_super(self.classes, ty, name))
                 .transpose()?
                 .flatten()
         } else {
@@ -6835,7 +6504,7 @@ impl<'a, 'p> Context<'a, 'p> {
             let target = target.filter(|t| **t != Type::Wildcard && t.reference());
             let inference_target = match (enclosing, target) {
                 (Some(outer), Some(Type::Member(expected, leaf)))
-                    if !assignable(self.classes, outer, expected)? =>
+                    if !types::assignable(self.classes, outer, expected)? =>
                 {
                     Some(leaf.as_ref())
                 }
@@ -7055,8 +6724,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn redundant_cast(&self, source: &Type, target: &Type, site: CastSite) {
-        if source == target
-            && generics::capture_at(self.classes, source.clone(), site.cast) == *target
+        if source == target && types::capture_at(self.classes, source.clone(), site.cast) == *target
         {
             self.classes
                 .warnings
@@ -7313,7 +6981,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Converts the stacked left operand to the promoted type before the right one is evaluated,
     /// as javac's `Gen.visitBinary` does.
     fn promote_left(&mut self, left: &Type, right: &Type) -> Type {
-        let right = conversions::unboxed(right).unwrap_or_else(|| right.clone());
+        let right = types::unboxed(right).unwrap_or_else(|| right.clone());
         if !left.numeric() || !right.numeric() || left.numeric_kind() >= right.numeric_kind() {
             return left.clone();
         }
@@ -7629,7 +7297,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         };
         if let Some(parts) = parts
-            && conversions::unboxed(element).is_some()
+            && types::unboxed(element).is_some()
             && let Some(array_part) = self.abstract_rval(base, start, &array)?
         {
             let start = self.code.position();
@@ -8385,7 +8053,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && !matches!(array, Type::Array(_))
             && (array == Type::Void
                 || !array.reference()
-                || generics::as_super(self.classes, &array, "java/lang/Iterable")?.is_none())
+                || types::as_super(self.classes, &array, "java/lang/Iterable")?.is_none())
         {
             if array == Type::Void
                 && let Some(offset) = offset
@@ -8405,7 +8073,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // collection.
         if erroneous {
             let element = match &local.ty {
-                Some(ty) => match conversions::wrapper(ty) {
+                Some(ty) => match types::wrapper(ty) {
                     Some((class, _)) => Type::Object(class.into()),
                     None => ty.clone(),
                 },
@@ -8475,7 +8143,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 .borrow_mut()
                 .record_iterable(self.class, local.name_offset);
         }
-        let element = match generics::as_super(self.classes, collection, "java/lang/Iterable")? {
+        let element = match types::as_super(self.classes, collection, "java/lang/Iterable")? {
             Some(Type::Parameterized(_, args)) if args.len() == 1 => {
                 args.into_iter().next().unwrap().read_type()
             }
@@ -8507,7 +8175,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.warn_assignment(&element, ty, site, None)?;
         }
         if ty.reference() {
-            if !assignable(self.classes, &element, ty)? {
+            if !types::assignable(self.classes, &element, ty)? {
                 self.convert_at(&element, ty, site, None)?;
             } else if ty.erased() != Type::Object("java/lang/Object".into()) {
                 self.checkcast(ty)?;
@@ -8639,7 +8307,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Option<Type>> {
         let source = self
             .type_test_value(value, site.value)?
-            .map(|source| generics::capture_conversion(self.classes, source, value));
+            .map(|source| types::capture_conversion(self.classes, source, value));
         self.type_test_source.clone_from(&source);
         if self.classes.erroneous_type(ty)? {
             return Ok(None);
@@ -8684,7 +8352,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if binding.is_some()
             && self.classes.source_level < 21
             && let Some(source) = &source
-            && assignable(self.classes, source, ty)?
+            && types::assignable(self.classes, source, ty)?
         {
             Some((2, "unconditional.patterns.in.instanceof", 21))
         } else {
@@ -8698,7 +8366,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(source) = source else {
             return Ok(None);
         };
-        if !reference_cast(self.classes, &source, ty)? {
+        if !types::reference_cast(self.classes, &source, ty)? {
             self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
             return Ok(None);
         }
@@ -9302,7 +8970,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .ok();
         let plain = selector.is_some_and(|ty| {
             !ty.reference()
-                || conversions::wrapper_primitive(&ty).is_some()
+                || types::wrapper_primitive(&ty).is_some()
                 || ty.class_name().is_some_and(|name| {
                     self.classes
                         .get(&name)
@@ -9392,7 +9060,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn unbox_operand(&mut self, operand: &Type) -> Result<Type> {
-        if let Some(primitive) = conversions::unboxed(operand) {
+        if let Some(primitive) = types::unboxed(operand) {
             self.convert(operand, &primitive)?;
             Ok(primitive)
         } else {
@@ -9520,10 +9188,10 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let inverse = if left.reference() && right.reference() {
             if equality {
-                let left = generics::capture_conversion(self.classes, left, lhs);
-                let right = generics::capture_conversion(self.classes, right, rhs);
-                if !reference_cast(self.classes, &left, &right)?
-                    && !reference_cast(self.classes, &right, &left)?
+                let left = types::capture_conversion(self.classes, left, lhs);
+                let right = types::capture_conversion(self.classes, right, rhs);
+                if !types::reference_cast(self.classes, &left, &right)?
+                    && !types::reference_cast(self.classes, &right, &left)?
                 {
                     self.case_error(offset, BodyError::Incomparable(left, right))?;
                 }
@@ -9722,17 +9390,6 @@ pub fn synthetic_conflict(
     Ok(None)
 }
 
-/// Class name as rendered in javac's `compiler.misc.location`.
-pub(crate) fn location_name(classes: &Classes, owner: &Class, qualified: bool) -> String {
-    if let Some(local) = &owner.local {
-        local.name.clone()
-    } else if qualified {
-        classes.qualified_name(&owner.name)
-    } else {
-        crate::diagnostics::TypePrinter::new(classes).print(&owner.declaration_type())
-    }
-}
-
 struct BranchParameters {
     params: Vec<Type>,
     captured: Vec<infer::CapturedCall>,
@@ -9775,21 +9432,6 @@ pub(crate) enum AllocationOuter {
         enclosing: bool,
         qualifier: Option<(Code, Type)>,
     },
-}
-
-/// Primitive widening (JLS 5.1.2) between distinct numeric types.
-fn widens(from: &Type, to: &Type) -> bool {
-    if !from.numeric() || !to.numeric() {
-        return false;
-    }
-    match (from, to) {
-        (Type::Byte, Type::Short) => true,
-        (Type::Byte | Type::Short | Type::Char, Type::Byte | Type::Short | Type::Char) => false,
-        _ => {
-            from.numeric_kind() < to.numeric_kind()
-                || from.numeric_kind() == 0 && *to == Type::Int && *from != Type::Int
-        }
-    }
 }
 
 fn none_dereference() -> BodyError {

@@ -25,7 +25,7 @@ impl<'e> Deferred<'e> {
 
 impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn assignable(&self, s: &Type, t: &Type) -> bool {
-        assignable(self.classes, s, t).unwrap_or(false)
+        types::assignable(self.classes, s, t).unwrap_or(false)
     }
 
     /// ‹S → T› for a method argument. javac's `MethodResultInfo.U` checks a captured
@@ -45,15 +45,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.step()?;
         if proper(s) && proper(t) {
             if !self.assignable(s, t)
-                && conversions::unchecked_conversion(self.classes, s, t).unwrap_or(false)
+                && types::unchecked_conversion(self.classes, s, t).unwrap_or(false)
             {
-                self.unchecked |=
-                    conversions::unchecked_warning(self.classes, s, t).unwrap_or(true);
+                self.unchecked |= types::unchecked_warning(self.classes, s, t).unwrap_or(true);
                 return Ok(());
             }
             let ok = self.assignable(s, t)
                 || boxed(s).is_some_and(|b| self.assignable(&b, t))
-                || conversions::unboxed(s)
+                || types::unboxed(s)
                     .is_some_and(|p| p == *t || (t.numeric() && self.assignable(&p, t)));
             return if ok { Ok(()) } else { Err(()) };
         }
@@ -71,7 +70,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             && ivar(s).is_none()
             && !matches!(s, Type::Parameterized(..))
             && matches!(
-                generics::as_super(self.classes, s, name),
+                types::as_super(self.classes, s, name),
                 Ok(Some(Type::Object(_)))
             )
         {
@@ -82,7 +81,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             && let Type::Parameterized(name, _) = te.as_ref()
             && let Type::Array(se) = s
             && matches!(
-                generics::as_super(self.classes, se, name),
+                types::as_super(self.classes, se, name),
                 Ok(Some(Type::Object(_)))
             )
         {
@@ -160,7 +159,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             }
             Type::Member(outer, inner) => {
                 let name = inner.class_name().ok_or(())?;
-                let projected = generics::as_super(self.classes, s, &name).map_err(|_| ())?;
+                let projected = types::as_super(self.classes, s, &name).map_err(|_| ())?;
                 match projected {
                     Some(Type::Member(parent, member)) => {
                         self.subtype(&parent, outer)?;
@@ -242,13 +241,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     pub(super) fn supertype(&self, s: &Type, name: &str) -> Option<Type> {
         match s {
             Type::Variable(_, bound) if ivar(s).is_none() => {
-                self.supertype(&generics::upper_bound(&bound.resolved(), s), name)
+                self.supertype(&types::upper_bound(&bound.resolved(), s), name)
             }
             Type::Intersection(bs) => bs.iter().find_map(|b| self.supertype(b, name)),
             Type::Member(_, inner) if inner.class_name().as_deref() == Some(name) => {
                 Some((**inner).clone())
             }
-            _ => generics::as_super(self.classes, s, name).ok()?,
+            _ => types::as_super(self.classes, s, name).ok()?,
         }
     }
 
@@ -299,7 +298,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹S = T› (JLS 18.2.4).
     pub(in crate::compile) fn equal(&mut self, s: &Type, t: &Type) -> Outcome {
         self.step()?;
-        if same_type_reference(s, t) {
+        if types::same_type_reference(s, t) {
             return Ok(());
         }
         if let Some(a) = ivar(s) {
@@ -309,7 +308,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return self.incorporating(|s_| s_.add_eq(a, s.clone()));
         }
         if proper(s) && proper(t) {
-            if self.classes.recover_missing && super::equal_with_missing(self.classes, s, t) {
+            if self.classes.recover_missing && types::equal_with_missing(self.classes, s, t) {
                 return Ok(());
             }
             return Err(());
@@ -384,7 +383,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .iter()
                     .chain(&var.upper)
                     .chain(&var.lower)
-                    .any(|b| conversions::wrapper_primitive(b).is_some());
+                    .any(|b| types::wrapper_primitive(b).is_some());
             }
             if eager {
                 let values = self.clone().solve().ok_or(ReturnError::Incompatible)?;
@@ -412,7 +411,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let Ok(supers) = self.classes.superclasses(&class.name) else {
             return vec![];
         };
-        let Ok(interfaces) = hierarchy::interfaces(class, &supers, self.classes) else {
+        let Ok(interfaces) = types::interfaces(class, &supers, self.classes) else {
             return vec![];
         };
         std::iter::once(class)
@@ -594,7 +593,7 @@ impl<'e> Solver<'_, '_, 'e> {
         if actual == Type::Null {
             return Some(());
         }
-        let actual = generics::capture_conversion(ctx.classes, actual, arg);
+        let actual = types::capture_conversion(ctx.classes, actual, arg);
         let actual = self.lift(&actual)?;
         self.compatible(&actual, f).ok()
     }
@@ -1052,7 +1051,7 @@ impl<'e> Solver<'_, '_, 'e> {
         }
         let receiver_type = match receiver_type {
             None if receiver.is_none() && method.flags & STATIC == 0 => {
-                Some(generics::instance_type(ctx.classes, method.owner).ok()?)
+                Some(types::instance_type(ctx.classes, method.owner).ok()?)
             }
             other => other,
         };
@@ -1214,7 +1213,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     }
                     let receiver = match receiver {
                         None if m.flags & STATIC == 0 => {
-                            generics::instance_type(ctx.classes, m.owner).ok()
+                            types::instance_type(ctx.classes, m.owner).ok()
                         }
                         other => other.cloned(),
                     };
@@ -1283,8 +1282,7 @@ impl<'e> Solver<'_, '_, 'e> {
     /// Captures a wildcard-parameterized return type, with fresh inference variables
     /// for the capture variables (JLS 18.5.2.1).
     fn capture(&mut self, ctx: &Context<'_, '_>, result: Type, call: &Expr) -> Option<Type> {
-        let Type::Parameterized(name, args) =
-            generics::capture_conversion(ctx.classes, result, call)
+        let Type::Parameterized(name, args) = types::capture_conversion(ctx.classes, result, call)
         else {
             return None;
         };

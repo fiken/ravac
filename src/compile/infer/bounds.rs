@@ -182,7 +182,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.subtype(from, to).or_else(|()| {
             if proper(from)
                 && proper(to)
-                && let Some(warn) = conversions::unchecked_bound(self.classes, from, to)
+                && let Some(warn) = types::unchecked_bound(self.classes, from, to)
             {
                 self.unchecked |= warn;
                 self.unchecked_bounds |= warn;

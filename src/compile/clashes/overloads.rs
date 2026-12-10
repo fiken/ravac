@@ -14,7 +14,7 @@ pub(crate) fn check(
     if warnings.is_suppressed(Category::Overloads, site.declaration) {
         return;
     }
-    let Ok(receiver) = generics::instance_type(classes, class) else {
+    let Ok(receiver) = types::instance_type(classes, class) else {
         return;
     };
     let parents: Vec<_> = class
@@ -214,9 +214,9 @@ fn ambiguous(classes: &Classes<'_>, receiver: &Type, a: &Member<'_>, b: &Member<
         let Some((x, y)) = param(a.method, sa, i).zip(param(b.method, sb, i)) else {
             return false;
         };
-        if same_type(x, y)
-            || assignable(classes, x, y) == Ok(true)
-            || assignable(classes, y, x) == Ok(true)
+        if types::same_type(x, y)
+            || types::assignable(classes, x, y) == Ok(true)
+            || types::assignable(classes, y, x) == Ok(true)
         {
             continue;
         }

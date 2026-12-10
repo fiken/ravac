@@ -11,8 +11,8 @@ impl Printer<'_, '_> {
         if !expr.erased.reference() || !target.reference() {
             return None;
         }
-        if !crate::compile::assignable(self.classes, &expr.erased, &target).ok()? {
-            if !crate::compile::assignable(self.classes, &expr.ty, &target).ok()? {
+        if !crate::types::assignable(self.classes, &expr.erased, &target).ok()? {
+            if !crate::types::assignable(self.classes, &expr.ty, &target).ok()? {
                 return None;
             }
             expr.text = format!("({}){}", self.generated_type(&target)?, expr.text);
@@ -196,8 +196,7 @@ impl Printer<'_, '_> {
                 }
                 let cast = self.ty(ty)?;
                 if value.groups > 0
-                    && !crate::compile::assignable(self.classes, &value.erased, &ty.erased())
-                        .ok()?
+                    && !crate::types::assignable(self.classes, &value.erased, &ty.erased()).ok()?
                 {
                     value.text = format!("({cast}){}", value.text);
                 }
@@ -239,7 +238,7 @@ impl Printer<'_, '_> {
         owner: &crate::syntax::Class,
         field: &crate::syntax::Field,
     ) -> Option<Printed> {
-        let (ty, _) = crate::compile::field_type(self.classes, owner, receiver, field).ok()?;
+        let (ty, _) = crate::types::field_type(self.classes, owner, receiver, field).ok()?;
         let mut value = Printed::new(text, ty);
         value.erased = field.ty.erased();
         Some(value)

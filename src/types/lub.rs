@@ -1,0 +1,229 @@
+use super::*;
+
+pub(crate) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
+    common_type(classes, inputs, &mut HashSet::default())
+}
+
+pub(crate) fn common_argument(
+    classes: &Classes<'_>,
+    args: &[Type],
+    visiting: &mut HashSet<String>,
+) -> Type {
+    let first = &args[0];
+    if args.iter().all(|arg| arg == first) {
+        return first.clone();
+    }
+    let mut args: Vec<_> = args.iter().collect();
+    // A capture bounded by another capture meets the others at its bound's bound.
+    for _ in 0..8 {
+        if !args.iter().any(|arg| matches!(arg, Type::Capture(_))) {
+            break;
+        }
+        args = args
+            .into_iter()
+            .map(|arg| match arg {
+                Type::Capture(c) => &c.upper,
+                other => other,
+            })
+            .collect();
+        if args.iter().all(|arg| *arg == args[0]) {
+            break;
+        }
+    }
+    if args.contains(&&Type::Wildcard) {
+        return Type::Wildcard;
+    }
+    if args.iter().any(|arg| matches!(arg, Type::Super(_))) {
+        if args.iter().any(|arg| matches!(arg, Type::Extends(_))) {
+            return Type::Wildcard;
+        }
+        let bounds: Vec<_> = args
+            .iter()
+            .map(|arg| match arg {
+                Type::Super(bound) => bound.as_ref(),
+                other => *other,
+            })
+            .collect();
+        return bounds
+            .iter()
+            .find(|t| {
+                bounds
+                    .iter()
+                    .all(|b| assignable(classes, t, b).unwrap_or(false))
+            })
+            .map_or(Type::Wildcard, |t| Type::Super(Box::new((**t).clone())));
+    }
+    let bounds: Vec<_> = args.into_iter().map(|t| t.clone().read_type()).collect();
+    // javac's `merge` keeps `? extends Object`.
+    match common_type(classes, &bounds, visiting) {
+        Some(upper) => Type::Extends(Box::new(upper)),
+        None => Type::Wildcard,
+    }
+}
+
+pub(crate) fn class_bound(t: &Type) -> Type {
+    match t {
+        Type::Variable(_, bound) => class_bound(&upper_bound(bound, t)),
+        Type::Capture(c) => class_bound(&c.upper),
+        t => t.clone(),
+    }
+}
+
+/// javac's `Subst.visitWildcardType`: `? extends` a wildcard is bounded by its upper bound.
+pub(crate) fn collapse_wildcards(t: &Type) -> Type {
+    match t {
+        Type::Parameterized(name, args) => {
+            Type::Parameterized(name.clone(), args.iter().map(collapse_wildcards).collect())
+        }
+        Type::Member(outer, inner) => Type::Member(
+            collapse_wildcards(outer).into(),
+            collapse_wildcards(inner).into(),
+        ),
+        Type::Array(element) => collapse_wildcards(element).array_of(1),
+        Type::Super(bound) => Type::Super(collapse_wildcards(bound).into()),
+        Type::Extends(bound) => match collapse_wildcards(bound) {
+            nested @ (Type::Extends(_) | Type::Wildcard) => nested,
+            bound => Type::Extends(bound.into()),
+        },
+        _ => t.clone(),
+    }
+}
+
+pub(crate) fn common_type(
+    classes: &Classes<'_>,
+    inputs: &[Type],
+    visiting: &mut HashSet<String>,
+) -> Option<Type> {
+    let first = inputs.first()?;
+    if inputs.iter().all(|t| t == first) {
+        return Some(first.clone());
+    }
+    // Type variables count as their upper bounds; javac's `lub` can also keep a shared bound variable.
+    if inputs
+        .iter()
+        .any(|t| matches!(t, Type::Variable(..) | Type::Capture(_)))
+    {
+        let bounds: Vec<Type> = inputs.iter().map(class_bound).collect();
+        return common_type(classes, &bounds, visiting);
+    }
+    if let Type::Array(_) = first
+        && let Some(components) = inputs
+            .iter()
+            .map(|t| match t {
+                Type::Array(element) if element.reference() => Some((**element).clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+    {
+        return Some(common_type(classes, &components, visiting)?.array_of(1));
+    }
+    if inputs.iter().any(|t| matches!(t, Type::Array(_))) {
+        let mut bounds = Vec::new();
+        for name in ["java/io/Serializable", "java/lang/Cloneable"] {
+            let bound = Type::Object(name.into());
+            if inputs
+                .iter()
+                .all(|t| assignable(classes, t, &bound).unwrap_or(false))
+            {
+                bounds.push(bound);
+            }
+        }
+        return Some(Type::from_bounds(bounds));
+    }
+    let mut owners = Vec::new();
+    for bound in first
+        .intersection_bounds()
+        .unwrap_or(std::slice::from_ref(first))
+    {
+        let class = classes.find(&bound.class_name()?).ok()??;
+        let supers = classes.superclasses(&class.name).ok()?;
+        let interfaces = interfaces(class, &supers, classes).ok()?;
+        for owner in std::iter::once(class).chain(supers).chain(interfaces) {
+            if owners.iter().any(|c: &&Class| c.name == owner.name) {
+                continue;
+            }
+            let erased = Type::Object(owner.name.clone());
+            if inputs
+                .iter()
+                .all(|t| assignable(classes, t, &erased).unwrap_or(false))
+            {
+                owners.push(owner);
+            }
+        }
+    }
+    let mut minimal = Vec::new();
+    for owner in &owners {
+        if owners.iter().any(|c| {
+            c.name != owner.name && classes.is_subtype(&c.name, &owner.name).unwrap_or(false)
+        }) {
+            continue;
+        }
+        let projections = inputs
+            .iter()
+            .map(|t| as_super(classes, t, &owner.name).ok().flatten())
+            .map(|t| t.map(|t| collapse_wildcards(&t)))
+            .collect::<Option<Vec<_>>>()?;
+        if inputs
+            .iter()
+            .all(|t| assignable(classes, t, &projections[0]).unwrap_or(false))
+        {
+            minimal.push(projections[0].clone());
+            continue;
+        }
+        // Member types of one enclosing parameterization merge their own arguments.
+        let members = projections
+            .iter()
+            .map(|t| match t {
+                Type::Member(outer, inner) => Some((&**outer, (**inner).clone())),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|parts| parts.iter().all(|(outer, _)| *outer == parts[0].0));
+        let outer = members.as_ref().map(|parts| parts[0].0.clone());
+        let projections = match members {
+            Some(parts) => parts.into_iter().map(|(_, inner)| inner).collect(),
+            None => projections,
+        };
+        let arg_lists = projections
+            .iter()
+            .map(|t| match t {
+                Type::Parameterized(_, args) => Some(args),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(arg_lists) = arg_lists else {
+            minimal.push(Type::Object(owner.name.clone()));
+            continue;
+        };
+        let arity = arg_lists[0].len();
+        if arg_lists.iter().any(|args| args.len() != arity) {
+            return None;
+        }
+        // javac's mergeCache: a pair of parameterizations already being merged yields `?`.
+        let pair = projections
+            .iter()
+            .map(Type::signature)
+            .collect::<Vec<_>>()
+            .join("|");
+        let args = if !visiting.insert(pair.clone()) {
+            vec![Type::Wildcard; arity]
+        } else {
+            let args = (0..arity)
+                .map(|i| {
+                    let column: Vec<_> = arg_lists.iter().map(|ts| ts[i].clone()).collect();
+                    common_argument(classes, &column, visiting)
+                })
+                .collect();
+            visiting.remove(&pair);
+            args
+        };
+        let merged = Type::Parameterized(owner.name.clone(), args);
+        minimal.push(match outer {
+            Some(outer) => Type::Member(Box::new(outer), Box::new(merged)),
+            None => merged,
+        });
+    }
+    // javac's closureMin: classes, then interfaces, each by descending rank, then name.
+    order_intersection(classes, &mut minimal);
+    Some(Type::from_bounds(minimal))
+}

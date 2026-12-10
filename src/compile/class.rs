@@ -565,7 +565,7 @@ pub fn compile_shared<'a>(
             return Ok(None);
         }
     }
-    let interfaces = hierarchy::interfaces(class, &supers, classes)?;
+    let interfaces = types::interfaces(class, &supers, classes)?;
     let mut inherited: Vec<_> = supers.iter().chain(&interfaces).copied().collect();
     if !erroneous_superclass(class, &supers)
         && let Some(object) = classes.find("java/lang/Object")?

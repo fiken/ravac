@@ -682,7 +682,7 @@ impl Context<'_, '_> {
     fn concat_type(&mut self, ty: &Type) -> Type {
         if ty.reference()
             && !matches!(ty, Type::Object(s) if s == STRING)
-            && conversions::unboxed(ty).is_none()
+            && types::unboxed(ty).is_none()
         {
             let value_of =
                 self.pool

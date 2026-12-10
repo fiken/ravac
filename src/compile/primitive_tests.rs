@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) fn unconditionally_exact(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     if to.reference()
-        && let Some((wrapper, _)) = conversions::wrapper(from)
+        && let Some((wrapper, _)) = types::wrapper(from)
     {
-        return assignable(classes, &Type::Object(wrapper.into()), to);
+        return types::assignable(classes, &Type::Object(wrapper.into()), to);
     }
-    Ok(assignable(classes, from, to)?
+    Ok(types::assignable(classes, from, to)?
         && !matches!(
             (from, to),
             (Type::Int, Type::Float) | (Type::Long, Type::Float | Type::Double)
@@ -154,7 +154,7 @@ impl Context<'_, '_> {
         }
         self.code.load(tmp, from)?;
         let mut misses = vec![self.code.jump(0xc6, -1)];
-        match conversions::unboxed(from) {
+        match types::unboxed(from) {
             Some(primitive) if unconditionally_exact(self.classes, &primitive, to)? => {}
             Some(primitive) => {
                 self.code.load(tmp, from)?;
@@ -164,7 +164,7 @@ impl Context<'_, '_> {
             }
             None => {
                 self.code.load(tmp, from)?;
-                let (wrapper, _) = conversions::wrapper(to).ok_or("expected primitive pattern")?;
+                let (wrapper, _) = types::wrapper(to).ok_or("expected primitive pattern")?;
                 self.code.indexed(0xc1, self.pool.class(wrapper), 0);
                 misses.push(self.code.jump(0x99, -1));
             }
@@ -202,23 +202,20 @@ impl Context<'_, '_> {
         if to.reference() {
             return Ok(());
         }
-        let unboxed = conversions::unboxed(from);
+        let unboxed = types::unboxed(from);
         let primitive = unboxed.as_ref().unwrap_or(from);
         if from.reference() {
             self.code.load(slot, from)?;
             if unboxed.is_none() {
-                let (wrapper, _) = conversions::wrapper(to).ok_or("expected primitive pattern")?;
+                let (wrapper, _) = types::wrapper(to).ok_or("expected primitive pattern")?;
                 self.code.indexed(0xc1, self.pool.class(wrapper), 0);
                 misses.push(self.code.jump(0x99, -1));
                 return Ok(());
             }
             self.code.indexed(
                 0xc1,
-                self.pool.class(
-                    conversions::wrapper(primitive)
-                        .ok_or("expected wrapper type")?
-                        .0,
-                ),
+                self.pool
+                    .class(types::wrapper(primitive).ok_or("expected wrapper type")?.0),
                 0,
             );
             misses.push(self.code.jump(0x99, -1));
@@ -265,10 +262,10 @@ impl Context<'_, '_> {
             }
             return Ok(());
         }
-        if conversions::unboxed(from).is_some() {
+        if types::unboxed(from).is_some() {
             return self.convert(from, to);
         }
-        let (wrapper, _) = conversions::wrapper(to).ok_or("expected primitive pattern")?;
+        let (wrapper, _) = types::wrapper(to).ok_or("expected primitive pattern")?;
         let boxed = Type::Object(wrapper.into());
         self.checkcast(&boxed)?;
         self.convert(&boxed, to)

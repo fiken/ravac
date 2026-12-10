@@ -422,13 +422,7 @@ impl<'a> Analyzer<'a> {
                 m.flags & (STATIC | PRIVATE) == 0
                     && m.name == inherited.name
                     && (!extendable || m.flags & FINAL != 0)
-                    && crate::compile::declared_subsignature(
-                        self.classes,
-                        class,
-                        m,
-                        owner,
-                        inherited,
-                    )
+                    && crate::types::declared_subsignature(self.classes, class, m, owner, inherited)
             })
             .map(|m| (class, m))
     }

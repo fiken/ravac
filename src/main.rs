@@ -23,6 +23,7 @@ mod processing;
 mod restart;
 mod signature;
 mod syntax;
+mod types;
 mod versions;
 
 use phases::Phase;
@@ -887,9 +888,7 @@ impl Reparse<'_> {
                     classes.package_type_flags(n, mode)
                 }
             },
-            project: &|ty, owner, entering| {
-                compile::as_super_in_header(classes, ty, owner, entering)
-            },
+            project: &|ty, owner, entering| types::as_super_in_header(classes, ty, owner, entering),
             flags: &type_flags,
             superclass: &|n| Ok(classes.find(n)?.and_then(|c| c.parent.clone())),
             inner_depth: &inner_depth,
@@ -1313,7 +1312,7 @@ fn compile_sources(
                     inner_depth(&libraries, name).is_ok_and(|d| d == *depth)
                 }
                 HeaderFact::NoProjection(ty, owner) => matches!(
-                    compile::as_super_in_header(&libraries, ty, owner, None),
+                    types::as_super_in_header(&libraries, ty, owner, None),
                     Ok(None)
                 ),
                 HeaderFact::NoPackage(package) => {
@@ -1382,7 +1381,7 @@ fn compile_sources(
                     {
                         return Ok(note_projection(&projections, decl, ty));
                     }
-                    compile::as_super_in_header(&libraries, ty, owner, entering)
+                    types::as_super_in_header(&libraries, ty, owner, entering)
                 },
                 flags: &|name| type_flags(&libraries, name),
                 superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
@@ -1435,7 +1434,7 @@ fn compile_sources(
                     let full = syntax::Lookup {
                         project: &|ty, owner, entering| match entering {
                             Some((decl, _)) => Ok(note_projection(&reads, decl, ty)),
-                            None => compile::as_super_in_header(&libraries, ty, owner, None),
+                            None => types::as_super_in_header(&libraries, ty, owner, None),
                         },
                         ..inherited
                     };
@@ -1500,9 +1499,7 @@ fn compile_sources(
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
         package_type: &|n, mode| package_type(&libraries, n, mode),
-        project: &|ty, owner, entering| {
-            compile::as_super_in_header(&libraries, ty, owner, entering)
-        },
+        project: &|ty, owner, entering| types::as_super_in_header(&libraries, ty, owner, entering),
         flags: &|name| type_flags(&libraries, name),
         superclass: &|n| Ok(libraries.find(n)?.and_then(|c| c.parent.clone())),
         inner_depth: &|name| inner_depth(&libraries, name),

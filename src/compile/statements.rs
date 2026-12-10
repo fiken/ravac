@@ -292,7 +292,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let throwable = Type::Object("java/lang/Throwable".into());
         if ty != Type::Null
             && !self.failed_value(expr)
-            && !assignable(self.classes, &ty, &throwable)?
+            && !types::assignable(self.classes, &ty, &throwable)?
         {
             let offset = stmt.offset.ok_or("throw requires a Throwable")?;
             self.case_error(offset, BodyError::TypeMismatch(ty.clone(), throwable))?;

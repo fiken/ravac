@@ -1,0 +1,550 @@
+use super::*;
+
+pub(crate) fn bind_formals<'a>(
+    vars: &mut Bindings<'a>,
+    parameters: &[(&'a str, Vec<&str>)],
+    args: &[Type],
+) {
+    vars.extend(
+        parameters
+            .iter()
+            .map(|(name, _)| *name)
+            .zip(args.iter().cloned())
+            .rev(),
+    );
+}
+
+pub(crate) fn bindings<'a>(
+    classes: &'a Classes<'_>,
+    class: &'a Class,
+    actual: &Type,
+) -> Result<Bindings<'a>> {
+    let (mut vars, actual) = if let Type::Member(outer, inner) = actual {
+        let parent = classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
+        (bindings(classes, parent, outer)?, inner.as_ref())
+    } else {
+        (Bindings::default(), actual)
+    };
+    if let Type::Parameterized(_, args) = actual
+        && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
+    {
+        bind_formals(&mut vars, &parameters, args);
+        for ((name, bounds), arg) in parameters.iter().zip(args) {
+            if *arg == Type::Wildcard
+                && let Some(bound) = bounds.first().filter(|b| **b != "Ljava/lang/Object;")
+                && let Some(upper) = ty(&mut &**bound, &vars)
+                && !matches!(upper, Type::Wildcard | Type::Super(_) | Type::Extends(_))
+            {
+                vars.insert(name, Type::Extends(Box::new(upper)));
+            }
+        }
+    }
+    Ok(vars)
+}
+
+/// A class formal's bound as declared, when it names variables the class's own formals hide.
+pub(crate) fn declared_class_bound(
+    classes: &Classes<'_>,
+    class: &Class,
+    name: &str,
+    index: usize,
+    site: &Type,
+    vars: &Bindings<'_>,
+) -> Option<Type> {
+    let source = class
+        .source
+        .as_ref()
+        .filter(|s| !s.scoped_bounds.is_empty())?;
+    let formals = class.hierarchy_sites.as_ref()?.formals.clone();
+    let (_, bounds) = source.scoped_bounds.range(formals).next()?;
+    let declared = bounds
+        .iter()
+        .find(|b| b.parameter == name && b.index == index)?;
+    source_instantiation(classes, || Some(site), &declared.ty, vars)
+}
+
+pub(crate) fn source_instantiation<'t>(
+    classes: &Classes<'_>,
+    receiver: impl FnOnce() -> Option<&'t Type>,
+    declared: &Type,
+    vars: &Bindings<'_>,
+) -> Option<Type> {
+    if !declared.has_hidden_owner() {
+        return None;
+    }
+    let receiver = receiver()?;
+    Some(crate::syntax::map_variable_bounds(
+        declared,
+        &mut |name, bound| {
+            let Some(owner) = bound.hidden_owner() else {
+                return vars.get(name).cloned();
+            };
+            hidden_binding(classes, receiver, owner, name)
+        },
+    ))
+}
+
+pub(crate) fn hidden_binding(
+    classes: &Classes<'_>,
+    mut site: &Type,
+    owner: &str,
+    name: &str,
+) -> Option<Type> {
+    while site.class_name().as_deref() != Some(owner) {
+        let Type::Member(outer, _) = site else {
+            return None;
+        };
+        site = outer;
+    }
+    bindings(classes, classes.get(owner).ok()?, site)
+        .ok()?
+        .get(name)
+        .cloned()
+}
+
+impl<'a> ScopedBounds<'a> {
+    pub(crate) fn method(
+        classes: &Classes<'_>,
+        owner: &'a Class,
+        method: &Method,
+        receiver: Option<&Type>,
+    ) -> Self {
+        Self::from_site(owner, method, || {
+            as_super(classes, receiver?, &owner.name).ok().flatten()
+        })
+    }
+
+    pub(crate) fn from_site(
+        owner: &'a Class,
+        method: &Method,
+        site: impl FnOnce() -> Option<Type>,
+    ) -> Self {
+        let declarations = Self::source_bounds(owner, method);
+        declarations.map_or_else(Self::default, |bounds| Self {
+            declarations: bounds,
+            receiver: site(),
+        })
+    }
+
+    pub(crate) fn source_bounds(
+        owner: &'a Class,
+        method: &Method,
+    ) -> Option<&'a [crate::syntax::ScopedTypeBound]> {
+        let source = owner
+            .source
+            .as_ref()
+            .filter(|s| !s.scoped_bounds.is_empty())?;
+        let span = method.source_span.as_deref()?;
+        source
+            .scoped_bounds
+            .range(span.start..span.name)
+            .next()
+            .map(|(_, bounds)| bounds.as_slice())
+    }
+
+    pub(crate) fn read(
+        &self,
+        classes: &Classes<'_>,
+        name: &str,
+        index: usize,
+        signature: &str,
+        vars: &Bindings<'_>,
+    ) -> Option<Type> {
+        if let Some(declared) = self
+            .declarations
+            .iter()
+            .find(|b| b.parameter == name && b.index == index)
+            && let Some(bound) =
+                source_instantiation(classes, || self.receiver.as_ref(), &declared.ty, vars)
+        {
+            return Some(bound);
+        }
+        ty(&mut &*signature, vars)
+    }
+    pub(crate) fn resolve(
+        &self,
+        classes: &Classes<'_>,
+        name: &str,
+        bounds: &[&str],
+        vars: &Bindings<'_>,
+    ) -> Option<Vec<Type>> {
+        bounds
+            .iter()
+            .enumerate()
+            .map(|(i, s)| self.read(classes, name, i, s, vars))
+            .collect()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ScopedBounds<'a> {
+    declarations: &'a [crate::syntax::ScopedTypeBound],
+    receiver: Option<Type>,
+}
+
+pub(crate) fn wildcard_upper(
+    classes: &Classes<'_>,
+    owner: &str,
+    args: &[Type],
+    index: usize,
+) -> Option<Type> {
+    let class = classes.get(owner).ok()?;
+    let (parameters, _) = formals(class.signature.as_deref()?)?;
+    let bounds = &parameters.get(index)?.1;
+    let mut vars = Bindings::default();
+    bind_formals(&mut vars, &parameters, args);
+    Some(Type::from_bounds(
+        bounds
+            .iter()
+            .map(|sig| ty(&mut &**sig, &vars))
+            .collect::<Option<_>>()?,
+    ))
+}
+
+pub(crate) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type> {
+    instance_type_in(classes, class, None)
+}
+
+pub(crate) fn instance_type_in(
+    classes: &Classes<'_>,
+    class: &Class,
+    scope: Option<crate::diagnostics::where_clauses::Declaration<'_>>,
+) -> Result<Type> {
+    let outer = if class.member_name.is_some()
+        && let Some(name) = class.outer_instance()
+    {
+        let owner = classes.get(name)?;
+        Some((owner, instance_type_in(classes, owner, scope)?))
+    } else {
+        None
+    };
+    let member = if let Some(scope) = scope
+        && let Some(signature) = class.signature.as_deref().filter(|s| s.starts_with('<'))
+    {
+        let shadowed = scope.shadowing_parameters(classes, class);
+        let enclosing = std::cell::LazyCell::new(|| {
+            let (owner, site) = outer.as_ref()?;
+            bindings(classes, owner, site).ok()
+        });
+        let enclosing = |name: &str, _: Option<&str>| enclosing.as_ref()?.get(name).cloned();
+        let owner: std::rc::Rc<str> = class.name.as_str().into();
+        let declaration = |name: &str| {
+            Some(VariableDeclaration::lexical(
+                owner.clone(),
+                shadowed.contains(name),
+            ))
+        };
+        crate::signature::qualified_parameters(signature, &[], &enclosing, &declaration)
+            .map_or_else(
+                || Type::Object(class.name.clone()),
+                |params| {
+                    Type::Parameterized(
+                        class.name.clone(),
+                        params.into_iter().map(|(_, ty)| ty).collect(),
+                    )
+                },
+            )
+    } else {
+        class.declaration_type()
+    };
+    if let Some((_, parent)) = outer
+        && !matches!(parent, Type::Object(_))
+    {
+        return Ok(Type::Member(Box::new(parent), Box::new(member)));
+    }
+    Ok(member)
+}
+
+pub(crate) fn upper_bound(bound: &Type, variable: &Type) -> Type {
+    if let Type::Variable(name, _) = variable {
+        return replace_variable(bound, name, variable);
+    }
+    bound.clone()
+}
+
+pub(crate) fn replace_variable(bound: &Type, name: &str, replacement: &Type) -> Type {
+    map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
+}
+
+pub(crate) fn as_super(classes: &Classes<'_>, actual: &Type, target: &str) -> Result<Option<Type>> {
+    as_super_in_header(classes, actual, target, None)
+}
+
+pub(crate) fn as_super_in_header(
+    classes: &Classes<'_>,
+    actual: &Type,
+    target: &str,
+    entering: Option<(&str, crate::syntax::HeaderPart)>,
+) -> Result<Option<Type>> {
+    if matches!(
+        actual,
+        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+    ) && actual.class_name().as_deref() == Some(target)
+    {
+        return Ok(Some(actual.clone()));
+    }
+    // The result depends only on the type and a fixed hierarchy. Equality ignores some variable and
+    // capture data, and local classes acquire parents during compilation.
+    let cacheable = entering.is_none() && classes.hierarchy_bound() && fixed_type(actual);
+    if cacheable
+        && let Some(known) = classes
+            .super_cache
+            .find(target, |types| types.get(actual).cloned())
+    {
+        return Ok(known);
+    }
+    let mut stable = true;
+    let result = as_super_uncached(classes, actual, target, entering, &mut stable)?;
+    // Results containing type variables share their declarations with copies and cannot be cached.
+    if cacheable && stable && result.as_ref().is_none_or(fixed_type) {
+        classes.super_cache.update(target, |types| {
+            types.insert(actual.clone(), result.clone());
+        });
+    }
+    Ok(result)
+}
+
+pub(crate) fn fixed_type(ty: &Type) -> bool {
+    match ty {
+        Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) => false,
+        Type::Array(t) | Type::Extends(t) | Type::Super(t) => fixed_type(t),
+        Type::Parameterized(_, args) => args.iter().all(fixed_type),
+        Type::Member(outer, inner) => fixed_type(outer) && fixed_type(inner),
+        _ => true,
+    }
+}
+
+pub(crate) fn as_super_uncached(
+    classes: &Classes<'_>,
+    actual: &Type,
+    target: &str,
+    entering: Option<(&str, crate::syntax::HeaderPart)>,
+    stable: &mut bool,
+) -> Result<Option<Type>> {
+    let mut pending = vec![(actual.clone(), false)];
+    let mut seen = HashSet::default();
+    while let Some((t, erased)) = pending.pop() {
+        if let Type::Capture(c) = t {
+            pending.push((c.upper, erased));
+            continue;
+        }
+        if let Type::Variable(_, bound) = &t {
+            pending.push((upper_bound(bound, &t), erased));
+            continue;
+        }
+        if let Type::Intersection(bounds) = t {
+            pending.extend(bounds.into_iter().rev().map(|b| (b, erased)));
+            continue;
+        }
+        if !matches!(
+            t,
+            Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
+        ) {
+            continue;
+        }
+        let Some(name) = t.class_name() else {
+            continue;
+        };
+        if name == target {
+            return Ok(Some(if erased { t.erased() } else { t }));
+        }
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        if let Some(local) = classes.local_parents.get(name.as_ref()) {
+            *stable = false;
+            let raw = erased
+                || matches!(
+                    (&local.declaration, &t),
+                    (Type::Parameterized(..), Type::Object(_))
+                );
+            for parent in local.types.iter().rev() {
+                if raw {
+                    pending.push((parent.erased(), true));
+                    continue;
+                }
+                let parent = match (&local.declaration, &t) {
+                    (Type::Parameterized(_, vars), Type::Parameterized(_, args)) => {
+                        map_variables(parent, &|n, _| {
+                            vars.iter().zip(args).find_map(|(v, a)| {
+                                matches!(v, Type::Variable(id, _) if id == n).then(|| a.clone())
+                            })
+                        })
+                    }
+                    _ => parent.clone(),
+                };
+                pending.push((parent, false));
+            }
+            continue;
+        }
+        if !classes.is_subtype(&name, target)? {
+            continue;
+        }
+        let class = classes.get(&name)?;
+        *stable &= class.source.is_none() || !classes.is_lexically_local(class)?;
+        if erased
+            || entering.is_some_and(|h| classes.header_pending(h, &name))
+            || has_erased_supertypes(classes, class, &t)?
+        {
+            return Ok(Some(Type::Object(target.into())));
+        }
+        // javac's asSuper searches the superclass, then the interfaces in order, depth first.
+        pending.extend(
+            instantiated_parents(classes, class, &t)?
+                .into_iter()
+                .rev()
+                .map(|p| (p, false)),
+        );
+    }
+    Ok(None)
+}
+
+pub(crate) fn has_erased_supertypes(
+    classes: &Classes<'_>,
+    class: &Class,
+    actual: &Type,
+) -> Result<bool> {
+    Ok(matches!(actual, Type::Object(_))
+        && (class
+            .signature
+            .as_deref()
+            .is_some_and(|s| s.starts_with('<'))
+            || class.outer_instance().is_some()
+                && matches!(instance_type(classes, class)?, Type::Member(..))))
+}
+
+pub(crate) fn direct_parents(
+    classes: &Classes<'_>,
+    class: &Class,
+    actual: &Type,
+) -> Result<Vec<Type>> {
+    if has_erased_supertypes(classes, class, actual)? {
+        return Ok(class
+            .parent
+            .iter()
+            .chain(&class.interfaces)
+            .cloned()
+            .map(Type::Object)
+            .collect());
+    }
+    instantiated_parents(classes, class, actual)
+}
+
+pub(crate) fn instantiated_parents(
+    classes: &Classes<'_>,
+    class: &Class,
+    actual: &Type,
+) -> Result<Vec<Type>> {
+    if let Some(parent) = class.anonymous.as_ref().and_then(|a| a.attributed_parent()) {
+        return Ok(vec![parent]);
+    }
+    let parents = class.parent.iter().chain(&class.interfaces);
+    let mut signature = class.signature.as_deref().unwrap_or("");
+    if signature.starts_with('<') {
+        signature = formals(signature).map_or("", |(_, tail)| tail);
+    }
+    let vars = bindings(classes, class, actual)?;
+    Ok(parents
+        .enumerate()
+        .map(|(i, name)| {
+            let declared = class.hierarchy_sites.as_ref().and_then(|sites| {
+                let site = if i == 0 && class.parent.is_some() {
+                    sites.parent.as_ref()
+                } else {
+                    sites
+                        .interfaces
+                        .get(i - usize::from(class.parent.is_some()))
+                };
+                site?.declared_type.as_deref()
+            });
+            if let Some(parent) = crate::signature::bound(&mut signature)
+                .and_then(|mut sig| ty(&mut sig, &vars))
+                .filter(|t| t.class_name().as_deref() == Some(name))
+            {
+                return declared
+                    .and_then(|d| source_instantiation(classes, || Some(actual), d, &vars))
+                    .unwrap_or(parent);
+            }
+            if let Some(declared) = declared {
+                return map_variables(declared, &|name, _| vars.get(name).cloned());
+            }
+            Type::Object(name.clone())
+        })
+        .collect())
+}
+
+pub(crate) fn lexical_parameters<'a>(
+    classes: &'a Classes<'_>,
+    owner: &'a Class,
+) -> Option<Bindings<'a>> {
+    let mut scopes = vec![];
+    let mut current = owner;
+    while current.hierarchy_sites.is_some() {
+        let Some(name) = current.enclosing.as_deref() else {
+            break;
+        };
+        let outer = classes.find(name).ok()??;
+        if let Some((name, descriptor)) = current.enclosing_method()
+            && let Some(method) = outer
+                .methods
+                .iter()
+                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
+        {
+            scopes.extend(method.binary_signature.as_deref());
+        }
+        scopes.extend(outer.signature.as_deref());
+        current = outer;
+    }
+    let mut vars = Bindings::default();
+    for sig in scopes.into_iter().rev() {
+        if let Some(parameters) =
+            crate::signature::scoped_parameters(sig, &|name| vars.get(name).cloned())
+        {
+            vars.extend(parameters);
+        }
+    }
+    Some(vars)
+}
+
+pub(crate) fn receiver_bindings<'a>(
+    classes: &'a Classes<'_>,
+    owner: &'a Class,
+    receiver: Option<&Type>,
+) -> Option<Bindings<'a>> {
+    let mut vars = match receiver {
+        Some(r) => bindings(classes, owner, &as_super(classes, r, &owner.name).ok()??).ok(),
+        None => Some(Bindings::default()),
+    }?;
+    let mut scope = owner;
+    while scope.hierarchy_sites.is_some() {
+        if scope.local.is_some() || scope.anonymous.is_some() {
+            for (name, ty) in lexical_parameters(classes, scope)? {
+                vars.entry(name).or_insert(ty);
+            }
+            break;
+        }
+        let Some(outer) = scope.enclosing.as_deref() else {
+            break;
+        };
+        scope = classes.find(outer).ok()??;
+    }
+    Some(vars)
+}
+
+pub(crate) fn hidden_parameters(owner: &Class, method: &Method) -> usize {
+    if owner.flags & ENUM != 0 && method.name == "<init>" {
+        2
+    } else {
+        0
+    }
+}
+
+impl Anonymous {
+    pub(crate) fn attributed_parent(&self) -> Option<Type> {
+        self.probed_parent
+            .borrow()
+            .as_ref()
+            .or_else(|| self.generic_parent.get())
+            .cloned()
+    }
+}

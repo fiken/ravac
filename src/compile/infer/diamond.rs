@@ -31,7 +31,7 @@ impl ReturnedDiamond {
                 return None;
             }
             let ty = ctx.evidence(arg)?;
-            arguments.push(generics::capture_conversion(ctx.classes, ty, arg));
+            arguments.push(types::capture_conversion(ctx.classes, ty, arg));
         }
         let candidates = diamond_constructors(owner, args.values.len()).unwrap_or_default();
         let constructor =
@@ -229,7 +229,7 @@ fn diamond_uncached(
             .enumerate()
             .filter(|(_, m)| m.name == "<init>")
         {
-            let arity = ctor.params.len() - generics::hidden_parameters(owner, ctor);
+            let arity = ctor.params.len() - types::hidden_parameters(owner, ctor);
             let matches = if expand {
                 ctor.flags & VARARGS != 0 && args.len() + 1 >= arity
             } else {
@@ -386,8 +386,7 @@ fn diamond_uncached(
                             proper(value)
                                 && proper(&bound)
                                 && Solver::new(ctx.classes).subtype(value, &bound).is_err()
-                                && conversions::unchecked_bound(ctx.classes, value, &bound)
-                                    == Some(true)
+                                && types::unchecked_bound(ctx.classes, value, &bound) == Some(true)
                         })
                     }));
         let ty = if raw {
@@ -492,7 +491,7 @@ fn diamond_more_specific(
         .unwrap_or_else(|| {
             left.params
                 .iter()
-                .skip(generics::hidden_parameters(owner, left))
+                .skip(types::hidden_parameters(owner, left))
                 .map(|(_, t)| t.clone())
                 .collect()
         });
@@ -523,7 +522,7 @@ fn diamond_constructors(owner: &Class, arity: usize) -> Option<Vec<usize>> {
         .enumerate()
         .filter(|(_, m)| m.name == "<init>")
     {
-        let declared = ctor.params.len() - generics::hidden_parameters(owner, ctor);
+        let declared = ctor.params.len() - types::hidden_parameters(owner, ctor);
         if ctor.flags & VARARGS != 0 {
             if arity + 1 >= declared {
                 return None;
@@ -615,7 +614,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 .iter()
                 .map(|u| substitute(u, &fresh))
                 .collect();
-            let upper = generics::glb(self.classes, bounds).ok_or(i)?;
+            let upper = types::glb(self.classes, bounds).ok_or(i)?;
             if let Some(Type::Variable(_, bound)) = &mut fresh[i] {
                 *bound = upper.into();
             }
@@ -670,7 +669,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 };
                 var.eq
                     .iter()
-                    .all(|e| same_type_reference(&Solver::apply(e, &values), t))
+                    .all(|e| types::same_type_reference(&Solver::apply(e, &values), t))
                     && var
                         .lower
                         .iter()
@@ -726,8 +725,7 @@ impl<'e> Solver<'_, '_, 'e> {
         let (class_formals, _) = formals(owner.signature.as_deref()?)?;
         let outer_vars = match enclosing {
             Some(t) => {
-                generics::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t)
-                    .ok()?
+                types::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()?
             }
             None => Bindings::default(),
         };
@@ -735,7 +733,7 @@ impl<'e> Solver<'_, '_, 'e> {
             &class_formals,
             &outer_vars,
             owner.erroneous_formals(None),
-            &generics::ScopedBounds::default(),
+            &types::ScopedBounds::default(),
         )?;
         // ClassReader marks class parameters thrown by any member. MemberEnter only marks method parameters.
         for name in &owner.binary_throws_parameters {
@@ -761,7 +759,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 &own,
                 &class_vars,
                 owner.erroneous_formals(Some(ctor)),
-                &generics::ScopedBounds::from_site(owner, ctor, || {
+                &types::ScopedBounds::from_site(owner, ctor, || {
                     Some(qualify_diamond(enclosing, result.clone()))
                 }),
             )?;
@@ -777,7 +775,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 thrown.push(t);
             }
         } else if let Some(ctor) = ctor {
-            let hidden = generics::hidden_parameters(owner, ctor);
+            let hidden = types::hidden_parameters(owner, ctor);
             for (_, t) in &ctor.params[hidden..] {
                 params.push(map_variables(t, &|name, _| class_vars.get(name).cloned()));
             }
@@ -909,15 +907,14 @@ impl Context<'_, '_> {
             }
             Expr::MemberNew(base, new) => {
                 new.args.diamond?;
-                let receiver =
-                    generics::capture_conversion(self.classes, self.evidence(base)?, base);
+                let receiver = types::capture_conversion(self.classes, self.evidence(base)?, base);
                 let name = self
                     .classes
                     .member_type(&receiver.class_name()?, &new.member)
                     .ok()??;
                 let owner = self.classes.get(&name).ok()?;
                 let outer =
-                    generics::as_super(self.classes, &receiver, owner.outer_instance()?).ok()??;
+                    types::as_super(self.classes, &receiver, owner.outer_instance()?).ok()??;
                 (owner, &new.args, new.anonymous.is_some(), Some(outer))
             }
             Expr::Anonymous(name, args) => {
@@ -946,7 +943,7 @@ impl Context<'_, '_> {
             && !self.standalone_call(arg).ok()?
         {
             let ty = self.type_probe(&mut Pool::default()).expr(arg).ok()?;
-            return Some(generics::capture_at(self.classes, ty, site.arguments));
+            return Some(types::capture_at(self.classes, ty, site.arguments));
         }
         let allocation = self.diamond_allocation(arg)?;
         diamond(

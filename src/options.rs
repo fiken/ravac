@@ -113,7 +113,7 @@ pub struct Options<'a> {
     /// Run by the platform host for another `--release`.
     pub from_provider: bool,
     pub platform: Option<PathBuf>,
-    pub analyzers: compile::Analyzers,
+    pub analyzers: lint::Analyzers,
     pub module_version: Option<String>,
 }
 
@@ -173,7 +173,7 @@ impl<'a> Options<'a> {
         let mut platform = provider_system
             .or_else(|| env::var_os("JAVA_HOME"))
             .map(PathBuf::from);
-        let mut analyzers = compile::Analyzers::default();
+        let mut analyzers = lint::Analyzers::default();
         let mut module_version = None;
         while let Some(arg) = args.next() {
             let start = arguments.len() - args.len() - 1;

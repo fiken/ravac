@@ -2,15 +2,15 @@ use super::overrides::{OverrideProblem, override_problem, record_warnings, symbo
 use super::*;
 
 fn return_subtype(classes: &Classes<'_>, from: &Type, to: &Type) -> bool {
-    if same_type(from, to) {
+    if types::same_type(from, to) {
         return true;
     }
     if !from.reference() || !to.reference() {
         return false;
     }
-    let captured = generics::capture_at(classes, from.clone(), std::ptr::from_ref(from) as usize);
-    assignable(classes, &captured, to).unwrap_or(false)
-        || conversions::unchecked_conversion(classes, &captured, to).unwrap_or(false)
+    let captured = types::capture_at(classes, from.clone(), std::ptr::from_ref(from) as usize);
+    types::assignable(classes, &captured, to).unwrap_or(false)
+        || types::unchecked_conversion(classes, &captured, to).unwrap_or(false)
 }
 
 pub(super) fn can_return(
@@ -145,7 +145,7 @@ impl Inheritance<'_> {
                     a.subsignature(b) && (!check_return || can_return(self.classes, a, b))
                 };
                 let overrides = || {
-                    let owner = generics::instance_type(self.classes, m.owner).ok()?;
+                    let owner = types::instance_type(self.classes, m.owner).ok()?;
                     let a = m.adapt(self.classes, &owner, "M")?;
                     let b = target.adapt(self.classes, &owner, "M")?;
                     Some(matches(&a, &b))
@@ -178,7 +178,7 @@ impl Inheritance<'_> {
     ) -> Option<String> {
         let parent = &generic_supers.first()?.name;
         let projected = |m: &Member<'_>| {
-            generics::as_super(self.classes, self.receiver, &m.owner.name)
+            types::as_super(self.classes, self.receiver, &m.owner.name)
                 .ok()
                 .flatten()
         };
@@ -199,7 +199,7 @@ impl Inheritance<'_> {
             }
             let site = a.signature(self.classes, self.receiver)?;
             if !raw_owner {
-                let owner = generics::instance_type(self.classes, a.owner).ok()?;
+                let owner = types::instance_type(self.classes, a.owner).ok()?;
                 let declared = a.adapt(self.classes, &scope_parameters(&owner), "M")?;
                 let scoped = a.adapt(
                     self.classes,
@@ -207,8 +207,8 @@ impl Inheritance<'_> {
                     "M",
                 )?;
                 if scoped.same(&declared)
-                    && same_type(&scoped.result, &declared.result)
-                    && same_types(&scoped.throws, &declared.throws)
+                    && types::same_type(&scoped.result, &declared.result)
+                    && types::same_types(&scoped.throws, &declared.throws)
                 {
                     continue;
                 }
@@ -227,7 +227,7 @@ impl Inheritance<'_> {
                 let owners = [
                     projected(a)?,
                     projected(b)?,
-                    generics::as_super(self.classes, self.receiver, parent).ok()??,
+                    types::as_super(self.classes, self.receiver, parent).ok()??,
                 ];
                 if generic_supers[0].flags & ABSTRACT != 0
                     && matches!(owners[2], Type::Parameterized(..) | Type::Member(_, _))
@@ -342,10 +342,11 @@ impl Inheritance<'_> {
                     let mut warnings = vec![];
                     let problem = override_problem(classes, receiver, m, p, &mut warnings);
                     // javac checks an intersection as an abstract class extending its bounds.
-                    let class_receiver = self.class.map_or(
-                        matches!(receiver, Type::Intersection(_)),
-                        |c| c.flags & INTERFACE == 0,
-                    );
+                    let class_receiver = self
+                        .class
+                        .map_or(matches!(receiver, Type::Intersection(_)), |c| {
+                            c.flags & INTERFACE == 0
+                        });
                     let inherited_warning = class_receiver && problem.is_none();
                     // javac's checkImplementations checks every inherited implementation.
                     let implementation = problem.is_some()
@@ -451,7 +452,7 @@ impl Inheritance<'_> {
                     continue;
                 }
                 let projected = |m: &Member<'_>| {
-                    generics::as_super(classes, receiver, &m.owner.name)
+                    types::as_super(classes, receiver, &m.owner.name)
                         .ok()
                         .flatten()
                         .unwrap_or_else(|| Type::Object(m.owner.name.clone()))
@@ -567,14 +568,14 @@ fn member_symbol(
     declaring: &Class,
     method: &Method,
 ) -> Result<Option<String>> {
-    let site = generics::instance_type(classes, class)?;
+    let site = types::instance_type(classes, class)?;
     let generic = declaring
         .signature
         .as_deref()
         .is_some_and(|s| s.starts_with('<'));
     if generic
         && matches!(
-            generics::as_super(classes, &site, &declaring.name)?,
+            types::as_super(classes, &site, &declaring.name)?,
             Some(Type::Object(_))
         )
     {

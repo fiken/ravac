@@ -10,14 +10,6 @@ pub(super) struct ScopedField<'a> {
 }
 
 impl Anonymous {
-    pub(super) fn attributed_parent(&self) -> Option<Type> {
-        self.probed_parent
-            .borrow()
-            .as_ref()
-            .or_else(|| self.generic_parent.get())
-            .cloned()
-    }
-
     fn binding(&self, name: &str) -> Option<&Capture> {
         self.bindings.get()?.iter().find(|c| c.local == name)
     }
@@ -58,11 +50,11 @@ impl Anonymous {
             }
             let mut covered = false;
             for i in (0..thrown.len()).rev() {
-                if assignable(classes, ty, thrown[i])? {
+                if types::assignable(classes, ty, thrown[i])? {
                     covered = true;
                     break;
                 }
-                if assignable(classes, thrown[i], ty)? {
+                if types::assignable(classes, thrown[i], ty)? {
                     thrown.remove(i);
                 }
             }
@@ -649,7 +641,7 @@ impl<'a> Context<'a, '_> {
                 })
                 .or(anon.diamond_outer.as_deref());
             let bindings = outer.and_then(|t| {
-                generics::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()
+                types::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()
             });
             let formals = parent
                 .signature
@@ -698,7 +690,7 @@ impl<'a> Context<'a, '_> {
                         continue;
                     }
                     if let Type::Intersection(bounds) = &mut resolved {
-                        generics::order_intersection(self.classes, bounds);
+                        types::order_intersection(self.classes, bounds);
                     }
                     *arg = resolved;
                 }
@@ -844,7 +836,7 @@ impl<'a> Context<'a, '_> {
             .map(|s| s.exceptions.as_slice());
         'thrown: for event in thrown.iter().filter(|event| !event.unchecked_try) {
             for super_thrown in declared.unwrap_or_default() {
-                if assignable(self.classes, &event.ty, super_thrown)? {
+                if types::assignable(self.classes, &event.ty, super_thrown)? {
                     continue 'thrown;
                 }
             }
@@ -1095,7 +1087,13 @@ impl<'a> Context<'a, '_> {
                         .iter()
                         .find(|c| c.local == name)
                 })
-                .or_else(|| scope.copied_captures.get()?.iter().find(|c| c.local == name))
+                .or_else(|| {
+                    scope
+                        .copied_captures
+                        .get()?
+                        .iter()
+                        .find(|c| c.local == name)
+                })
             {
                 return Ok(Some(ScopedField {
                     receiver: scope,
@@ -1399,7 +1397,7 @@ impl<'a> Context<'a, '_> {
         }
         loop {
             let parents = self.classes.superclasses(&scope.name)?;
-            let interfaces = hierarchy::interfaces(scope, &parents, self.classes)?;
+            let interfaces = types::interfaces(scope, &parents, self.classes)?;
             if std::iter::once(scope)
                 .chain(parents.iter().copied())
                 .chain(interfaces)

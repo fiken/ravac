@@ -516,7 +516,7 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
                 code.load(0, &lambda)?;
                 code.integer(i as i32, pool);
                 code.indexed(0xb6, captured_arg, -1);
-                if let Some((wrapper, unbox)) = conversions::wrapper(ty) {
+                if let Some((wrapper, unbox)) = types::wrapper(ty) {
                     code.indexed(0xc0, pool.class(wrapper), 0);
                     let method = pool.method(wrapper, unbox, &format!("(){}", ty.descriptor()));
                     code.indexed(0xb6, method, ty.width() - 1);

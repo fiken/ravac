@@ -1,34 +1,4 @@
 //! javac's `-XDfind=` analyzers suggest a lambda, diamond or `var` when it preserves the types.
-#[derive(Clone, Copy, Default)]
-pub struct Analyzers {
-    pub lambda: bool,
-    pub diamond: bool,
-    pub local: bool,
-}
-
-impl Analyzers {
-    pub fn set(&mut self, kinds: &str) {
-        for kind in kinds.split(',').map(str::trim) {
-            let (enable, name) = match kind.strip_prefix('-') {
-                Some(name) => (false, name),
-                None => (true, kind),
-            };
-            match name {
-                "all" => (self.lambda, self.diamond, self.local) = (enable, enable, enable),
-                "none" => *self = Self::default(),
-                "lambda" => self.lambda = enable,
-                "diamond" => self.diamond = enable,
-                "local" => self.local = enable,
-                _ => {}
-            }
-        }
-    }
-
-    pub fn any(self) -> bool {
-        self.lambda || self.diamond || self.local
-    }
-}
-
 use super::*;
 use crate::lint::{Warning, WarningKind};
 use crate::syntax::{Field, InvocationArgs, Lambda, LambdaBody, Stmt};
@@ -483,7 +453,7 @@ impl<'a> Context<'a, '_> {
         match self.analysis_probe(before, &mut pool).expr(iterable).ok()? {
             Type::Array(element) => Some(*element),
             collection => {
-                match generics::as_super(self.classes, &collection, "java/lang/Iterable").ok()?? {
+                match types::as_super(self.classes, &collection, "java/lang/Iterable").ok()?? {
                     Type::Parameterized(_, mut args) if args.len() == 1 => {
                         Some(args.pop()?.read_type())
                     }
@@ -527,7 +497,7 @@ impl<'a> Context<'a, '_> {
         // Type names are already resolved, so the probe would miss their disappearance in a lambda.
         let mut nested = vec![];
         nested_classes(&method.body, &mut nested)?;
-        let inherited = hierarchy::interfaces(interface, &[], self.classes).ok()?;
+        let inherited = types::interfaces(interface, &[], self.classes).ok()?;
         for name in nested {
             let parent = self.classes.get(&name).ok()?.anonymous_parent();
             let owner = self.classes.get(parent).ok()?.enclosing.as_deref();

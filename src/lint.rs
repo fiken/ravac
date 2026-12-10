@@ -38,7 +38,7 @@ pub(crate) struct Lint {
     pub warn_forward_reference: bool,
     pub ignore_symbol_file: bool,
     pub warn_serial_access: bool,
-    pub analyzers: crate::compile::Analyzers,
+    pub analyzers: Analyzers,
     pub force_preview: bool,
     /// `-Xdiags:compact` (`Some(true)`) or `-Xdiags:verbose`.
     pub compact_diagnostics: Option<bool>,
@@ -1568,5 +1568,36 @@ pub(crate) fn warnings_error(raw: bool) -> &'static str {
         "- compiler.err.warnings.and.werror"
     } else {
         "error: warnings found and -Werror specified"
+    }
+}
+
+/// javac's `-XDfind=` analyzers.
+#[derive(Clone, Copy, Default)]
+pub struct Analyzers {
+    pub lambda: bool,
+    pub diamond: bool,
+    pub local: bool,
+}
+
+impl Analyzers {
+    pub fn set(&mut self, kinds: &str) {
+        for kind in kinds.split(',').map(str::trim) {
+            let (enable, name) = match kind.strip_prefix('-') {
+                Some(name) => (false, name),
+                None => (true, kind),
+            };
+            match name {
+                "all" => (self.lambda, self.diamond, self.local) = (enable, enable, enable),
+                "none" => *self = Self::default(),
+                "lambda" => self.lambda = enable,
+                "diamond" => self.diamond = enable,
+                "local" => self.local = enable,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.lambda || self.diamond || self.local
     }
 }

@@ -67,7 +67,7 @@ pub(super) fn warn_interrupted_close(
         };
         let owner = classes.get(&name)?;
         let supers = classes.superclasses(&name)?;
-        let interfaces = hierarchy::interfaces(owner, &supers, classes)?;
+        let interfaces = types::interfaces(owner, &supers, classes)?;
         for class in std::iter::once(owner).chain(supers).chain(interfaces) {
             for method in class.methods.iter().filter(|m| {
                 m.name == "close"
@@ -85,7 +85,7 @@ pub(super) fn warn_interrupted_close(
                     });
                 let mut possible = false;
                 for exception in &throws {
-                    possible |= assignable(classes, &interrupted, exception)?;
+                    possible |= types::assignable(classes, &interrupted, exception)?;
                 }
                 if !possible {
                     return Ok(());
@@ -798,7 +798,7 @@ impl Context<'_, '_> {
             self.truncate_locals(scope);
             return Ok(normal);
         }
-        if !assignable(
+        if !types::assignable(
             self.classes,
             &ty,
             &Type::Object("java/lang/AutoCloseable".into()),

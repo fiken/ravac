@@ -1,0 +1,148 @@
+use super::*;
+
+pub(crate) fn same_instantiation(classes: &Classes<'_>, left: &Type, right: &Type) -> Result<bool> {
+    if let (Type::Variable(a, x), Type::Variable(b, y)) = (left, right) {
+        return Ok(a == b && x.same_lexical_owner(y).unwrap_or_else(|| x.same_scope(y)));
+    }
+    if left == right {
+        return Ok(true);
+    }
+    match (left, right) {
+        (Type::Array(a), Type::Array(b))
+        | (Type::Super(a), Type::Super(b))
+        | (Type::Extends(a), Type::Extends(b)) => same_instantiation(classes, a, b),
+        (Type::Member(a, inner), Type::Member(b, other)) => {
+            Ok(same_instantiation(classes, a, b)? && same_instantiation(classes, inner, other)?)
+        }
+        (Type::Parameterized(name, a), Type::Parameterized(other, b))
+            if name == other && a.len() == b.len() =>
+        {
+            for (index, (left, right)) in a.iter().zip(b).enumerate() {
+                if same_instantiation(classes, left, right)? {
+                    continue;
+                }
+                let (wildcard, args, other) = if matches!(left, Type::Wildcard | Type::Super(_)) {
+                    (left, a, right)
+                } else {
+                    (right, b, left)
+                };
+                let upper = || wildcard_upper(classes, name, args, index);
+                let equivalent = match (wildcard, other) {
+                    (Type::Wildcard, Type::Extends(limit)) => {
+                        matches!(limit.as_ref(), Type::Object(n) if n == "java/lang/Object")
+                            || match upper() {
+                                Some(bound) => assignable(classes, &bound, limit)?,
+                                None => false,
+                            }
+                    }
+                    (Type::Super(lower), concrete)
+                        if !matches!(
+                            concrete,
+                            Type::Extends(_) | Type::Super(_) | Type::Wildcard
+                        ) =>
+                    {
+                        same_instantiation(classes, lower, concrete)?
+                            && match upper() {
+                                Some(bound) => same_instantiation(classes, &bound, concrete)?,
+                                None => false,
+                            }
+                    }
+                    _ => false,
+                };
+                if !equivalent {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// javac's `containsTypeEquivalent`: `? extends B` and `?` are the same argument when the
+/// formal's bound is a subtype of B.
+pub(crate) fn unbounded_wildcards(classes: &Classes<'_>, t: &Type) -> Type {
+    match t {
+        Type::Parameterized(name, args) => {
+            let formals = classes
+                .get(name)
+                .ok()
+                .and_then(|class| class.signature.as_deref())
+                .and_then(formals)
+                .map(|(parameters, _)| parameters)
+                .unwrap_or_default();
+            // The formals in a bound stand for any type, so a wildcard covers them.
+            let wildcards: crate::signature::Bindings<'_> = formals
+                .iter()
+                .map(|(name, _)| (*name, Type::Wildcard))
+                .collect();
+            let args = args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| match arg {
+                    Type::Extends(bound)
+                        if formals.get(i).is_some_and(|(_, bounds)| {
+                            bounds.iter().any(|sig| {
+                                ty(&mut &**sig, &wildcards).is_some_and(|declared| {
+                                    cast_assignable(classes, &declared, bound).unwrap_or(false)
+                                })
+                            })
+                        }) =>
+                    {
+                        Type::Wildcard
+                    }
+                    other => unbounded_wildcards(classes, other),
+                })
+                .collect();
+            Type::Parameterized(name.clone(), args)
+        }
+        Type::Array(item) => Type::Array(unbounded_wildcards(classes, item).into()),
+        Type::Extends(bound) => Type::Extends(unbounded_wildcards(classes, bound).into()),
+        Type::Super(bound) => Type::Super(unbounded_wildcards(classes, bound).into()),
+        Type::Member(outer, inner) => Type::Member(
+            unbounded_wildcards(classes, outer).into(),
+            unbounded_wildcards(classes, inner).into(),
+        ),
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn same_types(a: &[Type], b: &[Type]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_type(a, b))
+}
+
+pub(crate) fn same_bounds(a: &[Type], b: &[Type]) -> bool {
+    fn interface_bounds(bounds: &[Type]) -> &[Type] {
+        match bounds {
+            [Type::Object(name), rest @ ..] if name == "java/lang/Object" => rest,
+            _ => bounds,
+        }
+    }
+    let (a, b) = if a.len() > 1 && b.len() > 1 {
+        (interface_bounds(a), interface_bounds(b))
+    } else {
+        (a, b)
+    };
+    a.len() == b.len() && a.iter().all(|t| b.iter().any(|u| same_type(t, u)))
+}
+
+pub(crate) fn same_type(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Variable(a, _), Type::Variable(b, _)) => a == b,
+        (Type::Wildcard, Type::Extends(t)) | (Type::Extends(t), Type::Wildcard) => {
+            matches!(t.as_ref(),Type::Object(n) if n=="java/lang/Object")
+        }
+        (Type::Array(a), Type::Array(b))
+        | (Type::Extends(a), Type::Extends(b))
+        | (Type::Super(a), Type::Super(b)) => same_type(a, b),
+        (Type::Parameterized(a, x), Type::Parameterized(b, y)) => a == b && same_types(x, y),
+        (Type::Member(a, x), Type::Member(b, y)) => same_type(a, b) && same_type(x, y),
+        (Type::Member(outer, inner), t) | (t, Type::Member(outer, inner))
+            if **outer == outer.erased() =>
+        {
+            same_type(inner, t)
+        }
+        (Type::Intersection(a), Type::Intersection(b)) => same_bounds(a, b),
+        _ => a == b,
+    }
+}

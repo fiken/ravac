@@ -296,12 +296,13 @@ impl Context<'_, '_> {
                             .binding_type()
                             .map(|t| t.erased())
                             .unwrap_or_else(|| ty.clone());
-                        let boxed = match conversions::wrapper(&label) {
+                        let boxed = match types::wrapper(&label) {
                             Some((name, _)) => Type::Object(name.into()),
                             None => label.clone(),
                         };
                         // javac's `isSubtype`: a primitive component never accepts null.
-                        let nullable = ty.reference() && assignable(self.classes, &ty, &boxed)?;
+                        let nullable =
+                            ty.reference() && types::assignable(self.classes, &ty, &boxed)?;
                         (
                             label,
                             nullable,
@@ -503,7 +504,7 @@ impl Context<'_, '_> {
                         .hoisted_slot(hoisting::record_key(record))
                         .ok_or("merged case without a hoisted slot")?;
                     self.code.load(slot, selector)?;
-                    if !assignable(self.classes, &selector.erased(), &ty)? {
+                    if !types::assignable(self.classes, &selector.erased(), &ty)? {
                         self.checkcast(&ty)?;
                     }
                     self.bind_merged(target, &ty)?;
@@ -541,7 +542,7 @@ impl Context<'_, '_> {
                         .hoisted_slot(check.key.ok_or("merged label without a binding")?)
                         .ok_or("merged label without a hoisted slot")?;
                     self.code.load(temp, &ty)?;
-                    if !assignable(self.classes, &ty, &check.label)? {
+                    if !types::assignable(self.classes, &ty, &check.label)? {
                         self.checkcast(&check.label)?;
                     }
                     self.bind_merged(target, &check.label)?;
@@ -611,14 +612,14 @@ impl Context<'_, '_> {
         self.code.store(index, &Type::Int)?;
         let locals = self.frame_locals();
         let restart = self.code.mark(locals);
-        let boxed = |t: &Type| match conversions::wrapper(t) {
+        let boxed = |t: &Type| match types::wrapper(t) {
             Some((name, _)) => Type::Object(name.into()),
             None => t.clone(),
         };
         let mut pool_labels = vec![];
         for label in labels {
             let label = &boxed(label);
-            let principal = if ty.reference() && assignable(self.classes, &ty, label)? {
+            let principal = if ty.reference() && types::assignable(self.classes, &ty, label)? {
                 ty.clone()
             } else {
                 label.clone()
@@ -630,7 +631,7 @@ impl Context<'_, '_> {
             .pool
             .switch_bootstrap("typeSwitch", &bootstrap, pool_labels)?;
         self.code.load(temp, &ty)?;
-        if let Some((class, _)) = conversions::wrapper(&ty) {
+        if let Some((class, _)) = types::wrapper(&ty) {
             let sig = format!("({})L{class};", ty.descriptor());
             self.code.indexed(
                 0xb8,

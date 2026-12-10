@@ -1,0 +1,227 @@
+use super::*;
+use std::cell::OnceCell;
+
+pub(crate) fn field_type(
+    classes: &Classes<'_>,
+    owner: &Class,
+    receiver: &Type,
+    field: &Field,
+) -> Result<(Type, bool)> {
+    if field.flags & STATIC == 0
+        && (owner.outer_instance().is_some()
+            || owner.signature.as_ref().is_some_and(|s| s.starts_with('<')))
+    {
+        let signature = field
+            .binary_signature
+            .clone()
+            .map_or_else(|| field.ty.signature(), String::from);
+        if signature != field.ty.descriptor() {
+            match as_super(classes, receiver, &owner.name)? {
+                Some(actual @ (Type::Parameterized(..) | Type::Member(..))) => {
+                    let vars = bindings(classes, owner, &actual)?;
+                    if let Some(ty) =
+                        source_instantiation(classes, || Some(&actual), &field.ty, &vars)
+                            .or_else(|| ty(&mut signature.as_str(), &vars))
+                    {
+                        return Ok((ty, false));
+                    }
+                }
+                Some(actual @ Type::Object(_))
+                    if has_erased_supertypes(classes, owner, &actual)? =>
+                {
+                    return Ok((field.ty.erased(), true));
+                }
+                _ => (),
+            }
+        }
+    }
+    Ok((field.ty.clone(), false))
+}
+
+pub(crate) struct Signature {
+    pub(crate) throws: Vec<Type>,
+    pub(crate) result: Type,
+    pub(crate) params: Vec<Type>,
+    /// `params` with wildcards bounded by their formal's bound made unbounded.
+    pub(crate) keys: Vec<Type>,
+    pub(crate) bounds: Vec<Vec<Type>>,
+    pub(crate) names: Vec<String>,
+}
+
+impl Signature {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        same_types(&self.keys, &other.keys) && self.same_bounds(other)
+    }
+    pub(crate) fn same_bounds(&self, other: &Self) -> bool {
+        self.bounds.len() == other.bounds.len()
+            && self
+                .bounds
+                .iter()
+                .zip(&other.bounds)
+                .all(|(a, b)| same_bounds(a, b))
+    }
+    pub(crate) fn subsignature(&self, other: &Self) -> bool {
+        self.same(other)
+            || self.bounds.is_empty()
+                && self.params.len() == other.params.len()
+                && self
+                    .params
+                    .iter()
+                    .zip(&other.params)
+                    .all(|(a, b)| same_type(a, &b.erased()))
+    }
+}
+
+pub(crate) struct Member<'a> {
+    pub(crate) owner: &'a Class,
+    pub(crate) method: &'a Method,
+    pub(crate) signature: OnceCell<Option<Signature>>,
+}
+
+impl<'a> Member<'a> {
+    pub(crate) fn new(owner: &'a Class, method: &'a Method) -> Self {
+        Self {
+            owner,
+            method,
+            signature: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn signature(&self, classes: &Classes<'_>, receiver: &Type) -> Option<&Signature> {
+        self.signature
+            .get_or_init(|| self.adapt(classes, receiver, "M"))
+            .as_ref()
+    }
+
+    pub(crate) fn adapt(
+        &self,
+        classes: &Classes<'_>,
+        receiver: &Type,
+        variable_prefix: &str,
+    ) -> Option<Signature> {
+        let declared_params = self
+            .method
+            .params
+            .get(hidden_parameters(self.owner, self.method)..)?;
+        let exceptions = || {
+            self.method
+                .exceptions
+                .iter()
+                .cloned()
+                .map(Type::Object)
+                .collect()
+        };
+        let plain = |erase: bool| {
+            let params: Vec<Type> = declared_params
+                .iter()
+                .map(|(_, t)| if erase { t.erased() } else { t.clone() })
+                .collect();
+            Signature {
+                throws: exceptions(),
+                result: if erase {
+                    self.method.ret.erased()
+                } else {
+                    self.method.ret.clone()
+                },
+                keys: params.clone(),
+                params,
+                bounds: vec![],
+                names: vec![],
+            }
+        };
+        let Some(sig) = self.method.binary_signature.as_deref() else {
+            return Some(plain(false));
+        };
+        let projected = as_super(classes, receiver, &self.owner.name).ok()??;
+        if self.method.flags & STATIC == 0
+            && self
+                .owner
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.starts_with('<'))
+            && matches!(projected, Type::Object(_))
+        {
+            return Some(plain(true));
+        }
+        let mut vars = bindings(classes, self.owner, &projected).ok()?;
+        if self.owner.enclosing.is_some() && self.owner.hierarchy_sites.is_some() {
+            for (name, t) in lexical_parameters(classes, self.owner)? {
+                vars.entry(name).or_insert(t);
+            }
+        }
+        let (parameters, rest) = formals(sig).unwrap_or_else(|| (vec![], sig));
+        let mut names = vec![];
+        for (name, _) in &parameters {
+            vars.remove(name);
+        }
+        let declared =
+            crate::signature::resolve_parameters(&parameters, vars.clone(), "", &|_| None)?;
+        for (i, (name, _)) in parameters.iter().enumerate() {
+            names.push((*name).into());
+            vars.insert(
+                name,
+                Type::Variable(
+                    format!("#{variable_prefix}{i}#"),
+                    declared.get(name)?.erased().into(),
+                ),
+            );
+        }
+        let mut bounds = vec![];
+        let scoped = ScopedBounds::from_site(self.owner, self.method, || Some(projected));
+        for (name, list) in &parameters {
+            bounds.push(scoped.resolve(classes, name, list, &vars)?);
+        }
+        for ((name, _), limits) in parameters.iter().zip(&bounds) {
+            if let Some(Type::Variable(_, bound)) = vars.get_mut(*name) {
+                **bound = Type::from_bounds(limits.clone());
+            }
+        }
+        let mut rest = rest.strip_prefix('(')?;
+        let mut params = vec![];
+        while !rest.starts_with(')') {
+            params.push(ty(&mut rest, &vars)?);
+        }
+        if params.len() != declared_params.len() {
+            return None;
+        }
+        let mut rest = &rest[1..];
+        let result = ty(&mut rest, &vars)?;
+        let throws = if rest.starts_with('^') {
+            let mut types = vec![];
+            while let Some(next) = rest.strip_prefix('^') {
+                rest = next;
+                types.push(ty(&mut rest, &vars)?);
+            }
+            types
+        } else {
+            exceptions()
+        };
+        Some(Signature {
+            throws,
+            result,
+            keys: params
+                .iter()
+                .map(|t| unbounded_wildcards(classes, t))
+                .collect(),
+            params,
+            bounds,
+            names,
+        })
+    }
+}
+
+pub(crate) fn declared_subsignature(
+    classes: &Classes<'_>,
+    class: &Class,
+    method: &Method,
+    owner: &Class,
+    inherited: &Method,
+) -> bool {
+    let Ok(site) = instance_type(classes, class) else {
+        return false;
+    };
+    Member::new(class, method)
+        .signature(classes, &site)
+        .zip(Member::new(owner, inherited).signature(classes, &site))
+        .is_some_and(|(a, b)| a.subsignature(b))
+}

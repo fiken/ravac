@@ -44,7 +44,7 @@ impl<'a> Context<'a, '_> {
         }
         // javac merges throws clauses at declaration time before instantiating the function type.
         let receiver = if let [interface] = interfaces.as_slice() {
-            let declared = generics::instance_type(self.classes, interface).ok()?;
+            let declared = types::instance_type(self.classes, interface).ok()?;
             let caller = crate::diagnostics::where_clauses::Declaration(
                 self.class,
                 Some(self.lexical_method),
@@ -75,9 +75,10 @@ impl<'a> Context<'a, '_> {
             } else {
                 align_method_variables(&mut types, method, sam);
             }
-            common =
-                calls::intersect_throws(&common, &types, |a, b| assignable(self.classes, a, b))
-                    .ok()?;
+            common = calls::intersect_throws(&common, &types, |a, b| {
+                types::assignable(self.classes, a, b)
+            })
+            .ok()?;
         }
         Some((common, candidates))
     }

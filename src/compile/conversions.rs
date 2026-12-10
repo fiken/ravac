@@ -1,160 +1,5 @@
 use super::*;
 
-pub(crate) fn wrapper(ty: &Type) -> Option<(&'static str, &'static str)> {
-    match ty {
-        Type::Boolean => Some(("java/lang/Boolean", "booleanValue")),
-        Type::Byte => Some(("java/lang/Byte", "byteValue")),
-        Type::Short => Some(("java/lang/Short", "shortValue")),
-        Type::Char => Some(("java/lang/Character", "charValue")),
-        Type::Int => Some(("java/lang/Integer", "intValue")),
-        Type::Float => Some(("java/lang/Float", "floatValue")),
-        Type::Double => Some(("java/lang/Double", "doubleValue")),
-        Type::Long => Some(("java/lang/Long", "longValue")),
-        _ => None,
-    }
-}
-
-pub(crate) fn unboxed(ty: &Type) -> Option<Type> {
-    match ty {
-        Type::Variable(_, upper) => unboxed(upper),
-        Type::Capture(c) => unboxed(&c.upper),
-        Type::Intersection(bounds) => bounds.iter().find_map(unboxed),
-        _ => wrapper_primitive(ty),
-    }
-}
-
-pub(super) fn wrapper_primitive(ty: &Type) -> Option<Type> {
-    let Type::Object(name) = ty else {
-        return None;
-    };
-    match name.as_str() {
-        "java/lang/Boolean" => Some(Type::Boolean),
-        "java/lang/Byte" => Some(Type::Byte),
-        "java/lang/Short" => Some(Type::Short),
-        "java/lang/Character" => Some(Type::Char),
-        "java/lang/Integer" => Some(Type::Int),
-        "java/lang/Float" => Some(Type::Float),
-        "java/lang/Double" => Some(Type::Double),
-        "java/lang/Long" => Some(Type::Long),
-        _ => None,
-    }
-}
-
-pub(super) fn unchecked_conversion(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
-    match (from, to) {
-        (Type::Capture(c), _) => unchecked_conversion(classes, &c.upper, to),
-        (Type::Variable(_, bound), _) => {
-            unchecked_conversion(classes, &generics::upper_bound(bound, from), to)
-        }
-        (Type::Array(a), Type::Array(b)) => unchecked_conversion(classes, a, b),
-        (_, Type::Member(_, inner)) if !to.reifiable() => {
-            let name = inner.class_name().ok_or("expected member class")?;
-            Ok(matches!(
-                generics::as_super(classes, from, &name)?,
-                Some(Type::Object(_))
-            ))
-        }
-        (_, Type::Parameterized(name, args)) if args.iter().any(|t| *t != Type::Wildcard) => {
-            Ok(matches!(
-                generics::as_super(classes, from, name)?,
-                Some(Type::Object(_))
-            ))
-        }
-        _ => Ok(false),
-    }
-}
-
-/// An unchecked conversion javac warns about: `to` is not reifiable (`isUnbounded`).
-pub(super) fn unchecked_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
-    let mut target = to;
-    while let Type::Array(element) = target {
-        target = element;
-    }
-    if let Type::Parameterized(_, args) = target
-        && args.iter().all(Type::unbounded_wildcard)
-    {
-        return Ok(false);
-    }
-    unchecked_conversion(classes, from, to)
-}
-
-pub(super) fn unchecked_bound(classes: &Classes<'_>, from: &Type, to: &Type) -> Option<bool> {
-    unchecked_conversion(classes, from, to)
-        .ok()?
-        .then(|| unchecked_warning(classes, from, to).unwrap_or(true))
-}
-
-/// javac's `Types.sideCast` between unrelated non-final types, one an interface: the cast is
-/// unchecked unless the common superinterfaces carry `to`'s type arguments over from `from`.
-fn side_cast_warning(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<Option<bool>> {
-    let (Some(from_name), Some(to_name)) = (from.class_name(), to.class_name()) else {
-        return Ok(None);
-    };
-    if !matches!(
-        from,
-        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-    ) {
-        return Ok(None);
-    }
-    let (Some(from_class), Some(to_class)) = (classes.find(&from_name)?, classes.find(&to_name)?)
-    else {
-        return Ok(None);
-    };
-    if (from_class.flags | to_class.flags) & FINAL != 0
-        || (from_class.flags | to_class.flags) & INTERFACE == 0
-        || classes.is_subtype(&from_name, &to_name)?
-        || classes.is_subtype(&to_name, &from_name)?
-    {
-        return Ok(None);
-    }
-    let reverse = to_class.flags & INTERFACE == 0;
-    let (from, to, from_name) = if reverse {
-        (to, from, to_name)
-    } else {
-        (from, to, from_name)
-    };
-    fn super_closure(classes: &Classes<'_>, t: &Type, s: &str, out: &mut Vec<Type>) -> Result<()> {
-        let Some(class) = t.class_name().map(|n| classes.get(&n)).transpose()? else {
-            return Ok(());
-        };
-        for parent in generics::direct_parents(classes, class, t)? {
-            let Some(name) = parent.class_name() else {
-                continue;
-            };
-            if classes.get(&name)?.flags & INTERFACE == 0 {
-                continue;
-            }
-            if classes.is_subtype(s, &name)? {
-                if !out.contains(&parent) {
-                    out.push(parent);
-                }
-            } else {
-                super_closure(classes, &parent, s, out)?;
-            }
-        }
-        Ok(())
-    }
-    let mut common = vec![];
-    super_closure(classes, to, &from_name, &mut common)?;
-    let mut warn = common.is_empty();
-    for t2 in &common {
-        let Some(name) = t2.class_name() else {
-            continue;
-        };
-        let Some(t1) = generics::as_super(classes, from, &name)? else {
-            return Ok(None);
-        };
-        let (a, b) = if reverse { (t2, &t1) } else { (&t1, t2) };
-        warn |= match b {
-            Type::Parameterized(_, args) => {
-                !args.iter().all(|arg| *arg == Type::Wildcard) && !assignable(classes, a, b)?
-            }
-            _ => false,
-        };
-    }
-    Ok(Some(warn))
-}
-
 pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> Result<bool> {
     let classes = ctx.classes;
     let to_type = generics::local_cast_type(classes, to)?;
@@ -174,17 +19,17 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
         && let Some(last) = from.intersection_bounds().and_then(|bounds| bounds.last())
     {
         return match from {
-            Type::Variable(..) => unchecked_cast(ctx, &generics::upper_bound(last, from), to),
+            Type::Variable(..) => unchecked_cast(ctx, &types::upper_bound(last, from), to),
             _ => unchecked_cast(ctx, last, to),
         };
     }
-    if assignable(classes, from, to)? {
+    if types::assignable(classes, from, to)? {
         return Ok(false);
     }
     if to_type.is_some()
         && let Some(name) = to.class_name()
         && let Some(site) = generics::cast_supertype(classes, from, &name)?
-        && assignable(classes, &site, to)?
+        && types::assignable(classes, &site, to)?
     {
         return Ok(false);
     }
@@ -193,16 +38,14 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
         (_, Type::Intersection(bounds)) => bounds
             .last()
             .map_or(Ok(false), |last| unchecked_cast(ctx, from, last)),
-        (Type::Variable(_, bound), _) => {
-            unchecked_cast(ctx, &generics::upper_bound(bound, from), to)
-        }
+        (Type::Variable(_, bound), _) => unchecked_cast(ctx, &types::upper_bound(bound, from), to),
         (Type::Capture(c), _) => unchecked_cast(ctx, &c.upper, to),
         (_, Type::Parameterized(..) | Type::Member(..)) => {
-            if let Some(warn) = side_cast_warning(classes, from, to)? {
+            if let Some(warn) = types::side_cast_warning(classes, from, to)? {
                 return Ok(warn);
             }
             if let Some(inferred) = generics::narrowing_type(ctx, to, from)? {
-                return Ok(!assignable(classes, &inferred, to)?);
+                return Ok(!types::assignable(classes, &inferred, to)?);
             }
             Ok(true)
         }
@@ -233,8 +76,8 @@ impl Context<'_, '_> {
         right: &Expr,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
-        let x = wrapper_primitive(a).unwrap_or_else(|| a.clone());
-        let y = wrapper_primitive(b).unwrap_or_else(|| b.clone());
+        let x = types::wrapper_primitive(a).unwrap_or_else(|| a.clone());
+        let y = types::wrapper_primitive(b).unwrap_or_else(|| b.clone());
         // JLS 15.25 classifies a generic method operand by its type before
         // instantiation, which only matters where the conditional can be a poly
         // expression.
@@ -256,7 +99,7 @@ impl Context<'_, '_> {
         if let ConditionalContext::Argument(target) = context
             && a == b
             && a.reference()
-            && assignable(self.classes, a, target)?
+            && types::assignable(self.classes, a, target)?
         {
             return Ok(a.clone());
         }
@@ -291,19 +134,19 @@ impl Context<'_, '_> {
                 .clone());
         }
         let boxed =
-            |t: &Type| wrapper(t).map_or_else(|| t.clone(), |(n, _)| Type::Object(n.into()));
+            |t: &Type| types::wrapper(t).map_or_else(|| t.clone(), |(n, _)| Type::Object(n.into()));
         let a = boxed(a);
         let b = boxed(b);
-        if assignable(self.classes, &a, &b)? {
+        if types::assignable(self.classes, &a, &b)? {
             return Ok(b);
         }
-        if assignable(self.classes, &b, &a)? {
+        if types::assignable(self.classes, &b, &a)? {
             return Ok(a);
         }
         if matches!(context, ConditionalContext::StringOperand) {
             return Ok(Type::Object("java/lang/Object".into()));
         }
-        generics::common_reference_type(self.classes, &[a, b])
+        types::common_reference_type(self.classes, &[a, b])
             .ok_or_else(|| "cannot determine common type of conditional operands".into())
     }
 
@@ -316,7 +159,7 @@ impl Context<'_, '_> {
         argument: bool,
     ) -> Result<()> {
         if argument {
-            self.unchecked_argument |= unchecked_warning(self.classes, from, to)?;
+            self.unchecked_argument |= types::unchecked_warning(self.classes, from, to)?;
         } else if let Some(offset) = offset {
             self.warn_assignment(from, to, offset, expr)?;
         }
@@ -332,8 +175,8 @@ impl Context<'_, '_> {
     ) -> Result<()> {
         if self.pool.emitting
             && !to.reifiable()
-            && unchecked_warning(self.classes, from, to)?
-            && !assignable(self.classes, from, to)?
+            && types::unchecked_warning(self.classes, from, to)?
+            && !types::assignable(self.classes, from, to)?
         {
             let order = match expr {
                 Some(Expr::Call(_, _, _, _, Some(site))) => site.end,
@@ -364,7 +207,7 @@ impl Context<'_, '_> {
         offset: Option<usize>,
     ) -> Result<()> {
         if matches!(from, Type::Byte | Type::Short | Type::Char | Type::Int) {
-            let unboxed = wrapper_primitive(to);
+            let unboxed = types::wrapper_primitive(to);
             let narrow = unboxed.as_ref().unwrap_or(to);
             if self.int_constant_fits(expr, narrow)? {
                 return self.convert(narrow, to);
@@ -385,28 +228,30 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn convertible(&self, from: &Type, to: &Type, loose: bool) -> Result<bool> {
-        if assignable(self.classes, from, to)? || unchecked_conversion(self.classes, from, to)? {
+        if types::assignable(self.classes, from, to)?
+            || types::unchecked_conversion(self.classes, from, to)?
+        {
             return Ok(true);
         }
         // javac compares the captured type, where `? super T` with bound T is T itself.
         if let Type::Parameterized(_, args) = from
-            && generics::has_wildcard(args)
+            && types::has_wildcard(args)
         {
-            let captured = generics::capture_at(self.classes, from.clone(), 0);
-            if captured != *from && assignable(self.classes, &captured, to)? {
+            let captured = types::capture_at(self.classes, from.clone(), 0);
+            if captured != *from && types::assignable(self.classes, &captured, to)? {
                 return Ok(true);
             }
         }
         if loose {
             if to.reference()
-                && let Some((class, _)) = wrapper(from)
+                && let Some((class, _)) = types::wrapper(from)
             {
-                return assignable(self.classes, &Type::Object(class.into()), to);
+                return types::assignable(self.classes, &Type::Object(class.into()), to);
             }
             if !to.reference()
-                && let Some(primitive) = unboxed(from)
+                && let Some(primitive) = types::unboxed(from)
             {
-                return assignable(self.classes, &primitive, to);
+                return types::assignable(self.classes, &primitive, to);
             }
         }
         Ok(false)
@@ -644,11 +489,11 @@ impl Context<'_, '_> {
         }
         if from.intersection_bounds().is_some()
             && to.reference()
-            && !assignable(self.classes, &from.erased(), &to.erased())?
+            && !types::assignable(self.classes, &from.erased(), &to.erased())?
         {
             self.checkcast(&to.erased())?;
         } else if to.reference()
-            && let Some((class, _)) = wrapper(from)
+            && let Some((class, _)) = types::wrapper(from)
         {
             let sig = format!("({})L{class};", from.descriptor());
             self.code.indexed(
@@ -657,9 +502,9 @@ impl Context<'_, '_> {
                 1 - from.width(),
             );
         } else if !to.reference()
-            && let Some(primitive) = unboxed(from)
+            && let Some(primitive) = types::unboxed(from)
         {
-            let (class, method) = wrapper(&primitive).unwrap();
+            let (class, method) = types::wrapper(&primitive).unwrap();
             if from.intersection_bounds().is_some()
                 && from.erased().class_name().as_deref() != Some(class)
             {

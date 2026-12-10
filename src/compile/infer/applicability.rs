@@ -14,7 +14,7 @@ pub(in crate::compile) fn more_specific(
 ) -> Option<bool> {
     let mut solver = Solver::new(ctx.classes);
     solver.fresh_prefix = Some(format!("{}specific.", crate::syntax::FRESH_VARIABLE).into());
-    let hidden = generics::hidden_parameters(right.owner, right);
+    let hidden = types::hidden_parameters(right.owner, right);
     let left = left.get(hidden..)?;
     let declared;
     let params = if right.generic() && !right.raw_receiver {
@@ -106,7 +106,7 @@ fn invocation(
     } else {
         solver.method_type(owner, receiver, method)?
     };
-    let hidden = generics::hidden_parameters(owner, method);
+    let hidden = types::hidden_parameters(owner, method);
     if params.len() + hidden != method.params.len() {
         return None;
     }
@@ -438,7 +438,7 @@ fn applicable_uncached(
         return Some(false);
     };
     // An enum constructor's name and ordinal precede the arguments.
-    let hidden = generics::hidden_parameters(method.owner, method);
+    let hidden = types::hidden_parameters(method.owner, method);
     let args = args.get(hidden..)?;
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
@@ -686,7 +686,7 @@ pub(in crate::compile) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Ex
             Expr::ReferenceCast(ty, ..) => {
                 return ty.numeric()
                     || *ty == Type::Boolean
-                    || conversions::wrapper_primitive(ty).is_some();
+                    || types::wrapper_primitive(ty).is_some();
             }
             _ => {}
         }
@@ -694,7 +694,7 @@ pub(in crate::compile) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Ex
             return false;
         }
         ctx.evidence(e).is_some_and(|t| {
-            let t = conversions::wrapper_primitive(&t).unwrap_or(t);
+            let t = types::wrapper_primitive(&t).unwrap_or(t);
             t.numeric() || t == Type::Boolean
         })
     };
@@ -905,7 +905,7 @@ pub(super) fn argument_target_uncached(
         result: result_type,
         ..
     } = solver.method_type(method.owner, receiver, method)?;
-    let hidden = generics::hidden_parameters(method.owner, method);
+    let hidden = types::hidden_parameters(method.owner, method);
     if params.len() + hidden != method.params.len() {
         return None;
     }

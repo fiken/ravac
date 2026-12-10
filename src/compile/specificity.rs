@@ -28,13 +28,13 @@ impl Context<'_, '_> {
         let (owner, _) = self
             .functional_method(self.object(target.clone()).ok()?, None)
             .ok()?;
-        let projected = generics::as_super(
+        let projected = types::as_super(
             self.classes,
             self.ground_target(target).ok()?.as_ref(),
             &owner.name,
         )
         .ok()??;
-        let mut vars = generics::bindings(self.classes, owner, &projected).ok()?;
+        let mut vars = types::bindings(self.classes, owner, &projected).ok()?;
         let variables = match variables {
             Some(variables) if variables.len() != parameters.len() => return None,
             Some(variables) => variables.to_vec(),
@@ -156,7 +156,7 @@ impl Context<'_, '_> {
         {
             return Some(false);
         }
-        let captured = generics::capture_conversion(self.classes, left.clone(), arg);
+        let captured = types::capture_conversion(self.classes, left.clone(), arg);
         let captured = if captured == *left {
             l
         } else {

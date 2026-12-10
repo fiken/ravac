@@ -239,7 +239,7 @@ impl Context<'_, '_> {
                     {
                         return None;
                     }
-                    let ty = ty.map(|t| generics::capture_conversion(self.classes, t, expr));
+                    let ty = ty.map(|t| types::capture_conversion(self.classes, t, expr));
                     let speculative =
                         known.is_some() && (deferred_argument(expr) || self.grouped_argument(i));
                     let display = if speculative
@@ -385,7 +385,7 @@ impl Context<'_, '_> {
         // Odd addresses next to `from` are no capture site of their own.
         let site = std::ptr::from_ref(from) as usize;
         rename(&mut upper, &chain, site + 1);
-        generics::capture_at(self.classes, upper, site + 3)
+        types::capture_at(self.classes, upper, site + 3)
     }
 
     /// javac's checkReferenceCompatible reports any return mismatch as inconvertible types.
@@ -839,7 +839,7 @@ impl Context<'_, '_> {
         }
         if !lambda.explicit_types.is_empty()
             && lambda.params.len() == params.len()
-            && !clashes::same_types(&lambda.explicit_types, &params)
+            && !types::same_types(&lambda.explicit_types, &params)
             && let Some((reason, deferred)) =
                 generics::explicit_lambda_problem(self, to, &lambda.explicit_types)
         {
@@ -852,7 +852,7 @@ impl Context<'_, '_> {
         }
         if lambda.params.len() != params.len()
             || (!lambda.explicit_types.is_empty()
-                && !clashes::same_types(&lambda.explicit_types, &params))
+                && !types::same_types(&lambda.explicit_types, &params))
         {
             // javac's ArgumentAttr checks an explicit lambda's returns before its arity.
             if explicit
@@ -1446,10 +1446,10 @@ impl Context<'_, '_> {
                     && let Type::Variable(_, bound) = bound
                     && let Type::Object(upper) = bound.resolved().as_ref()
                 {
-                    let lower = conversions::wrapper(from)
+                    let lower = types::wrapper(from)
                         .map(|(n, _)| Type::Object(n.into()))
                         .unwrap_or_else(|| from.clone());
-                    if !assignable(self.classes, &lower, &Type::Object(upper.clone()))? {
+                    if !types::assignable(self.classes, &lower, &Type::Object(upper.clone()))? {
                         return Ok(Some(Inapplicable::from(format!(
                             "(compiler.misc.incompatible.bounds: {n}, (compiler.misc.upper.bounds: {}), (compiler.misc.lower.bounds: {}))",
                             self.classes.qualified_name(upper),
@@ -2881,7 +2881,7 @@ impl<'a> Context<'a, '_> {
         if methods.iter().any(|m| !std::ptr::eq(m.owner, first.owner)) {
             let supers = self.classes.superclasses(&owner.name)?;
             let (interfaces, default_only) =
-                hierarchy::interface_closure(owner, &supers, self.classes)?;
+                types::interface_closure(owner, &supers, self.classes)?;
             let mut defaults: HashSet<_> = interfaces[default_only.unwrap_or(interfaces.len())..]
                 .iter()
                 .map(|c| c.name.as_str())
@@ -2897,7 +2897,7 @@ impl<'a> Context<'a, '_> {
                     let interface = self.object(bound)?;
                     if interface.flags & INTERFACE != 0 {
                         defaults.remove(interface.name.as_str());
-                        for parent in hierarchy::interfaces(interface, &[], self.classes)? {
+                        for parent in types::interfaces(interface, &[], self.classes)? {
                             defaults.remove(parent.name.as_str());
                         }
                     }
@@ -2921,7 +2921,7 @@ impl<'a> Context<'a, '_> {
                 };
                 (
                     phase,
-                    generics::hierarchy_rank(self.classes, &m.owner.name, &mut ranks),
+                    types::hierarchy_rank(self.classes, &m.owner.name, &mut ranks),
                     std::cmp::Reverse(self.classes.qualified_name(&m.owner.name)),
                 )
             });
@@ -3074,56 +3074,57 @@ impl<'a> Context<'a, '_> {
         } else {
             method_name
         };
-        let alternatives =
-            if inaccessible_receiver || matches!(candidates, RejectedCandidates::Selected(_)) {
-                attempted.to_vec()
-            } else if constructor {
-                let mut methods =
-                    self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?;
-                // Like the resolved candidates, a raw allocation erases the constructors.
-                if !diamond
-                    && owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
-                    && match receiver {
-                        None => true,
-                        Some(ty) => matches!(
-                            generics::as_super(self.classes, ty, &owner.name)?,
-                            Some(Type::Object(_))
-                        ),
-                    }
-                {
-                    for method in &mut methods {
-                        method.erase();
-                    }
+        let alternatives = if inaccessible_receiver
+            || matches!(candidates, RejectedCandidates::Selected(_))
+        {
+            attempted.to_vec()
+        } else if constructor {
+            let mut methods =
+                self.lookup_class_methods_from(Some(owner), owner, receiver, method_name, None)?;
+            // Like the resolved candidates, a raw allocation erases the constructors.
+            if !diamond
+                && owner.signature.as_ref().is_some_and(|s| s.starts_with('<'))
+                && match receiver {
+                    None => true,
+                    Some(ty) => matches!(
+                        types::as_super(self.classes, ty, &owner.name)?,
+                        Some(Type::Object(_))
+                    ),
                 }
-                methods
-            } else if inaccessible {
-                self.inaccessible_call_candidates(owner, receiver, method_name)?
-            } else if imported {
-                let mut methods = self.imported_methods(method_name, None)?;
-                methods.sort_by_key(|m| std::ptr::eq(m.owner, m.qualifier));
-                methods
-            } else {
-                // javac's findMethod checks applicability before access, so inherited members
-                // that are not accessible are listed too.
-                let package = |name: &str| name.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
-                let mut methods: Vec<_> = self
-                    .call_candidates(owner, receiver, method_name, None, MethodAccess::All)?
-                    .into_iter()
-                    .filter(|m| {
-                        std::ptr::eq(m.owner, owner)
-                            || m.flags & PRIVATE == 0
-                                && (m.flags & (PUBLIC | PROTECTED) != 0
-                                    || package(&m.owner.name) == package(&owner.name))
-                    })
-                    .collect();
-                for m in attempted {
-                    if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
-                        methods.push(m.clone());
-                    }
+            {
+                for method in &mut methods {
+                    method.erase();
                 }
-                self.order_rejected_methods(owner, receiver, &mut methods)?;
-                methods
-            };
+            }
+            methods
+        } else if inaccessible {
+            self.inaccessible_call_candidates(owner, receiver, method_name)?
+        } else if imported {
+            let mut methods = self.imported_methods(method_name, None)?;
+            methods.sort_by_key(|m| std::ptr::eq(m.owner, m.qualifier));
+            methods
+        } else {
+            // javac's findMethod checks applicability before access, so inherited members
+            // that are not accessible are listed too.
+            let package = |name: &str| name.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
+            let mut methods: Vec<_> = self
+                .call_candidates(owner, receiver, method_name, None, MethodAccess::All)?
+                .into_iter()
+                .filter(|m| {
+                    std::ptr::eq(m.owner, owner)
+                        || m.flags & PRIVATE == 0
+                            && (m.flags & (PUBLIC | PROTECTED) != 0
+                                || package(&m.owner.name) == package(&owner.name))
+                })
+                .collect();
+            for m in attempted {
+                if !methods.iter().any(|d| std::ptr::eq(m.method, d.method)) {
+                    methods.push(m.clone());
+                }
+            }
+            self.order_rejected_methods(owner, receiver, &mut methods)?;
+            methods
+        };
         let with_where = top_level && self.classes.where_clauses;
         let caller = Declaration(self.class, Some(self.lexical_method));
         let member_scope = |m: &Candidate<'a>, name: &str| {
@@ -3175,7 +3176,7 @@ impl<'a> Context<'a, '_> {
                 if single {
                     clauses.visit(
                         self.classes,
-                        &generics::instance_type(self.classes, m.owner)?,
+                        &types::instance_type(self.classes, m.owner)?,
                         Declaration(m.owner, None),
                     );
                 }
@@ -3466,7 +3467,7 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
             };
             let _scope = clauses.scope(self.classes, Declaration(m.owner, None));
             let owner_type = TypePrinter::new(self.classes)
-                .print(&generics::instance_type(self.classes, m.symbol_owner())?);
+                .print(&types::instance_type(self.classes, m.symbol_owner())?);
             let owner_kind = m.symbol_owner().diagnostic_kind();
             let single = if noargs {
                 format!(
@@ -3483,7 +3484,7 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                 let mut message = Self::selected(single, &reason, compact);
                 if self.diagnostics.is_none() && reason.arity && explicit.is_none() {
                     let mut printer = TypePrinter::new(self.classes).qualified(false);
-                    let owner_type = generics::instance_type(self.classes, m.owner)?;
+                    let owner_type = types::instance_type(self.classes, m.owner)?;
                     let owner_type = printer.print(&owner_type);
                     let required = printer.print_types(params);
                     let found = if arguments.is_empty() {
@@ -3507,8 +3508,7 @@ format!("report.access: {access_symbol}, {modifier}, {declaring}")
                     ));
                 } else if let Some(why) = plain_reason {
                     let mut printer = TypePrinter::new(self.classes).qualified(false);
-                    let owner_type =
-                        printer.print(&generics::instance_type(self.classes, m.owner)?);
+                    let owner_type = printer.print(&types::instance_type(self.classes, m.owner)?);
                     message.plain = Some(format!(
                         "{kind} {name} in {owner_kind} {owner_type} cannot be applied to given types;\n  reason: {why}"
                     ));

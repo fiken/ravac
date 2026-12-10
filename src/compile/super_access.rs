@@ -212,8 +212,8 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn super_receiver_type(&self, target: SuperReceiver<'a>) -> Result<Type> {
-        let actual = generics::instance_type(self.classes, target.host)?;
-        generics::as_super(self.classes, &actual, &target.owner.name)?
+        let actual = types::instance_type(self.classes, target.host)?;
+        types::as_super(self.classes, &actual, &target.owner.name)?
             .or_else(|| {
                 target
                     .unavailable()
@@ -317,8 +317,8 @@ impl<'a> Context<'a, '_> {
             && field.flags & STATIC == 0
             && matches!(actual, Type::Object(_))
         {
-            let enclosing = generics::instance_type(self.classes, self.class)?;
-            generics::as_super(self.classes, &enclosing, &target.owner.name)?.unwrap_or(actual)
+            let enclosing = types::instance_type(self.classes, self.class)?;
+            types::as_super(self.classes, &enclosing, &target.owner.name)?.unwrap_or(actual)
         } else {
             actual
         };
@@ -366,7 +366,7 @@ impl<'a> Context<'a, '_> {
             }
             return Err(format!("{name} is not an interface default method"));
         }
-        let this = generics::instance_type(self.classes, target.host)?;
+        let this = types::instance_type(self.classes, target.host)?;
         for parent in target.host.interfaces.iter().chain(&target.host.parent) {
             if parent == &target.owner.name {
                 continue;

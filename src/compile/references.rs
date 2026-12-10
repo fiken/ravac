@@ -196,7 +196,7 @@ pub(super) fn joint_abstract_methods<'a>(
                 || !(ret == other
                     || ret.reference()
                         && other.reference()
-                        && super::assignable(classes, ret, other)?)
+                        && types::assignable(classes, ret, other)?)
             {
                 fits = false;
                 break;
@@ -214,7 +214,7 @@ pub(super) fn joint_abstract_methods<'a>(
             .into_iter()
             .map(|(owner, method, _)| (owner, method))
             .collect::<Vec<_>>();
-        let receiver = generics::instance_type(classes, interface)?;
+        let receiver = types::instance_type(classes, interface)?;
         return Ok(clashes::merged_descriptor(classes, &receiver, methods));
     }
     Ok(AbstractMethods::Multiple)
@@ -260,7 +260,7 @@ pub(super) fn descriptor_symbol<'a>(
         }
         let mut receiver = None;
         for bound in bounds {
-            receiver = generics::as_super(classes, bound, &class.name)?;
+            receiver = types::as_super(classes, bound, &class.name)?;
             if receiver.is_some() {
                 break;
             }
@@ -278,7 +278,7 @@ pub(super) fn descriptor_symbol<'a>(
         let mut fits = true;
         for (_, _, other) in &abstracts {
             fits &= ret == other
-                || ret.reference() && other.reference() && super::assignable(classes, ret, other)?;
+                || ret.reference() && other.reference() && types::assignable(classes, ret, other)?;
         }
         if fits {
             return Ok(Some((owner, found)));
@@ -310,7 +310,7 @@ fn functional_closure<'a>(
     }
     let mut closure: Vec<(&'a Class, Type)> = vec![];
     for &interface in interfaces.iter().rev() {
-        let mut receiver = generics::instance_type(classes, interface)?;
+        let mut receiver = types::instance_type(classes, interface)?;
         if interfaces.len() > 1 {
             receiver = map_variables(&receiver, &|name, bound| {
                 Some(Type::Variable(
@@ -900,11 +900,7 @@ impl<'a> Context<'a, '_> {
             let mut ranks = HashMap::default();
             conflicts.sort_by_cached_key(|(owner, _)| {
                 (
-                    std::cmp::Reverse(generics::hierarchy_rank(
-                        self.classes,
-                        &owner.name,
-                        &mut ranks,
-                    )),
+                    std::cmp::Reverse(types::hierarchy_rank(self.classes, &owner.name, &mut ranks)),
                     self.classes.qualified_name(&owner.name),
                 )
             });
@@ -967,7 +963,7 @@ impl<'a> Context<'a, '_> {
                     (Type::Extends(upper), Some(mut bounds)) => {
                         bounds.retain(|b| !matches!(b, Type::Object(n) if n == "java/lang/Object"));
                         bounds.push((**upper).clone());
-                        generics::glb(self.classes, bounds).unwrap_or_else(|| (**upper).clone())
+                        types::glb(self.classes, bounds).unwrap_or_else(|| (**upper).clone())
                     }
                     (Type::Extends(upper), None) => (**upper).clone(),
                     (_, bounds) => Type::from_bounds(bounds.unwrap_or_default()),
@@ -1057,7 +1053,7 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(false);
         }
-        Ok(generics::as_super(self.classes, target, &owner.name)?
+        Ok(types::as_super(self.classes, target, &owner.name)?
             .is_some_and(|ty| raw_use(&ty, owner)))
     }
 
@@ -1129,10 +1125,10 @@ impl<'a> Context<'a, '_> {
             let ground = self
                 .ground_target(descriptor.component)
                 .unwrap_or_else(Cow::Owned);
-            let variables = generics::bindings(
+            let variables = types::bindings(
                 self.classes,
                 owner,
-                &generics::as_super(self.classes, &ground, &owner.name)?
+                &types::as_super(self.classes, &ground, &owner.name)?
                     .unwrap_or_else(|| ground.into_owned()),
             )?;
             let declared = crate::signature::scoped_parameters(signature, &|name| {
@@ -1320,7 +1316,7 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         };
         let parents = self.classes.superclasses(&scope.name)?;
-        let interfaces = hierarchy::interfaces(scope, &parents, self.classes)?;
+        let interfaces = types::interfaces(scope, &parents, self.classes)?;
         Ok(std::iter::once(scope)
             .chain(parents.iter().copied())
             .chain(interfaces)
@@ -1474,7 +1470,7 @@ impl<'a> Context<'a, '_> {
         let wrong_arity = lambda.params.len() != params.len();
         // javac's isSameType takes `?` as `? extends Object`.
         let wrong_types = !lambda.explicit_types.is_empty()
-            && !clashes::same_types(&lambda.explicit_types, &params);
+            && !types::same_types(&lambda.explicit_types, &params);
         if functional.invalid_implementation && (wrong_arity || wrong_types) {
             self.code.op(0x01, 1);
             return Ok(());
@@ -2137,8 +2133,8 @@ impl<'a> Context<'a, '_> {
             match params.split_first() {
                 // javac's unboundLookup tests isSubtypeUnchecked.
                 Some((first, rest))
-                    if assignable(self.classes, first, owner_type)?
-                        || conversions::unchecked_conversion(self.classes, first, owner_type)? =>
+                    if types::assignable(self.classes, first, owner_type)?
+                        || types::unchecked_conversion(self.classes, first, owner_type)? =>
                 {
                     self.reference_search(
                         base,
@@ -2257,11 +2253,11 @@ impl<'a> Context<'a, '_> {
         let args: &[Type] = &args
             .iter()
             .enumerate()
-            .map(|(i, t)| generics::capture_at(self.classes, t.clone(), site + 1 + i))
+            .map(|(i, t)| types::capture_at(self.classes, t.clone(), site + 1 + i))
             .collect::<Vec<_>>();
         let captured;
         let receiver = if !constructor && capture {
-            captured = generics::capture_receiver(self.classes, receiver.clone(), base);
+            captured = types::capture_receiver(self.classes, receiver.clone(), base);
             &captured
         } else {
             receiver
@@ -2404,7 +2400,7 @@ impl<'a> Context<'a, '_> {
         args: &[Type],
     ) -> Result<Option<String>> {
         let parents = self.classes.superclasses(&owner.name)?;
-        let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
+        let interfaces = types::interfaces(owner, &parents, self.classes)?;
         for declaring in std::iter::once(owner).chain(parents).chain(interfaces) {
             for method in declaring.methods.iter().filter(|m| m.name == name) {
                 if (method.flags & PRIVATE != 0 && !std::ptr::eq(declaring, owner))
@@ -2859,9 +2855,7 @@ impl<'a> Context<'a, '_> {
             if site.class_name().as_deref() == Some(outer) {
                 Some(site)
             } else {
-                generics::as_super(self.classes, &site, outer)
-                    .ok()
-                    .flatten()
+                types::as_super(self.classes, &site, outer).ok().flatten()
             }
         };
         let enclosing = if let Expr::Field(parent, ..) = base
@@ -2875,7 +2869,7 @@ impl<'a> Context<'a, '_> {
             std::iter::successors(Some(self.class), |scope| {
                 self.classes.get(scope.enclosing.as_deref()?).ok()
             })
-            .find_map(|scope| project(generics::instance_type(self.classes, scope).ok()?))?
+            .find_map(|scope| project(types::instance_type(self.classes, scope).ok()?))?
         };
         if matches!(enclosing, Type::Object(_)) {
             return None;
@@ -3068,7 +3062,7 @@ impl<'a> Context<'a, '_> {
             owner
         };
         let parents = self.classes.superclasses(&owner.name)?;
-        let interfaces = hierarchy::interfaces(owner, &parents, self.classes)?;
+        let interfaces = types::interfaces(owner, &parents, self.classes)?;
         let object = self.classes.find("java/lang/Object")?;
         // Private supertype methods are never inherited. Interfaces have only the public methods
         // of Object (JLS 9.2).
@@ -3176,7 +3170,7 @@ impl<'a> Context<'a, '_> {
                 && !allowed
                     .iter()
                     .filter(|t| !t.signature().contains('#'))
-                    .any(|bound| assignable(self.classes, &ty, bound).unwrap_or(false))
+                    .any(|bound| types::assignable(self.classes, &ty, bound).unwrap_or(false))
             {
                 lower.push(ty);
             }
@@ -3335,7 +3329,7 @@ impl<'a> Context<'a, '_> {
             _ => self.invocation_expr(expr, CallContext::Evidence)?,
         };
         if matches!(expr, Expr::Conditional(..) | Expr::Switch(_)) {
-            if value.reference() && conversions::unboxed(&value).is_none() {
+            if value.reference() && types::unboxed(&value).is_none() {
                 return Ok(value);
             }
             self.inferred_returns
@@ -3345,7 +3339,7 @@ impl<'a> Context<'a, '_> {
                 .truncate(start);
         }
         if value != Type::Null {
-            let boxed = conversions::wrapper(&value)
+            let boxed = types::wrapper(&value)
                 .map_or_else(|| value.clone(), |(n, _)| Type::Object(n.into()));
             self.inferred_returns.as_mut().unwrap().types.push(boxed);
         }
@@ -3663,8 +3657,8 @@ impl<'a> Context<'a, '_> {
         let mut code = Code::default();
         code.mark_line(self.class.source.as_ref().and_then(|s| s.line(offset)));
         code.load(0, &length)?;
-        if let Some(primitive) = conversions::wrapper_primitive(&length) {
-            let (owner, name) = conversions::wrapper(&primitive).ok_or("expected a wrapper")?;
+        if let Some(primitive) = types::wrapper_primitive(&length) {
+            let (owner, name) = types::wrapper(&primitive).ok_or("expected a wrapper")?;
             let unbox = self
                 .pool
                 .method(owner, name, &format!("(){}", primitive.descriptor()));
@@ -4140,7 +4134,7 @@ impl<'a> Context<'a, '_> {
                         BodyError::Invocation(format!(
                             "compiler.err.cant.resolve.location: kindname.class, {name}, , , (compiler.misc.location: kindname.{}, {}, null)",
                             self.class.location_kind(),
-                            super::location_name(self.classes, self.class, false)
+                            crate::diagnostics::location_name(self.classes, self.class, false)
                         )),
                     )
                 }
@@ -4203,9 +4197,9 @@ impl<'a> Context<'a, '_> {
     fn implicit_member_site(&self, outer: &str) -> Result<Option<Type>> {
         let mut scope = self.class;
         loop {
-            let site = generics::as_super(
+            let site = types::as_super(
                 self.classes,
-                &generics::instance_type(self.classes, scope)?,
+                &types::instance_type(self.classes, scope)?,
                 outer,
             )?;
             if let Some(site) = site {
@@ -4263,7 +4257,7 @@ impl<'a> Context<'a, '_> {
         let actual: Vec<_> = actual
             .iter()
             .enumerate()
-            .map(|(i, t)| generics::capture_at(self.classes, t.clone(), site + 1 + i))
+            .map(|(i, t)| types::capture_at(self.classes, t.clone(), site + 1 + i))
             .collect();
         if let Some(call) = infer::from_arguments(
             self.classes,
@@ -4643,7 +4637,7 @@ impl<'a> Context<'a, '_> {
                 && unbound
                 && matches!(owner_type, Type::Object(_))
                 && matches!(
-                    generics::as_super(self.classes, &params[0], &receiver.name)?,
+                    types::as_super(self.classes, &params[0], &receiver.name)?,
                     Some(Type::Object(_))
                 )
             {
@@ -4690,7 +4684,7 @@ impl<'a> Context<'a, '_> {
         if result != Type::Void
             && !self.convertible(&method.result, &result, true)?
             && !self.convertible(
-                &generics::capture_at(
+                &types::capture_at(
                     self.classes,
                     method.result.clone(),
                     infer::reference_result_site(base),
@@ -4740,7 +4734,7 @@ impl<'a> Context<'a, '_> {
                 || self.classes.is_subtype(&name, "java/lang/Error")?
                 || allowed
                     .iter()
-                    .any(|bound| assignable(self.classes, exception, bound).unwrap_or(false))
+                    .any(|bound| types::assignable(self.classes, exception, bound).unwrap_or(false))
             {
                 continue;
             }

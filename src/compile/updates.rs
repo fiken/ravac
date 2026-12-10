@@ -290,7 +290,7 @@ impl<'a> Context<'a, '_> {
         let parts = match &owner {
             Some(owner)
                 if abstract_boxed
-                    && (conversions::unboxed(&ty).is_some()
+                    && (types::unboxed(&ty).is_some()
                         || operand.is_some_and(|rhs| self.updates_field(rhs, field))) =>
             {
                 let part = match receiver {
@@ -705,7 +705,7 @@ impl<'a> Context<'a, '_> {
         } else if result.reference()
             && ty.reference()
             && !self.convertible(&result, ty, true)?
-            && reference_cast(self.classes, &result, ty)?
+            && types::reference_cast(self.classes, &result, ty)?
         {
             // javac's `visitAssignop` only requires the result to be castable to the variable.
             if self.pool.emitting && conversions::unchecked_cast(self, &result, ty)? {
@@ -780,7 +780,7 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         let value = self.probe_value_type(rhs)?;
-        let value = conversions::unboxed(&value).unwrap_or(value);
+        let value = types::unboxed(&value).unwrap_or(value);
         let promote = |a: &Type, b: &Type| {
             let kind = a.numeric_kind().max(b.numeric_kind());
             [Type::Int, Type::Long, Type::Float, Type::Double][usize::from(kind)].clone()
@@ -911,7 +911,7 @@ impl<'a> Context<'a, '_> {
             return Ok(Type::Null);
         };
         if !prefix
-            && let Some(number) = conversions::unboxed(&ty)
+            && let Some(number) = types::unboxed(&ty)
             && number.numeric()
             && (target.address_width() == 0 || target.parts().is_some())
         {
@@ -949,7 +949,7 @@ impl<'a> Context<'a, '_> {
             }
             return Ok(ty);
         }
-        let number = conversions::unboxed(&ty).unwrap_or_else(|| ty.clone());
+        let number = types::unboxed(&ty).unwrap_or_else(|| ty.clone());
         if !number.numeric() {
             let op = if up { "++" } else { "--" };
             self.report_body_error(operator, BodyError::Operator(op, vec![ty.clone()]))?;

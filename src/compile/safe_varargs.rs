@@ -43,7 +43,7 @@ pub(super) fn check_declaration(
     }
     let element = element(method);
     if !trusted(classes, method) {
-        let hidden = generics::hidden_parameters(class, method);
+        let hidden = types::hidden_parameters(class, method);
         let symbol = if method.name == "<init>" {
             let params: Vec<Type> = method.params[hidden..]
                 .iter()

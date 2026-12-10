@@ -229,8 +229,8 @@ pub(super) fn override_problem(
     if access(flags).0 < access(prior).0 {
         return Some(OverrideProblem::Access(access(prior).1));
     }
-    if !same_type(&a.result, &b.result) {
-        let actual = generics::capture_at(
+    if !types::same_type(&a.result, &b.result) {
+        let actual = types::capture_at(
             classes,
             a.result.clone(),
             std::ptr::from_ref(&a.result) as usize,
@@ -238,7 +238,7 @@ pub(super) fn override_problem(
         if !a.result.reference() || !b.result.reference() {
             return Some(OverrideProblem::Return);
         }
-        if !assignable(classes, &actual, &b.result).unwrap_or(false) {
+        if !types::assignable(classes, &actual, &b.result).unwrap_or(false) {
             if !can_return(classes, a, b) {
                 return Some(OverrideProblem::Return);
             }
@@ -265,7 +265,7 @@ pub(in crate::compile) fn incompatible_throws<'a>(
     let mut unchecked = None;
     for t in thrown.iter().rev() {
         if bounds.iter().any(|allowed| {
-            same_type(t, allowed) || assignable(classes, t, allowed).unwrap_or(false)
+            types::same_type(t, allowed) || types::assignable(classes, t, allowed).unwrap_or(false)
         }) {
             continue;
         }
@@ -281,7 +281,7 @@ pub(in crate::compile) fn incompatible_throws<'a>(
         }
         if !bounds
             .iter()
-            .any(|allowed| assignable(classes, t, &allowed.erased()).unwrap_or(false))
+            .any(|allowed| types::assignable(classes, t, &allowed.erased()).unwrap_or(false))
         {
             return Some((t, false));
         }
@@ -402,7 +402,7 @@ pub(super) fn declared_problem<'a>(
     let mut abstracts: Vec<_> = ancestors.iter().filter(is_abstract).collect();
     abstracts.sort_by_cached_key(|p| {
         (
-            std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks)),
+            std::cmp::Reverse(types::hierarchy_rank(classes, &p.owner.name, &mut ranks)),
             classes.qualified_name(&p.owner.name),
         )
     });
@@ -411,7 +411,7 @@ pub(super) fn declared_problem<'a>(
         .filter(|p| p.owner.flags & INTERFACE == 0 && !is_abstract(p))
         .collect();
     superclasses.sort_by_cached_key(|p| {
-        std::cmp::Reverse(generics::hierarchy_rank(classes, &p.owner.name, &mut ranks))
+        std::cmp::Reverse(types::hierarchy_rank(classes, &p.owner.name, &mut ranks))
     });
     abstracts
         .into_iter()
