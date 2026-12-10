@@ -241,6 +241,16 @@ impl<'a> Context<'a, '_> {
         if matches!(member, Member::Missing) {
             return Ok(None);
         }
+        // javac 23+ reads `super` and then rejects the write to a superclass field.
+        if self.before_super
+            && self.classes.compiler_level >= 23
+            && matches!(receiver, Some(Expr::Super(None, _)))
+            && let Member::Field(_, field, ..) = &member
+            && field.flags & STATIC == 0
+            && let Some(offset) = place.member_offset()
+        {
+            self.attribution_error(offset, BodyError::BeforeConstructor(name.clone()));
+        }
         if matches!(member, Member::ArrayLength) {
             self.assignment_error(AssignmentError::FinalLocal, name, place.member_offset())?;
             self.code.op(0x57, -1);
@@ -476,14 +486,17 @@ impl<'a> Context<'a, '_> {
         } = target
             && !rhs.contains_switch()
             && !self.updates_field(rhs, field)
-            && let Some(update) = if op == BinaryOp::Add
-                && field.ty.descriptor() == "Ljava/lang/String;"
-            {
-                Some(FieldUpdate::Concat)
-            } else {
-                self.accessed_assignop(&ty, op, rhs)
-                    .map(|(opcode, left, right)| FieldUpdate::Assign { opcode, left, right })
-            }
+            && let Some(update) =
+                if op == BinaryOp::Add && field.ty.descriptor() == "Ljava/lang/String;" {
+                    Some(FieldUpdate::Concat)
+                } else {
+                    self.accessed_assignop(&ty, op, rhs)
+                        .map(|(opcode, left, right)| FieldUpdate::Assign {
+                            opcode,
+                            left,
+                            right,
+                        })
+                }
         {
             // Lower numbers the access method as it translates the left side.
             let access = (qualified_super, access_site);
@@ -654,7 +667,11 @@ impl<'a> Context<'a, '_> {
             part.load(self)?;
         }
         target.reserve_store(self);
-        target.reread().as_ref().unwrap_or(target).read(self, ty, true)?;
+        target
+            .reread()
+            .as_ref()
+            .unwrap_or(target)
+            .read(self, ty, true)?;
         self.convert(ty, number)?;
         match number {
             Type::Long => self.code.long(1, self.pool),
@@ -672,7 +689,12 @@ impl<'a> Context<'a, '_> {
 
     /// The opcode and operand types of a compound assignment through an access method to a
     /// primitive field.
-    fn accessed_assignop(&self, field: &Type, op: BinaryOp, rhs: &Expr) -> Option<(u8, Type, Type)> {
+    fn accessed_assignop(
+        &self,
+        field: &Type,
+        op: BinaryOp,
+        rhs: &Expr,
+    ) -> Option<(u8, Type, Type)> {
         if !field.numeric() && *field != Type::Boolean {
             return None;
         }
@@ -702,7 +724,11 @@ impl<'a> Context<'a, '_> {
                     Shift::Right => 0x7a,
                     Shift::UnsignedRight => 0x7c,
                 };
-                return Some((base + left.numeric_kind(), left, promote(&value, &Type::Int)));
+                return Some((
+                    base + left.numeric_kind(),
+                    left,
+                    promote(&value, &Type::Int),
+                ));
             }
         };
         if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) {
