@@ -3830,138 +3830,7 @@ impl<'a> Context<'a, '_> {
         if let ControlFlow::Break(selected) = self.report_deferred_body_errors(owner, receiver, methods, args, offset, check, receiver_type, &actual, &mut errors, first)? {
             return Ok(selected);
         }
-        for method in methods.iter_mut() {
-            if method.name == "<init>"
-                && generics::needs_diamond(owner, receiver_type)
-                && let Some(inferred) = generics::diamond_from_arguments(
-                    self.classes,
-                    owner,
-                    receiver_type,
-                    method,
-                    &actual,
-                )
-                && let Some((params, _)) =
-                    generics::method_types(self.classes, owner, Some(&inferred), method)?
-            {
-                method.params = params;
-            }
-            let inferred = if method.fixed_parameters {
-                None
-            } else {
-                infer::from_arguments_in(
-                    self.classes,
-                    method.owner,
-                    receiver_type,
-                    method,
-                    &actual,
-                    if !captured.is_empty()
-                        && matches!(context, CallContext::Infer)
-                        && args.iter().any(Expr::branches)
-                    {
-                        method
-                            .inference_target
-                            .as_ref()
-                            .map_or(context, CallContext::Target)
-                    } else {
-                        context
-                    },
-                    offset.is_some() && offset == self.argument_call,
-                )
-            };
-            if inferred.is_none()
-                && let Some(params) =
-                    method.generic_member_parameters(self.classes, receiver_type)?
-            {
-                method.params = params;
-            }
-            let failure = match context {
-                // The old reduction typed functional arguments from guesses; the driver
-                // reduces them as javac does.
-                CallContext::Target(target) if !method.fixed_parameters => {
-                    // Saved branch arguments are typed; the driver reduces the originals.
-                    let args = match check {
-                        ArgumentCheck::Invocation {
-                            originals: Some(originals),
-                            ..
-                        } => originals,
-                        _ => args,
-                    };
-                    if infer::inferred_by_enclosing(self, method, args, target) {
-                        None
-                    } else {
-                        match infer::invocation_failure(
-                            self,
-                            method,
-                            receiver_type,
-                            args,
-                            target,
-                            // The formal's own variables lift the call into the enclosing
-                            // inference context.
-                            self.nested_argument_reason.is_some()
-                                && self.call_parens.last() == Some(&self.nested_argument_reason)
-                                && target.contains_variable(&|_| true),
-                        ) {
-                            Some(infer::InvocationFailure::Target(reason)) => Some(reason),
-                            // Argument typing checks a branch only against the erased formal.
-                            Some(infer::InvocationFailure::Inapplicable(reason))
-                                if args.iter().any(|arg| {
-                                    matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
-                                }) =>
-                            {
-                                method.driver_inapplicable = reason;
-                                None
-                            }
-                            _ => None,
-                        }
-                    }
-                }
-                _ if !method.fixed_parameters
-                    && method.generic()
-                    && args
-                        .iter()
-                        .any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))) =>
-                {
-                    let args = match check {
-                        ArgumentCheck::Invocation {
-                            originals: Some(originals),
-                            ..
-                        } => originals,
-                        _ => args,
-                    };
-                    method.driver_inapplicable =
-                        infer::applicability_failure(self, method, receiver_type, args);
-                    None
-                }
-                _ => None,
-            };
-            let upper_glb = inferred.as_ref().is_some_and(|call| call.forced_target);
-            if let Some(call) = inferred
-                && (method.result == method.ret
-                    || self.convertible(
-                        &call.result,
-                        method.inference_target.as_ref().unwrap_or(&method.result),
-                        false,
-                    )? && self.accepts_inferred_arguments(&actual, &call.params, call.expanded)?
-                    // Applicability does not depend on the target type (JLS 15.12.2.2).
-                    || call.target_error.is_some()
-                        && !self.accepts_inferred_arguments(&actual, &method.params, call.expanded)?
-                        && self.accepts_inferred_arguments(&actual, &call.params, call.expanded)?)
-            {
-                method.params = call.params;
-                method.result = call.result;
-                method.target_error = call.target_error;
-                method.forced_target_error |= call.forced_target;
-                method.unchecked_inference = call.unchecked;
-                if call.exceptions.is_some() {
-                    method.inferred_exceptions = call.exceptions;
-                }
-            }
-            if failure.is_some() && !upper_glb {
-                // An error the old reduction also found is reported through its paths.
-                method.forced_target_error = method.target_error.is_none();
-                method.target_error = failure;
-            }
-        }
+        self.prepare_candidates(owner, methods, args, context, offset, check, receiver_type, &actual, &captured)?;
         // Like javac's error type, an argument that already produced an error fits any parameter.
         let erroneous: Vec<bool> = args
             .iter()
@@ -4371,6 +4240,144 @@ impl<'a> Context<'a, '_> {
             "no applicable overload of '{}.{}' for {actual:?}",
             owner.name, methods[0].name
         ))
+    }
+
+    /// `select_at` step 5: instantiates each candidate against the typed arguments: diamonds, inference
+    /// targets and target errors.
+    fn prepare_candidates(&mut self, owner: &'a Class, methods: &mut [Candidate<'a>], args: &[Expr], context: CallContext, offset: Option<usize>, check: ArgumentCheck, receiver_type: Option<&Type>, actual: &[Type], captured: &[infer::CapturedCall]) -> Result<()> {
+        for method in methods.iter_mut() {
+            if method.name == "<init>"
+                && generics::needs_diamond(owner, receiver_type)
+                && let Some(inferred) = generics::diamond_from_arguments(
+                    self.classes,
+                    owner,
+                    receiver_type,
+                    method,
+                    actual,
+                )
+                && let Some((params, _)) =
+                    generics::method_types(self.classes, owner, Some(&inferred), method)?
+            {
+                method.params = params;
+            }
+            let inferred = if method.fixed_parameters {
+                None
+            } else {
+                infer::from_arguments_in(
+                    self.classes,
+                    method.owner,
+                    receiver_type,
+                    method,
+                    actual,
+                    if !captured.is_empty()
+                        && matches!(context, CallContext::Infer)
+                        && args.iter().any(Expr::branches)
+                    {
+                        method
+                            .inference_target
+                            .as_ref()
+                            .map_or(context, CallContext::Target)
+                    } else {
+                        context
+                    },
+                    offset.is_some() && offset == self.argument_call,
+                )
+            };
+            if inferred.is_none()
+                && let Some(params) =
+                    method.generic_member_parameters(self.classes, receiver_type)?
+            {
+                method.params = params;
+            }
+            let failure = match context {
+                // The old reduction typed functional arguments from guesses; the driver
+                // reduces them as javac does.
+                CallContext::Target(target) if !method.fixed_parameters => {
+                    // Saved branch arguments are typed; the driver reduces the originals.
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    if infer::inferred_by_enclosing(self, method, args, target) {
+                        None
+                    } else {
+                        match infer::invocation_failure(
+                            self,
+                            method,
+                            receiver_type,
+                            args,
+                            target,
+                            // The formal's own variables lift the call into the enclosing
+                            // inference context.
+                            self.nested_argument_reason.is_some()
+                                && self.call_parens.last() == Some(&self.nested_argument_reason)
+                                && target.contains_variable(&|_| true),
+                        ) {
+                            Some(infer::InvocationFailure::Target(reason)) => Some(reason),
+                            // Argument typing checks a branch only against the erased formal.
+                            Some(infer::InvocationFailure::Inapplicable(reason))
+                                if args.iter().any(|arg| {
+                                    matches!(arg, Expr::Conditional(..) | Expr::Switch(_))
+                                }) =>
+                            {
+                                method.driver_inapplicable = reason;
+                                None
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                _ if !method.fixed_parameters
+                    && method.generic()
+                    && args
+                        .iter()
+                        .any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_))) =>
+                {
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    method.driver_inapplicable =
+                        infer::applicability_failure(self, method, receiver_type, args);
+                    None
+                }
+                _ => None,
+            };
+            let upper_glb = inferred.as_ref().is_some_and(|call| call.forced_target);
+            if let Some(call) = inferred
+                && (method.result == method.ret
+                    || self.convertible(
+                        &call.result,
+                        method.inference_target.as_ref().unwrap_or(&method.result),
+                        false,
+                    )? && self.accepts_inferred_arguments(actual, &call.params, call.expanded)?
+                    // Applicability does not depend on the target type (JLS 15.12.2.2).
+                    || call.target_error.is_some()
+                        && !self.accepts_inferred_arguments(actual, &method.params, call.expanded)?
+                        && self.accepts_inferred_arguments(actual, &call.params, call.expanded)?)
+            {
+                method.params = call.params;
+                method.result = call.result;
+                method.target_error = call.target_error;
+                method.forced_target_error |= call.forced_target;
+                method.unchecked_inference = call.unchecked;
+                if call.exceptions.is_some() {
+                    method.inferred_exceptions = call.exceptions;
+                }
+            }
+            if failure.is_some() && !upper_glb {
+                // An error the old reduction also found is reported through its paths.
+                method.forced_target_error = method.target_error.is_none();
+                method.target_error = failure;
+            }
+        }
+        Ok(())
     }
 
     /// `select_at` step 3: failures of returned and lifted nested calls for a sole variable-arity or generic candidate.
