@@ -12201,6 +12201,7 @@ SwitchPatternTest.testBug578553_2
 SwitchPatternTest.testBug578553_3
 SwitchPatternTest.testBug578553_4
 SwitchPatternTest.testBug578553_5
+SwitchPatternTest.testBug578553_6
 SwitchPatternTest.testBug578553_7
 SwitchPatternTest.testBug578568_1
 SwitchPatternTest.testBug578568_2
