@@ -3762,7 +3762,19 @@ impl<'a> Context<'a, '_> {
         for param in &params[..fixed] {
             let arg = args.next().ok_or("too few method reference arguments")?;
             inner.code.load(slot, arg)?;
-            inner.coerce(arg, param)?;
+            // javac 25's lambda passes a parameter typed by the descriptor, which `TransTypes`
+            // sees unerased. Here an interface parameter takes the erasure of an intersection.
+            let unerased_subtype = self.classes.compiler_level >= 24
+                && matches!(arg, Type::Object(_))
+                && param
+                    .class_name()
+                    .map(|name| self.classes.find(&name))
+                    .transpose()?
+                    .flatten()
+                    .is_some_and(|class| class.flags & INTERFACE != 0);
+            if !unerased_subtype {
+                inner.coerce(arg, param)?;
+            }
             slot += arg.width() as usize;
         }
         if expand {
