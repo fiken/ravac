@@ -549,7 +549,7 @@ impl<'a> Source<'a> {
                     .last()
                     .is_some_and(|t| !matches!(t, Type::Object(_)));
             let header = parser
-                .type_header(owner, None, decl.flags, Default::default())
+                .type_header(owner, None, decl.flags & !ENUM, Default::default())
                 .ok();
             parser.imports.lexical_owners.truncate(scopes.len());
             if decls
