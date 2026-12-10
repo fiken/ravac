@@ -3132,7 +3132,14 @@ fn compile_sources(
                 (file, anchor, diagnostic)
             })
         };
-    let order = schedule.as_ref().map(phases::Schedule::attribute_order);
+    // javac's default byTodo policy attributes classes in completion order.
+    let order = schedule
+        .as_ref()
+        .map(phases::Schedule::attribute_order)
+        .or_else(|| {
+            (draw_diagnostics && units.len() > 1)
+                .then(|| create_schedule(Default::default(), lint).attribute_order())
+        });
     let mut flow_errors = vec![];
     let mut capture_errors = vec![];
     let mut scheduled_flow = vec![];
