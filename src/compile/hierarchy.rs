@@ -1670,6 +1670,18 @@ fn earlier_local_subclass(class: &Class, classes: &Classes<'_>) -> Result<bool> 
     Ok(false)
 }
 
+/// Whether `child` is inaccessible where `sealed` resolves its permits clause, javac's base
+/// environment outside the class body. javac reports and leaves out such an entry.
+fn permits_hidden(classes: &Classes<'_>, sealed: &Class, child: &Class) -> Result<bool> {
+    if child.flags & PRIVATE == 0 {
+        return Ok(false);
+    }
+    let Some(outer) = &sealed.enclosing else {
+        return Ok(true);
+    };
+    Ok(!classes.member_accessible(classes.get(outer)?, child, child.flags)?)
+}
+
 pub(super) fn check_sealing(
     class: &Class,
     classes: &Classes<'_>,
@@ -1781,7 +1793,9 @@ pub(super) fn check_sealing(
                     )
                 };
                 report(reference, raw, plain)?;
-            } else if package(name) == package(&class.name) {
+            } else if package(name) == package(&class.name)
+                && !permits_hidden(classes, class, child)?
+            {
                 classes.check_access(class, child, child.flags, name)?;
             }
         }
@@ -1824,8 +1838,8 @@ pub(super) fn check_sealing(
             format!("{kind} classes must not extend sealed classes"),
         )?;
     }
-    for (name, _, permitted) in &sealed_supers {
-        if !permitted.contains(&class.name) {
+    for (name, parent, permitted) in &sealed_supers {
+        if !permitted.contains(&class.name) || permits_hidden(classes, parent, class)? {
             let display = classes.qualified_name(name);
             report(
                 declaration,
