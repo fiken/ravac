@@ -17,14 +17,14 @@ When a build is likely to fork, the parser skips eligible method and constructor
 
 Immediately before a file compiles, `Reparse::fill_bodies` (`main.rs`) fills the bodies. `Source::for_bodies` tokenizes only the bodies and `Source::parse_bodies` parses them using the saved state. This happens in the child, or in the parent for files it compiles itself. When a file finishes without diagnostics in serial mode, ravac encodes its classes, sends them to a writer thread and releases the bodies (`EarlyOutputs`, `Streaming`). A failed build removes the new files. A Lower error requiring a phase schedule restarts the build.
 
-If a body produces anything beyond statements and positions for call and type arguments (errors, warnings unrelated to type uses, or new classes), the child marks the file dirty. In the parent this triggers a restart without deferral. Ravac also restarts if compilation stops before the bodies, for example on declaration errors, if an expected fork does not occur, or if it reads an unfilled body (the `UnfilledBody` panic). Diagnostics are buffered until the build finishes (`console::hold`) so restarting produces no duplicate output.
+If a body produces anything beyond statements and positions for call and type arguments (errors, warnings unrelated to type uses, or new classes), the child marks the file dirty. In the parent this triggers a restart without deferral. Ravac also restarts if compilation stops before the bodies, for example on declaration errors, if an expected fork does not occur, or if it reads an unfilled body (the `UnfilledBody` panic). `compile_sources` returns `Outcome::Restart(Reason)` for these, and `run` (`main.rs`) starts the next round. Between `restart::defer` and `restart::settle` any return restarts the round, and diagnostics are held (`console::hold`) so restarting produces no duplicate output.
 
-With deferred bodies the parent validates declaration annotations (`annotation::attribute` and `annotation::check`) after fork while children compile. If validation reports anything or changes `noise()`, ravac restarts without deferral and validates the annotations before fork.
+With deferred bodies the parent validates declaration annotations (`annotation::attribute` and `annotation::check`) after fork while children compile. If validation reports anything or changes `Classes::noise`, ravac restarts without deferral and validates the annotations before fork.
 
 ### Limits of deferral
 
 - Body errors or warnings cause a second parse, repeating the parent's parsing work.
-- `-XDrawDiagnostics`, non-default lint categories, annotation processing, modules, source levels below 14 and several other options disable deferral (see `defer` in `compile_sources`). The parent then parses everything.
+- `-XDrawDiagnostics`, non-default lint categories, annotation processing, modules, source levels below 14 and several other options disable deferral (see `splittable` and `defer` in `main.rs`). The parent then parses everything.
 - Code that reads `Method::body` before the body loop triggers a restart or a lost child. Recovery costs time and preserves the result.
 - Set `RAVAC_DEFER=0` to disable deferral.
 
@@ -45,7 +45,7 @@ With deferred bodies the parent validates declaration annotations (`annotation::
 
 - Type checking, flow analysis and code generation share a pass. Type checking an expression also generates code.
 - Names and types use owned strings (`Type::Object(String)`) without interning.
-- `Class` and `Classes` use `Rc` and `RefCell`. Parsing and hierarchy construction run on one thread. Body compilation uses fork. Any state the parent reads after the body loop must count as noise (`noise()`) or changes in children are lost.
+- `Class` and `Classes` use `Rc` and `RefCell`. Parsing and hierarchy construction run on one thread. Body compilation uses fork. Any state the parent reads after the body loop must count as noise (`Noise` in `main.rs`, `Classes::noise`) or changes in children are lost. `Classes::noise` names every field, so a new field must be classified.
 - Errors use `Result<T, String>` with a separate channel for positioned diagnostics (`BodyDiagnostic`).
 - Several functions are particularly long, including `Parser::members`, `compile_sources`, `Parser::expression` and `Context::statement`.
 
