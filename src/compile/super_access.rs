@@ -36,6 +36,42 @@ impl<'a> Context<'a, '_> {
         self.classes.target_level < 11 && method.flags & PRIVATE != 0
     }
 
+    /// Whether `expr` selects a field of `T.super` in javac's environment of `expr`, which sets
+    /// javac's `defaultSuperCallSite`.
+    pub(super) fn selects_default_super(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Field(base, ..) => match &**base {
+                Expr::Super(Some(name), _) => {
+                    self.lexical_method.flags & STATIC == 0
+                        && !self.before_super
+                        && self.class.interfaces.contains(name)
+                        && self
+                            .classes
+                            .get(name)
+                            .is_ok_and(|owner| owner.flags & INTERFACE != 0)
+                }
+                base => self.selects_default_super(base),
+            },
+            Expr::Unary(_, operand, _) | Expr::ReferenceCast(_, operand, ..) => {
+                self.selects_default_super(operand)
+            }
+            Expr::InstanceOf(operand, ..) => self.selects_default_super(operand),
+            Expr::Binary(a, _, b, _)
+            | Expr::And(a, b, _)
+            | Expr::Or(a, b, _)
+            | Expr::Compare(a, _, b, _)
+            | Expr::Index(a, b, _) => {
+                self.selects_default_super(a) || self.selects_default_super(b)
+            }
+            Expr::Conditional(a, b, c, _) => {
+                self.selects_default_super(a)
+                    || self.selects_default_super(b)
+                    || self.selects_default_super(c)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn super_receiver(
         &mut self,
         qualifier: Option<&str>,
@@ -210,6 +246,7 @@ impl<'a> Context<'a, '_> {
                     site,
                     BodyError::NotEnclosingClass(target.owner.name.clone()),
                 )?;
+                self.super_leak |= target.state == SuperState::Valid;
             }
             return Ok(Member::Missing);
         }

@@ -2027,6 +2027,9 @@ struct Context<'a, 'p> {
     /// The next call is cast to its own type rather than to its target, as javac
     /// does for yielded values and arguments.
     own_result: bool,
+    /// javac's `defaultSuperCallSite` after a `T.super.f`: field selections report
+    /// not.encl.class until a method is checked.
+    super_leak: bool,
     captured_calls: Vec<infer::CapturedCall>,
     erased_read: Option<Box<erasure::ErasedRead>>,
     /// The variable type of a compound concatenation, javac's indy result type.
@@ -2199,6 +2202,7 @@ impl<'a, 'p> Context<'a, 'p> {
             failed_value_site: None,
             assignment_value_site: None,
             own_result: false,
+            super_leak: false,
             captured_calls: vec![],
             erased_read: None,
             concat_result: None,
@@ -4529,6 +4533,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(site.selector),
                 FieldUse::Qualifier(site.receiver),
             )?;
+            if let Some(error) = self.leaked_super_error(Some(receiver), &member) {
+                return Ok(Qualifier::Missing(error.offset, error.kind));
+            }
             if let Member::Type(owner) = member {
                 self.mark_qualifier(expr);
                 return Ok(Qualifier::Class(owner));
@@ -4612,6 +4619,41 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
     fn field_access(
+        &mut self,
+        receiver: Option<&Expr>,
+        name: &str,
+        offset: Option<usize>,
+        usage: FieldUse,
+    ) -> Result<Member<'a>> {
+        let member = self.selected_field(receiver, name, offset, usage)?;
+        if let Some(error) = self.leaked_super_error(receiver, &member)
+            && !matches!(usage, FieldUse::Qualifier(_))
+        {
+            if !self.probing_types {
+                self.attribution_error(error.offset, error.kind);
+            }
+            return Ok(Member::Missing);
+        }
+        Ok(member)
+    }
+    /// javac's error for a field selected while `defaultSuperCallSite` is set.
+    fn leaked_super_error(
+        &self,
+        receiver: Option<&Expr>,
+        member: &Member<'a>,
+    ) -> Option<BodyDiagnostic> {
+        if !self.super_leak || matches!(receiver, None | Some(Expr::Super(..))) {
+            return None;
+        }
+        let Member::Field(_, _, class, ..) = member else {
+            return None;
+        };
+        Some(BodyDiagnostic {
+            offset: receiver?.member_offset()?,
+            kind: BodyError::NotEnclosingClass(class.name.clone()),
+        })
+    }
+    fn selected_field(
         &mut self,
         receiver: Option<&Expr>,
         name: &str,
@@ -5798,11 +5840,13 @@ impl<'a, 'p> Context<'a, 'p> {
             source.call_argument_sites(s.arguments).map(|p| &**p)
         });
         let frames = self.access_frames.len();
+        let leak = self.super_leak;
         let result = self.with_argument_positions((positions, site.map(|s| s.arguments)), |this| {
             this.attribution_at(site.map(|s| s.arguments), |ctx| {
                 ctx.resolve_target_call(receiver, name, args, types, site, context)
             })
         });
+        self.super_leak = leak;
         while self.access_frames.len() > frames {
             self.number_receiver_accesses();
         }
@@ -5919,7 +5963,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match self.receiver_qualifier(expr)? {
+            Some(expr) => match {
+                // javac attributes the arguments first: a `T.super.f` among them reaches the
+                // receiver.
+                let outer = self.super_leak;
+                self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
+                let qualifier = self.receiver_qualifier(expr);
+                self.super_leak = outer;
+                qualifier?
+            } {
                 Qualifier::Class(owner) => {
                     receiver_type = expr.qualifier_variable().cloned();
                     (owner, Some(false))
@@ -11263,6 +11315,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 let mut slotless = false;
                 let mut erroneous = local.erroneous_type;
                 let declaring = self.declaring.replace(local.name.clone());
+                // javac attributes the initializer in an environment of its own.
+                let leak = self.super_leak;
                 if let Some(ty) = &local.ty {
                     self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
                     self.check_local_annotations(local, init.as_ref())?;
@@ -11348,6 +11402,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (Some(ty), None) => ty.clone(),
                 };
                 self.declaring = declaring;
+                self.super_leak = leak;
                 if self.pool.emitting
                     && let Some(span) = &local.identity_span
                 {
