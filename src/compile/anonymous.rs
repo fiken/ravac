@@ -1393,7 +1393,7 @@ impl<'a> Context<'a, '_> {
             std::ptr::from_ref(self.class) as usize,
             name.to_owned(),
         );
-        if !super::calls::lasting_class(self.class) {
+        if !self.lasting {
             return self.classes.search_field_from(scope, name, self.class);
         }
         if let Some(&found) = self.method_owners.borrow().fields.get(&key) {
@@ -1406,7 +1406,7 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn lexical_method_owner(&self, name: &str) -> Result<Option<&'a Class>> {
         let key = (std::ptr::from_ref(self.class) as usize, name.to_owned());
-        if !super::calls::lasting_class(self.class) {
+        if !self.lasting {
             return self.lexical_method_owner_uncached(name);
         }
         if let Some(&owner) = self.method_owners.borrow().method_scopes.get(&key) {

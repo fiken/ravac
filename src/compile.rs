@@ -597,6 +597,8 @@ impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
 
 struct Context<'a, 'p> {
     class: &'a Class,
+    /// `calls::lasting_class(class)`.
+    lasting: bool,
     classes: &'a Classes<'a>,
     probes: probes::Shared,
     anonymous_parents: probes::AnonymousParents<'a>,
@@ -773,6 +775,7 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Self {
         Self {
             class,
+            lasting: calls::lasting_class(class),
             classes,
             probes: Default::default(),
             anonymous_parents: Default::default(),

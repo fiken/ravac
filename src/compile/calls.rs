@@ -1085,7 +1085,7 @@ impl<'a> Context<'a, '_> {
         name: &str,
         arity: Option<usize>,
     ) -> Result<Vec<Candidate<'a>>> {
-        if !lasting_class(self.class) {
+        if !self.lasting {
             return self.imported_methods_uncached(name, arity);
         }
         let key = (std::ptr::from_ref(self.class) as usize, name.to_owned(), arity);
@@ -1408,7 +1408,7 @@ impl<'a> Context<'a, '_> {
             arity,
             access as u8,
         );
-        if !lasting_class(self.class) || !lasting_class(owner) {
+        if !self.lasting || !lasting_class(owner) {
             return self.class_method_groups_uncached(super_host, owner, receiver, name, arity, access);
         }
         if let Some(groups) = self.method_owners.borrow().groups.get(&key) {

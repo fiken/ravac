@@ -125,8 +125,10 @@ impl<'a> Schedule<'a> {
             });
             start = i + 1;
         }
+        // `added[dep] == i` once unit `i` lists `dep` as a signature dependency.
+        let mut added = vec![usize::MAX; units.len()];
+        let mut signatures = Vec::new();
         for (i, unit) in units.iter_mut().enumerate() {
-            let mut signatures = Vec::new();
             for class in std::iter::once(unit.top)
                 .chain(unit.members.iter().filter(|c| c.enclosing.is_some()))
             {
@@ -148,11 +150,12 @@ impl<'a> Schedule<'a> {
                     signatures.extend(method.exceptions.iter().map(String::as_str));
                 }
             }
-            for name in signatures {
+            for name in signatures.drain(..) {
                 if let Some(&dep) = owners.get(name)
                     && dep != i
-                    && !unit.signatures.contains(&dep)
+                    && added[dep] != i
                 {
+                    added[dep] = i;
                     unit.signatures.push(dep);
                 }
             }
