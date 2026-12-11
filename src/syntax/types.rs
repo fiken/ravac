@@ -93,7 +93,7 @@ impl std::fmt::Debug for Type {
 /// see only the name, like javac's `isSameType`.
 #[derive(Clone, Default)]
 pub struct ClassRef {
-    name: Box<str>,
+    name: Rc<str>,
     meta: Option<Rc<TypeAnnotations>>,
 }
 
@@ -149,7 +149,7 @@ impl ClassRef {
     }
 
     pub fn into_string(self) -> String {
-        self.name.into_string()
+        self.name.to_string()
     }
 
     pub fn as_str(&self) -> &str {
@@ -179,7 +179,7 @@ impl AsRef<str> for ClassRef {
 impl From<String> for ClassRef {
     fn from(name: String) -> Self {
         Self {
-            name: name.into_boxed_str(),
+            name: name.into(),
             meta: None,
         }
     }
@@ -202,13 +202,13 @@ impl From<&String> for ClassRef {
 
 impl From<ClassRef> for String {
     fn from(class: ClassRef) -> Self {
-        class.name.into_string()
+        class.name.to_string()
     }
 }
 
 impl PartialEq for ClassRef {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        Rc::ptr_eq(&self.name, &other.name) || self.name == other.name
     }
 }
 

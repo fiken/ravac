@@ -37,9 +37,9 @@ fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Opt
         loop {
             let end = s.find(['<', '.', ';'])?;
             let segment = &s[..end];
-            let name = match &owner {
-                Some(t) => format!("{}${segment}", t.class_name()?),
-                None => segment.to_owned(),
+            let name: crate::syntax::ClassRef = match &owner {
+                Some(t) => format!("{}${segment}", t.class_name()?).into(),
+                None => segment.into(),
             };
             *s = &s[end..];
             let mut args = vec![];
@@ -51,9 +51,9 @@ fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Opt
                 *s = &s[1..];
             }
             let inner = if args.is_empty() {
-                Type::Object(name.into())
+                Type::Object(name)
             } else {
-                Type::Parameterized(name.into(), args)
+                Type::Parameterized(name, args)
             };
             let value = match owner {
                 Some(outer) => Type::Member(Box::new(outer), Box::new(inner)),
