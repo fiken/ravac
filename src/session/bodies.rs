@@ -394,7 +394,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 emitted += 1;
                 if emitted % TRIM_FILES == 0 {
                     classes.trim_caches();
-                    *lookups.borrow_mut() = Default::default();
+                    lookups.borrow_mut().clear();
                 }
             };
         }

@@ -27,6 +27,30 @@ pub struct ClassLookups<'a> {
     pub(super) fields: HashMap<(usize, usize, String), crate::classpath::FieldSearch<'a>>,
 }
 
+impl ClassLookups<'_> {
+    /// Removes all entries, keeping the tables' capacity.
+    pub fn clear(&mut self) {
+        let Self {
+            owners,
+            scope,
+            qualifiers,
+            constructed,
+            groups,
+            imported,
+            method_scopes,
+            fields,
+        } = self;
+        owners.clear();
+        *scope = 0;
+        qualifiers.clear();
+        constructed.clear();
+        groups.clear();
+        imported.clear();
+        method_scopes.clear();
+        fields.clear();
+    }
+}
+
 type GroupKey = (usize, usize, usize, Option<Type>, String, Option<usize>, u8);
 
 /// Whether a class lives as long as the class being compiled, so its address can key a memo.

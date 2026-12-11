@@ -2841,13 +2841,14 @@ impl<T: Default> Layered<T> {
         *self.child.get_mut() = T::default();
     }
 
-    /// Clears the current writable layer.
-    fn trim(&self) {
-        *self.write() = T::default();
-    }
 }
 
 impl<V> Layered<HashMap<String, V>> {
+    /// Clears the current writable layer, keeping its capacity.
+    fn trim(&self) {
+        self.write().clear();
+    }
+
     pub(crate) fn find<R>(&self, key: &str, read: impl Fn(&V) -> Option<R>) -> Option<R> {
         self.layers()
             .iter()

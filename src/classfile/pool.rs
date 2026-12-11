@@ -348,6 +348,7 @@ impl ConstantPool {
         kind: fn(u16, u16) -> Constant,
     ) -> u16 {
         // The member reference precedes the new constants it references.
+        self.reserve_first();
         let slot = self.items.len();
         self.items.push(Constant::Reserved);
         let (class, ty) = self.member(owner, name, desc);
