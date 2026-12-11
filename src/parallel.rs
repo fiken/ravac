@@ -179,6 +179,25 @@ impl Split {
         let _ = (file, events);
     }
 
+    /// In the child, `this-escape` records for the parent, sent if the file stays clean.
+    pub fn carry_escape(&mut self, file: usize, records: Vec<u8>) {
+        #[cfg(unix)]
+        if let Split::Child(child) = self {
+            child.escapes.entry(file).or_default().extend(&records);
+        }
+        let _ = (file, records);
+    }
+
+    /// In the parent, `this-escape` records sent by a child for a clean file.
+    pub fn take_escape(&mut self, file: usize) -> Option<Vec<u8>> {
+        #[cfg(unix)]
+        if let Split::Parent(parent) = self {
+            return parent.escapes.remove(&file);
+        }
+        let _ = file;
+        None
+    }
+
     /// In the parent, warnings sent by a child for a clean file the first time it is skipped.
     pub fn take_carried(&mut self, file: usize) -> Option<Vec<u8>> {
         #[cfg(unix)]
@@ -336,6 +355,8 @@ mod unix {
     const DIRTY: u8 = 2;
     /// Reported clean, but the child could not write its classes.
     const LOST: u8 = 3;
+    /// `this-escape` records, sent before a file's clean report.
+    const ESCAPE: u8 = 4;
     const END: u32 = u32::MAX;
     const MAGIC: u32 = 0x5241_5641;
     /// Commit response is empty or contains a key and error message.
@@ -514,6 +535,7 @@ mod unix {
         /// Measure this process's memory for statistics.
         private: Option<()>,
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
+        pub(super) escapes: crate::hash::HashMap<usize, Vec<u8>>,
         report: File,
         commit: File,
     }
@@ -553,7 +575,11 @@ mod unix {
                 if self.owned(file) {
                     let clean = !self.dirty[file];
                     let mut message = Vec::new();
+                    let escapes = self.escapes.remove(&file);
                     if clean {
+                        if let Some(records) = escapes {
+                            record(&mut message, file as u32, ESCAPE.into(), &records);
+                        }
                         clean_files.push(file);
                         self.reported.push(file);
                         let events = self.carried.remove(&file).unwrap_or_default();
@@ -713,6 +739,7 @@ mod unix {
         pub(super) status: Vec<u8>,
         answered: Vec<bool>,
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
+        pub(super) escapes: crate::hash::HashMap<usize, Vec<u8>>,
         committed: bool,
         stats: Option<Stats>,
     }
@@ -808,6 +835,7 @@ mod unix {
                     started: start,
                     private: crate::options::env().jobs_stats.then_some(()),
                     carried: Default::default(),
+                    escapes: Default::default(),
                     // SAFETY: the child exclusively owns these ends.
                     report: unsafe { File::from_raw_fd(report_write) },
                     commit: unsafe { File::from_raw_fd(commit_read) },
@@ -854,6 +882,7 @@ mod unix {
             status: vec![UNKNOWN; files],
             answered: vec![false; files],
             carried: Default::default(),
+            escapes: Default::default(),
             committed: false,
             stats,
         })
@@ -969,6 +998,14 @@ mod unix {
                                 stats.children.push(elapsed as f64 / 1e3);
                                 stats.private.push(private >> 20);
                             }
+                        }
+                        (file, kind)
+                            if kind == u32::from(ESCAPE) && (file as usize) < self.status.len() =>
+                        {
+                            self.escapes
+                                .entry(file as usize)
+                                .or_default()
+                                .extend(payload);
                         }
                         (file, kind) if (file as usize) < self.status.len() => {
                             let file = file as usize;

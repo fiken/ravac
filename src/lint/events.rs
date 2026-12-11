@@ -4,7 +4,7 @@
 use super::{Warning, WarningKind};
 
 #[derive(Default)]
-pub(crate) struct Writer(Vec<u8>);
+pub(crate) struct Writer(pub(super) Vec<u8>);
 
 impl Writer {
     pub(super) fn number(&mut self, value: usize) {
@@ -25,7 +25,7 @@ impl Writer {
     }
 }
 
-pub(crate) struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl Reader<'_> {
     pub(super) fn number(&mut self) -> Option<usize> {

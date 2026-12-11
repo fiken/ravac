@@ -7,6 +7,8 @@ use crate::syntax::*;
 pub(crate) struct Calls {
     targets: HashMap<String, HashMap<(usize, bool), Target>>,
     iterables: HashMap<String, HashSet<usize>>,
+    /// In a forked child, new records for the parent.
+    log: Option<super::events::Writer>,
 }
 
 struct Target {
@@ -26,27 +28,89 @@ impl Calls {
         owner: &Class,
         method: &Method,
     ) {
-        self.targets.entry(caller.name.clone()).or_default().insert(
-            (site, reference),
-            Target {
-                owner: owner.name.clone(),
-                declaration: method.source_span.as_deref().map(|s| s.name),
-                flags: method.flags,
-                constructor: method.name == "<init>",
-                signature: method
-                    .source_span
-                    .as_deref()
-                    .is_none()
-                    .then(|| (method.name.clone(), method.descriptor())),
-            },
-        );
+        let target = Target {
+            owner: owner.name.clone(),
+            declaration: method.source_span.as_deref().map(|s| s.name),
+            flags: method.flags,
+            constructor: method.name == "<init>",
+            signature: method
+                .source_span
+                .as_deref()
+                .is_none()
+                .then(|| (method.name.clone(), method.descriptor())),
+        };
+        if let Some(log) = &mut self.log {
+            log.flag(true);
+            log.text(&caller.name);
+            log.number(site);
+            log.flag(reference);
+            log.text(&target.owner);
+            log.option(target.declaration);
+            log.number(target.flags.into());
+            log.flag(target.constructor);
+            log.flag(target.signature.is_some());
+            if let Some((name, descriptor)) = &target.signature {
+                log.text(name);
+                log.text(descriptor);
+            }
+        }
+        self.targets
+            .entry(caller.name.clone())
+            .or_default()
+            .insert((site, reference), target);
     }
 
     pub fn record_iterable(&mut self, class: &Class, var: usize) {
+        if let Some(log) = &mut self.log {
+            log.flag(false);
+            log.text(&class.name);
+            log.number(var);
+        }
         self.iterables
             .entry(class.name.clone())
             .or_default()
             .insert(var);
+    }
+
+    /// A forked child logs new records for the parent.
+    pub fn start_log(&mut self) {
+        self.log = Some(Default::default());
+    }
+
+    pub fn take_log(&mut self) -> Vec<u8> {
+        self.log.as_mut().map_or_else(Vec::new, |log| std::mem::take(&mut log.0))
+    }
+
+    /// Adds records a child logged.
+    pub fn replay(&mut self, bytes: &[u8]) -> Option<()> {
+        let mut r = super::events::Reader(bytes);
+        while !r.0.is_empty() {
+            if r.flag()? {
+                let caller = r.text()?;
+                let site = r.number()?;
+                let reference = r.flag()?;
+                let target = Target {
+                    owner: r.text()?,
+                    declaration: r.option()?,
+                    flags: u16::try_from(r.number()?).ok()?,
+                    constructor: r.flag()?,
+                    signature: if r.flag()? {
+                        Some((r.text()?, r.text()?))
+                    } else {
+                        None
+                    },
+                };
+                self.targets
+                    .entry(caller)
+                    .or_default()
+                    .insert((site, reference), target);
+            } else {
+                let class = r.text()?;
+                let var = r.number()?;
+                self.iterables.entry(class).or_default().insert(var);
+            }
+        }
+        Some(())
     }
 
     fn get(&self, class: &Class, site: usize, reference: bool) -> Option<&Target> {

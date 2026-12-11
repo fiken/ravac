@@ -164,7 +164,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             duplicates,
             draw_diagnostics,
             track_keys,
-            classes.this_escape.is_some(),
+            false,
         ) && schedule.is_none()
             && pending.is_empty()
             && diagnostics.is_empty()
@@ -214,6 +214,25 @@ impl<'c, 'd> Bodies<'c, 'd> {
             jobs if prepared.is_some() => parallel::start(jobs, files, ends.clone()),
             _ => parallel::Split::Serial,
         };
+        if split.is_child()
+            && let Some(calls) = &classes.this_escape
+        {
+            calls.borrow_mut().start_log();
+        }
+        let mut escape_file = None;
+        macro_rules! carry_escape {
+            () => {
+                if split.is_child()
+                    && let Some(calls) = &classes.this_escape
+                    && let Some(file) = escape_file
+                {
+                    let records = calls.borrow_mut().take_log();
+                    if !records.is_empty() {
+                        split.carry_escape(file, records);
+                    }
+                }
+            };
+        }
         // Like the children, serial compilation encodes classes once their file is complete and clean.
         let mut early = (parallel && matches!(split, parallel::Split::Serial)).then(|| {
             let mut ending = vec![vec![]; sequence.len()];
@@ -384,6 +403,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
             .jobs_stats
             .then(|| (std::time::Instant::now(), None::<usize>, vec![]));
         for (position, &i) in sequence.iter().enumerate() {
+            carry_escape!();
+            escape_file = origins.get(i).copied();
             if let Some((start, last, times)) = &mut slowest {
                 if let Some(last) = last.replace(i) {
                     times.push((start.elapsed(), last));
@@ -423,6 +444,23 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 if let Some(bytes) = split.take_carried(file) {
                     let events = lint::events::decode(&bytes).ok_or("invalid worker message")?;
                     warnings[file].events.extend(events);
+                }
+                if let Some(calls) = &classes.this_escape {
+                    if let Some(bytes) = split.take_escape(file) {
+                        calls
+                            .borrow_mut()
+                            .replay(&bytes)
+                            .ok_or("invalid worker message")?;
+                    }
+                    // As for a compiled class without flow errors.
+                    let attr_failed =
+                        !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty();
+                    if class.anonymous.is_none()
+                        && !classes.local_hosts.contains_key(class.name.as_str())
+                        && binary.stop.allows(binary.stop.warning_phase, attr_failed)
+                    {
+                        escape_hosts.insert(class.name.as_str());
+                    }
                 }
                 continue;
             }
@@ -801,6 +839,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 class_start = diagnostics.len();
             }
         }
+        carry_escape!();
         if let Some(outputs) = child_outputs {
             outputs.finish(&mut split, &classes);
             split.finish_child();
