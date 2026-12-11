@@ -1031,7 +1031,8 @@ pub(in crate::compile) fn functional_bound_error<'e>(
             && let Some(variable) = ivar(&param).map(|i| &solver.vars[i])
             && variable.declared_upper_count > 1
         {
-            let bounds = &variable.upper[..variable.declared_upper_count];
+            let bounds = variable.upper.to_vec();
+            let bounds = &bounds[..variable.declared_upper_count];
             if let Some(reason) = ctx.invalid_functional_component(bounds).ok()? {
                 return Some((
                     true,
@@ -1410,9 +1411,10 @@ impl Solver<'_, '_, '_> {
             return None;
         }
         let var = &self.vars[0];
-        let [declared] = &var.upper[..] else {
+        if var.upper.len() != 1 {
             return None;
-        };
+        }
+        let declared = &var.upper[0];
         if var.declared_upper_count != 1 {
             return None;
         }

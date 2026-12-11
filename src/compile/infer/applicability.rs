@@ -1250,8 +1250,8 @@ pub(in crate::compile) fn recovery_argument_target(
             .and_then(|r| r.candidate(a, &none))
             .filter(|value| {
                 proper(value)
-                    && solver.vars[a].upper[..solver.vars[a].declared_upper_count]
-                        .iter()
+                    && solver.vars[a].upper
+                        .iter().take(solver.vars[a].declared_upper_count)
                         .all(|bound| !proper(bound) || solver.assignable(value, bound))
             })
     };

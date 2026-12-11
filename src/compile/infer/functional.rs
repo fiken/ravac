@@ -152,7 +152,8 @@ impl<'e> Solver<'_, '_, 'e> {
         let mut grounded = true;
         let declared = crate::syntax::map_inference(f, &mut |index| {
             let var = &self.vars[index as usize];
-            let bounds = &var.upper.list[..var.declared_upper_count.min(var.upper.list.len())];
+            let bounds: Vec<Type> = var.upper.iter().take(var.declared_upper_count).cloned().collect();
+            let bounds = bounds.as_slice();
             grounded &= bounds.iter().all(proper);
             let bound = match bounds {
                 [] => Type::Object("java/lang/Object".into()),

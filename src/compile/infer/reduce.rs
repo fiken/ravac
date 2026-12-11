@@ -353,7 +353,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if t.reference() && !wildcarded(t) {
                 eager |= sources.iter().any(|s| wildcarded(s));
                 for (i, x) in var.lower.iter().enumerate() {
-                    for y in &var.lower[i + 1..] {
+                    for y in var.lower.iter().skip(i + 1) {
                         // Two different parameterizations of a shared generic supertype;
                         // javac compares proper bounds only.
                         if !proper(x) || !proper(y) {
@@ -426,7 +426,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         self.vars.iter().enumerate().any(|(i, v)| {
             v.capture.is_none()
                 && !v.diamond_parameter
-                && v.upper[..v.declared_upper_count].iter().any(|t| {
+                && v.upper.iter().take(v.declared_upper_count).any(|t| {
                     let mut depends = false;
                     visit(t, &mut |other| depends |= other != i);
                     depends
@@ -1129,8 +1129,8 @@ impl<'e> Solver<'_, '_, 'e> {
             let var = &mut self.vars[a];
             var.eq.retain(|t| !redundant(t));
             var.lower.retain(|t| !redundant(t));
-            let declared = var.upper[..var.declared_upper_count]
-                .iter()
+            let declared = var.upper
+                .iter().take(var.declared_upper_count)
                 .filter(|t| !redundant(t))
                 .count();
             var.upper.retain(|t| !redundant(t));

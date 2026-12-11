@@ -174,7 +174,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return Some(captured);
             }
             // javac retries a failed capture instantiation at its upper bound (Infer.instantiateAsUninferredVars).
-            let rejects = |bounds: &[Type], lower| {
+            let rejects = |bounds: &Bounds, lower| {
                 bounds.iter().any(|bound| {
                     let bound = substitute(bound, values);
                     proper(&bound)
@@ -185,18 +185,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                 })
             };
-            let depends = |ts: &[Type]| ts.iter().any(|t| ivar(t) == Some(a));
+            let depends = |ts: &Bounds| ts.iter().any(|t| ivar(t) == Some(a));
             let projected = self.vars.iter().enumerate().any(|(i, v)| {
                 let equal = depends(&v.eq);
-                if equal && v.upper[..v.declared_upper_count].iter().any(|u| !proper(u)) {
+                if equal && v.upper.iter().take(v.declared_upper_count).any(|u| !proper(u)) {
                     let mut declared = Solver::new(self.classes);
                     declared.vars = self
                         .vars
                         .iter()
                         .map(|var| {
                             Var {
-                                upper: var.upper[..var.declared_upper_count]
-                                    .iter()
+                                upper: var.upper
+                                    .iter().take(var.declared_upper_count)
                                     .map(|u| substitute(u, values))
                                     .collect(),
                                 ..Var::default()
@@ -251,7 +251,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         if debug() {
             for (i, v) in self.vars.iter().enumerate() {
                 let show =
-                    |ts: &[Type]| ts.iter().map(Type::signature).collect::<Vec<_>>().join(" ");
+                    |ts: &Bounds| ts.iter().map(Type::signature).collect::<Vec<_>>().join(" ");
                 eprintln!(
                     "  ?{i}: eq[{}] upper[{}] lower[{}]",
                     show(&v.eq),

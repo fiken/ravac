@@ -288,7 +288,7 @@ fn diamond_uncached(
                 && let Err(index) = solver.validate_uninferred_uppers(inputs.offset)
             {
                 let var = &mut *solver.vars[index];
-                var.upper[var.declared_upper_count..].reverse();
+                var.upper.reverse_from(var.declared_upper_count);
                 applicable = false;
                 bound_error = Some((index, Bound::Upper, Bound::Upper));
             }
@@ -381,7 +381,7 @@ fn diamond_uncached(
             || !anonymous
                 && (solved_unchecked
                     || solver.vars.iter().zip(&values).any(|(var, value)| {
-                        var.upper[..var.declared_upper_count].iter().any(|bound| {
+                        var.upper.iter().take(var.declared_upper_count).any(|bound| {
                             let bound = Solver::apply(bound, &values);
                             proper(value)
                                 && proper(&bound)
@@ -646,8 +646,9 @@ impl<'e> Solver<'_, '_, 'e> {
             .enumerate()
             .map(|(i, v)| {
                 (v.eq.iter().chain(&v.lower).any(proper)
-                    || v.upper[v.declared_upper_count..]
+                    || v.upper
                         .iter()
+                        .skip(v.declared_upper_count)
                         .any(|u| proper(u) && !self.assignable(&values[i], u)))
                 .then(|| self.candidate(i, &unresolved))
                 .flatten()
@@ -674,8 +675,8 @@ impl<'e> Solver<'_, '_, 'e> {
                         .lower
                         .iter()
                         .all(|l| self.assignable(&Solver::apply(l, &values), t))
-                    && var.upper[first_upper..]
-                        .iter()
+                    && var.upper
+                        .iter().skip(first_upper)
                         .all(|u| self.assignable(t, &Solver::apply(u, &values)))
             });
         valid.then_some(values)

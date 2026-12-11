@@ -16,28 +16,29 @@ pub(super) struct Var {
 }
 
 /// The bounds of one kind on a variable, with the plain inference variables among them
-/// indexed: incorporation asks again and again whether it already has one.
+/// indexed: incorporation asks again and again whether it already has one. The list lies in
+/// shared chunks, so a solver copy that adds a bound copies at most one chunk.
 #[derive(Clone, Default)]
 pub(super) struct Bounds {
-    pub(super) list: Vec<Type>,
+    chunks: Vec<std::rc::Rc<Vec<Type>>>,
+    len: usize,
     variables: Vec<u64>,
-    stale: bool,
 }
 
 impl Bounds {
-    fn push(&mut self, t: Type) {
-        if self.stale {
-            self.stale = false;
-            self.variables.clear();
-            let indexed: Vec<usize> = self.list.iter().filter_map(ivar).collect();
-            for i in indexed {
-                self.index(i);
-            }
-        }
+    pub(super) fn push(&mut self, t: Type) {
         if let Some(i) = ivar(&t) {
             self.index(i);
         }
-        self.list.push(t);
+        match self.chunks.last_mut() {
+            Some(chunk) if chunk.len() < CHUNK => std::rc::Rc::make_mut(chunk).push(t),
+            _ => {
+                let mut chunk = Vec::with_capacity(CHUNK);
+                chunk.push(t);
+                self.chunks.push(chunk.into());
+            }
+        }
+        self.len += 1;
     }
 
     fn index(&mut self, i: usize) {
@@ -47,14 +48,70 @@ impl Bounds {
         self.variables[i / 64] |= 1 << (i % 64);
     }
 
-    fn contains(&self, t: &Type) -> bool {
+    pub(super) fn contains(&self, t: &Type) -> bool {
         match ivar(t) {
-            Some(i) if !self.stale => self
+            Some(i) => self
                 .variables
                 .get(i / 64)
                 .is_some_and(|w| w & (1 << (i % 64)) != 0),
-            _ => self.list.contains(t),
+            _ => self.iter().any(|b| b == t),
         }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(super) fn iter(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &Type> + Clone + '_ {
+        self.chunks.iter().flat_map(|c| c.iter())
+    }
+
+    pub(super) fn get(&self, i: usize) -> Option<&Type> {
+        self.chunks.get(i / CHUNK)?.get(i % CHUNK)
+    }
+
+    pub(super) fn first(&self) -> Option<&Type> {
+        self.get(0)
+    }
+
+    pub(super) fn to_vec(&self) -> Vec<Type> {
+        self.iter().cloned().collect()
+    }
+
+    /// Reverses the bounds from `at` on.
+    pub(super) fn reverse_from(&mut self, at: usize) {
+        let mut list = self.to_vec();
+        list[at..].reverse();
+        *self = list.into();
+    }
+
+    /// Removes and returns the bounds from `at` on.
+    pub(super) fn split_off(&mut self, at: usize) -> Vec<Type> {
+        let mut list = self.to_vec();
+        let rest = list.split_off(at);
+        *self = list.into();
+        rest
+    }
+
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&Type) -> bool) {
+        if self.iter().all(&mut keep) {
+            return;
+        }
+        let kept: Vec<Type> = self.iter().filter(|t| keep(t)).cloned().collect();
+        *self = kept.into();
+    }
+}
+
+impl std::ops::Index<usize> for Bounds {
+    type Output = Type;
+    fn index(&self, i: usize) -> &Type {
+        &self.chunks[i / CHUNK][i % CHUNK]
     }
 }
 
@@ -74,25 +131,15 @@ impl FromIterator<Type> for Bounds {
     }
 }
 
-impl std::ops::Deref for Bounds {
-    type Target = Vec<Type>;
-    fn deref(&self) -> &Vec<Type> {
-        &self.list
-    }
-}
-
-impl std::ops::DerefMut for Bounds {
-    fn deref_mut(&mut self) -> &mut Vec<Type> {
-        self.stale = true;
-        &mut self.list
-    }
-}
-
 impl<'a> IntoIterator for &'a Bounds {
     type Item = &'a Type;
-    type IntoIter = std::slice::Iter<'a, Type>;
+    type IntoIter = std::iter::FlatMap<
+        std::slice::Iter<'a, std::rc::Rc<Vec<Type>>>,
+        std::slice::Iter<'a, Type>,
+        fn(&'a std::rc::Rc<Vec<Type>>) -> std::slice::Iter<'a, Type>,
+    >;
     fn into_iter(self) -> Self::IntoIter {
-        self.list.iter()
+        self.chunks.iter().flat_map(|c| c.iter())
     }
 }
 
@@ -217,7 +264,7 @@ impl std::ops::IndexMut<usize> for Vars {
 }
 
 impl Var {
-    pub(super) fn bounds(&self, kind: Bound) -> &[Type] {
+    pub(super) fn bounds(&self, kind: Bound) -> &Bounds {
         match kind {
             Bound::Eq => &self.eq,
             Bound::Upper => &self.upper,
@@ -231,13 +278,15 @@ impl Var {
         } else {
             0
         };
-        let (declared, inferred) = self.bounds(kind).split_at(initial);
+        let bounds = self.bounds(kind);
+        let declared = bounds.iter().take(initial);
+        let inferred = bounds.iter().rev().take(bounds.len().saturating_sub(initial));
         let (before, after) = if declared_first {
-            (declared, &[][..])
+            (Some(declared), None)
         } else {
-            (&[][..], declared)
+            (None, Some(declared))
         };
-        before.iter().chain(inferred.iter().rev()).chain(after)
+        before.into_iter().flatten().chain(inferred).chain(after.into_iter().flatten())
     }
 }
 
@@ -323,7 +372,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // for other variables are incorporated.
         let proper_first = proper(&t) && self.proper_first;
         for pass in [true, false].into_iter().filter(|_| proper_first) {
-            let ordered = |bounds: &[Type]| -> Vec<Type> {
+            let ordered = |bounds: &Bounds| -> Vec<Type> {
                 bounds
                     .iter()
                     .filter(|b| proper(b) == pass)
