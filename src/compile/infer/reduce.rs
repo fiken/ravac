@@ -1368,8 +1368,8 @@ impl<'e> Solver<'_, '_, 'e> {
         fn markers(t: &Type, out: &mut Vec<(String, Type)>) {
             match t {
                 Type::Variable(name, bound) if name.starts_with('#') => {
-                    if !out.iter().any(|(n, _)| n == name) {
-                        out.push((name.clone(), (**bound).clone()));
+                    if !out.iter().any(|(n, _)| **n == **name) {
+                        out.push((name.to_string(), (**bound).clone()));
                         markers(bound, out);
                     }
                 }

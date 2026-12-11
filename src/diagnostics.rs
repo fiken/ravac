@@ -2131,7 +2131,7 @@ impl<'a> TypePrinter<'a> {
                 .simple_names
                 .as_ref()
                 .and_then(|names| names.borrow().variable(name, bound).map(str::to_owned))
-                .unwrap_or_else(|| name.clone()),
+                .unwrap_or_else(|| name.to_string()),
             Type::Inference(index) => format!("\u{1}{index}"),
             // javac prints the dimensions from the outermost, each after its annotations.
             Type::Array(..) => {

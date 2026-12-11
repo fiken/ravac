@@ -261,7 +261,7 @@ impl Parser<'_> {
                 let problem = if matches!(bounds[0], Type::Variable(..)) {
                     first_secondary.then_some(DeclarationError::BoundAfterVariable)
                 } else if let Type::Variable(parent, _) = &next {
-                    Some(DeclarationError::VariableAsInterface(parent.clone()))
+                    Some(DeclarationError::VariableAsInterface(parent.to_string()))
                 } else {
                     let raw = next.class_name().ok_or("expected an interface bound")?;
                     let flags = match (self.lookup.flags)(&raw)? {
@@ -777,7 +777,7 @@ impl Parser<'_> {
         }
         if let Type::Variable(name, _) = ty {
             // javac's TypeEnter reports it while completing the class header.
-            self.invalid_type_use(site.offset, DeclarationError::ClassRequired(name));
+            self.invalid_type_use(site.offset, DeclarationError::ClassRequired(name.to_string()));
             return Ok(None);
         }
         if ty.declared_name().is_none() {
@@ -1241,7 +1241,7 @@ impl Parser<'_> {
             let binary = if erroneous {
                 "java/lang/Object".to_string()
             } else if let Type::Variable(var, upper) = &value {
-                let declared = &self.type_variables[var];
+                let declared = &self.type_variables[&**var];
                 if !declared.bounds_known
                     || self.in_supertype()
                         && declared.class_parameter
@@ -2137,7 +2137,7 @@ impl Parser<'_> {
 
 fn receiver_uses_parameter(ty: &Type, name: &str) -> bool {
     match ty {
-        Type::Variable(n, _) => n == name,
+        Type::Variable(n, _) => **n == *name,
         Type::Parameterized(_, args) => args.iter().any(|arg| receiver_uses_parameter(arg, name)),
         Type::Member(outer, inner) => {
             receiver_uses_parameter(outer, name) || receiver_uses_parameter(inner, name)
@@ -2155,7 +2155,7 @@ pub(super) fn prepend(annotations: &mut [Annotation], step: [u8; 2], count: usiz
 fn check_bound_cycles(
     declarations: &[(String, usize)],
     names: &HashMap<String, usize>,
-    variable_bounds: &[(usize, String)],
+    variable_bounds: &[(usize, Rc<str>)],
     errors: &mut Vec<(usize, DeclarationError)>,
 ) -> HashSet<usize> {
     let mut cyclic = HashSet::default();
@@ -2164,7 +2164,7 @@ fn check_bound_cycles(
     }
     let mut edges = vec![Vec::new(); declarations.len()];
     for (i, parent) in variable_bounds {
-        if let Some(&j) = names.get(parent) {
+        if let Some(&j) = names.get(&**parent) {
             edges[*i].push(j);
         }
     }
@@ -2205,7 +2205,7 @@ fn mark_wildcards(t: &Type) -> Type {
                 .enumerate()
                 .map(|(i, a)| match a {
                     Type::Wildcard => Type::Variable(
-                        format!("{WILDCARD_MARK}{i}"),
+                        format!("{WILDCARD_MARK}{i}").into(),
                         Type::Object("java/lang/Object".into()).into(),
                     ),
                     _ => a.clone(),

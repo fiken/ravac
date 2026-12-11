@@ -51,7 +51,7 @@ impl<'a> Context<'a, '_> {
             );
             map_variables(&declared, &|name, bound| {
                 (!caller.class_parameter(self.classes, name, interface)).then(|| {
-                    Type::Variable(format!("{}:{name}", interface.name), bound.clone().into())
+                    Type::Variable(format!("{}:{name}", interface.name).into(), bound.clone().into())
                 })
             })
         } else {
@@ -170,9 +170,9 @@ fn align_method_variables(types: &mut [Type], from: &Method, to: &Method) {
     if let Some((from, to)) = parameters(from).zip(parameters(to)) {
         for ty in types {
             if let Type::Variable(name, _) = ty
-                && let Some((_, (to, _))) = from.iter().zip(&to).find(|((n, _), _)| n == name)
+                && let Some((_, (to, _))) = from.iter().zip(&to).find(|((n, _), _)| **n == **name)
             {
-                *name = (*to).to_owned();
+                *name = (*to).to_owned().into();
             }
         }
     }

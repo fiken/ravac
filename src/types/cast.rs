@@ -318,7 +318,7 @@ pub(crate) fn as_sub(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<
         .iter()
         .enumerate()
         .map(|(i, arg)| match arg {
-            Type::Variable(_, bound) => Type::Variable(format!("#sub.{i}"), bound.clone()),
+            Type::Variable(_, bound) => Type::Variable(format!("#sub.{i}").into(), bound.clone()),
             other => other.clone(),
         })
         .collect();
@@ -417,16 +417,16 @@ fn as_sub_quantified(
         return Ok(None);
     };
     let instance = instance_type(classes, class)?;
-    let formals: Vec<String> = all_params(&instance)
+    let formals: Vec<std::rc::Rc<str>> = all_params(&instance)
         .iter()
         .filter_map(|t| match t {
             Type::Variable(n, _) => Some(n.clone()),
             _ => None,
         })
         .collect();
-    let index = |n: &str| formals.iter().position(|f| f == n);
+    let index = |n: &str| formals.iter().position(|f| &**f == n);
     let declared = crate::syntax::map_variable_bounds(&instance, &mut |n, bound| {
-        index(n).map(|i| Type::Variable(format!("#sub.{i}"), bound.clone()))
+        index(n).map(|i| Type::Variable(format!("#sub.{i}").into(), bound.clone()))
     });
     let Some(base) = as_super(classes, &declared, &name)? else {
         return Ok(None);

@@ -265,7 +265,7 @@ impl ParameterResolver<'_, '_> {
                 self.recursive_erasure(name)?,
                 self.links.entry(name).or_default().clone(),
             );
-            return Some(Type::Variable(variable, bound));
+            return Some(Type::Variable(variable.into(), bound));
         }
         self.visiting.push(name);
         let upper = bounds
@@ -296,7 +296,7 @@ impl ParameterResolver<'_, '_> {
             Type::from_bounds(upper),
             self.links.get(name).cloned(),
         );
-        let result = Type::Variable(variable, bound);
+        let result = Type::Variable(variable.into(), bound);
         self.resolved.insert(name, result.clone());
         Some(result)
     }

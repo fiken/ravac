@@ -1327,7 +1327,7 @@ impl Parser<'_> {
             match owner {
                 Type::Parameterized(_, args) => args
                     .iter()
-                    .any(|a| matches!(a, Type::Variable(n, _) if n == name)),
+                    .any(|a| matches!(a, Type::Variable(n, _) if **n == *name)),
                 Type::Member(outer, inner) => declares(outer, name) || declares(inner, name),
                 _ => false,
             }

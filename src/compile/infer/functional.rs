@@ -160,7 +160,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 [single] => single.clone(),
                 many => Type::Intersection(many.to_vec()),
             };
-            Some(Type::Variable(var.name.clone(), bound.into()))
+            Some(Type::Variable(var.name.clone().into(), bound.into()))
         });
         grounded && check_type(&declared, ctx.classes).is_err()
     }

@@ -289,7 +289,7 @@ fn functional_closure<'a>(
         if interfaces.len() > 1 {
             receiver = map_variables(&receiver, &|name, bound| {
                 Some(Type::Variable(
-                    format!("{}:{name}", interface.name),
+                    format!("{}:{name}", interface.name).into(),
                     bound.clone().into(),
                 ))
             });
@@ -4100,10 +4100,10 @@ impl<'a> Context<'a, '_> {
         }
         if let Expr::TypeQualifier(ty, offset) = base {
             if let Type::Variable(name, _) = ty
-                && name != "<init>"
+                && **name != *"<init>"
                 && self.bound_name(name)?
             {
-                let value = self.expr(&Expr::Name(name.clone(), Some(*offset)))?;
+                let value = self.expr(&Expr::Name(name.to_string(), Some(*offset)))?;
                 return Ok((value, false, None));
             }
             check_type(ty, self.classes)?;

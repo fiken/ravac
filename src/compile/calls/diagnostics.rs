@@ -1242,7 +1242,7 @@ impl Context<'_, '_> {
         let mut parameters: Vec<_> = args.iter().zip(params).enumerate().collect();
         parameters.sort_by_key(|(_, (arg, to))| match arg.expr {
             Some(expr)
-                if matches!(to, Type::Variable(name, _) if vars.split(',').any(|var| var == name))
+                if matches!(to, Type::Variable(name, _) if vars.split(',').any(|var| *var == **name))
                     && infer::functional_result(expr) =>
             {
                 true
@@ -1312,7 +1312,7 @@ impl Context<'_, '_> {
                     params
                         .iter()
                         .map(|p| match p {
-                            Type::Variable(name, bound) if names.contains(&name.as_str()) => {
+                            Type::Variable(name, bound) if names.contains(&&**name) => {
                                 if stuck {
                                     (**bound).clone()
                                 } else {
@@ -1458,7 +1458,7 @@ impl Context<'_, '_> {
                         .and_then(crate::signature::declaration_parameters)
                         .into_iter()
                         .flatten()
-                        .find(|(v, _)| v == n)
+                        .find(|(v, _)| **v == **n)
                     && let Type::Variable(_, bound) = bound
                     && let Type::Object(upper) = bound.resolved().as_ref()
                 {

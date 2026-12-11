@@ -237,7 +237,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.named(&substitute(known, values)),
                 Some(crate::syntax::VariableDeclaration::incomplete(None)),
             );
-            return Some(Type::Variable(var.name.clone(), upper));
+            return Some(Type::Variable(var.name.clone().into(), upper));
         }
         types::glb(self.classes, upper).non_error()
     }
@@ -676,7 +676,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             .non_error()
             .unwrap_or_else(object);
             inner[a] = Some(Type::Variable(
-                name(a),
+                name(a).into(),
                 crate::syntax::VariableBound::recursive(erased.erased(), link.clone()),
             ));
             links.push(link);
@@ -704,7 +704,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 Ok((
                     a,
                     Type::Variable(
-                        name(a),
+                        name(a).into(),
                         crate::syntax::VariableBound::complete(upper, Some(link)),
                     ),
                 ))

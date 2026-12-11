@@ -463,7 +463,7 @@ pub(super) fn narrowing_type(
                         };
                         let index = parameters.len();
                         parameters.push((owner.to_string(), arg.clone()));
-                        Type::Variable(format!("#cast.{index}"), bound.clone())
+                        Type::Variable(format!("#cast.{index}").into(), bound.clone())
                     })
                     .collect(),
             ),
@@ -473,7 +473,7 @@ pub(super) fn narrowing_type(
     fn constrain(pattern: &Type, actual: &Type, vars: &mut HashMap<String, Type>) {
         match (pattern, actual) {
             (Type::Variable(name, _), value) => {
-                let entry = vars.entry(name.clone()).or_insert_with(|| value.clone());
+                let entry = vars.entry(name.to_string()).or_insert_with(|| value.clone());
                 if entry != value {
                     *entry = Type::Wildcard;
                 }
@@ -828,7 +828,7 @@ fn infer_argument<'a>(
 
 fn inference_variable(name: &str, bounds: &[&str], vars: &Bindings<'_>) -> Type {
     let upper = bounds.iter().filter_map(|s| ty(&mut &**s, vars)).collect();
-    Type::Variable(format!("#{name}"), Type::from_bounds(upper).into())
+    Type::Variable(format!("#{name}").into(), Type::from_bounds(upper).into())
 }
 
 fn throws_variable(signature: &str, name: &str) -> bool {
@@ -1114,7 +1114,7 @@ fn explicit_lambda_ground(
     let formals = (0..args.len())
         .map(|i| {
             Type::Variable(
-                format!("#lambda{i}"),
+                format!("#lambda{i}").into(),
                 Type::Object("java/lang/Object".into()).into(),
             )
         })

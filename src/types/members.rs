@@ -239,7 +239,7 @@ impl<'a> Member<'a> {
             vars.insert(
                 name,
                 Type::Variable(
-                    format!("#{variable_prefix}{i}#"),
+                    format!("#{variable_prefix}{i}#").into(),
                     declared.get(name)?.erased().into(),
                 ),
             );

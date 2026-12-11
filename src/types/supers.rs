@@ -263,7 +263,7 @@ pub(crate) fn upper_bound(bound: &Type, variable: &Type) -> Type {
 pub(crate) fn replace_variable(bound: &Type, variable: &Type, replacement: &Type) -> Type {
     match variable {
         Type::Variable(name, _) => {
-            map_variables(bound, &|n, _| (n == name).then(|| replacement.clone()))
+            map_variables(bound, &|n, _| (*n == **name).then(|| replacement.clone()))
         }
         Type::Inference(index) => {
             crate::syntax::map_inference(bound, &mut |i| (i == *index).then(|| replacement.clone()))
@@ -373,7 +373,7 @@ pub(crate) fn as_super_uncached(
                     (Type::Parameterized(_, vars), Type::Parameterized(_, args)) => {
                         map_variables(parent, &|n, _| {
                             vars.iter().zip(args).find_map(|(v, a)| {
-                                matches!(v, Type::Variable(id, _) if id == n).then(|| a.clone())
+                                matches!(v, Type::Variable(id, _) if **id == *n).then(|| a.clone())
                             })
                         })
                     }

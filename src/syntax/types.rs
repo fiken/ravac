@@ -15,7 +15,7 @@ pub enum Type {
     Void,
     Array(Box<Type>, ArrayAnnotations),
     Object(ClassRef),
-    Variable(String, VariableBound),
+    Variable(Rc<str>, VariableBound),
     /// An inference variable (JLS 18.1.1), by index in its inference context. Behaves as a type
     /// variable bounded by `Object` outside inference.
     Inference(u32),
@@ -739,10 +739,10 @@ impl Type {
                 if !upwards {
                     return Err(());
                 }
-                if visiting.contains(name) {
+                if visiting.iter().any(|v| **v == **name) {
                     return Ok(Some(Self::Object("java/lang/Object".into())));
                 }
-                visiting.push(name.clone());
+                visiting.push(name.to_string());
                 let upper = bound.resolved();
                 let result = upper.project(true, visiting);
                 visiting.pop();
@@ -788,7 +788,9 @@ impl Type {
                 let mut projected = None;
                 for (i, arg) in args.iter().enumerate() {
                     let replacement = match arg {
-                        Self::Variable(name, _) if visiting.contains(name) => Some(Self::Wildcard),
+                        Self::Variable(name, _) if visiting.iter().any(|v| **v == **name) => {
+                            Some(Self::Wildcard)
+                        }
                         Self::Extends(t) => t
                             .project(upwards, visiting)?
                             .map(|ty| Self::Extends(ty.into())),

@@ -23,7 +23,7 @@ fn scope_parameters(ty: &Type) -> Type {
     match ty {
         Type::Parameterized(owner, _) => crate::syntax::map_variables(ty, &|name, bound| {
             Some(Type::Variable(
-                format!("{owner}#{name}"),
+                format!("{owner}#{name}").into(),
                 bound.clone().into(),
             ))
         }),

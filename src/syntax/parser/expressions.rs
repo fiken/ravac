@@ -1206,9 +1206,9 @@ impl<'a> Parser<'a> {
                     if variable.behind_static_boundary(self.static_boundary) {
                         Expr::StaticTypeVariable(name, site)
                     } else if self.peek() == "::" {
-                        Expr::TypeQualifier(Type::Variable(name, variable.bound.clone()), site)
+                        Expr::TypeQualifier(Type::Variable(name.into(), variable.bound.clone()), site)
                     } else {
-                        let ty = Type::Variable(name.clone(), variable.bound.clone());
+                        let ty = Type::Variable(name.clone().into(), variable.bound.clone());
                         Expr::ScopedName(name, ty, site)
                     }
                 } else if matches!(self.peek(), "." | "::")

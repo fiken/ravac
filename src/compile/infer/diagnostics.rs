@@ -321,7 +321,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     capture.upper = self.named(&capture.upper);
                     Type::Capture(capture)
                 }
-                None => Type::Variable(var.name.clone(), object().into()),
+                None => Type::Variable(var.name.clone().into(), object().into()),
             })
         })
     }

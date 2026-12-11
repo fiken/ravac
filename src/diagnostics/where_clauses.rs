@@ -392,7 +392,7 @@ impl<'a> WhereClauses<'a> {
             let label = self
                 .plain_label(index)
                 .unwrap_or_else(|| self.variables[index].0.clone());
-            Some(Type::Variable(label, bound.clone().into()))
+            Some(Type::Variable(label.into(), bound.clone().into()))
         })
     }
 
@@ -406,7 +406,7 @@ impl<'a> WhereClauses<'a> {
         let ty = crate::syntax::map_variables(ty, &|name, bound| {
             let (declaring, _) = scope.parameter(classes, name)?;
             self.plain_name(name, declaring)
-                .map(|label| Type::Variable(label, bound.clone().into()))
+                .map(|label| Type::Variable(label.into(), bound.clone().into()))
         });
         self.plain_printed(classes, &ty)
     }
@@ -436,7 +436,7 @@ impl<'a> WhereClauses<'a> {
     pub(crate) fn plain_type(&self, ty: &Type, scope: Declaration<'_>) -> Type {
         crate::syntax::map_variables(ty, &|name, bound| {
             self.plain_name(name, scope)
-                .map(|label| Type::Variable(label, bound.clone().into()))
+                .map(|label| Type::Variable(label.into(), bound.clone().into()))
         })
     }
 

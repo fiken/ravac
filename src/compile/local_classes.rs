@@ -551,8 +551,8 @@ impl FreeNames<'_, '_> {
         match e {
             Expr::Name(n, _)
             | Expr::ScopedName(n, ..)
-            | Expr::StaticTypeVariable(n, _)
-            | Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n),
+            | Expr::StaticTypeVariable(n, _) => self.name(n),
+            Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n),
             Expr::Anonymous(n, args) => {
                 self.exprs(&args.values)?;
                 self.class(self.classes.get(n)?)?;

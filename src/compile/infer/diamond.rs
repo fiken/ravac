@@ -603,7 +603,7 @@ impl<'e> Solver<'_, '_, 'e> {
             .map(|(i, v)| {
                 let name = format!("{}{site}.{i}.{}", crate::syntax::FRESH_VARIABLE, v.name);
                 Some(Type::Variable(
-                    name,
+                    name.into(),
                     Type::from_bounds(v.upper.to_vec()).into(),
                 ))
             })

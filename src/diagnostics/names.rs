@@ -244,7 +244,7 @@ pub fn type_parameters(classes: &Classes<'_>, vars: &str) -> String {
 
 pub fn mentions_variable(ty: &Type, name: &str) -> bool {
     match ty {
-        Type::Variable(v, _) => v == name,
+        Type::Variable(v, _) => **v == *name,
         Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => mentions_variable(t, name),
         Type::Parameterized(_, args) | Type::Intersection(args) => {
             args.iter().any(|t| mentions_variable(t, name))

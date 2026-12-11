@@ -536,7 +536,7 @@ impl<'a> Parser<'a> {
             let name = match ty {
                 Type::Object(name) => name,
                 Type::Variable(variable, _) => {
-                    self.invalid_type_use(site.offset, DeclarationError::ClassRequired(variable));
+                    self.invalid_type_use(site.offset, DeclarationError::ClassRequired(variable.to_string()));
                     erroneous = self.peek() == "|" || !alternatives.is_empty();
                     "java/lang/Throwable".into()
                 }
