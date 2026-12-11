@@ -26,13 +26,19 @@ pub(crate) fn bindings<'a>(
         (Bindings::default(), actual)
     };
     if let Type::Parameterized(_, args) = actual
-        && let Some((parameters, _)) = class.signature.as_deref().and_then(formals)
+        && let Some(parameters) = class_formals(classes, class)
     {
-        bind_formals(&mut vars, &parameters, args);
-        for ((name, bounds), arg) in parameters.iter().zip(args) {
+        vars.extend(
+            parameters
+                .iter()
+                .map(|(name, _)| *name)
+                .zip(args.iter().cloned())
+                .rev(),
+        );
+        for ((name, bound), arg) in parameters.iter().zip(args) {
             if *arg == Type::Wildcard
-                && let Some(bound) = bounds.first().filter(|b| **b != "Ljava/lang/Object;")
-                && let Some(upper) = ty(&mut &**bound, &vars)
+                && let Some(bound) = bound.filter(|b| *b != "Ljava/lang/Object;")
+                && let Some(upper) = ty(&mut &*bound, &vars)
                 && !matches!(upper, Type::Wildcard | Type::Super(_) | Type::Extends(_))
             {
                 vars.insert(name, Type::Extends(Box::new(upper)));
@@ -40,6 +46,52 @@ pub(crate) fn bindings<'a>(
         }
     }
     Ok(vars)
+}
+
+/// The name and first bound of each formal in `class`'s signature, as `formals` reads them.
+fn class_formals<'a>(
+    classes: &Classes<'_>,
+    class: &'a Class,
+) -> Option<Vec<(&'a str, Option<&'a str>)>> {
+    let signature = class.signature.as_deref()?;
+    let read = |spans: &[[u32; 4]]| {
+        spans
+            .iter()
+            .map(|&[start, end, bound_start, bound_end]| {
+                let name = &signature[start as usize..end as usize];
+                let bound = (bound_end > bound_start)
+                    .then(|| &signature[bound_start as usize..bound_end as usize]);
+                (name, bound)
+            })
+            .collect()
+    };
+    let cacheable = classes.classes_settled()
+        && !class
+            .name
+            .split('$')
+            .skip(1)
+            .any(|part| part.starts_with(|c: char| c.is_ascii_digit()));
+    let key = std::ptr::from_ref(class) as usize;
+    if cacheable && let Some(spans) = classes.class_formals.borrow().get(&key) {
+        return Some(read(spans));
+    }
+    let (parameters, _) = formals(signature)?;
+    let offset = |part: &str| (part.as_ptr() as usize - signature.as_ptr() as usize) as u32;
+    let spans: std::rc::Rc<[[u32; 4]]> = parameters
+        .iter()
+        .map(|(name, bounds)| {
+            let start = offset(name);
+            let (bound_start, bound_end) = bounds
+                .first()
+                .map_or((0, 0), |b| (offset(b), offset(b) + b.len() as u32));
+            [start, start + name.len() as u32, bound_start, bound_end]
+        })
+        .collect();
+    let result = read(&spans);
+    if cacheable {
+        classes.class_formals.borrow_mut().insert(key, spans);
+    }
+    Some(result)
 }
 
 /// A class formal's bound as declared, when it names variables the class's own formals hide.

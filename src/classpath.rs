@@ -1261,6 +1261,9 @@ pub struct Classes<'a> {
     subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
     /// `crate::types::as_super` by target and actual type, under the same conditions.
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
+    /// Offsets of each class formal's name and first bound in the class signature, by class
+    /// address.
+    pub(crate) class_formals: RefCell<HashMap<usize, Rc<[[u32; 4]]>>>,
     /// Parent types of class signatures with their variables unresolved, by class address.
     pub(crate) parent_templates: RefCell<HashMap<usize, Rc<[Option<Type>]>>>,
     /// `Member::adapt` results for `shared_signature`, by member class, method and site.
@@ -1394,6 +1397,7 @@ impl<'a> Classes<'a> {
             super_cache: _,
             adapted_signatures: _,
             parent_templates: _,
+            class_formals: _,
             functional_cache: _,
             bridge_cache: _,
             header_reads: _,
@@ -1507,6 +1511,7 @@ impl<'a> Classes<'a> {
             super_cache: Layered::default(),
             adapted_signatures: Default::default(),
             parent_templates: Default::default(),
+            class_formals: Default::default(),
             functional_cache: Layered::default(),
             bridge_cache: Layered::default(),
             header_reads: HeaderReads::default(),
