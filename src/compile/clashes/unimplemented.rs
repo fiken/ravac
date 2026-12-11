@@ -517,6 +517,15 @@ impl<'a> Finder<'a, '_> {
         if this.1.name.starts_with('<') {
             return false;
         }
+        // An adapted signature keeps the declared parameters, and a subsignature has as many.
+        let arity = |(owner, m): Symbol<'_>| {
+            m.params
+                .get(types::hidden_parameters(owner, m)..)
+                .map(<[_]>::len)
+        };
+        if arity(this).is_none() || arity(this) != arity(other) {
+            return false;
+        }
         let classes = self.classes;
         if self.overridable_in(other, this.0)
             && classes
