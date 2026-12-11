@@ -231,6 +231,26 @@ impl Classes<'_> {
         detail.ok().flatten().unwrap_or_else(|| error.into())
     }
 
+    /// Whether the binary classes recorded from `from` on reference only members of classes
+    /// already in memory, so that `report_annotation_members` reports nothing for them.
+    pub(super) fn quiet_annotation_members(&self, from: usize) -> bool {
+        let recorded = self.annotation_members.borrow();
+        recorded.get(from..).is_some_and(|added| {
+            added.iter().all(|binary| {
+                self.source_class(&binary.owner).is_some()
+                    || binary.references.members.iter().all(|(ty, name)| {
+                        self.source_class(ty)
+                            .or_else(|| self.loaded(ty))
+                            .is_some_and(|c| {
+                                c.methods
+                                    .iter()
+                                    .any(|m| m.name == *name && m.params.is_empty())
+                            })
+                    })
+            })
+        })
+    }
+
     pub fn report_annotation_members(&self, raw: bool, lint: &mut Lint) {
         if !self.lint_classfile {
             return;

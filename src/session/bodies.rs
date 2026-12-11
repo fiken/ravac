@@ -342,7 +342,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
                         || !added.iter().any(
                             |w| matches!(&w.kind, lint::WarningKind::Deprecated(d) if d.overriding),
                         );
-                    let carried = (sendable && before == noise!($file))
+                    let mut now = noise!($file);
+                    before
+                        .classes
+                        .forgive_annotation_members(&mut now.classes, &classes);
+                    let carried = (sendable && before == now)
                         .then(|| lint::events::encode(added, unchecked_notes, &classes))
                         .flatten();
                     match carried {

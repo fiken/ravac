@@ -1105,6 +1105,17 @@ pub struct LibraryNoise {
     legacy_packages: usize,
 }
 
+impl ClassNoise {
+    /// Drops from `now` the binary classes recorded since `self` when reporting them would
+    /// print nothing.
+    pub fn forgive_annotation_members(&self, now: &mut ClassNoise, classes: &Classes<'_>) {
+        let from = self.libraries.annotation_members;
+        if now.libraries.annotation_members > from && classes.quiet_annotation_members(from) {
+            now.libraries.annotation_members = from;
+        }
+    }
+}
+
 /// Like `LibraryNoise` for source state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassNoise {
