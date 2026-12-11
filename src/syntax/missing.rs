@@ -1136,6 +1136,78 @@ impl Imports {
 }
 
 impl Parser<'_> {
+    /// `Imports::resolve_qualified`, remembering simple names outside local and anonymous classes.
+    fn resolve_type_name(
+        &mut self,
+        name: &str,
+        qualifiers: Option<&mut Vec<String>>,
+    ) -> std::result::Result<(String, bool), TypeLookupError> {
+        let package = self.package.trim_end_matches('/');
+        let phase = self.import_phase();
+        let owners = &self.imports.lexical_owners;
+        let owner = owners.last().map_or("", String::as_str);
+        let (attr, depth) = (phase == ImportPhase::Attr, owners.len());
+        let mut slot = None;
+        if let Some(memo) = self.type_memo.as_mut()
+            && self.imports.local_types.is_empty()
+            && !name.contains('/')
+        {
+            if memo.package != package {
+                memo.package = package.to_owned();
+                memo.owners.clear();
+                memo.names.clear();
+            }
+            if memo.owners.get(memo.owner).is_none_or(|(o, _)| o != owner) {
+                memo.owner = match memo.owners.iter().position(|(o, _)| o == owner) {
+                    Some(i) => i,
+                    None => {
+                        // Classes in local and anonymous classes appear during parsing.
+                        let fixed = !owner
+                            .as_bytes()
+                            .windows(2)
+                            .any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+                        memo.owners.push((owner.to_owned(), fixed));
+                        memo.owners.len() - 1
+                    }
+                };
+            }
+            if memo.owners[memo.owner].1 {
+                let mut hasher = crate::hash::FxHasher::default();
+                std::hash::Hash::hash(&(attr, depth, memo.owner, name), &mut hasher);
+                let hash = std::hash::Hasher::finish(&hasher);
+                match memo.names.get(&hash) {
+                    Some(e)
+                        if e.attr == attr
+                            && e.depth == depth
+                            && e.owner == memo.owner
+                            && *e.name == *name =>
+                    {
+                        return Ok(e.resolved.clone());
+                    }
+                    Some(_) => {}
+                    None => slot = Some((memo, hash)),
+                }
+            }
+        }
+        let resolved =
+            self.imports
+                .resolve_qualified(package, name, self.lookup, qualifiers, phase)?;
+        if let Some((memo, hash)) = slot {
+            let owner = memo.owner;
+            memo.names.insert(
+                hash,
+                crate::syntax::parser::MemoEntry {
+                    attr,
+                    depth,
+                    owner,
+                    name: name.into(),
+                    resolved: resolved.clone(),
+                },
+            );
+        }
+        Ok(resolved)
+    }
+
     pub(super) fn named_type(
         &mut self,
         start: usize,
@@ -1143,13 +1215,7 @@ impl Parser<'_> {
         dots: &[usize],
         qualifiers: Option<&mut Vec<String>>,
     ) -> Result<String> {
-        let (binary, found) = match self.imports.resolve_qualified(
-            self.package.trim_end_matches('/'),
-            name,
-            self.lookup,
-            qualifiers,
-            self.import_phase(),
-        ) {
+        let (binary, found) = match self.resolve_type_name(name, qualifiers) {
             Ok(resolved) => resolved,
             Err(TypeLookupError::Ambiguous(simple, candidates)) => {
                 let binary = candidates[0].clone();

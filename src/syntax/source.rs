@@ -477,6 +477,7 @@ impl<'a> Source<'a> {
             class_order: vec![],
             classes_entered: 0,
             has_assertion: false,
+            type_memo: None,
             generated: vec![],
             enclosing_method: None,
             scope_name: None,
@@ -586,6 +587,7 @@ impl<'a> Source<'a> {
     ) -> std::result::Result<Vec<Class>, ParseFailure> {
         let source = self.text;
         let mut parser = self.parser(lookup, index_local);
+        parser.type_memo = Some(super::parser::TypeMemo::take());
         parser.qualified_parents = Some(qualified_parents);
         parser.locate_bounds = locate_bounds;
         parser.checks.coverage_sites = checks.coverage_sites.take();
@@ -593,6 +595,9 @@ impl<'a> Source<'a> {
         parser.pending_docs = &self.doc_comments;
         parser.warnings = std::mem::take(warnings);
         let mut result = parser.compilation_unit(prelude);
+        if let Some(memo) = parser.type_memo.take() {
+            memo.give_back();
+        }
         for class in result.iter_mut().flatten() {
             if class.methods.capacity() > class.methods.len() {
                 class.methods = exact(&mut class.methods);

@@ -94,6 +94,9 @@ pub(super) fn fit<T>(list: &mut Vec<T>) {
 
 pub(super) struct Parser<'a> {
     pub(super) source: &'a Source<'a>,
+    /// Resolved simple type names by phase, depth and innermost lexical owner, once headers are
+    /// final. `None` while they may change.
+    pub(super) type_memo: Option<TypeMemo>,
     pub(super) pending_docs: &'a [doc_comments::Comment],
     pub(super) unattached_docs: &'a [doc_comments::Comment],
     pub(super) last_group: Option<(usize, usize)>,
@@ -461,5 +464,59 @@ impl<'a> Parser<'a> {
             self.words[pos].0,
             DeclarationError::RestrictedType("var".into(), usage),
         ));
+    }
+}
+
+/// Results of `Imports::resolve_qualified` for simple names in one package, by a hash of phase,
+/// depth, innermost lexical owner and name.
+#[derive(Default)]
+pub(super) struct TypeMemo {
+    pub(super) package: String,
+    /// Innermost lexical owners seen, and whether names inside them may be memoized.
+    pub(super) owners: Vec<(String, bool)>,
+    pub(super) owner: usize,
+    pub(super) names: std::collections::HashMap<u64, MemoEntry, std::hash::BuildHasherDefault<IdentityHasher>>,
+}
+
+pub(super) struct MemoEntry {
+    pub(super) attr: bool,
+    pub(super) depth: usize,
+    pub(super) owner: usize,
+    pub(super) name: Box<str>,
+    pub(super) resolved: (String, bool),
+}
+
+/// Passes on a precomputed hash.
+#[derive(Default)]
+pub(super) struct IdentityHasher(u64);
+
+impl std::hash::Hasher for IdentityHasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!()
+    }
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+thread_local! {
+    /// A memo table kept between files for its capacity.
+    pub(super) static SPARE_MEMO: std::cell::Cell<Option<TypeMemo>> = const { std::cell::Cell::new(None) };
+}
+
+impl TypeMemo {
+    pub(super) fn take() -> Self {
+        SPARE_MEMO.take().unwrap_or_default()
+    }
+
+    pub(super) fn give_back(mut self) {
+        self.package.clear();
+        self.owners.clear();
+        self.owner = 0;
+        self.names.clear();
+        SPARE_MEMO.set(Some(self));
     }
 }
