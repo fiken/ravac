@@ -1124,6 +1124,26 @@ impl<'a> Context<'a, '_> {
         Ok(methods)
     }
 
+    /// `imported_methods` for a call with `args`, pruned as in `prune_overloads` before copying.
+    fn pruned_imported_methods(&self, name: &str, args: &[Expr]) -> Result<Vec<Candidate<'a>>> {
+        let arity = Some(args.len());
+        let key = (std::ptr::from_ref(self.class) as usize, name.to_owned(), arity);
+        if self.lasting
+            && let Some(methods) = self.method_owners.borrow().imported.get(&key)
+        {
+            let keep = self.overload_mask(methods, args);
+            return Ok(methods
+                .iter()
+                .zip(keep)
+                .filter(|(_, kept)| *kept)
+                .map(|(m, _)| m.clone())
+                .collect());
+        }
+        let mut methods = self.imported_methods(name, arity)?;
+        self.prune_overloads(&mut methods, args);
+        Ok(methods)
+    }
+
     fn imported_methods_uncached(
         &self,
         name: &str,
@@ -1844,9 +1864,18 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn prune_overloads(&self, methods: &mut Vec<Candidate<'a>>, args: &[Expr]) {
+        let mut keep = self.overload_mask(methods, args).into_iter();
+        methods.retain(|_| keep.next().unwrap_or(true));
+    }
+
+    /// Which of `methods` can take the literal arguments among `args`. A literal that no
+    /// remaining overload takes leaves them all.
+    fn overload_mask(&self, methods: &[Candidate<'a>], args: &[Expr]) -> Vec<bool> {
+        let mut keep = vec![true; methods.len()];
+        let mut alive = methods.len();
         for (i, expr) in args.iter().enumerate() {
-            if methods.len() < 2 {
-                return;
+            if alive < 2 {
+                break;
             }
             let ty = match expr {
                 Expr::Int(_) => Type::Int,
@@ -1870,10 +1899,18 @@ impl<'a> Context<'a, '_> {
                     .get(i)
                     .is_some_and(|p| self.convertible(&ty, &p.erased(), true).unwrap_or(true))
             };
-            if methods.iter().any(possible) {
-                methods.retain(possible);
+            let possible: Vec<bool> = methods
+                .iter()
+                .zip(&keep)
+                .map(|(m, &kept)| kept && possible(m))
+                .collect();
+            let count = possible.iter().filter(|&&p| p).count();
+            if count > 0 {
+                alive = count;
+                keep = possible;
             }
         }
+        keep
     }
 
     pub(super) fn known_expression_type(&self, base: &Expr) -> Result<Option<Type>> {
@@ -1915,7 +1952,7 @@ impl<'a> Context<'a, '_> {
                     let ty = types::instance_type(self.classes, owner)?;
                     self.lookup_candidates(owner, Some(&ty), name, Some(args.len()))?
                 }
-                None => self.imported_methods(name, Some(args.len()))?,
+                None => return self.pruned_imported_methods(name, args).map(Some),
             },
         };
         self.prune_overloads(&mut methods, args);
