@@ -285,22 +285,19 @@ impl<'e> Solver<'_, '_, 'e> {
     fn replay(&mut self, record: &LiftRecord) -> Type {
         let first = self.vars.len();
         let shift = |i: usize| i + first - record.first;
-        let values: Vec<Option<Type>> = if first == record.first {
-            vec![]
-        } else {
-            (0..record.first + record.vars.len())
-                .map(|i| (i >= record.first).then(|| inference(shift(i))))
-                .collect()
-        };
+        let moved = first != record.first;
+        let own = record.first..record.first + record.vars.len();
         let map = |t: &Type| {
-            if values.is_empty() {
-                t.clone()
+            if moved {
+                crate::syntax::map_inference(t, &mut |i| {
+                    own.contains(&(i as usize)).then(|| inference(shift(i as usize)))
+                })
             } else {
-                substitute(t, &values)
+                t.clone()
             }
         };
         for var in &record.vars {
-            if values.is_empty() {
+            if !moved {
                 self.vars.push(var.clone());
             } else {
                 let mut var = (**var).clone();

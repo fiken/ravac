@@ -200,11 +200,16 @@ impl Vars {
     }
 
     pub(super) fn iter_from(&self, first: usize) -> impl Iterator<Item = &SharedVar> {
-        self.iter().skip(first)
+        self.chunks
+            .get(first / CHUNK..)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|c| c.iter())
+            .skip(first % CHUNK)
     }
 
     pub(super) fn range(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = &SharedVar> {
-        self.iter().skip(range.start).take(range.len())
+        self.iter_from(range.start).take(range.len())
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut SharedVar> {
@@ -214,7 +219,11 @@ impl Vars {
     }
 
     pub(super) fn iter_mut_from(&mut self, first: usize) -> impl Iterator<Item = &mut SharedVar> {
-        self.iter_mut().skip(first)
+        let chunks = self.chunks.len().min(first / CHUNK);
+        self.chunks[chunks..]
+            .iter_mut()
+            .flat_map(|c| std::rc::Rc::make_mut(c).iter_mut())
+            .skip(first - chunks * CHUNK)
     }
 
     /// Whether the first `held.len()` variables are the ones `held` shares.
