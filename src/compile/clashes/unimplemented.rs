@@ -503,7 +503,7 @@ impl<'a> Finder<'a, '_> {
         {
             return known.clone();
         }
-        let adapted = Member::new(owner, m).adapt(self.classes, site, "M").map(Rc::new);
+        let adapted = crate::types::shared_signature(self.classes, owner, m, site);
         self.adapted
             .borrow_mut()
             .entry(key)
