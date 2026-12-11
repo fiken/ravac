@@ -3,11 +3,11 @@ use std::cell::{OnceCell, RefCell};
 
 thread_local! {
     /// Receivers projected to an owner while a cache is active, by owner address.
-    static PROJECTED: RefCell<Option<crate::hash::HashMap<usize, Vec<(Type, Option<Type>)>>>> =
+    static PROJECTED: RefCell<Option<crate::hash::HashMap<usize, Vec<(Type, Result<Option<Type>>)>>>> =
         const { RefCell::new(None) };
 }
 
-/// Caches the projection of receivers in `Member::adapt` until dropped. The owners must outlive
+/// Caches the projection of receivers to owners until dropped. The owners must outlive
 /// it.
 pub(crate) struct ProjectionCache(bool);
 
@@ -28,6 +28,15 @@ impl Drop for ProjectionCache {
 }
 
 fn projected(classes: &Classes<'_>, receiver: &Type, owner: &Class) -> Option<Type> {
+    projected_super(classes, receiver, owner).ok().flatten()
+}
+
+/// `as_super` of `receiver` to `owner`, cached while a `ProjectionCache` is active.
+pub(crate) fn projected_super(
+    classes: &Classes<'_>,
+    receiver: &Type,
+    owner: &Class,
+) -> Result<Option<Type>> {
     let key = std::ptr::from_ref(owner) as usize;
     let known = PROJECTED.with_borrow(|cache| {
         let list = cache.as_ref()?.get(&key)?;
@@ -39,7 +48,7 @@ fn projected(classes: &Classes<'_>, receiver: &Type, owner: &Class) -> Option<Ty
     if let Some(known) = known {
         return known;
     }
-    let projected = as_super(classes, receiver, &owner.name).ok().flatten();
+    let projected = as_super(classes, receiver, &owner.name);
     if receiver.same_links(receiver) {
         PROJECTED.with_borrow_mut(|cache| {
             if let Some(cache) = cache {

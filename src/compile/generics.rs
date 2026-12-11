@@ -218,7 +218,7 @@ pub(super) fn method_types(
         return Ok(None);
     };
     let actual = receiver
-        .map(|r| types::as_super(classes, r, &owner.name))
+        .map(|r| types::projected_super(classes, r, owner))
         .transpose()?
         .flatten();
     let vars = match &actual {
