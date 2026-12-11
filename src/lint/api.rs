@@ -11,6 +11,8 @@ pub struct Deprecation {
     pub processing_order: Option<usize>,
     pub order: Option<(usize, usize, usize)>,
     pub annotation_scan: bool,
+    /// From an override of a deprecated method. Not sent between processes.
+    pub overriding: bool,
     symbol: String,
     owner: String,
     pub removal: bool,
@@ -38,6 +40,7 @@ impl Deprecation {
                 _ => None,
             },
             annotation_scan: input.flag()?,
+            overriding: false,
             symbol: input.text()?,
             owner: input.text()?,
             removal: input.flag()?,
@@ -67,6 +70,7 @@ impl Deprecation {
         });
         Self {
             annotation_scan: false,
+            overriding: false,
             processing_order: None,
             order: None,
             symbol,
@@ -133,6 +137,7 @@ impl RoundDeprecations {
                 Deprecation {
                     order: None,
                     annotation_scan: false,
+                    overriding: false,
                     processing_order: Some(order),
                     removal,
                     symbol: symbol.to_owned(),

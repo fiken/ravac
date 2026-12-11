@@ -329,8 +329,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let unchecked_notes = !lint.enabled(lint::Category::Unchecked, false);
-        // Before Java 9, carried deprecation warnings (as for overrides in nested classes) print in
-        // another order than serial compilation.
+        // Before Java 9, carried deprecation warnings for overrides in nested classes print in another
+        // order than serial compilation.
         let carries_deprecation = binary.source_level >= 9;
         // Mark the file dirty if anything besides its lint warnings changed, or if its warnings cannot
         // be sent. The parent recompiles it, so the child discards the diagnostics.
@@ -339,9 +339,9 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 if let Some((events, before)) = $before {
                     let added = &warnings[$file].events[events..];
                     let sendable = carries_deprecation
-                        || !added
-                            .iter()
-                            .any(|w| matches!(w.kind, lint::WarningKind::Deprecated(_)));
+                        || !added.iter().any(
+                            |w| matches!(&w.kind, lint::WarningKind::Deprecated(d) if d.overriding),
+                        );
                     let carried = (sendable && before == noise!($file))
                         .then(|| lint::events::encode(added, unchecked_notes, &classes))
                         .flatten();

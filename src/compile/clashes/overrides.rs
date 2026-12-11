@@ -356,6 +356,7 @@ pub(super) fn deprecated_methods(
         if !usage.removal && implementation.method.deprecated {
             continue;
         }
+        usage.overriding = true;
         let offset = if own {
             implementation.site()
         } else {
