@@ -118,6 +118,40 @@ python3 measure.py jackson-databind   # timings
 
 Projects marked `pending = true` in `projects.toml` do not compile with ravac yet. `verify.py` and `verify_all.py` skip them unless they are named, as in `python3 verify.py jooq`. `maven_goals` overrides `clean compile` for Maven projects whose build needs a later phase, such as a code generator plugin built in the same reactor.
 
+### Results
+
+These results were measured on December 11, 2026, on an Apple M5 Max (18 cores), with ravac at 3664af5c, JDK 25.0.4 and ECJ 3.42.0. Every compiler got the recorded argument file and an empty output directory. Cold times are the median of three runs after one warmup, each in a fresh process. "javac, warm" is `WarmJavac.java`: the median of five runs after five warmups in one JVM. ECJ got the same arguments without `-Xlint` options and with `-nowarn`.
+
+| Library | Sources | ravac | javac, cold | javac, warm | ECJ, cold | Warm javac / ravac |
+|---|---:|---:|---:|---:|---:|---:|
+| commons-lang 3.22.0 | 264 | 52 ms | 1,305 ms | 331 ms | 934 ms | 6× |
+| jackson-databind 3.3.0 | 578 | 88 ms | 1,949 ms | 616 ms | 1,465 ms | 7× |
+| guava 33.8.0 | 610 | 166 ms | 2,651 ms | 1,138 ms | 1,592 ms¹ | 7× |
+| lucene-core 10.6.1 | 1,224 | 216 ms | 2,866 ms | 1,382 ms | 2,069 ms | 6× |
+| spring-core 7.1.0 | 738 | 111 ms | 2,010 ms | 614 ms | 1,718 ms | 6× |
+| spring-beans 7.1.0 | 338 | 66 ms | 1,346 ms | 364 ms | 1,209 ms | 5× |
+| spring-context 7.1.0 | 625 | 100 ms | 1,695 ms | 507 ms | 1,444 ms | 5× |
+| spring-web 7.1.0 | 794 | 150 ms | 2,273 ms | 758 ms | 1,909 ms | 5× |
+| netty-common 4.2.21 | 209 | 56 ms | 1,202 ms | 276 ms | 870 ms | 5× |
+| netty-buffer 4.2.21 | 92 | 71 ms | 980 ms | 204 ms | 707 ms | 3× |
+| netty-codec-base 4.2.21 | 66 | 26 ms | 634 ms | 95 ms | 566 ms | 4× |
+| netty-transport 4.2.21 | 196 | 56 ms | 1,068 ms | 236 ms | 787 ms | 4× |
+| netty-codec-http 4.2.21 | 253 | 68 ms | 1,146 ms | 265 ms | 841 ms | 4× |
+| netty-handler 4.2.21 | 168 | 55 ms | 1,136 ms | 246 ms | 853 ms | 5× |
+| jetty-util 12.1.16 | 187 | 45 ms | 1,275 ms | 292 ms | –² | 6× |
+| jetty-io 12.1.16 | 77 | 35 ms | 919 ms | 164 ms | –² | 5× |
+| jetty-http 12.1.16 | 88 | 37 ms | 1,027 ms | 188 ms | –² | 5× |
+| jetty-server 12.1.16 | 121 | 51 ms | 1,176 ms | 278 ms | –² | 5× |
+| eclipse-collections-api 13.0.0 | 1,592 | 108 ms | 1,976 ms | 942 ms | 1,052 ms | 9× |
+| eclipse-collections 13.0.0 | 2,134 | 451 ms | 8,676 ms | 6,845 ms | 5,252 ms | 15× |
+| jOOQ 3.21.10 | 2,136 | 574 ms | 23,824 ms | 22,798 ms | 5,495 ms¹ | 40× |
+| kafka-clients 4.2.0 | 1,692 | 273 ms | 3,469 ms | 1,998 ms | 2,976 ms | 7× |
+| kafka-streams 4.2.0 | 692 | 117 ms | 2,165 ms | 872 ms | 1,717 ms¹ | 7× |
+| Total | 14,874 | 2,975 ms | 66,769 ms | 41,409 ms | | 14× |
+
+¹ ECJ reported errors but compiled the rest of the sources: 10 for guava, 2 unresolved modules in jOOQ's `module-info.java` and 4 type errors in kafka-streams.
+² ECJ did not resolve slf4j on the module path and reported hundreds of errors, so its time is not comparable.
+
 ## Eclipse compiler tests (ECJ)
 
 `bench/ecj/` compiles the source sets of Eclipse JDT's compiler regression tests (`org.eclipse.jdt.core.tests.compiler/.../regression/*Test.java`) with javac and ravac. Javac is the reference, not ECJ's expected output. Use Python 3.10+, JDK 21 GA and JDK 25 (paths in `ECJ_JDK21`/`ECJ_JDK25`).
