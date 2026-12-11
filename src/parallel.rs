@@ -71,7 +71,7 @@ const MIN_FILES: usize = 32;
 /// Small builds use one child per this many files.
 const FILES_PER_JOB: usize = 8;
 /// Additional children offer little benefit beyond this limit.
-const MAX_AUTO_JOBS: usize = 12;
+const MAX_AUTO_JOBS: usize = 14;
 
 /// Child count from `RAVAC_JOBS`. Unset or 0 selects automatically, 1 disables forking and N ≥ 2
 /// forces N children.
