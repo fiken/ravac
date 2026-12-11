@@ -1245,6 +1245,8 @@ pub struct Classes<'a> {
     pub warnings: RefCell<Vec<crate::lint::Warning>>,
     libraries: &'a Libraries,
     headers: HashMap<String, SourceHeader>,
+    /// Whether any header may still hold its class. Bodies are compiled after the classes go.
+    header_classes: bool,
     /// Packages of `headers`, with and without their subpackages, for `headers.len()` entries.
     source_packages: RefCell<(usize, SourcePackages)>,
     header_order: HashMap<String, [usize; 3]>,
@@ -1371,6 +1373,7 @@ impl<'a> Classes<'a> {
             compact_method_diagnostics: _,
             warn_forward_reference: _,
             headers: _,
+            header_classes: _,
             source_packages: _,
             header_order: _,
             local_members: _,
@@ -1480,6 +1483,7 @@ impl<'a> Classes<'a> {
             warn_forward_reference: false,
             warnings: Default::default(),
             headers: HashMap::default(),
+            header_classes: false,
             source_packages: Default::default(),
             header_order: HashMap::default(),
             local_members: FxFrozenMap::default(),
@@ -1506,6 +1510,7 @@ impl<'a> Classes<'a> {
         self.member_names.get_mut().clear();
         self.headers
             .reserve(declarations.iter().map(Vec::len).sum());
+        self.header_classes = true;
         for decl in declarations.iter().flatten() {
             self.headers.entry(decl.name.clone()).or_default().class = classes.remove(&decl.name);
             if let Some(owner) = &decl.owner {
@@ -2021,6 +2026,7 @@ impl<'a> Classes<'a> {
                 std::mem::forget(class);
             }
         }
+        self.header_classes = false;
         self.local_parents = FrozenMap::default();
         self.member_type_cache.clear();
         self.subtype_cache.clear();
@@ -2692,7 +2698,8 @@ impl<'a> Classes<'a> {
         if let Some(class) = self.source_class(name) {
             return Ok(Some(class));
         }
-        if let Some(header) = self.headers.get(name)
+        if self.header_classes
+            && let Some(header) = self.headers.get(name)
             && let Some(class) = &header.class
         {
             self.header_reads.record(header.id);

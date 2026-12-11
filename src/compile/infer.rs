@@ -400,3 +400,19 @@ impl Context<'_, '_> {
         })
     }
 }
+
+/// `FRESH_VARIABLE` followed by `suffix`, shared by the solvers on this thread.
+fn fresh_prefix(suffix: &'static str) -> std::rc::Rc<str> {
+    thread_local! {
+        static PREFIXES: std::cell::RefCell<Vec<(&'static str, std::rc::Rc<str>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    PREFIXES.with_borrow_mut(|prefixes| {
+        if let Some((_, prefix)) = prefixes.iter().find(|(s, _)| *s == suffix) {
+            return prefix.clone();
+        }
+        let prefix: std::rc::Rc<str> = [crate::syntax::FRESH_VARIABLE, suffix].concat().into();
+        prefixes.push((suffix, prefix.clone()));
+        prefix
+    })
+}

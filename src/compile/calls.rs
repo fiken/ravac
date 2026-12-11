@@ -2634,8 +2634,8 @@ impl<'a> Context<'a, '_> {
         let mut pending_callback = false;
         let mut argument_diagnostics = vec![];
         let mut captured = vec![];
-        let mut actual = vec![];
-        let mut code = vec![];
+        let mut actual = Vec::with_capacity(args.len());
+        let mut code = Vec::with_capacity(args.len());
         let capture = methods.iter().any(|m| {
             !m.fixed_parameters
                 && m.binary_signature

@@ -590,7 +590,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .collect();
             let prefix = self.fresh_prefix.clone();
             if prefix.is_none() {
-                self.fresh_prefix = Some(crate::syntax::FRESH_VARIABLE.into());
+                self.fresh_prefix = Some(super::fresh_prefix(""));
             }
             let fresh = self.fresh_variables_checked(&mentioning);
             self.fresh_prefix = prefix;

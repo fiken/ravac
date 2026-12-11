@@ -1572,7 +1572,10 @@ pub fn encode(
         return Err(msg!("compiler.err.limit.pool"));
     }
     let code_constants = pool.code_annotation_pool.take();
-    let mut body = vec![];
+    let code_bytes: usize = methods.iter().flatten().map(|c| c.position()).sum();
+    let mut body = Vec::with_capacity(
+        256 + code_bytes + 64 * class.methods.len() + 16 * class.fields.len(),
+    );
     let outer = class.outer_instance();
     let outer_field = classes.emits_outer_this(class)?;
     let first_store = methods
@@ -1611,7 +1614,16 @@ pub fn encode(
     let (n, data) = class_attributes(class, pool, classes, header_end, outer_store)?;
     u2(&mut body, n);
     body.extend(data);
-    let mut result = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44];
+    let pool_bytes: usize = pool
+        .items
+        .iter()
+        .map(|item| match item {
+            pool::Constant::Utf8(text) => 3 + text.len(),
+            _ => 5,
+        })
+        .sum();
+    let mut result = Vec::with_capacity(10 + pool_bytes + body.len());
+    result.extend([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, classes.target_level + 44]);
     member_order.apply_to_pool(&mut pool.items);
     pool.write(&mut result)?;
     result.extend(body);

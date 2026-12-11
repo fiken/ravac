@@ -709,7 +709,7 @@ pub(in crate::compile) fn uninferred_argument_mismatch(
         };
         solver.vars[a].eq.push(value);
     }
-    solver.fresh_prefix = Some(format!("{}uninferred.", crate::syntax::FRESH_VARIABLE).into());
+    solver.fresh_prefix = Some(super::fresh_prefix("uninferred."));
     let mut values: Vec<Option<Type>> = solver
         .vars
         .iter()

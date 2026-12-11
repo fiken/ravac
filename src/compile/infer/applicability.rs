@@ -13,7 +13,7 @@ pub(in crate::compile) fn more_specific(
     args: Option<&[Expr]>,
 ) -> Option<bool> {
     let mut solver = Solver::new(ctx.classes);
-    solver.fresh_prefix = Some(format!("{}specific.", crate::syntax::FRESH_VARIABLE).into());
+    solver.fresh_prefix = Some(super::fresh_prefix("specific."));
     let hidden = types::hidden_parameters(right.owner, right);
     let left = left.get(hidden..)?;
     let declared;
@@ -89,7 +89,7 @@ fn invocation(
         CallContext::Standalone(Some(site)) => {
             format!("{}{site}.", crate::syntax::FRESH_VARIABLE).into()
         }
-        _ => crate::syntax::FRESH_VARIABLE.into(),
+        _ => super::fresh_prefix(""),
     });
     let target = match context {
         CallContext::Target(t) | CallContext::ReferenceResult(t) => Some(t),
@@ -402,7 +402,11 @@ pub(in crate::compile) fn generic_result_signature(signature: Option<&str>) -> b
     let result = result.split('^').next().unwrap_or(result);
     formals
         .iter()
-        .any(|(name, _)| result.contains(&format!("T{name};")))
+        .any(|(name, _)| {
+            result.match_indices(&**name).any(|(i, _)| {
+                result[..i].ends_with('T') && result[i + name.len()..].starts_with(';')
+            })
+        })
 }
 
 /// JLS 15.12.2.2–.4 and 18.5.1: whether `method` is applicable to `args` in `phase`. An
@@ -456,7 +460,7 @@ fn applicable_uncached(
     solver.jls = true;
     solver.applicability_only = true;
     solver.infer_captures = true;
-    solver.fresh_prefix = Some(format!("{}applicable.", crate::syntax::FRESH_VARIABLE).into());
+    solver.fresh_prefix = Some(super::fresh_prefix("applicable."));
     let params = if method.generic() && !method.fixed_parameters {
         let MethodType { mut params, .. } = solver.method_type(method.owner, receiver, method)?;
         if params.len() + hidden != method.params.len() {
