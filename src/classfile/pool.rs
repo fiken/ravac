@@ -284,15 +284,19 @@ impl ConstantPool {
 
     /// Classes referenced by class entries and descriptors in `range`. `bootstrap` selects entries
     /// used only by bootstrap methods.
-    pub(super) fn referenced_classes(
-        &self,
+    pub(super) fn referenced_classes<'p>(
+        &'p self,
         range: std::ops::Range<usize>,
         bootstrap: bool,
-        out: &mut Vec<String>,
+        out: &mut Vec<std::borrow::Cow<'p, str>>,
     ) {
+        if bootstrap && self.bootstrap_entries.is_empty() {
+            return;
+        }
+        let any_bootstrap = !self.bootstrap_entries.is_empty();
         for k in range {
             let index = (k + 1) as u16;
-            if self.bootstrap_entries.contains(&index) != bootstrap {
+            if any_bootstrap && self.bootstrap_entries.contains(&index) != bootstrap {
                 continue;
             }
             match &self.items[k] {
@@ -301,7 +305,7 @@ impl ConstantPool {
                         if name.starts_with('[') {
                             signature_classes(name, out);
                         } else {
-                            out.push(name.to_string());
+                            out.push(std::borrow::Cow::Borrowed(name));
                         }
                     }
                 }

@@ -21,6 +21,7 @@ use crate::classpath::Classes;
 use crate::hash::{HashMap, HashSet};
 pub(crate) use annotations::{AnnotationScope, LocalTarget};
 pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::syntax::{Class, Literal, Result, Type};
@@ -1295,18 +1296,18 @@ fn inner_class_list<'c>(
     outer_store: Option<usize>,
     helper: Option<&str>,
 ) -> (Vec<&'c Class>, Option<usize>) {
-    let mut order = vec![];
+    let mut order: Vec<Cow<str>> = vec![];
     let split = outer_store.unwrap_or(0);
     pool.referenced_classes(0..split, false, &mut order);
     if outer_store.is_some() {
-        order.push(class.name.clone());
-        order.extend(class.outer_instance().map(str::to_owned));
+        order.push(class.name.as_str().into());
+        order.extend(class.outer_instance().map(Cow::Borrowed));
     }
     pool.referenced_classes(split..header_end, false, &mut order);
     for member in [true, false] {
         for c in directly_nested(class, classes) {
             if c.member_name.is_some() == member {
-                order.push(c.name.clone());
+                order.push(c.name.as_str().into());
             }
         }
     }
@@ -1316,7 +1317,7 @@ fn inner_class_list<'c>(
     let mut nested = vec![];
     let mut helper_index = None;
     for name in &order {
-        if Some(name.as_str()) == helper {
+        if Some(&**name) == helper {
             helper_index.get_or_insert(nested.len());
         } else {
             enter_inner(name, classes, &mut seen, &mut nested);
@@ -1378,13 +1379,13 @@ fn write_inner_classes(
     Ok(1)
 }
 
-fn enter_inner<'c>(
-    name: &str,
+fn enter_inner<'c: 'a, 'a>(
+    name: &'a str,
     classes: &'c Classes<'_>,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<&'a str>,
     nested: &mut Vec<&'c Class>,
 ) {
-    if seen.contains(name) {
+    if !seen.insert(name) {
         return;
     }
     let Some(class) = classes.find(name).ok().flatten() else {
@@ -1394,14 +1395,12 @@ fn enter_inner<'c>(
         return;
     };
     enter_inner(outer, classes, seen, nested);
-    if seen.insert(name.to_owned()) {
-        nested.push(class);
-    }
+    nested.push(class);
 }
 
 /// Classes referenced by a descriptor or signature, in the order javac's signature generator
 /// reports them.
-fn signature_classes(sig: &str, out: &mut Vec<String>) {
+fn signature_classes<'s>(sig: &'s str, out: &mut Vec<Cow<'s, str>>) {
     let b = sig.as_bytes();
     let mut i = 0;
     if b.first() == Some(&b'<') {
@@ -1427,7 +1426,7 @@ fn signature_classes(sig: &str, out: &mut Vec<String>) {
     }
 }
 
-fn signature_type(b: &[u8], i: usize, out: &mut Vec<String>) -> usize {
+fn signature_type<'s>(b: &'s [u8], i: usize, out: &mut Vec<Cow<'s, str>>) -> usize {
     match b.get(i) {
         Some(b'[' | b'+' | b'-') => signature_type(b, i + 1, out),
         Some(b'T') => b[i..]
@@ -1436,17 +1435,18 @@ fn signature_type(b: &[u8], i: usize, out: &mut Vec<String>) -> usize {
             .map_or(b.len(), |p| i + p + 1),
         Some(b'L') => {
             let mut i = i + 1;
-            let mut name = String::new();
+            let mut name: Option<Cow<str>> = None;
             let mut arguments = vec![];
             loop {
                 let start = i;
                 while i < b.len() && !matches!(b[i], b'<' | b'.' | b';') {
                     i += 1;
                 }
-                if !name.is_empty() {
-                    name.push('$');
-                }
-                name.push_str(&String::from_utf8_lossy(&b[start..i]));
+                let part = String::from_utf8_lossy(&b[start..i]);
+                name = Some(match name {
+                    None => part,
+                    Some(outer) => format!("{outer}${part}").into(),
+                });
                 if b.get(i) == Some(&b'<') {
                     let start = i;
                     let mut depth = 0;
@@ -1471,7 +1471,7 @@ fn signature_type(b: &[u8], i: usize, out: &mut Vec<String>) -> usize {
                     _ => break,
                 }
             }
-            out.push(name);
+            out.push(name.unwrap_or_default());
             for range in arguments {
                 let mut j = range.start;
                 while j < range.end {
