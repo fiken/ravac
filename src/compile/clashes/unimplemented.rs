@@ -9,7 +9,8 @@ struct Finder<'a, 'l> {
     classes: &'a Classes<'l>,
     origin: &'a Class,
     site: Type,
-    adapted: RefCell<HashMap<(*const Method, Type), Option<Rc<Signature>>>>,
+    /// Adapted signatures by method, with the sites they were adapted to.
+    adapted: RefCell<HashMap<*const Method, Vec<(Type, Option<Rc<Signature>>)>>>,
 }
 
 fn package(name: &str) -> &str {
@@ -496,12 +497,18 @@ impl<'a> Finder<'a, '_> {
     }
 
     fn adapt(&self, site: &Type, (owner, m): Symbol<'_>) -> Option<Rc<Signature>> {
-        let key = (std::ptr::from_ref(m), site.clone());
-        if let Some(known) = self.adapted.borrow().get(&key) {
+        let key = std::ptr::from_ref(m);
+        if let Some(known) = self.adapted.borrow().get(&key)
+            && let Some((_, known)) = known.iter().find(|(s, _)| s == site)
+        {
             return known.clone();
         }
         let adapted = Member::new(owner, m).adapt(self.classes, site, "M").map(Rc::new);
-        self.adapted.borrow_mut().insert(key, adapted.clone());
+        self.adapted
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .push((site.clone(), adapted.clone()));
         adapted
     }
 
