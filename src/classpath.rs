@@ -20,7 +20,7 @@ use releases::Signatures;
 pub(crate) use source_path::BadSource;
 use source_path::SourcePath;
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -1248,7 +1248,8 @@ pub struct Classes<'a> {
     /// Packages of `headers`, with and without their subpackages, for `headers.len()` entries.
     source_packages: RefCell<(usize, SourcePackages)>,
     header_order: HashMap<String, [usize; 3]>,
-    local_members: FrozenMap<String, Box<(String, u16)>>,
+    local_members: FxFrozenMap<String, Box<(String, u16)>>,
+    has_local_members: Cell<bool>,
     missing_member_types: Layered<HashMap<String, HashSet<String>>>,
     member_type_cache: Layered<HashMap<String, HashMap<String, CachedMemberType>>>,
     /// `is_subtype` by target and source. Used only after `bind` fixes the source class hierarchy.
@@ -1373,6 +1374,7 @@ impl<'a> Classes<'a> {
             source_packages: _,
             header_order: _,
             local_members: _,
+            has_local_members: _,
             missing_member_types: _,
             member_type_cache: _,
             subtype_cache: _,
@@ -1480,7 +1482,8 @@ impl<'a> Classes<'a> {
             headers: HashMap::default(),
             source_packages: Default::default(),
             header_order: HashMap::default(),
-            local_members: FrozenMap::default(),
+            local_members: FxFrozenMap::default(),
+            has_local_members: Cell::new(false),
             missing_member_types: Layered::default(),
             member_type_cache: Layered::default(),
             subtype_cache: Layered::default(),
@@ -1581,6 +1584,7 @@ impl<'a> Classes<'a> {
 
     pub fn index_local_parents(&self, class: &Class, members: Vec<Declaration>) -> Result<()> {
         for m in members {
+            self.has_local_members.set(true);
             self.local_members
                 .insert(m.name.clone(), Box::new((m.name, m.flags)));
         }
@@ -1652,7 +1656,6 @@ impl<'a> Classes<'a> {
         }
         // Most lookups concern names absent from both the owner and its supertypes.
         if self.source.is_empty()
-            && self.local_members.is_empty()
             && let Some(names) = self.member_names(owner)
         {
             for &id in &names.read {
@@ -1843,7 +1846,7 @@ impl<'a> Classes<'a> {
                 .map(String::as_str)
                 .collect();
             header.members.get(name).map(|(n, f)| (n.as_str(), *f))
-        } else if !self.local_members.is_empty()
+        } else if self.has_local_members.get()
             && let Some(m) = self.local_members.get(&format!("{owner}${name}"))
         {
             *local = true;
