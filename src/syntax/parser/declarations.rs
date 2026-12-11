@@ -704,6 +704,7 @@ impl<'a> Parser<'a> {
         self.imports.lexical_owners.push(name.clone());
         Ok(Class {
             declaration_type_cache: Default::default(),
+            field_index: Default::default(),
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),
@@ -844,6 +845,7 @@ impl<'a> Parser<'a> {
         }
         let class = Class {
             declaration_type_cache: Default::default(),
+            field_index: Default::default(),
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),

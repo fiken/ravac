@@ -291,6 +291,8 @@ pub struct Class {
     pub signature: Option<String>,
     /// `declaration_type` for the signature it was computed from.
     pub declaration_type_cache: std::cell::RefCell<Option<(Option<String>, Type)>>,
+    /// The first visible field of each name, with the field count it was built for.
+    pub field_index: std::cell::OnceCell<(usize, crate::hash::HashMap<Box<str>, usize>)>,
     pub annotations: Vec<Annotation>,
     pub definition: Option<Box<Definition>>,
     pub parent: Option<String>,
@@ -303,6 +305,31 @@ pub struct Class {
 }
 
 impl Class {
+    /// The first field named `name` that is not a hidden synthetic one.
+    pub fn visible_field(&self, name: &str) -> Option<&Field> {
+        let scan = || {
+            self.fields
+                .iter()
+                .find(|f| f.name == name && !f.hidden_synthetic())
+        };
+        if self.fields.len() < 32 {
+            return scan();
+        }
+        let (count, index) = self.field_index.get_or_init(|| {
+            let mut index = crate::hash::HashMap::default();
+            for (i, field) in self.fields.iter().enumerate() {
+                if !field.hidden_synthetic() {
+                    index.entry(field.name.as_str().into()).or_insert(i);
+                }
+            }
+            (self.fields.len(), index)
+        });
+        if *count != self.fields.len() {
+            return scan();
+        }
+        index.get(name).map(|&i| &self.fields[i])
+    }
+
     pub fn implicitly_declared(&self) -> bool {
         self.hierarchy_sites
             .as_ref()
@@ -572,6 +599,7 @@ impl Class {
     ) -> Self {
         Class {
             declaration_type_cache: Default::default(),
+            field_index: Default::default(),
             binary_throws_parameters: vec![],
             source: None,
             outer_this: Default::default(),

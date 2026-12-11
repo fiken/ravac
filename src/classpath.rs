@@ -2397,10 +2397,7 @@ impl<'a> Classes<'a> {
                 .as_ref()
                 .is_some_and(|s| s.duplicate_fields)
         {
-            return Ok(class
-                .fields
-                .iter()
-                .find(|f| f.name == name && !f.hidden_synthetic()));
+            return Ok(class.visible_field(name));
         }
         let mut selected = None;
         for field in class.fields.iter().filter(|f| {
@@ -3161,6 +3158,7 @@ fn decode(
         .collect::<Result<_>>()?;
     let mut class = Class {
         declaration_type_cache: Default::default(),
+        field_index: Default::default(),
         binary_throws_parameters: vec![],
         source: None,
         outer_this: Default::default(),
