@@ -1261,6 +1261,10 @@ pub struct Classes<'a> {
     subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
     /// `crate::types::as_super` by target and actual type, under the same conditions.
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
+    /// `Member::adapt` results for `shared_signature`, by member class, method and site.
+    pub(crate) adapted_signatures: RefCell<
+        HashMap<(usize, usize, Type), Option<Rc<crate::types::Signature>>>,
+    >,
     /// Functional method by interface (interface address, owner, method index).
     pub(crate) functional_cache: Layered<HashMap<String, (usize, String, usize)>>,
     /// Bridges the lambda factory creates for an interface: ([interface, method], descriptors).
@@ -1386,6 +1390,7 @@ impl<'a> Classes<'a> {
             member_type_cache: _,
             subtype_cache: _,
             super_cache: _,
+            adapted_signatures: _,
             functional_cache: _,
             bridge_cache: _,
             header_reads: _,
@@ -1497,6 +1502,7 @@ impl<'a> Classes<'a> {
             member_type_cache: Layered::default(),
             subtype_cache: Layered::default(),
             super_cache: Layered::default(),
+            adapted_signatures: Default::default(),
             functional_cache: Layered::default(),
             bridge_cache: Layered::default(),
             header_reads: HeaderReads::default(),
@@ -2046,6 +2052,11 @@ impl<'a> Classes<'a> {
     /// Whether the hierarchy is fixed, allowing results that depend only on it to be cached.
     pub(crate) fn hierarchy_bound(&self) -> bool {
         !self.source.is_empty()
+    }
+
+    /// Whether classes keep their addresses: the hierarchy is bound and no header holds a class.
+    pub(crate) fn classes_settled(&self) -> bool {
+        self.hierarchy_bound() && !self.header_classes
     }
 
     pub fn is_subtype(&self, source: &str, target: &str) -> Result<bool> {

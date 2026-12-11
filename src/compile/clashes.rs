@@ -276,13 +276,11 @@ pub(super) fn adapted_return(
     prior: &Method,
 ) -> bool {
     let holds = |site: &Type| {
-        let current = Member::new(class, method);
-        let inherited = Member::new(owner, prior);
         match (
-            current.signature(classes, site),
-            inherited.signature(classes, site),
+            crate::types::shared_signature(classes, class, method, site),
+            crate::types::shared_signature(classes, owner, prior, site),
         ) {
-            (Some(a), Some(b)) => a.subsignature(b) && returns::can_return(classes, a, b),
+            (Some(a), Some(b)) => a.subsignature(&b) && returns::can_return(classes, &a, &b),
             _ => false,
         }
     };

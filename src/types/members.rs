@@ -156,6 +156,63 @@ pub(crate) struct Member<'a> {
     pub(crate) signature: OnceCell<Option<Signature>>,
 }
 
+/// `Member::signature` of `method` in `owner` as seen from `site`, shared across checks when
+/// the classes involved stay in place.
+pub(crate) fn shared_signature(
+    classes: &Classes<'_>,
+    owner: &Class,
+    method: &Method,
+    site: &Type,
+) -> Option<std::rc::Rc<Signature>> {
+    let adapt = || {
+        Member::new(owner, method)
+            .adapt(classes, site, "M")
+            .map(std::rc::Rc::new)
+    };
+    if !classes.classes_settled() || !lasting_name(&owner.name) || !lasting_site(site) {
+        return adapt();
+    }
+    let key = (
+        std::ptr::from_ref(owner) as usize,
+        std::ptr::from_ref(method) as usize,
+        site.clone(),
+    );
+    if let Some(signature) = classes.adapted_signatures.borrow().get(&key) {
+        return signature.clone();
+    }
+    let signature = adapt();
+    classes
+        .adapted_signatures
+        .borrow_mut()
+        .insert(key, signature.clone());
+    signature
+}
+
+/// Local and anonymous classes (`$` followed by a digit) can be recreated during attribution.
+fn lasting_name(name: &str) -> bool {
+    !name
+        .split('$')
+        .skip(1)
+        .any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+fn lasting_site(ty: &Type) -> bool {
+    match ty {
+        Type::Object(name) => lasting_name(name),
+        Type::Parameterized(name, args) => lasting_name(name) && args.iter().all(lasting_site),
+        Type::Member(outer, inner) => lasting_site(outer) && lasting_site(inner),
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => lasting_site(t),
+        Type::Variable(..) | Type::Wildcard => true,
+        Type::Inference(_)
+        | Type::Capture(_)
+        | Type::Intersection(_)
+        | Type::Error(_)
+        | Type::None
+        | Type::Null => false,
+        _ => true,
+    }
+}
+
 impl<'a> Member<'a> {
     pub(crate) fn new(owner: &'a Class, method: &'a Method) -> Self {
         Self {
