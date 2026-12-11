@@ -1041,6 +1041,11 @@ impl Reparse<'_> {
         let Some(info) = group.first().and_then(|c| c.source.as_ref()) else {
             return Ok(None);
         };
+        // Empty `if` warnings are ordered by position when reported, so they can join later.
+        let (mut empty_ifs, others) = std::mem::take(&mut warnings.events)
+            .into_iter()
+            .partition(|w| matches!(w.kind, lint::WarningKind::EmptyIf));
+        warnings.events = others;
         if !checks.only_body_sites() || !warnings.only_type_uses() {
             return Ok(None);
         }
@@ -1065,6 +1070,7 @@ impl Reparse<'_> {
             grouped_arguments: checks.grouped_arguments,
         });
         let mut events = warnings.body_type_events(file_warnings, classes, self.warn_internal);
+        events.append(&mut empty_ifs);
         events.append(&mut classes.warnings.borrow_mut());
         if !classes.preview_errors.borrow().is_empty() {
             return Ok(None);

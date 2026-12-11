@@ -1103,9 +1103,10 @@ impl Lint {
             .report_truncation(self.warning_count, "warning");
     }
 
-    /// Whether only default categories are enabled.
-    pub fn default_categories(&self) -> bool {
-        self.enabled == 0 && !self.all
+    /// Whether method bodies can be parsed after the declarations. Raw type checks need the body
+    /// tokens during parsing, and class file warnings follow the order classes load in.
+    pub fn defers_bodies(&self) -> bool {
+        !self.enabled(Category::Rawtypes, false) && !self.enabled(Category::Classfile, false)
     }
 
     pub fn enabled(&self, category: Category, default: bool) -> bool {

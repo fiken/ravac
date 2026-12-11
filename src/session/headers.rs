@@ -67,7 +67,6 @@ impl<'s> Headers<'s> {
             emit_count,
             draw_diagnostics,
             duplicates,
-            module,
             defer_allowed,
             ..
         } = *session;
@@ -89,9 +88,8 @@ impl<'s> Headers<'s> {
             draw_diagnostics,
             lint.expected.active(),
             libraries.this_escape.is_some(),
-        ) && module.is_none()
-            && lint.formatter.is_none()
-            && lint.default_categories()
+        ) && lint.formatter.is_none()
+            && lint.defers_bodies()
             && doc_comments.is_none()
             && binary.source_level >= 8
             && binary.policy.is_none()
