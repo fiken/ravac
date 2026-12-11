@@ -190,7 +190,12 @@ impl Inheritance<'_> {
             let site = a.signature(self.classes, self.receiver)?;
             if !raw_owner {
                 let owner = types::instance_type(self.classes, a.owner).ok()?;
-                let declared = a.adapt(self.classes, &scope_parameters(&owner), "M")?;
+                let declared = crate::types::shared_signature(
+                    self.classes,
+                    a.owner,
+                    a.method,
+                    &scope_parameters(&owner),
+                )?;
                 let scoped = a.adapt(
                     self.classes,
                     scoped_receiver.get_or_init(|| scope_parameters(self.receiver)),
