@@ -111,6 +111,16 @@ pub(crate) fn encode(
                 out.text(name);
                 continue;
             }
+            WarningKind::UnsafeVarargsUse(name) => {
+                out.0.push(19);
+                out.text(name);
+                continue;
+            }
+            WarningKind::RedundantSafeVarargs(ty) => {
+                out.0.push(20);
+                out.text(&crate::diagnostics::TypePrinter::new(classes).print(ty));
+                continue;
+            }
             WarningKind::Serial(diagnostic) => {
                 out.0.push(16);
                 diagnostic.encode(&mut out);
@@ -170,6 +180,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
                 scope: input.number()?,
                 before_errors: input.flag()?,
             })),
+            19 => WarningKind::UnsafeVarargsUse(input.text()?),
+            20 => WarningKind::PrintedSafeVarargs(input.text()?),
             _ => return None,
         };
         events.push(Warning { offset, kind });

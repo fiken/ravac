@@ -295,6 +295,8 @@ pub(crate) enum WarningKind {
     /// anonymous class).
     StaticByExpression(&'static str, Option<String>),
     RedundantSafeVarargs(Type),
+    /// `RedundantSafeVarargs` with the printed type, as a forked child sends it.
+    PrintedSafeVarargs(String),
     RawField {
         name: String,
         owner: String,
@@ -907,8 +909,12 @@ impl WarningKind {
                     ),
                 });
             }
-            Self::RedundantSafeVarargs(ty) => {
-                let ty = printer.print(ty);
+            Self::RedundantSafeVarargs(_) | Self::PrintedSafeVarargs(_) => {
+                let ty = match self {
+                    Self::RedundantSafeVarargs(ty) => printer.print(ty),
+                    Self::PrintedSafeVarargs(ty) => ty.clone(),
+                    _ => unreachable!(),
+                };
                 let annotation = if raw {
                     "java.lang.SafeVarargs"
                 } else {
@@ -1279,9 +1285,9 @@ impl Lint {
                     | WarningKind::Override { varargs: true, .. } => Category::Overrides,
                     WarningKind::Overload { .. } => Category::Overloads,
                     WarningKind::RawType(..) => Category::Rawtypes,
-                    WarningKind::UnsafeVarargsUse(_) | WarningKind::RedundantSafeVarargs(_) => {
-                        Category::Varargs
-                    }
+                    WarningKind::UnsafeVarargsUse(_)
+                    | WarningKind::RedundantSafeVarargs(_)
+                    | WarningKind::PrintedSafeVarargs(_) => Category::Varargs,
                     WarningKind::StaticByExpression(..) => Category::Static,
                     WarningKind::Proprietary(_)
                     | WarningKind::PotentialLambda
