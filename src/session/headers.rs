@@ -258,7 +258,7 @@ impl<'s> Headers<'s> {
                 depth
             },
             static_import_types: &|owner, name, package| {
-                let binary = format!("{owner}${name}");
+                let binary = [owner, "$", name].concat();
                 let flags = declared
                     .type_flags(libraries, &binary)
                     .inspect_err(|_| note(HeaderFact::Failed))?;
@@ -276,7 +276,7 @@ impl<'s> Headers<'s> {
                 Ok(types)
             },
             member: &|owner, name| {
-                let binary = format!("{owner}${name}");
+                let binary = [owner, "$", name].concat();
                 let flags = declared
                     .type_flags(libraries, &binary)
                     .inspect_err(|_| note(HeaderFact::Failed))?;

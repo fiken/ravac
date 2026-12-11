@@ -218,10 +218,10 @@ impl FileImports {
             if let Some(other) = types.find(|s| s.binary != *first) {
                 return Err(TypeLookupError::Ambiguous(
                     name.into(),
-                    [first.to_string(), other.binary.to_string()],
+                    [String::from(&**first), String::from(&*other.binary)],
                 ));
             }
-            Ok(Some(first.to_string()))
+            Ok(Some(String::from(&**first)))
         }
 
         let singles = self.named(name);
@@ -229,7 +229,7 @@ impl FileImports {
             return Ok(None);
         }
         if singles.len() == 1 {
-            return Ok(Some(singles[0].binary.to_string()));
+            return Ok(Some(String::from(&*singles[0].binary)));
         }
         match phase {
             ImportPhase::Enter => resolve(name, groups(singles).flat_map(|g| g.iter().rev())),
@@ -795,15 +795,15 @@ impl Source<'_> {
         if !self.module_imports_allowed() {
             return Vec::new();
         }
-        let words: Vec<&str> = self.words.iter().map(|w| w.1).collect();
+        let words: &[crate::syntax::words::Word<'_>] = &self.words;
         let mut names = Vec::new();
         for (i, window) in words.windows(3).enumerate() {
-            if window[0] != "import" || window[1] != "module" || !identifier(window[2]) {
+            if window[0].1 != "import" || window[1].1 != "module" || !identifier(window[2].1) {
                 continue;
             }
             let mut name = String::new();
-            for word in &words[i + 2..] {
-                if *word == ";" || !(*word == "." || identifier(word)) {
+            for &(_, word) in &words[i + 2..] {
+                if word == ";" || !(word == "." || identifier(word)) {
                     break;
                 }
                 name.push_str(word);

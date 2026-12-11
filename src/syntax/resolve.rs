@@ -295,7 +295,7 @@ impl Imports {
                 return Ok(Some(t.binary.clone()));
             }
             if index == first && variable.is_some_and(|v| v.class_parameter) {
-                let direct = format!("{owner}${name}");
+                let direct = [owner, "$", name].concat();
                 if (lookup.flags)(&direct)?.is_some() {
                     return Ok(Some(direct));
                 }
@@ -394,7 +394,7 @@ impl Imports {
                     }
                 }
                 OnDemand::Type(owner) => {
-                    let member = format!("{owner}${name}");
+                    let member = [owner, "$", name].concat();
                     if (lookup.flags)(&member)?
                         .is_some_and(|flags| import_accessible(flags, &member, package))
                         && (lookup.member)(owner, name)?.as_deref() == Some(&member)
