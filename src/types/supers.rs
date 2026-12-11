@@ -445,8 +445,9 @@ pub(crate) fn instantiated_parents(
         return Ok(vec![parent]);
     }
     let parents = class.parent.iter().chain(&class.interfaces);
+    let templates = parent_templates(classes, class);
     let mut signature = class.signature.as_deref().unwrap_or("");
-    if signature.starts_with('<') {
+    if templates.is_none() && signature.starts_with('<') {
         signature = formals(signature).map_or("", |(_, tail)| tail);
     }
     let vars = bindings(classes, class, actual)?;
@@ -463,9 +464,15 @@ pub(crate) fn instantiated_parents(
                 };
                 site?.declared_type.as_deref()
             });
-            if let Some(parent) = crate::signature::bound(&mut signature)
-                .and_then(|mut sig| ty(&mut sig, &vars))
-                .filter(|t| t.class_name().as_deref() == Some(name))
+            let parent = match &templates {
+                Some(templates) => templates
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .and_then(|template| instantiate(template, &vars)),
+                None => crate::signature::bound(&mut signature)
+                    .and_then(|mut sig| ty(&mut sig, &vars)),
+            };
+            if let Some(parent) = parent.filter(|t| t.class_name().as_deref() == Some(name))
             {
                 return declared
                     .and_then(|d| source_instantiation(classes, || Some(actual), d, &vars))
@@ -477,6 +484,67 @@ pub(crate) fn instantiated_parents(
             Type::Object(name.clone().into())
         })
         .collect())
+}
+
+/// The parent types in `class`'s signature with variables left as placeholders, kept once
+/// classes stay in place. `instantiate` with bindings gives what parsing with them gives.
+fn parent_templates(classes: &Classes<'_>, class: &Class) -> Option<std::rc::Rc<[Option<Type>]>> {
+    if !classes.classes_settled()
+        || class
+            .name
+            .split('$')
+            .skip(1)
+            .any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let key = std::ptr::from_ref(class) as usize;
+    if let Some(templates) = classes.parent_templates.borrow().get(&key) {
+        return Some(templates.clone());
+    }
+    let mut signature = class.signature.as_deref().unwrap_or("");
+    if signature.starts_with('<') {
+        signature = formals(signature).map_or("", |(_, tail)| tail);
+    }
+    let count = class.parent.iter().chain(&class.interfaces).count();
+    let templates: std::rc::Rc<[Option<Type>]> = (0..count)
+        .map(|_| {
+            crate::signature::bound(&mut signature)
+                .and_then(|mut sig| crate::signature::read_placeholders(&mut sig))
+        })
+        .collect();
+    classes
+        .parent_templates
+        .borrow_mut()
+        .insert(key, templates.clone());
+    Some(templates)
+}
+
+/// A template from `parent_templates` with its variables replaced as `signature::ty` would.
+fn instantiate(template: &Type, vars: &crate::signature::Bindings<'_>) -> Option<Type> {
+    Some(match template {
+        Type::Variable(name, _) => vars.get(&**name)?.clone(),
+        Type::Extends(bound) => match instantiate(bound, vars)? {
+            Type::Wildcard => Type::Wildcard,
+            bound => Type::Extends(Box::new(bound)),
+        },
+        Type::Super(bound) => match instantiate(bound, vars)? {
+            Type::Wildcard => Type::Wildcard,
+            bound => Type::Super(Box::new(bound)),
+        },
+        Type::Array(element, _) => instantiate(element, vars)?.array_of(1),
+        Type::Parameterized(name, args) => Type::Parameterized(
+            name.clone(),
+            args.iter()
+                .map(|arg| instantiate(arg, vars))
+                .collect::<Option<_>>()?,
+        ),
+        Type::Member(outer, inner) => Type::Member(
+            Box::new(instantiate(outer, vars)?),
+            Box::new(instantiate(inner, vars)?),
+        ),
+        other => other.clone(),
+    })
 }
 
 pub(crate) fn lexical_parameters<'a>(

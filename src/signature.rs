@@ -8,6 +8,16 @@ pub(crate) fn ty(s: &mut &str, bindings: &Bindings<'_>) -> Option<Type> {
     read_type(s, &mut |name| bindings.get(name).cloned())
 }
 
+/// Like `ty`, with each type variable left as a variable of that name.
+pub(crate) fn read_placeholders(s: &mut &str) -> Option<Type> {
+    read_type(s, &mut |name| {
+        Some(Type::Variable(
+            name.into(),
+            Type::Object("java/lang/Object".into()).into(),
+        ))
+    })
+}
+
 fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Option<Type> {
     if let Some(rest) = s.strip_prefix(['+', '-']) {
         let extends = s.starts_with('+');
