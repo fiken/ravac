@@ -1,5 +1,57 @@
 use super::*;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+
+thread_local! {
+    /// Receivers projected to an owner while a cache is active, by owner address.
+    static PROJECTED: RefCell<Option<crate::hash::HashMap<usize, Vec<(Type, Option<Type>)>>>> =
+        const { RefCell::new(None) };
+}
+
+/// Caches the projection of receivers in `Member::adapt` until dropped. The owners must outlive
+/// it.
+pub(crate) struct ProjectionCache(bool);
+
+impl ProjectionCache {
+    pub(crate) fn new() -> Self {
+        Self(PROJECTED.with_borrow_mut(|cache| {
+            cache.is_none() && cache.replace(Default::default()).is_none()
+        }))
+    }
+}
+
+impl Drop for ProjectionCache {
+    fn drop(&mut self) {
+        if self.0 {
+            PROJECTED.with_borrow_mut(|cache| *cache = None);
+        }
+    }
+}
+
+fn projected(classes: &Classes<'_>, receiver: &Type, owner: &Class) -> Option<Type> {
+    let key = std::ptr::from_ref(owner) as usize;
+    let known = PROJECTED.with_borrow(|cache| {
+        let list = cache.as_ref()?.get(&key)?;
+        let (_, projected) = list
+            .iter()
+            .find(|(r, _)| r == receiver && r.same_links(receiver))?;
+        Some(projected.clone())
+    });
+    if let Some(known) = known {
+        return known;
+    }
+    let projected = as_super(classes, receiver, &owner.name).ok().flatten();
+    if receiver.same_links(receiver) {
+        PROJECTED.with_borrow_mut(|cache| {
+            if let Some(cache) = cache {
+                cache
+                    .entry(key)
+                    .or_default()
+                    .push((receiver.clone(), projected.clone()));
+            }
+        });
+    }
+    projected
+}
 
 /// A field's declared type with its type annotations. javac prints those only for source fields.
 pub(crate) fn declared_field_type<'f>(
@@ -149,7 +201,7 @@ impl<'a> Member<'a> {
         let Some(sig) = self.method.binary_signature.as_deref() else {
             return Some(plain(false));
         };
-        let projected = as_super(classes, receiver, &self.owner.name).ok()??;
+        let projected = projected(classes, receiver, self.owner)?;
         if self.method.flags & STATIC == 0
             && self
                 .owner

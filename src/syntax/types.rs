@@ -503,6 +503,28 @@ impl PartialEq for CapturedType {
 }
 
 impl Type {
+    /// Equal types whose variables also share declarations. Captures and inference variables never
+    /// match.
+    pub(crate) fn same_links(&self, other: &Type) -> bool {
+        match (self, other) {
+            (Self::Variable(_, a), Self::Variable(_, b)) => match (&a.declaration, &b.declaration) {
+                (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                (None, None) => true,
+                _ => false,
+            },
+            (Self::Array(a, _), Self::Array(b, _))
+            | (Self::Extends(a), Self::Extends(b))
+            | (Self::Super(a), Self::Super(b)) => a.same_links(b),
+            (Self::Parameterized(_, a), Self::Parameterized(_, b))
+            | (Self::Intersection(a), Self::Intersection(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same_links(b))
+            }
+            (Self::Member(a, x), Self::Member(b, y)) => a.same_links(b) && x.same_links(y),
+            (Self::Capture(_), _) | (Self::Inference(_), _) => false,
+            _ => true,
+        }
+    }
+
     /// javac's error type for `original`.
     pub fn erroneous_type(original: Type) -> Self {
         match original {

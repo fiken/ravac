@@ -610,7 +610,10 @@ pub fn compile_shared<'a>(
         mut recoverable,
         mut class_issue_count,
         mut invalid_overrides,
-    } = clashes::check(class, &inherited, classes, raw)?;
+    } = {
+        let _projected = types::ProjectionCache::new();
+        clashes::check(class, &inherited, classes, raw)?
+    };
     // javac's `checkAllDefined` runs first and hides later errors at the class position.
     if let Some(sites) = &class.hierarchy_sites
         && !issues.is_empty()
@@ -810,15 +813,18 @@ pub fn compile_shared<'a>(
             && method.params.is_empty()
             && method.ret == Type::Object("java/lang/String".into())
             && method.flags & (PUBLIC | STATIC) == PUBLIC;
-        let overrides = hierarchy::overrides(
-            class,
-            method,
-            &inherited,
-            classes,
-            &mut pool,
-            &mut bridges,
-            &invalid_overrides,
-        )?;
+        let overrides = {
+            let _projected = types::ProjectionCache::new();
+            hierarchy::overrides(
+                class,
+                method,
+                &inherited,
+                classes,
+                &mut pool,
+                &mut bridges,
+                &invalid_overrides,
+            )
+        }?;
         let requires_override = method.override_site.is_some() && method.name != "<init>"
             || (class.anonymous.as_ref().is_some_and(|a| a.diamond)
                 && method.flags & PRIVATE == 0
@@ -966,16 +972,19 @@ pub fn compile_shared<'a>(
             && let Ok(
                 hierarchy::Implementations::Invalid(message)
                 | hierarchy::Implementations::Missing(message),
-            ) = hierarchy::check_implementations(
-                class,
-                &supers,
-                &interfaces,
-                // The erased overrides marked as implementations need not override.
-                &mut hierarchy::Bridges::default(),
-                classes,
-                &mut Pool::default(),
-                raw,
-            )
+            ) = {
+                let _projected = types::ProjectionCache::new();
+                hierarchy::check_implementations(
+                    class,
+                    &supers,
+                    &interfaces,
+                    // The erased overrides marked as implementations need not override.
+                    &mut hierarchy::Bridges::default(),
+                    classes,
+                    &mut Pool::default(),
+                    raw,
+                )
+            }
             && message.starts_with("compiler.err.does.not.override.abstract")
         {
             let mut index = 0;
@@ -994,15 +1003,18 @@ pub fn compile_shared<'a>(
         return Ok(None);
     }
     if let hierarchy::Implementations::Invalid(message)
-    | hierarchy::Implementations::Missing(message) = hierarchy::check_implementations(
-        class,
-        &supers,
-        &interfaces,
-        &mut bridges,
-        classes,
-        &mut pool,
-        raw,
-    )? {
+    | hierarchy::Implementations::Missing(message) = {
+        let _projected = types::ProjectionCache::new();
+        hierarchy::check_implementations(
+            class,
+            &supers,
+            &interfaces,
+            &mut bridges,
+            classes,
+            &mut pool,
+            raw,
+        )
+    }? {
         if let (Some(sites), Some(errors)) = (&class.hierarchy_sites, diagnostics) {
             // javac reports one error per position.
             if !errors[header_start..]
