@@ -93,7 +93,7 @@ impl<'s> Headers<'s> {
             && lint.formatter.is_none()
             && lint.default_categories()
             && doc_comments.is_none()
-            && binary.source_level >= 14
+            && binary.source_level >= 8
             && binary.policy.is_none()
             && !binary.debug.coverage
             && parallel::defers(inputs.len().min(emit_count))
