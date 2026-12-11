@@ -1247,6 +1247,9 @@ pub struct Classes<'a> {
     headers: HashMap<String, SourceHeader>,
     /// Whether any header may still hold its class. Bodies are compiled after the classes go.
     header_classes: bool,
+    /// Static import owners (by address) per field name they and the searched supertypes lack.
+    /// Kept only once the headers are gone and classes no longer move.
+    no_static_fields: RefCell<HashMap<Box<str>, Vec<usize>>>,
     /// Packages of `headers`, with and without their subpackages, for `headers.len()` entries.
     source_packages: RefCell<(usize, SourcePackages)>,
     header_order: HashMap<String, [usize; 3]>,
@@ -1374,6 +1377,7 @@ impl<'a> Classes<'a> {
             warn_forward_reference: _,
             headers: _,
             header_classes: _,
+            no_static_fields: _,
             source_packages: _,
             header_order: _,
             local_members: _,
@@ -1484,6 +1488,7 @@ impl<'a> Classes<'a> {
             warnings: Default::default(),
             headers: HashMap::default(),
             header_classes: false,
+            no_static_fields: Default::default(),
             source_packages: Default::default(),
             header_order: HashMap::default(),
             local_members: FxFrozenMap::default(),
@@ -2494,14 +2499,26 @@ impl<'a> Classes<'a> {
         name: &str,
         package: &str,
     ) -> Result<Vec<(&'b Class, &'b Field)>> {
+        let key = (!self.header_classes).then(|| (std::ptr::from_ref(owner) as usize, name));
+        if let Some((address, name)) = key
+            && self
+                .no_static_fields
+                .borrow()
+                .get(name)
+                .is_some_and(|owners| owners.contains(&address))
+        {
+            return Ok(vec![]);
+        }
         let mut fields: Vec<(&Class, &Field)> = Vec::new();
         let mut pending = vec![(owner, true)];
         let mut seen = HashSet::default();
+        let mut any = false;
         while let Some((class, same_package_path)) = pending.pop() {
             if !seen.insert((class.name.as_str(), same_package_path)) {
                 continue;
             }
             if let Some(field) = self.entered_field(class, name, None)? {
+                any = true;
                 if crate::syntax::statically_importable(field.flags, &class.name, package)
                     && (same_package_path || field.flags & (PUBLIC | PROTECTED) != 0)
                     && !fields.iter().any(|(_, f)| std::ptr::eq(*f, field))
@@ -2519,6 +2536,13 @@ impl<'a> Classes<'a> {
                         ));
                     }
                 }
+            }
+        }
+        if !any && let Some((address, name)) = key {
+            let mut absent = self.no_static_fields.borrow_mut();
+            match absent.get_mut(name) {
+                Some(owners) => owners.push(address),
+                None => drop(absent.insert(name.into(), vec![address])),
             }
         }
         self.order_static_imports(&owner.name, &mut fields, |(class, _)| &class.name)?;
