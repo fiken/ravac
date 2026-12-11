@@ -5,6 +5,7 @@ edition = "2024"
 description = "A fast compiler for the Java programming language, written in Rust"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fiken/ravac"
+homepage = "https://github.com/fiken/ravac"
 keywords = ["java", "javac", "compiler", "jvm", "bytecode"]
 categories = ["compilers", "command-line-utilities"]
 
@@ -14,6 +15,9 @@ lto = "fat"
 [profile.profiling]
 inherits = "release"
 debug = true
+
+[profile.dist]
+inherits = "release"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ravac_pgo)"] }
