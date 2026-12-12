@@ -41,6 +41,7 @@ pub(super) struct Archive {
     /// Whether the archive contains source files.
     sources: bool,
     multi_release: bool,
+    pub(super) class_path: Option<String>,
     directory: OnceLock<Directory>,
 }
 
@@ -603,6 +604,15 @@ impl<'a> Central<'a> {
 
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
+        Self::open_with(path, target, false)
+    }
+
+    /// Also reads the manifest's `Class-Path`.
+    pub(super) fn open_class_path(path: &Path, target: u8) -> Result<Self> {
+        Self::open_with(path, target, true)
+    }
+
+    fn open_with(path: &Path, target: u8, class_path: bool) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|_| IO)?.len();
         // Like `ZipArchive::get_metadata`, resume searching before an end record if its directory
@@ -630,16 +640,26 @@ impl Archive {
             packages: HashSet::default(),
             sources,
             multi_release: false,
+            class_path: None,
             directory: OnceLock::new(),
         };
-        // The manifest matters only if the archive contains versioned entries.
-        if target != 0
-            && any_versioned
+        // Without a class path, the manifest matters only if the archive contains versioned
+        // entries.
+        let versions = target != 0 && any_versioned;
+        if (class_path || versions)
             && let Some((member, name)) = manifest
-            && multi_release(&archive.read_member(&member, name)?)
         {
-            archive.multi_release = true;
-            packages.extend(versioned);
+            let bytes = archive.read_member(&member, name)?;
+            if class_path {
+                archive.class_path = manifest_attribute(&bytes, b"Class-Path: ");
+            }
+            if versions
+                && manifest_attribute(&bytes, b"Multi-Release: ")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            {
+                archive.multi_release = true;
+                packages.extend(versioned);
+            }
         }
         archive.packages = packages;
         Ok(archive)
@@ -960,11 +980,9 @@ impl Archive {
     }
 }
 
-fn multi_release(mut input: &[u8]) -> bool {
-    const KEY: &[u8] = b"Multi-Release: ";
-    let mut value = Vec::new();
+fn manifest_attribute(mut input: &[u8], key: &[u8]) -> Option<String> {
+    let mut value: Option<Vec<u8>> = None;
     let mut selected = false;
-    let mut enabled = false;
     while let Some(end) = input.iter().position(|b| matches!(b, b'\r' | b'\n')) {
         let (line, rest) = input.split_at(end);
         input = rest.strip_prefix(b"\r\n").unwrap_or(&rest[1..]);
@@ -972,32 +990,38 @@ fn multi_release(mut input: &[u8]) -> bool {
             break;
         }
         if let Some(part) = line.strip_prefix(b" ") {
-            if selected {
-                value.extend_from_slice(part);
+            if selected && let Some(bytes) = &mut value {
+                bytes.extend_from_slice(part);
             }
         } else {
             selected = line
-                .get(..KEY.len())
-                .is_some_and(|key| key.eq_ignore_ascii_case(KEY));
+                .get(..key.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key));
             if selected {
-                value.clear();
-                value.extend_from_slice(&line[KEY.len()..]);
+                value = Some(line[key.len()..].to_vec());
             }
         }
-        if selected && !input.starts_with(b" ") {
-            enabled = value.eq_ignore_ascii_case(b"true");
-        }
     }
-    enabled
+    String::from_utf8(value?).ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Archive;
+    use super::{Archive, manifest_attribute};
     use std::collections::BTreeSet;
     use std::io::{Cursor, Read, Write};
     use std::path::{Path, PathBuf};
     use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn manifest_attributes_unfold_before_decoding_and_ignore_named_sections() {
+        let manifest = b"Class-path: a\xc3\r\n \xa5.jar b.jar\r\n\r\nName: x\r\nClass-Path: c.jar\r\nMulti-Release: true\r\n";
+        assert_eq!(
+            manifest_attribute(manifest, b"Class-Path: ").as_deref(),
+            Some("aå.jar b.jar")
+        );
+        assert_eq!(manifest_attribute(manifest, b"Multi-Release: "), None);
+    }
 
     /// Compares opening, names, packages, lookup, contents and modification times with the zip
     /// crate.

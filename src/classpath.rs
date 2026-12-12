@@ -1,7 +1,9 @@
 mod annotation_members;
 mod archive;
 mod bad_class;
+mod class_path;
 use bad_class::{BadClassFile, BadMember};
+pub(crate) use class_path::ClassPath;
 mod header_order;
 pub(crate) use header_order::header_uses;
 pub(crate) mod image;
@@ -63,6 +65,7 @@ pub(crate) fn check_search_path(
     raw: bool,
     expected: &crate::diagnostics::keys::ExpectedKeys,
     warnings: &mut Vec<String>,
+    probe: &dyn PathProbe,
 ) {
     let mut missing = HashSet::default();
     let mut archives = HashSet::default();
@@ -78,13 +81,13 @@ pub(crate) fn check_search_path(
             let line = crate::messages::warning_line(raw, Some("path"), &key, &[&path.display()]);
             warnings.push(line);
         };
-        let Ok(metadata) = path.metadata() else {
+        let Some(file) = probe.file(path) else {
             if warn && missing.insert(path.clone()) {
                 report("path.element.not.found");
             }
             return false;
         };
-        if !metadata.is_file() {
+        if !file {
             return true;
         }
         let canonical = warn.then(|| path.canonicalize().ok()).flatten();
@@ -98,7 +101,7 @@ pub(crate) fn check_search_path(
             archives.extend(canonical);
             return true;
         }
-        let valid = Entry::new(path.clone(), 0).archive().is_ok();
+        let valid = probe.archive(path);
         if warn {
             if valid {
                 archives.extend(canonical);
@@ -111,6 +114,27 @@ pub(crate) fn check_search_path(
         }
         valid
     });
+}
+
+/// What `check_search_path` asks about a path.
+pub(crate) trait PathProbe {
+    /// Whether an existing path is a file.
+    fn file(&self, path: &Path) -> Option<bool>;
+    /// Whether a file opens as an archive.
+    fn archive(&self, path: &Path) -> bool;
+}
+
+/// Asks the file system.
+pub(crate) struct Disk;
+
+impl PathProbe for Disk {
+    fn file(&self, path: &Path) -> Option<bool> {
+        Some(path.metadata().ok()?.is_file())
+    }
+
+    fn archive(&self, path: &Path) -> bool {
+        Entry::new(path.to_owned(), 0).archive().is_ok()
+    }
 }
 
 struct Entry {
@@ -158,7 +182,12 @@ impl Entry {
     }
 
     fn new(path: PathBuf, target: u8) -> Self {
-        let kind = if path.is_dir() {
+        let directory = path.is_dir();
+        Self::of(path, directory, target)
+    }
+
+    fn of(path: PathBuf, directory: bool, target: u8) -> Self {
+        let kind = if directory {
             EntryKind::Directory
         } else if path.extension().is_some_and(|s| s == "jmod") {
             EntryKind::Jmod
@@ -304,36 +333,6 @@ fn in_parallel<T: Send, R: Send>(buckets: Vec<Vec<T>>, f: impl Fn(T) -> R + Sync
         }
         out
     })
-}
-
-/// JARs opened while the rest of the search path is being set up.
-pub struct Preopened {
-    target: u8,
-    thread: std::thread::JoinHandle<Vec<(PathBuf, Archive)>>,
-}
-
-pub fn preopen(paths: &[PathBuf], target: u8) -> Option<Preopened> {
-    let jars: Vec<_> = paths
-        .iter()
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("jar") || s.eq_ignore_ascii_case("zip"))
-        })
-        .cloned()
-        .collect();
-    if jars.len() < 2 {
-        return None;
-    }
-    let work = move || {
-        in_parallel(spread_over(jars, |_| 1, OPENERS), |path| {
-            (Archive::open(&path, target).ok(), path)
-        })
-        .into_iter()
-        .filter_map(|(archive, path)| Some((path, archive?)))
-        .collect()
-    };
-    let thread = std::thread::Builder::new().spawn(work).ok()?;
-    Some(Preopened { target, thread })
 }
 
 #[derive(Default)]
@@ -603,11 +602,11 @@ impl Libraries {
             .read_class(name, self.system_count, false, |bytes, _| read(bytes))
     }
 
-    pub fn new(
-        paths: Vec<PathBuf>,
+    /// `class_path` gives the class path and the source roots once the platform is set up.
+    pub fn new<'r>(
+        class_path: impl FnOnce() -> (ClassPath, &'r [PathBuf]),
         platform: (Option<&Path>, crate::versions::Versions),
         options: ModuleOptions,
-        source_roots: &[PathBuf],
         prefer_source: bool,
         raw: bool,
         output: (
@@ -673,7 +672,8 @@ impl Libraries {
                     .map(|(entry, _)| entry),
             );
         }
-        entries.extend(paths.into_iter().map(|p| Entry::new(p, versions.target)));
+        let (class_path, source_roots) = class_path();
+        entries.extend(class_path.entries(versions.target));
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {
@@ -716,27 +716,6 @@ impl Libraries {
                 index: None,
             }),
         })
-    }
-
-    /// Collects archives from `preopen` and opens the rest.
-    pub fn adopt(&self, preopened: Option<Preopened>) -> bool {
-        if let Some(Preopened { target, thread }) = preopened {
-            let mut opened: HashMap<PathBuf, Vec<Archive>> = HashMap::default();
-            for (path, archive) in thread.join().expect("archive opener panicked") {
-                opened.entry(path).or_default().push(archive);
-            }
-            let mut path = self.path.borrow_mut();
-            let count = path.binary_count;
-            for entry in &mut path.entries[..count] {
-                if entry.archive.is_none()
-                    && matches!(entry.kind, EntryKind::Jar(t) if t == target)
-                    && let Some(archives) = opened.get_mut(&entry.path)
-                {
-                    entry.archive = archives.pop();
-                }
-            }
-        }
-        self.open_archives()
     }
 
     /// Opens archives in parallel and builds the package index. Returns false if an archive failed

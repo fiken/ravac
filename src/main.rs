@@ -501,40 +501,53 @@ fn run() -> Result<ExitCode> {
         }
         source_roots.get_or_insert_with(Vec::new);
     }
-    let preopened = classpath::preopen(&paths, versions.target);
-    let mut path_warnings = Vec::new();
-    let mut check = |paths: &mut Vec<PathBuf>| {
-        classpath::check_search_path(
-            paths,
-            !lint.quiet && lint.enabled(lint::Category::Path, false),
-            draw_diagnostics,
-            &lint.expected,
-            &mut path_warnings,
-        );
+    let opening = classpath::ClassPath::spawn(paths, versions.target);
+    let warn = !lint.quiet && lint.enabled(lint::Category::Path, false);
+    let check = |paths: &mut Vec<PathBuf>,
+                 probe: &dyn classpath::PathProbe,
+                 warnings: &mut Vec<String>| {
+        let expected = &lint.expected;
+        classpath::check_search_path(paths, warn, draw_diagnostics, expected, warnings, probe);
     };
-    if let Some(roots) = &mut source_roots
-        && source_path_pos.unwrap_or(usize::MAX) < class_path_pos.unwrap_or(usize::MAX)
-    {
-        check(roots);
-        check(&mut paths);
-    } else {
-        check(&mut paths);
-        if let Some(roots) = &mut source_roots {
-            check(roots);
-        }
-    }
-    check(&mut module_options.module_path);
+    let mut module_path_warnings = Vec::new();
+    check(
+        &mut module_options.module_path,
+        &classpath::Disk,
+        &mut module_path_warnings,
+    );
     console::phase("args");
-    let source_roots = source_roots.unwrap_or_else(|| paths.clone());
+    let mut path_warnings = Vec::new();
+    let roots = std::cell::OnceCell::new();
+    // The JARs open while the platform is set up.
+    let class_path = || {
+        let mut class_path = opening.join();
+        let mut check = |paths: &mut Vec<PathBuf>, probe: &dyn classpath::PathProbe| {
+            check(paths, probe, &mut path_warnings);
+        };
+        if let Some(roots) = &mut source_roots
+            && source_path_pos.unwrap_or(usize::MAX) < class_path_pos.unwrap_or(usize::MAX)
+        {
+            check(roots, &classpath::Disk);
+            class_path.check(&mut check);
+        } else {
+            class_path.check(&mut check);
+            if let Some(roots) = &mut source_roots {
+                check(roots, &classpath::Disk);
+            }
+        }
+        let roots = roots.get_or_init(|| source_roots.unwrap_or_else(|| class_path.paths.clone()));
+        (class_path, roots.as_slice())
+    };
     let mut libraries = classpath::Libraries::new(
-        paths,
+        class_path,
         (platform.as_deref(), versions),
         module_options,
-        &source_roots,
         prefer_source,
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
     )?;
+    path_warnings.extend(module_path_warnings);
+    let source_roots = roots.into_inner().expect("class path");
     console::phase("libraries");
     libraries.lint_restricted =
         versions.latest >= 22 && lint.enabled(lint::Category::Restricted, false);
@@ -610,7 +623,7 @@ fn run() -> Result<ExitCode> {
             .map(|p| Ok(source_texts.remove(p).expect("explicit module source")))
             .collect()
     } else if let Some(reader) = early_sources {
-        libraries.adopt(preopened);
+        libraries.open_archives();
         let bytes: Vec<_> = reader
             .join()
             .expect("source reader panicked")?
@@ -621,7 +634,7 @@ fn run() -> Result<ExitCode> {
             load(&inputs[i], bytes[i].lock().unwrap().take().unwrap())
         })?
     } else {
-        libraries.adopt(preopened);
+        libraries.open_archives();
         map_source_files(inputs.len(), |i| read_input(&inputs[i]))?
     };
     console::phase("read");

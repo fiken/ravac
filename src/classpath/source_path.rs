@@ -58,13 +58,16 @@ impl SourcePath {
         }
         let mut rooted = HashSet::default();
         for path in paths {
-            if !path.exists() {
-                continue;
-            }
-            let index = *known.entry(path.clone()).or_insert_with(|| {
-                entries.push(Entry::new(path.to_owned(), target));
-                entries.len() - 1
-            });
+            // The entries exist.
+            let index = match known.get(path) {
+                Some(&index) => index,
+                None if path.exists() => {
+                    entries.push(Entry::new(path.to_owned(), target));
+                    known.insert(path.clone(), entries.len() - 1);
+                    entries.len() - 1
+                }
+                None => continue,
+            };
             if rooted.insert(index) {
                 roots.push(index);
             }

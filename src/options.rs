@@ -149,10 +149,7 @@ impl<'a> Options<'a> {
         let mut debug = classfile::DebugOptions::default();
         let mut custom_debug = false;
         let mut module_options = classpath::ModuleOptions::default();
-        let mut paths = env::var_os("CLASSPATH").map_or_else(
-            || vec![PathBuf::from(".")],
-            |p| env::split_paths(&p).collect(),
-        );
+        let mut paths: Vec<_> = env::split_paths(&arguments::default_class_path()).collect();
         let mut source_roots = None;
         let mut class_path_pos = None;
         let mut source_path_pos = None;

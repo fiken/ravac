@@ -8,7 +8,8 @@ pub(super) fn read() -> Result<(Vec<OsString>, Vec<OsString>), ExitCode> {
     let cli = env::args_os().skip(1);
     let mut compiler = Vec::with_capacity(cli.len());
     let mut argument_files = false;
-    for arg in cli {
+    let mut class_path = false;
+    for mut arg in cli {
         if let Some(option) = arg.as_encoded_bytes().strip_prefix(b"-J") {
             if option.is_empty() {
                 eprintln!("Error: The -J option should not be followed by a space.");
@@ -18,6 +19,16 @@ pub(super) fn read() -> Result<(Vec<OsString>, Vec<OsString>), ExitCode> {
             vm.push(unsafe { OsStr::from_encoded_bytes_unchecked(option) }.to_owned());
         } else {
             argument_files |= arg.as_encoded_bytes().starts_with(b"@");
+            if class_path {
+                arg = expand_wildcards(&arg);
+                class_path = false;
+            } else if let Some(value) = arg.to_str().and_then(|s| s.strip_prefix("--class-path=")) {
+                let mut option = OsString::from("--class-path=");
+                option.push(expand_wildcards(OsStr::new(value)));
+                arg = option;
+            } else {
+                class_path = matches!(arg.to_str(), Some("-cp" | "-classpath" | "--class-path"));
+            }
             compiler.push(arg);
         }
     }
@@ -41,6 +52,46 @@ pub(super) fn read() -> Result<(Vec<OsString>, Vec<OsString>), ExitCode> {
         expand(arg, &mut args)?;
     }
     Ok((args, vm))
+}
+
+pub(super) fn default_class_path() -> OsString {
+    env::var_os("CLASSPATH").map_or_else(|| ".".into(), |value| expand_wildcards(&value))
+}
+
+// The JDK launcher expands wildcards before javac reads @files and JDK_JAVAC_OPTIONS.
+fn expand_wildcards(value: &OsStr) -> OsString {
+    if !value.as_encoded_bytes().contains(&b'*') {
+        return value.to_owned();
+    }
+    let mut paths = vec![];
+    for path in env::split_paths(value) {
+        let start = paths.len();
+        if path.ends_with("*") && !path.exists() {
+            let parent = path.parent().unwrap_or(Path::new(""));
+            let dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if let Ok(entries) = fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let file = parent.join(entry.file_name());
+                    // The launcher skips names that would split the path.
+                    if matches!(
+                        file.extension().and_then(OsStr::to_str),
+                        Some("jar" | "JAR")
+                    ) && env::join_paths([&file]).is_ok()
+                    {
+                        paths.push(file);
+                    }
+                }
+            }
+        }
+        if paths.len() == start {
+            paths.push(path);
+        }
+    }
+    env::join_paths(paths).unwrap_or_else(|_| value.to_owned())
 }
 
 fn expand(arg: OsString, args: &mut Vec<OsString>) -> Result<(), ExitCode> {
@@ -210,4 +261,24 @@ fn file_arguments(contents: &str, args: &mut Vec<OsString>) {
         }
         args.push(value.into());
     }
+}
+
+#[test]
+fn class_path_wildcards_expand_only_jar_files_in_place() {
+    let dir = env::temp_dir().join(format!("ravac-wildcard-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    for name in ["lib.JAR", "other.Jar", "other.zip", "Other.class"] {
+        fs::write(dir.join(name), []).unwrap();
+    }
+    if cfg!(unix) {
+        fs::write(dir.join("a:b.jar"), []).unwrap();
+    }
+    let paths = |middle: &str| {
+        env::join_paths([dir.join("before"), dir.join(middle), dir.join("after")]).unwrap()
+    };
+    let expanded = expand_wildcards(&paths("*"));
+    let unmatched = expand_wildcards(&paths("missing/*"));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(expanded, paths("lib.JAR"));
+    assert_eq!(unmatched, paths("missing/*"));
 }

@@ -173,7 +173,7 @@ impl<'a> Processing<'a> {
             .arg(mode)
             .arg((self.options.len() + 4).to_string())
             .arg("-classpath")
-            .arg(std::env::var_os("CLASSPATH").unwrap_or_else(|| ".".into()))
+            .arg(crate::arguments::default_class_path())
             .arg("-d")
             .arg(dest)
             .args(&self.options);

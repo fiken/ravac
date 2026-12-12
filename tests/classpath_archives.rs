@@ -4,6 +4,72 @@ use common::{Workspace, jdk, ravac, success};
 use std::{fs, io::Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[test]
+fn wildcard_and_manifest_entries_precede_later_class_path_entries() {
+    let w = Workspace::new("classpath-expansion");
+    for (dir, value) in [("first", 42), ("fallback", 99)] {
+        fs::write(
+            w.0.join("Lib.java"),
+            format!("package p; public class Lib {{ public static final int X = {value}; }}"),
+        )
+        .unwrap();
+        success(jdk("javac").current_dir(&w.0).args(["-d", dir, "Lib.java"]));
+    }
+    fs::create_dir(w.0.join("lib")).unwrap();
+    let jar = |path: &str, name: &str, data: &[u8]| {
+        let mut zip = ZipWriter::new(fs::File::create(w.0.join(path)).unwrap());
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+        zip.finish().unwrap();
+    };
+    jar(
+        "lib/first jar.jar",
+        "p/Lib.class",
+        &fs::read(w.0.join("first/p/Lib.class")).unwrap(),
+    );
+    jar(
+        "app.jar",
+        "META-INF/MANIFEST.MF",
+        b"Manifest-Version: 1.0\r\nClass-Path: lib/link.jar\r\n\r\n",
+    );
+    jar(
+        "lib/link.jar",
+        "META-INF/MANIFEST.MF",
+        b"Manifest-Version: 1.0\r\nclass-path: ../app.jar first%20\r\n jar.jar\r\n\r\n",
+    );
+    fs::write(
+        w.0.join("Main.java"),
+        "class Main { public static void main(String[] args) { System.out.println(p.Lib.X); } }",
+    )
+    .unwrap();
+    for paths in [
+        ["lib/*", "fallback"],
+        ["app.jar", "fallback"],
+        ["fallback", "app.jar"],
+    ] {
+        let cp = std::env::join_paths(paths).unwrap();
+        let compile =
+            |mut compiler: std::process::Command, out: &str| {
+                success(compiler.current_dir(&w.0).arg("-cp").arg(&cp).args([
+                    "-d",
+                    out,
+                    "Main.java",
+                ]));
+                success(
+                    jdk("java")
+                        .current_dir(&w.0)
+                        .args(["-Xverify:all", "-cp", out, "Main"]),
+                )
+                .stdout
+            };
+        assert_eq!(
+            compile(ravac(), "ours"),
+            compile(jdk("javac"), "reference"),
+            "{cp:?}"
+        );
+    }
+}
+
 /// Archive lookups must give the same results without retaining the directory at open time,
 /// including when forked children read it themselves (`RAVAC_JOBS`).
 #[test]
