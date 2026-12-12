@@ -865,3 +865,22 @@ fn nested_string_addition_preserves_numeric_boundaries() {
         }"#,
     );
 }
+
+#[test]
+fn forward_constant_dependencies_resume_without_revisiting_cycles() {
+    compare_program(
+        "forward-constant-dependencies",
+        r#"package demo;
+        class Main {
+            static final int SUM = Main.B + Main.C;
+            static final int A = Main.B + 1;
+            static final int C = Main.D + 2;
+            static final int B = Main.D + 1;
+            static final int D = 2;
+            static final int X = Main.Y + 1, Y = Main.X + 1;
+            public static void main(String[] args) {
+                switch (7) { case SUM: System.out.print(A + ":" + X + ":" + Y); }
+            }
+        }"#,
+    );
+}

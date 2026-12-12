@@ -83,27 +83,26 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
             }
         }
     }
-    loop {
-        let size = pending.len();
-        let mut unresolved = Vec::new();
-        for (class, init, field, expr) in pending {
-            let mut pool = Pool::default();
-            let mut context = Context::new(class, classes, init, &mut pool);
-            context.initializing_field = Some(field);
-            // Report invalid initializers when compiling the field.
-            let Some(value) = context.constant(expr).ok().flatten() else {
-                unresolved.push((class, init, field, expr));
-                continue;
-            };
-            let Some(value) = value.into_field(&field.ty) else {
-                continue;
-            };
+    let mut waiting: HashMap<*const Field, Vec<_>> = HashMap::default();
+    pending.reverse();
+    while let Some(item @ (class, init, field, expr)) = pending.pop() {
+        let mut pool = Pool::default();
+        let mut context = Context::new(class, classes, init, &mut pool);
+        context.initializing_field = Some(field);
+        // Wait for one missing operand. Cycles remain unresolved.
+        let missing = std::cell::Cell::new(None);
+        let Some(value) = context.constant_with(expr, false, Some(&missing)).ok().flatten() else {
+            if let Some(dependency) = missing.get() {
+                waiting.entry(dependency).or_default().push(item);
+            }
+            continue;
+        };
+        if let Some(value) = value.into_field(&field.ty) {
             let _ = field.constant.set(value);
+            if let Some(ready) = waiting.remove(&std::ptr::from_ref(field)) {
+                pending.extend(ready);
+            }
         }
-        if unresolved.len() == size || unresolved.is_empty() {
-            break;
-        }
-        pending = unresolved;
     }
     Ok(())
 }
@@ -338,7 +337,7 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
-        self.constant_with(expr, self.pool.emitting && self.classes.lint_cast)
+        self.constant_with(expr, self.pool.emitting && self.classes.lint_cast, None)
     }
 
     /// A loop condition's constant. javac keeps the value of an instance constant named in a
@@ -364,10 +363,15 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn constant_without_lint(&self, expr: &Expr) -> Result<Option<Constant>> {
-        self.constant_with(expr, false)
+        self.constant_with(expr, false, None)
     }
 
-    fn constant_with(&self, expr: &Expr, lint: bool) -> Result<Option<Constant>> {
+    fn constant_with(
+        &self,
+        expr: &Expr,
+        lint: bool,
+        missing: Option<&std::cell::Cell<Option<*const Field>>>,
+    ) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
             let search = match expr {
                 Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
@@ -404,8 +408,13 @@ impl Context<'_, '_> {
                     || matches!(expr, Expr::Name(_, _))
                         && self.method.flags & STATIC == 0
                         && !self.before_super)
-                && let Some(value) = field.constant.get()
             {
+                let Some(value) = field.constant.get() else {
+                    if let Some(missing) = missing {
+                        missing.set(Some(std::ptr::from_ref(field)));
+                    }
+                    return Ok(None);
+                };
                 if let Some(kind) = self.initializer_reference(field, expr.member_offset()) {
                     if matches!(expr, Expr::Name(_, _)) {
                         return Ok(None);
