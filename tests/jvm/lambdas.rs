@@ -736,3 +736,28 @@ fn nested_lambda_overloads_preserve_bounds_and_run_each_body_once() {
         }"#;
     assert_eq!(compare_program("nested-lambda-bounds", src), b"ok\n7\n22\n");
 }
+
+#[test]
+fn pruned_lambdas_leave_no_deduplication_candidates() {
+    let w = Workspace::new("pruned-lambda");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo; class Main {
+        public static void main(String[] args) {
+            if (false) { Runnable r = () -> System.out.print(1); }
+            Runnable s = () -> System.out.print(1);
+            s.run();
+            if (false) { Runnable r = () -> {}; }
+            java.util.function.Consumer<String> c = x -> {};
+            Runnable t = () -> {};
+            t.run();
+        }
+    }"#,
+    )
+    .unwrap();
+    for mut cmd in [jdk("javac"), crate::common::ravac()] {
+        crate::common::success(cmd.args(["-g:none", "-d"]).arg(&w.0).arg(&file));
+        assert_eq!(crate::common::execute(&w.0).stdout, b"1");
+    }
+}

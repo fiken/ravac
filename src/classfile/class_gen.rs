@@ -180,6 +180,11 @@ impl ClassGen {
 
     /// Drops the lambdas created since `mark`, as javac 24+ does for code `Lower` prunes.
     pub fn drop_lambdas_since(&mut self, mark: LambdaMark) {
+        if self.lambda_methods.len() > mark.methods
+            && let Some(bodies) = &mut self.lambda_bodies
+        {
+            bodies.truncate(mark.methods);
+        }
         self.lambda_methods.truncate(mark.methods);
         self.lambda_count = mark.count;
         self.counted_lambdas.truncate(mark.counted);
