@@ -1709,3 +1709,19 @@ fn default_output_is_next_to_each_source() {
         assert!(!cwd.join("p").exists());
     }
 }
+
+#[test]
+fn source_path_batches_member_dependencies_without_loading_shadowed_types() {
+    let w = Workspace::new("source-path-chain");
+    for i in 0..64 {
+        fs::write(w.0.join(format!("F{i}.java")),
+            format!("class F{i} {{ private F{} next; }}", i + 1)).unwrap();
+    }
+    fs::write(w.0.join("F64.java"), "class F64<Other> { Other member; F0 cycle; }").unwrap();
+    fs::write(w.0.join("Other.java"), "invalid").unwrap();
+    let output = success(crate::common::ravac().current_dir(&w.0)
+        .env("RAVAC_JOBS_STATS", "1").env("RAVAC_JOBS", "1")
+        .args(["--source-path", ".", "-d", "out", "F0.java"]));
+    assert!(w.0.join("out/F64.class").is_file());
+    assert!(String::from_utf8_lossy(&output.stderr).matches("ravac-jobs: tokenize").count() < 6);
+}

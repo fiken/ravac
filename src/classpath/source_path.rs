@@ -127,7 +127,7 @@ impl SourcePath {
         Ok(false)
     }
 
-    fn locate(&mut self, entries: &mut [Entry], name: &str) -> Result<Option<usize>> {
+    pub(super) fn locate(&mut self, entries: &mut [Entry], name: &str) -> Result<Option<usize>> {
         self.index_archives(entries)?;
         let package = ArchiveIndex::package(name);
         if !self.packages.contains(package) {

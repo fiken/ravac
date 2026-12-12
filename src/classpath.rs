@@ -1013,6 +1013,15 @@ impl Libraries {
         }
     }
 
+    pub fn request_source(&self, name: &str) -> Result<()> {
+        let mut path = self.path.borrow_mut();
+        let SearchPath { sources, entries, .. } = &mut *path;
+        if sources.locate(entries, name)?.is_some() {
+            path.read_class(name, self.system_count, true, |_, _, _| Ok(()))?;
+        }
+        Ok(())
+    }
+
     pub fn take_sources(&self) -> Vec<(PathBuf, Vec<u8>)> {
         std::mem::take(&mut self.path.borrow_mut().sources.pending)
     }

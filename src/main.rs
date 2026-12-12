@@ -678,6 +678,8 @@ fn run() -> Result<ExitCode> {
         inputs.len()
     };
     let mut qualified_parents = crate::hash::HashMap::default();
+    let mut scanned_files = 0;
+    let mut source_names = crate::hash::HashSet::default();
     let mut defer_allowed = true;
     loop {
         lint.preview = Default::default();
@@ -730,7 +732,7 @@ fn run() -> Result<ExitCode> {
             _ => debug_assert_eq!(qualified_parents.len(), resolved),
         }
         // Any round that found sources restarts with them, whatever it returned.
-        let pending = libraries.take_sources();
+        let mut pending = libraries.take_sources();
         if pending.is_empty() {
             lint.preview.flush_warnings();
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
@@ -745,11 +747,36 @@ fn run() -> Result<ExitCode> {
             };
         }
         qualified_parents.retain(|_, parent| parent.is_some());
-        for (path, bytes) in pending {
-            if known_paths.insert(&path, inode(&path)) {
-                texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
-                inputs.push(path);
+        while !pending.is_empty() {
+            let first_new = inputs.len();
+            for (path, bytes) in pending {
+                if known_paths.insert(&path, inode(&path)) {
+                    texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
+                    inputs.push(path);
+                }
             }
+            if inputs.len() == first_new || malformed != 0 || module.is_some() {
+                break;
+            }
+            let mut dependencies = vec![];
+            for i in scanned_files..inputs.len() {
+                let names = Default::default();
+                let Ok(mut source) = syntax::Source::with_doc_comments(
+                    &texts[i], versions.source, versions.latest, &names, None,
+                ) else { continue };
+                let Ok(declarations) = source.declarations(&inputs[i]) else { continue };
+                if i >= first_new {
+                    source.direct_member_types(&declarations, &mut dependencies);
+                }
+                source_names.extend(declarations.into_iter().map(|d| d.name));
+            }
+            scanned_files = inputs.len();
+            for name in dependencies {
+                if !source_names.contains(&name) {
+                    libraries.request_source(&name)?;
+                }
+            }
+            pending = libraries.take_sources();
         }
     }
 }
