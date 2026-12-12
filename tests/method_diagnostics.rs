@@ -1212,3 +1212,20 @@ fn abrupt_for_bodies_still_run_the_updates() {
     assert_eq!(errors.matches("compiler.err.var.might.already.be.assigned").count(), 5);
     assert_eq!(errors.matches("compiler.err.var.might.be.assigned.in.loop").count(), 3);
 }
+
+#[test]
+fn abrupt_for_updates_resolve_all_blank_final_writes() {
+    let errors = compare_diagnostics(
+        "abrupt-for-updates",
+        &[("T.java", r#"class T {
+            int i;
+            void m(int n) {}
+            void shadow() { for (;;i++) { final int i; i=1; break; } }
+            void argument() { final int a; for (;;m(a=0)) { a=10; break; } }
+            void pair() { final int a,b; for (;;a=0,b=1) { a=10; b=11; break; } }
+            void increment() { final int a; for (;;a++) { a=1; break; } }
+        }"#)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.var.might.be.assigned.in.loop").count(), 4);
+}
