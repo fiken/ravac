@@ -1527,3 +1527,24 @@ class Cases implements AutoCloseable {
         );
     }
 }
+
+#[test]
+fn literal_features_match_source_and_compiler_versions() {
+    let w = Workspace::new("literal-features");
+    for (release, member) in [
+        ("8", r#"String s = "a\s";"#),
+        ("8", r#"String s = "\\s";"#),
+        ("8", r#"char s = '\s';"#),
+        ("15", r#"String s = "a\s";"#),
+        ("21", "char c = '😀';"),
+    ] {
+        fs::write(w.0.join("T.java"), format!("class T {{ {member} }}")).unwrap();
+        let run = |mut cmd: Command| {
+            let result = cmd.current_dir(&w.0)
+                .args(["--release", release, "-XDrawDiagnostics", "-Xlint:-options", "T.java"])
+                .output().unwrap();
+            (result.status.code(), String::from_utf8(result.stderr).unwrap())
+        };
+        assert_eq!(run(crate::common::ravac()), run(jdk("javac")), "{member}");
+    }
+}
