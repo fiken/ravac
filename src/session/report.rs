@@ -315,7 +315,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
             schedule.messages(report.warn_warnings, &warnings, Phase::Warn, false);
             if let Some(report) = module_report {
-                report.print(lint);
+                let _ = report.print(lint);
             }
             let (errors_seen, warnings_seen) = schedule.publish(
                 compiled,
@@ -384,13 +384,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 lint.preview.flush_warnings();
             }
             if let Some(report) = module_report.filter(|_| i == module_position) {
-                report.print(lint);
+                let _ = report.print(lint);
             }
             diagnosticln!("{message}");
         }
         lint.preview.flush_warnings();
         if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
-            report.print(lint);
+            let _ = report.print(lint);
         }
         if draw_diagnostics && has_located_errors {
             for message in &errors {

@@ -1038,7 +1038,10 @@ mod tests {
                 return 0;
             }
         };
-        let names: Vec<String> = theirs.file_names().map(Into::into).collect();
+        let names: Vec<_> = theirs
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
         // Opening supplies the packages without loading the full directory into memory.
         assert!(ours.directory.get().is_none(), "{at}");
         let packages: BTreeSet<&str> = names
@@ -1095,7 +1098,7 @@ mod tests {
 
     fn written(prefix: &[u8], comment: &str, large: bool) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(prefix.to_vec()));
-        zip.set_comment(comment);
+        zip.set_comment(comment).unwrap();
         let time = DateTime::from_date_and_time(2024, 2, 29, 13, 37, 42).unwrap();
         for (i, (name, method)) in [
             ("META-INF/MANIFEST.MF", CompressionMethod::Deflated),
@@ -1123,17 +1126,19 @@ mod tests {
     }
 
     /// Modifies the central directory entry for `name`.
-    fn patched(mut bytes: Vec<u8>, name: &[u8], patch: impl Fn(&mut [u8])) -> Vec<u8> {
+    fn patched(input: &[u8], name: &str, offset: usize, value: u16) -> Vec<u8> {
+        let mut bytes = input.to_vec();
         let mut at = 0;
         while let Some(i) = bytes[at..].windows(4).position(|w| w == b"PK\x01\x02") {
             let start = at + i;
             let len = usize::from(u16::from_le_bytes([bytes[start + 28], bytes[start + 29]]));
-            if bytes.get(start + 46..start + 46 + len) == Some(name) {
-                patch(&mut bytes[start..]);
+            if bytes.get(start + 46..start + 46 + len) == Some(name.as_bytes()) {
+                bytes[start + offset..start + offset + 2].copy_from_slice(&value.to_le_bytes());
+                return bytes;
             }
             at = start + 4;
         }
-        bytes
+        panic!("missing entry {name}");
     }
 
     #[test]
@@ -1153,26 +1158,14 @@ mod tests {
             ("empty", vec![]),
             ("not-zip", b"not an archive\n".repeat(40)),
             ("truncated", good[..good.len() / 2].to_vec()),
-            ("tail", good[..good.len() - 5].to_vec()),
         ];
         let mut shifted = b"#!/bin/sh\n".to_vec();
         shifted.extend_from_slice(&good);
         cases.push(("shifted", shifted));
-        let a = b"p/A.class";
-        let set = |at: usize, value: u16| {
-            move |b: &mut [u8]| b[at..at + 2].copy_from_slice(&value.to_le_bytes())
-        };
-        cases.push(("encrypted", patched(good.clone(), a, set(8, 9))));
-        cases.push(("bzip2", patched(good.clone(), a, set(10, 12))));
-        cases.push(("aes", patched(good.clone(), a, set(10, 99))));
-        cases.push(("crc", patched(good.clone(), a, set(16, 1))));
-        cases.push(("size", patched(good.clone(), a, set(24, 7))));
-        cases.push(("header", patched(good.clone(), a, set(42, 3))));
-        // Decode non-ASCII names without the UTF-8 flag using code page 437.
-        cases.push((
-            "cp437",
-            patched(good.clone(), "p/Café.class".as_bytes(), set(8, 0)),
-        ));
+        let a = "p/A.class";
+        cases.push(("encrypted", patched(&good, a, 8, 9)));
+        cases.push(("crc", patched(&good, a, 16, 1)));
+        cases.push(("header", patched(&good, a, 42, 3)));
         let dir = std::env::temp_dir().join(format!("ravac-archive-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, bytes) in cases {
@@ -1180,6 +1173,37 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             compare(&path);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preserves_zip_4_behavior_where_zip_9_differs() {
+        let dir = std::env::temp_dir().join(format!("ravac-zip-compat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            Archive::open(&path, 0)
+        };
+        let good = written(b"", "", false);
+        let a = "p/A.class";
+        let tail = open("tail.jar", &good[..good.len() - 5]);
+        assert_eq!(tail.err().unwrap(), "i/o error");
+        let aes = open("aes.jar", &patched(&good, a, 10, 99));
+        assert_eq!(
+            aes.err().unwrap(),
+            "invalid Zip archive: Could not find EOCD"
+        );
+        let bzip2 = open("bzip2.jar", &patched(&good, a, 10, 12)).unwrap();
+        let i = bzip2.index_for_name(a).unwrap();
+        let error = "unsupported Zip archive: Compression method not supported";
+        assert_eq!(bzip2.read(i).unwrap_err(), error);
+        assert_eq!(bzip2.modified(i).unwrap_err(), error);
+        let size = open("size.jar", &patched(&good, a, 24, 7)).unwrap();
+        let body = size.read(size.index_for_name(a).unwrap()).unwrap();
+        assert_eq!(body, format!("{a} {}", "abc".repeat(300)).as_bytes());
+        let cp437 = open("cp437.jar", &patched(&good, "p/Café.class", 8, 0)).unwrap();
+        assert_eq!(cp437.index_for_name("p/Caf├⌐.class"), Some(4));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
