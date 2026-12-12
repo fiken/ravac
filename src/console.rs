@@ -10,6 +10,31 @@ static LINE_SEPARATOR: OnceLock<String> = OnceLock::new();
 static PRINTED: AtomicUsize = AtomicUsize::new(0);
 static RAW: AtomicBool = AtomicBool::new(false);
 
+/// Writes to standard error, or standard output. Like javac's `PrintWriter` it ignores write
+/// errors, such as a closed pipe.
+pub fn write(error: bool, args: fmt::Arguments<'_>) {
+    use std::io::Write;
+    let _ = if error {
+        std::io::stderr().write_fmt(args)
+    } else {
+        std::io::stdout().write_fmt(args)
+    };
+}
+
+// These shadow std's macros in the whole crate. Those panic on write errors.
+macro_rules! eprint {
+    ($($arg:tt)*) => { $crate::console::write(true, format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { $crate::console::write(true, format_args!("{}\n", format_args!($($arg)*))) };
+}
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::console::write(false, format_args!($($arg)*)) };
+}
+macro_rules! println {
+    ($($arg:tt)*) => { $crate::console::write(false, format_args!("{}\n", format_args!($($arg)*))) };
+}
+
 pub fn set_raw() {
     RAW.store(true, Ordering::Relaxed);
 }
