@@ -578,6 +578,7 @@ pub struct Libraries {
     pub lint_classfile: bool,
     pub lint_restricted: bool,
     annotation_members: RefCell<Vec<Rc<annotation_members::BinaryAnnotations>>>,
+    newer_classes: RefCell<Vec<(String, String)>>,
     bad_classes: FrozenMap<String, Box<BadClassFile>>,
     path: RefCell<SearchPath>,
 }
@@ -708,6 +709,7 @@ impl Libraries {
             lint_classfile: false,
             lint_restricted: false,
             annotation_members: Default::default(),
+            newer_classes: Default::default(),
             bad_classes: FrozenMap::default(),
             path: RefCell::new(SearchPath {
                 preview_classes: Vec::new(),
@@ -995,13 +997,32 @@ impl Libraries {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
     }
 
-    pub fn report_preview_classes(
+    pub fn report_class_versions(
         &self,
         raw: bool,
         lint: &mut crate::lint::Lint,
         mut error: impl FnMut(String),
     ) {
+        let max = u16::from(self.compiler_level) + 44;
+        for (name, path) in self.newer_classes.borrow().iter() {
+            let key = "compiler.warn.big.major.version";
+            lint.expected.report(Some(key));
+            if !lint.quiet {
+                if lint.warning_count < lint.warning_limit.0 {
+                    let message = if raw {
+                        format!("- {key}: {name}, {}, {max}", max + 1)
+                    } else {
+                        crate::lint::warn(false, None, key, &[path, &(max + 1), &max])
+                    };
+                    lint.preview.warnings.push(message);
+                }
+                lint.warning_count += 1;
+            }
+        }
         for class in &self.path.borrow().preview_classes {
+            if class.version > u16::from(self.compiler_level) {
+                continue;
+            }
             if !self.preview {
                 error(class.message(false, raw));
             } else if lint.enabled(crate::lint::Category::Preview, false)
@@ -1042,6 +1063,7 @@ impl Libraries {
             path,
             unknown_target_classes,
             annotation_members,
+            newer_classes,
             bad_classes,
             legacy_packages,
             // Caches and settings.
@@ -1079,6 +1101,7 @@ impl Libraries {
             pending_sources: path.sources.pending.len(),
             unknown_target_classes: unknown_target_classes.borrow().len(),
             annotation_members: annotation_members.borrow().len(),
+            newer_classes: newer_classes.borrow().len(),
             bad_classes: bad_classes.len(),
             legacy_packages: legacy_packages.borrow().len(),
         }
@@ -1092,6 +1115,7 @@ pub struct LibraryNoise {
     pending_sources: usize,
     unknown_target_classes: usize,
     annotation_members: usize,
+    newer_classes: usize,
     bad_classes: usize,
     legacy_packages: usize,
 }
@@ -2846,6 +2870,12 @@ impl<'a> Classes<'a> {
                     {
                         Some(BadMember::Version(major, minor, max))
                     } else {
+                        if major == max + 1 && let Some(entry) = entry {
+                            self.newer_classes.borrow_mut().push((
+                                format!("{}.class", name.rsplit('/').next().unwrap()),
+                                entry.classfile_path(&format!("{name}.class")),
+                            ));
+                        }
                         invalid
                     }
                 } else {

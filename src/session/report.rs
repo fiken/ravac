@@ -192,7 +192,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             draw_diagnostics,
             lint,
         )?;
-        binary.report_preview_classes(draw_diagnostics, lint, |message| {
+        binary.report_class_versions(draw_diagnostics, lint, |message| {
             diagnostics.push((0, 0, message.into()))
         });
         if lint.werror
