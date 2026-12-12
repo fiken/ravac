@@ -820,10 +820,12 @@ impl Context<'_, '_> {
             } => {
                 self.convert_numeric(&field, left);
                 self.code.load(usize::from(instance), right)?;
-                if *right == Type::Long && (0x78..=0x7d).contains(opcode) {
+                let shift = (0x78..=0x7d).contains(opcode);
+                if shift && *right == Type::Long {
                     self.code.op(0x88, -1);
                 }
-                self.code.op(*opcode, -left.width());
+                // A shift pops its `int` distance, not a second operand of the left type.
+                self.code.op(*opcode, if shift { -1 } else { -left.width() });
                 if field == Type::Boolean {
                     // The access method finds the `int` operator, coerced to `boolean` like `byte`.
                     self.code.op(0x91, 0);

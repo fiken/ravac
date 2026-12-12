@@ -1,7 +1,7 @@
 //! Bytecode shape should match javac method by method.
 mod common;
 
-use common::{Workspace, compare_program, execute, jdk, ravac, success};
+use common::{Workspace, compare_program, execute, javap, jdk, ravac, success};
 use std::{fs, path::Path};
 
 /// Per-method `javap -c -p` output without constant pool indices.
@@ -1204,6 +1204,60 @@ public class X {
     success(ravac().args(["--release", "8", "-d"]).arg(&ours).arg(&file));
     for class in ["X", "X$Inner", "X$Inner$1", "X$Inner$Deep", "X$Nested"] {
         assert_eq!(methods(&ours, class), methods(&reference, class), "{class}");
+    }
+}
+
+#[test]
+fn shift_access_methods_count_the_int_shift_distance() {
+    let workspace = Workspace::new("access-shift-stack");
+    let sources = [
+        (
+            "p1/X.java",
+            "package p1;\npublic class X { protected long pl = 3; protected static long ps = -5; }\n",
+        ),
+        (
+            "demo/Main.java",
+            r#"package demo;
+public class Main extends p1.X {
+    private long own = 7;
+    private int small = 9;
+    class I {
+        long a(int i, long n) {
+            pl <<= i; ps >>= n; own >>>= i; small <<= n;
+            return (pl <<= n) + (ps >>>= i) + (own >>= 'a') + small;
+        }
+    }
+    public static void main(String[] args) { System.out.println(new Main().new I().a(2, 1L)); }
+}
+"#,
+        ),
+    ];
+    let mut files = vec![];
+    for (path, source) in sources {
+        let file = workspace.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, source).unwrap();
+        files.push(file);
+    }
+    for release in ["8", "21"] {
+        let (ours, reference) = (
+            workspace.0.join(format!("ours-{release}")),
+            workspace.0.join(format!("reference-{release}")),
+        );
+        success(jdk("javac").args(["--release", release, "-d"]).arg(&reference).args(&files));
+        success(ravac().args(["--release", release, "-d"]).arg(&ours).args(&files));
+        assert_eq!(execute(&ours).stdout, execute(&reference).stdout, "release {release}");
+        // `javap -v` carries `stack=`; access methods have no line numbers yet.
+        let listing = |classes: &Path, class: &str| {
+            javap(classes, class)
+                .lines()
+                .filter(|line| *line != "LineNumberTable:" && !line.starts_with("line "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for class in ["demo.Main", "demo.Main$I"] {
+            assert_eq!(listing(&ours, class), listing(&reference, class), "{class} release {release}");
+        }
     }
 }
 
