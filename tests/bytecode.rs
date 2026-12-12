@@ -45,7 +45,12 @@ fn compare_methods(name: &str, source: &str, names: &[&str]) {
             .arg(&reference)
             .arg(&file),
     );
-    success(ravac().arg("-d").arg(&ours).arg(&file));
+    success(
+        ravac()
+            .args(["--release", "21", "-d"])
+            .arg(&ours)
+            .arg(&file),
+    );
     assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
     let (ours, reference) = (
         methods(&ours, "demo.Main"),

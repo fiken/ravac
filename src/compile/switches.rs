@@ -2180,7 +2180,13 @@ impl Context<'_, '_> {
                 }
             } else {
                 self.code.load(slot, selector)?;
-                if !types::assignable(self.classes, &selector.erased(), &ty.erased())? {
+                let selector =
+                    if self.classes.compiler_level >= 23 && self.classes.target_level < 23 {
+                        Type::Object("java/lang/Object".into())
+                    } else {
+                        selector.erased()
+                    };
+                if !types::assignable(self.classes, &selector, &ty.erased())? {
                     self.checkcast(&ty)?;
                 }
             }
