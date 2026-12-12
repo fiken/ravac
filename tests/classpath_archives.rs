@@ -606,3 +606,61 @@ fn broken_class_path_archives_are_reported_like_javac() {
     assert_eq!(ours.1, format!("error: error reading overrun.jar; {message}\n"));
     assert_ne!(compile(jdk("javac"), &args, None).0, Some(0));
 }
+
+/// `Class-Path` comes from the main section of the manifest `JarFile` finds, and javac stops on
+/// a manifest `java.util.jar.Manifest` rejects.
+#[test]
+fn class_path_manifests_are_read_as_javac_reads_them() {
+    let w = Workspace::new("classpath-manifests");
+    fs::write(w.0.join("Lib.java"), "package p; public class Lib {}").unwrap();
+    success(jdk("javac").current_dir(&w.0).args(["-d", "lib", "Lib.java"]));
+    fs::write(w.0.join("Main.java"), "class Main { p.Lib lib; }").unwrap();
+    let jar = |path: &str, name: &str, data: &[u8]| {
+        let mut zip = ZipWriter::new(fs::File::create(w.0.join(path)).unwrap());
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+        zip.finish().unwrap();
+    };
+    let class = fs::read(w.0.join("lib/p/Lib.class")).unwrap();
+    jar("dep.jar", "p/Lib.class", &class);
+    let manifest = "META-INF/MANIFEST.MF";
+    let wrapped = "Class-Path: a.jar b.jar c.jar d.jar e.jar f.jar g.jar h.jar i.jar j.jar k\n .jar l.jar m.jar n.jar o.jar p.jar q.jar r.jar s.jar t.jar u.jar v.jar w.\n jar de\n p.jar\n";
+    let long = format!("Class-Path: {}dep.jar\n", "a.jar ".repeat(100));
+    let cases = [
+        ("upper", manifest, "CLASS-PATH: dep.jar\r\n".to_owned(), 0),
+        ("wrapped-lf", manifest, wrapped.to_owned(), 0),
+        ("wrapped-crlf", manifest, wrapped.replace('\n', "\r\n"), 0),
+        ("wrapped-cr", manifest, wrapped.replace('\n', "\r"), 0),
+        ("entry-name", "Meta-Inf/Manifest.mf", "Class-Path: dep.jar\n".to_owned(), 0),
+        ("section", manifest, "X: 1\n\nName: p\nClass-Path: dep.jar\n".to_owned(), 1),
+        ("unterminated", manifest, "Class-Path: dep.jar".to_owned(), 1),
+        ("unterminated-continuation", manifest, "Class-Path: dep.jar\n x".to_owned(), 1),
+        ("no-space", manifest, "Class-Path:dep.jar\n".to_owned(), 2),
+        ("long-line", manifest, long, 2),
+        ("blank-first", manifest, "\nClass-Path: dep.jar\n".to_owned(), 2),
+        ("bad-section", manifest, "Class-Path: dep.jar\n\nName: p\n q\n: r\n".to_owned(), 2),
+    ];
+    let compare = |name: &str, cp: &str, expected: i32| {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            let output = compiler
+                .current_dir(&w.0)
+                .args(["-cp", cp, "-d", &format!("{name}-{out}"), "Main.java"])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            (output.status.code(), stderr)
+        };
+        let reference = run(jdk("javac"), "reference");
+        assert_eq!(run(ravac(), "ours"), reference, "{name}");
+        assert_eq!(reference.0, Some(expected), "{name}: {}", reference.1);
+    };
+    for (name, entry, text, expected) in &cases {
+        let path = format!("{name}.jar");
+        jar(&path, entry, text.as_bytes());
+        compare(name, &path, *expected);
+    }
+    // Every rejected manifest is reported once, in class path order, also behind `Class-Path`.
+    jar("link.jar", manifest, b"Class-Path: no-space.jar dep.jar\n");
+    let cp = "blank-first.jar:link.jar:upper.jar:no-space.jar:blank-first.jar";
+    compare("several", cp, 2);
+}

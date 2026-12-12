@@ -7,6 +7,7 @@ pub(crate) use class_path::ClassPath;
 mod header_order;
 pub(crate) use header_order::header_uses;
 pub(crate) mod image;
+mod manifest;
 mod module_error;
 mod module_path;
 mod modules;
@@ -593,6 +594,8 @@ pub struct Libraries {
     /// From javac 18, omit `this$N` if it is never read.
     pub optimize_outer_this: bool,
     modules: OnceCell<SystemModules>,
+    /// JARs on the module path that javac rejects, with the key of its error.
+    pub unusable_modules: Vec<(&'static str, PathBuf)>,
     system_count: usize,
     platform_level: u8,
     missing: Layered<HashSet<String>>,
@@ -666,8 +669,9 @@ impl Libraries {
         };
         let mut entries = system;
         let system_count = entries.len();
+        let mut unusable_modules = Vec::new();
         let (located, located_entries): (Vec<_>, Vec<_>) =
-            module_path::locate(&options.module_path, versions.target)?
+            module_path::locate(&options.module_path, versions.target, &mut unusable_modules)?
                 .into_iter()
                 .filter(|(module, _)| {
                     options
@@ -719,6 +723,7 @@ impl Libraries {
             system_count,
             platform_level,
             modules,
+            unusable_modules,
             emit_parameters: output.0,
             debug: output.1,
             concat_mode: output.2,
@@ -1113,6 +1118,7 @@ impl Libraries {
             null_check_outer_this: _,
             optimize_outer_this: _,
             modules: _,
+            unusable_modules: _,
             system_count: _,
             platform_level: _,
             missing: _,

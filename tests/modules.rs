@@ -627,6 +627,105 @@ fn unnamed_module_reads_resolved_modules_on_the_module_path() {
     invisible(&w, &["-p", "mp", "p/W.java"], "lib.api");
 }
 
+/// Automatic modules take their name from the manifest as `java.util.jar.Manifest` reads it, or
+/// from the file name. javac reports a JAR without a usable name and stops after module resolution.
+#[test]
+fn automatic_module_names_come_from_the_manifest_or_the_file_name() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    let w = Workspace::new("module-automatic-names");
+    let source = "package auto.pkg; public class Auto {}";
+    write(&w.0, "auto/auto/pkg/Auto.java", source);
+    success(
+        jdk("javac")
+            .current_dir(&w.0)
+            .args(["-d", "auto-out", "auto/auto/pkg/Auto.java"]),
+    );
+    let class = fs::read(w.0.join("auto-out/auto/pkg/Auto.class")).unwrap();
+    let jar = |path: &str, manifest: Option<&str>| {
+        let file = w.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut zip = ZipWriter::new(fs::File::create(file).unwrap());
+        if let Some(manifest) = manifest {
+            zip.start_file("META-INF/MANIFEST.MF", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(manifest.as_bytes()).unwrap();
+        }
+        zip.start_file("auto/pkg/Auto.class", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&class).unwrap();
+        zip.finish().unwrap();
+    };
+    write(
+        &w.0,
+        "app/p/Use.java",
+        "package p; class Use { auto.pkg.Auto a; }",
+    );
+    // As `jar` writes it: lines of at most 72 bytes, continued after a space.
+    let long = "org.example.a.module.name.that.the.jar.tool.wraps.over.three.lines.of.the.manifest.because.every.line.holds.at.most.seventy.two.bytes";
+    let wrapped = format!(
+        "Manifest-Version: 1.0\r\nAutomatic-Module-Name: {}\r\n {}\r\n {}\r\n\r\n",
+        &long[..49],
+        &long[49..120],
+        &long[120..]
+    );
+    let named = "Automatic-Module-Name: man.auto\n";
+    let section = format!("Manifest-Version: 1.0\n\nName: auto/pkg/Auto.class\n{named}");
+    let blank_first = format!("\n{named}");
+    let bad_section = format!("{named}\nName: a\nb\n");
+    let long_line = format!("X: {}\n{named}", "y".repeat(510));
+    let cases: &[(&str, Option<&str>, &str, bool)] = &[
+        ("lib.jar", Some("automatic-module-name: man.auto\r\n"), "man.auto", true),
+        ("lib.jar", Some("AUTOMATIC-MODULE-NAME: man.\r\n auto\r\n\r\n"), "man.auto", true),
+        ("lib.jar", Some("Automatic-Module-Name: m\n an\n .auto\n"), "man.auto", true),
+        ("lib.jar", Some("Automatic-Module-Name: \r man.\r auto\r\r"), "man.auto", true),
+        ("lib.jar", Some(&wrapped), long, true),
+        ("lib.jar", Some("Automatic-Module-Name: open.module._a.$b\n"), "open.module._a.$b", true),
+        // Only the main section names the module, and an unterminated line is not read.
+        ("lib.jar", Some(&section), "lib", true),
+        ("lib.jar", Some("Automatic-Module-Name: man.auto"), "lib", true),
+        ("lib.jar", Some("Automatic-Module-Name: man.\n auto"), "lib", true),
+        // The value is not trimmed and must be a module name.
+        ("lib.jar", Some("Automatic-Module-Name: man.auto \n"), "man.auto", false),
+        ("lib.jar", Some("Automatic-Module-Name: man.\n  auto\n"), "man.auto", false),
+        ("lib.jar", Some("Automatic-Module-Name: man-auto\n"), "lib", false),
+        ("lib.jar", Some("Automatic-Module-Name: man.int\n"), "lib", false),
+        ("lib.jar", Some("Automatic-Module-Name: \n"), "lib", false),
+        // A manifest that `Manifest` rejects makes the JAR unreadable.
+        ("lib.jar", Some("Automatic-Module-Name:man.auto\n"), "man.auto", false),
+        ("lib.jar", Some(&blank_first), "man.auto", false),
+        ("lib.jar", Some(&bad_section), "man.auto", false),
+        ("lib.jar", Some(&long_line), "man.auto", false),
+        // The file name without its version, with other characters than letters and digits as dots.
+        ("foo-bar-1.2.3.jar", None, "foo.bar", true),
+        ("foo_bar-1.0-SNAPSHOT.jar", Some("Manifest-Version: 1.0\n"), "foo.bar", true),
+        ("foo..bar.jar", None, "foo.bar", true),
+        ("foo-1.2.3-jre.jar", None, "foo", true),
+        ("foo-2-3.jar", None, "foo", false),
+        ("bl\u{e5}-b\u{e6}r+x_y.jar", None, "bl.b.r.x.y", true),
+        ("-1.jar", None, "java.base", false),
+        ("_.jar", None, "java.base", false),
+    ];
+    for (index, (file, manifest, requires, accepts)) in cases.iter().enumerate() {
+        let path = format!("mp{index}/{file}");
+        jar(&path, *manifest);
+        let declaration = format!("module app {{ requires {requires}; }}");
+        write(&w.0, "app/module-info.java", &declaration);
+        let arguments = ["-p", &path, "app/module-info.java", "app/p/Use.java"];
+        let (ok, output) = compare(&w, &format!("case{index}"), &arguments);
+        assert_eq!(ok, *accepts, "{file} {manifest:?}: {output}");
+    }
+    // The errors do not depend on the modules that the compilation requires.
+    jar("several/good.jar", Some(named));
+    jar("several/bad.jar", Some("Automatic-Module-Name: 1\n"));
+    let output = rejected(&w, "unnamed", &["-p", "several", "app/p/Use.java"]);
+    assert!(output.contains("compiler.err.locn.cant.get.module.name.for.jar: several/bad.jar"));
+    // Other files are not allowed on the module path itself.
+    jar("several/upper.JAR", None);
+    let output = rejected(&w, "file", &["-p", "several/upper.JAR", "app/p/Use.java"]);
+    assert!(output.contains("compiler.err.illegal.argument.for.option: --module-path"));
+}
+
 #[test]
 fn runtime_module_options_are_imported_at_the_inherit_option() {
     let w = Workspace::new("module-inherit");

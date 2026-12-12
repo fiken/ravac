@@ -556,6 +556,15 @@ fn run() -> Result<ExitCode> {
         let expected = &lint.expected;
         classpath::check_search_path(paths, warn, draw_diagnostics, expected, warnings, probe)
     };
+    // javac accepts directories, JARs and JMOD files on the module path.
+    let misplaced = module_options.module_path.iter().find(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let archive = name
+            .rfind('.')
+            .is_some_and(|dot| dot > 0 && matches!(&name[dot..], ".jar" | ".jmod"));
+        !archive && path.metadata().is_ok_and(|found| !found.is_dir())
+    });
+    let misplaced = misplaced.cloned();
     let mut module_path_warnings = Vec::new();
     check(
         &mut module_options.module_path,
@@ -603,9 +612,14 @@ fn run() -> Result<ExitCode> {
         (emit_parameters, debug, concat_mode),
     );
     // Like javac, stop before compiling when a class path archive cannot be read.
-    if broken_archive {
+    if broken_archive || misplaced.is_some() {
         let (errors, warnings) = print_path_lines(&path_warnings, &lint, draw_diagnostics);
-        if class_path_pos.is_some() {
+        if let Some(path) = &misplaced {
+            let key = "compiler.err.illegal.argument.for.option";
+            let arguments: [&dyn std::fmt::Display; 2] = [&"--module-path", &path.display()];
+            diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &arguments));
+        }
+        if class_path_pos.is_some() || misplaced.is_some() {
             return Ok(ExitCode::from(2));
         }
         // javac reads a class path from the environment only when it starts compiling.
@@ -636,6 +650,21 @@ fn run() -> Result<ExitCode> {
     libraries.deduplicate_lambdas = deduplicate_lambdas && !debug.lines && !debug.vars;
     libraries.dump_lambda_deduplication = dump_lambda_deduplication;
     let mut graph = module::Report::default();
+    if !libraries.unusable_modules.is_empty() {
+        // javac stops once the modules are resolved.
+        let mut report = match &module {
+            Some(unit) => unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics),
+            None => module::Report::default(),
+        };
+        let unusable = libraries.unusable_modules.iter().map(|(key, path)| {
+            lint.expected.report(Some(key));
+            messages::error_line(draw_diagnostics, key, &[&path.display()])
+        });
+        report.errors.splice(0..0, unusable);
+        let status = report.print(&mut lint);
+        lint.print_counts();
+        return Ok(lint.expected.finish(status));
+    }
     if let Some(unit) = &module {
         let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
         if !report.errors.is_empty() {

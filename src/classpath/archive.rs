@@ -1,4 +1,5 @@
 use super::Result;
+use super::manifest::main_attributes;
 use crate::hash::HashSet;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -64,6 +65,8 @@ pub(super) struct Archive {
     /// Why zipfs rejects an archive that `ZipFile` reads. javac fails on it only after every class
     /// path archive has passed `ZipFile`.
     pub(super) unusable: Option<String>,
+    /// Why `java.util.jar.Manifest` rejects the manifest read for the class path.
+    pub(super) manifest_error: Option<String>,
     directory: OnceLock<Directory>,
 }
 
@@ -525,6 +528,8 @@ struct Summary {
     manifest: Option<(Member, usize)>,
     /// Why zipfs rejects the directory.
     unusable: Option<String>,
+    /// The manifest `JarFile` finds: the name matches in any case.
+    jar_manifest: Option<(Member, usize)>,
 }
 
 fn versioned(path: &str, target: u8) -> Option<(i32, &str)> {
@@ -549,9 +554,12 @@ impl Summary {
             self.sources = true;
         } else if name == super::class_path::PROCESSOR {
             self.processor = true;
-        } else if name == "META-INF/MANIFEST.MF" {
+        } else if name.eq_ignore_ascii_case("META-INF/MANIFEST.MF") {
             // Duplicate names take the last entry's data, as in the table.
-            self.manifest = Some((Member { ..*member }, name.len()));
+            if name == "META-INF/MANIFEST.MF" {
+                self.manifest = Some((Member { ..*member }, name.len()));
+            }
+            self.jar_manifest = Some((Member { ..*member }, name.len()));
         }
         if name.starts_with("META-INF/versions/") {
             self.any_versioned = true;
@@ -655,6 +663,7 @@ impl Archive {
             any_versioned,
             manifest,
             unusable,
+            jar_manifest,
         } = summary;
         let end = (!found.exact).then(|| "zip END header not found".to_owned());
         let mut archive = Self {
@@ -668,41 +677,60 @@ impl Archive {
             multi_release: false,
             class_path: None,
             unusable: end.or(unusable),
+            manifest_error: None,
             directory: OnceLock::new(),
         };
-        // Without a class path, the manifest matters only if the archive contains versioned
-        // entries.
-        let versions = target != 0 && any_versioned;
-        if (class_path || versions)
-            && let Some((member, name)) = manifest
-        {
-            let size = member.size as usize;
-            if class_path && size > MANIFEST {
+        let attributes = |bytes: &[u8]| main_attributes(bytes, ["Class-Path", "Multi-Release"]);
+        let read = |archive: &Self, (member, name): &(Member, usize)| {
+            archive.read_member(member, *name, class_path).map_err(message)
+        };
+        // The `Multi-Release` value, if the class path manifest is the one zipfs reads.
+        let mut multi_release = None;
+        if class_path && let Some(found) = &jar_manifest {
+            let size = found.0.size as usize;
+            if size > MANIFEST {
                 return Err(format!(
                     "Unsupported size: {size} for JarEntry META-INF/MANIFEST.MF. Allowed max size: \
                      {MANIFEST} bytes. You can use the jdk.jar.maxSignatureFileSize system property \
                      to increase the default value."
                 ));
             }
-            let bytes = archive
-                .read_member(&member, name, class_path)
-                .map_err(message)?;
-            if class_path {
-                // `JarFile` trusts the directory's size only when it is small.
-                let read = if size <= 0xffff {
-                    bytes.len().min(size)
-                } else {
-                    bytes.len()
-                };
-                if read != size {
-                    return Err(format!("Expected:{size}, read:{read}"));
-                }
-                archive.class_path = manifest_attribute(&bytes[..read], b"Class-Path: ");
+            let bytes = read(&archive, found)?;
+            // `JarFile` trusts the directory's size only when it is small.
+            let length = if size <= 0xffff {
+                bytes.len().min(size)
+            } else {
+                bytes.len()
+            };
+            if length != size {
+                return Err(format!("Expected:{size}, read:{length}"));
             }
-            if versions
-                && manifest_attribute(&bytes, b"Multi-Release: ")
-                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-            {
+            let listed = &bytes[..length];
+            let same = listed.len() == bytes.len()
+                && manifest.as_ref().is_some_and(|m| m.0.central == found.0.central);
+            match attributes(listed) {
+                Ok([class_path, value]) => {
+                    archive.class_path = class_path;
+                    multi_release = same.then_some(value);
+                }
+                Err(error) => {
+                    archive.manifest_error = Some(error);
+                    multi_release = same.then_some(None);
+                }
+            }
+        }
+        // Without a class path, the manifest matters only if the archive contains versioned
+        // entries.
+        if target != 0 && any_versioned {
+            let value = match (multi_release, &manifest) {
+                (Some(value), _) => value,
+                (None, Some(found)) => {
+                    let [_, value] = attributes(&read(&archive, found)?).unwrap_or_default();
+                    value
+                }
+                (None, None) => None,
+            };
+            if value.is_some_and(|value| value.eq_ignore_ascii_case("true")) {
                 archive.multi_release = true;
                 packages.extend(versioned);
             }
@@ -1021,48 +1049,13 @@ impl Archive {
     }
 }
 
-fn manifest_attribute(mut input: &[u8], key: &[u8]) -> Option<String> {
-    let mut value: Option<Vec<u8>> = None;
-    let mut selected = false;
-    while let Some(end) = input.iter().position(|b| matches!(b, b'\r' | b'\n')) {
-        let (line, rest) = input.split_at(end);
-        input = rest.strip_prefix(b"\r\n").unwrap_or(&rest[1..]);
-        if line.is_empty() {
-            break;
-        }
-        if let Some(part) = line.strip_prefix(b" ") {
-            if selected && let Some(bytes) = &mut value {
-                bytes.extend_from_slice(part);
-            }
-        } else {
-            selected = line
-                .get(..key.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key));
-            if selected {
-                value = Some(line[key.len()..].to_vec());
-            }
-        }
-    }
-    String::from_utf8(value?).ok()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Archive, CENTRAL, Entry, inspect, manifest_attribute, normalized};
+    use super::{Archive, CENTRAL, Entry, inspect, normalized};
     use std::collections::BTreeSet;
     use std::io::{Cursor, Read, Write};
     use std::path::{Path, PathBuf};
     use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
-
-    #[test]
-    fn manifest_attributes_unfold_before_decoding_and_ignore_named_sections() {
-        let manifest = b"Class-path: a\xc3\r\n \xa5.jar b.jar\r\n\r\nName: x\r\nClass-Path: c.jar\r\nMulti-Release: true\r\n";
-        assert_eq!(
-            manifest_attribute(manifest, b"Class-Path: ").as_deref(),
-            Some("aå.jar b.jar")
-        );
-        assert_eq!(manifest_attribute(manifest, b"Multi-Release: "), None);
-    }
 
     /// Compares names, packages, lookup, contents and modification times with the zip crate for an
     /// archive both accept.

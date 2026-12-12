@@ -1,6 +1,7 @@
 //! Finds the modules on `--module-path`: modular JARs, JMOD files, exploded
 //! modules and plain JARs, which become automatic modules.
 
+use super::manifest::main_attributes;
 use super::modules::Descriptor;
 use super::{Entry, EntryKind, Result};
 use crate::hash::HashSet;
@@ -10,31 +11,45 @@ use std::path::{Path, PathBuf};
 const DESCRIPTOR: &str = "module-info.class";
 
 /// The modules on `paths`, in path order. Each element is a module or a directory of modules.
-pub(super) fn locate(paths: &[PathBuf], release: u8) -> Result<Vec<(Descriptor, Entry)>> {
+///
+/// A JAR that javac rejects is skipped and added to `unusable` with the key of javac's error.
+pub(super) fn locate(
+    paths: &[PathBuf],
+    release: u8,
+    unusable: &mut Vec<(&'static str, PathBuf)>,
+) -> Result<Vec<(Descriptor, Entry)>> {
     let mut modules = Vec::new();
     for path in paths {
-        if let Some(module) = module(path, release)? {
+        if let Some(module) = module(path, release, unusable)? {
             modules.push(module);
         } else if path.is_dir() {
             let mut children = fs::read_dir(path)
                 .map_err(|e| format!("{}: {e}", path.display()))?
                 .map(|child| child.map(|c| c.path()).map_err(|e| e.to_string()))
                 .collect::<Result<Vec<_>>>()?;
+            let listed = children.clone();
             children.sort();
+            let reported = unusable.len();
             for child in children {
                 // An exploded module in a directory of modules must be in a directory named after
                 // the module.
                 let exploded = child.is_dir();
-                modules.extend(module(&child, release)?.filter(|(descriptor, _)| {
+                modules.extend(module(&child, release, unusable)?.filter(|(descriptor, _)| {
                     !exploded || child.file_name().is_some_and(|n| *n == *descriptor.name)
                 }));
             }
+            // javac reports them in the order the directory lists its files.
+            unusable[reported..].sort_by_key(|(_, path)| listed.iter().position(|p| p == path));
         }
     }
     Ok(modules)
 }
 
-fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
+fn module(
+    path: &Path,
+    release: u8,
+    unusable: &mut Vec<(&'static str, PathBuf)>,
+) -> Result<Option<(Descriptor, Entry)>> {
     // An archive that does not open already names its path.
     let located = |e: String| match e.starts_with("error reading ") {
         true => e,
@@ -47,6 +62,18 @@ fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
         return Ok(None);
     }
     let mut entry = Entry::new(path.to_owned(), release);
+    let mut reject = |key| {
+        unusable.push((key, path.to_owned()));
+        Ok(None)
+    };
+    // javac opens a JAR with its manifest before looking for the descriptor.
+    let manifest_name = match entry.kind {
+        EntryKind::Jar(_) => match manifest_name(&mut entry).map_err(located)? {
+            Ok(name) => name,
+            Err(_) => return reject("compiler.err.locn.cant.read.file"),
+        },
+        _ => None,
+    };
     let packages = packages(&mut entry).map_err(located)?;
     let descriptor = match entry
         .read(DESCRIPTOR, "classes/module-info.class")
@@ -58,10 +85,15 @@ fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
             descriptor
         }
         None if matches!(entry.kind, EntryKind::Jar(_)) => {
-            let name = match manifest_name(&mut entry).map_err(located)? {
+            let name = match manifest_name {
+                // Only a name from the manifest must be a valid module name.
+                Some(name) if !crate::syntax::valid_qualified_name(&name) => String::new(),
                 Some(name) => name,
                 None => derived_name(path),
             };
+            if name.is_empty() {
+                return reject("compiler.err.locn.cant.get.module.name.for.jar");
+            }
             Descriptor::automatic(name, packages)
         }
         None => return Ok(None),
@@ -114,24 +146,18 @@ fn directory_packages(
     Ok(())
 }
 
-/// The `Automatic-Module-Name` attribute of the JAR manifest.
-fn manifest_name(entry: &mut Entry) -> Result<Option<String>> {
+/// The `Automatic-Module-Name` attribute of the JAR manifest, or the error in the manifest.
+fn manifest_name(entry: &mut Entry) -> Result<std::result::Result<Option<String>, String>> {
     let archive = entry.archive()?;
     // Like `by_name`, a manifest that cannot be opened supplies no name. Read errors are reported.
     let Some(index) = archive
         .index_for_name("META-INF/MANIFEST.MF")
         .filter(|&index| archive.readable(index))
     else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    let manifest = String::from_utf8(archive.read(index)?)
-        .map_err(|_| "stream did not contain valid UTF-8")?;
-    // Only the main manifest section applies. It ends at the first blank line.
-    Ok(manifest
-        .lines()
-        .take_while(|line| !line.is_empty())
-        .find_map(|line| line.strip_prefix("Automatic-Module-Name:"))
-        .map(|name| name.trim().to_owned()))
+    let attributes = main_attributes(&archive.read(index)?, ["Automatic-Module-Name"]);
+    Ok(attributes.map(|[name]| name))
 }
 
 /// The module name derived from a JAR file name, as `ModuleFinder` specifies:

@@ -37,6 +37,8 @@ fn multi_release_jar_resolves_versioned_classes_and_sources() {
             "Manifest-Version: 1.0\n\nName: p/Info.class\nMulti-Release: true\n\n",
             false,
         ),
+        // An unterminated continuation line drops the attribute it continues.
+        ("continued.jar", "Multi-Release: true\n x", false),
     ] {
         let mut zip = ZipWriter::new(fs::File::create(w.0.join(archive_name)).unwrap());
         let options = SimpleFileOptions::default();

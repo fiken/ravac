@@ -30,7 +30,9 @@ impl PathProbe for HashMap<PathBuf, Found> {
     }
 
     fn error(&self, path: &Path) -> Option<&str> {
-        self.get(path)?.error.as_deref()
+        let found = self.get(path)?;
+        let manifest = || found.archive.as_ref()?.manifest_error.as_deref();
+        found.error.as_deref().or_else(manifest)
     }
 }
 
