@@ -275,7 +275,7 @@ impl<'a> Context<'a, '_> {
                 if !self.finals.definite.contains(name) {
                     self.assignment_error(AssignmentError::Uninitialized, name, offset)?;
                 }
-                self.check_blank_field_write(name, offset, false)?;
+                self.check_blank_field_write(name, offset)?;
                 self.finals.record(name);
             } else {
                 let kind = if field.flags & STATIC != 0 {

@@ -752,7 +752,6 @@ struct Context<'a, 'p> {
     flow_errors: usize,
     /// Name positions of bindings that triggered `match.binding.exists` (javac's `CLASH`).
     clashed_bindings: HashSet<usize>,
-    conditional: bool,
     /// Whether the current statement is unreachable.
     dead_code: bool,
     /// The next condition is an `if` condition that javac's `Lower` drops.
@@ -890,7 +889,6 @@ impl<'a, 'p> Context<'a, 'p> {
             early_lambda: false,
             discarded_catch: false,
             guard_locals: None,
-            conditional: false,
             observe: None,
             observed: None,
             pool,
@@ -7264,12 +7262,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.record_write(name, offset)
         }
     }
-    fn check_blank_field_write(
-        &mut self,
-        name: &str,
-        offset: Option<usize>,
-        conditional: bool,
-    ) -> Result<()> {
+    fn check_blank_field_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         // A compact constructor's own field assignments were already rejected by attribution.
         if offset.is_none()
             && self
@@ -7280,9 +7273,9 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Ok(());
         }
-        if self.finals.possible.contains(name) || (conditional && self.lambda_site.is_none()) {
+        if self.finals.possible.contains(name) {
             self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
-        } else if self.lambda_site.is_some() {
+        } else {
             self.final_write_sites.push(FinalWriteSite {
                 in_abrupt_cleanup: false,
                 in_ended_loop: false,
@@ -7646,7 +7639,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if field.flags & FINAL != 0 {
             if blank_final {
-                self.check_blank_field_write(name, offset, self.conditional)?;
+                self.check_blank_field_write(name, offset)?;
             }
             self.finals.record(name);
             for writes in &mut self.protected_writes {
@@ -7966,7 +7959,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 continue;
             }
             let repeats = if site.field {
-                self.finals.possible.contains(name)
+                site.in_abrupt_cleanup || self.finals.possible.contains(name)
             } else {
                 !before.contains(name)
                     && self.finals.local_writes.contains(name)
@@ -8007,6 +8000,44 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
+    /// The second pass leaves the loop with the fields assigned after its abrupt body.
+    fn repeat_field_exits(&mut self, fields: &[String], writes: &LoopWrites) {
+        if fields.is_empty() || self.flow_errors != writes.flow_errors {
+            return;
+        }
+        let labels = self
+            .labels
+            .iter_mut()
+            .zip(&writes.label_exits)
+            .filter(|(label, before)| label.exit.exits.len() > **before)
+            .map(|(label, _)| &mut label.exit);
+        for target in self.breaks.last_mut().into_iter().chain(labels) {
+            if let Some(exit) = &mut target.finals {
+                exit.possible.extend(fields.iter().cloned());
+            }
+        }
+    }
+    /// AssignAnalyzer keeps a field written in a `try` possibly assigned after a finalizer that
+    /// follows an abrupt body.
+    fn keep_abrupt_field_writes(&mut self, sites: std::ops::Range<usize>) {
+        for site in &mut self.final_write_sites[sites] {
+            site.in_abrupt_cleanup |= site.field;
+        }
+    }
+    /// A field write kept so, or assigned again after an abrupt loop body, reaches the back edge
+    /// even where the body cannot complete normally.
+    fn repeat_abrupt_field_writes(&mut self, writes: &LoopWrites) -> Result<()> {
+        if self.flow_errors != writes.flow_errors {
+            return Ok(());
+        }
+        for i in writes.first_site..self.final_write_sites.len() {
+            let site = &self.final_write_sites[i];
+            if site.field && site.in_abrupt_cleanup && writes.id >= site.first_repeating_loop {
+                self.repeated_write_error(i)?;
+            }
+        }
+        Ok(())
+    }
     /// Loop whose condition introduces bindings when false. They remain visible after the loop if
     /// no `break` exits it.
     fn exit_binding_loop(
@@ -8025,18 +8056,19 @@ impl<'a, 'p> Context<'a, 'p> {
         let bindings = self.hide_bindings(scope);
         let exit_finals = std::mem::replace(&mut self.finals, enter.taken);
         self.land_all(enter.jumps)?;
-        let before = std::mem::replace(&mut self.conditional, true);
         if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
+        } else {
+            self.keep_dead_field_writes(&writes, updates, None);
         }
-        self.conditional = before;
         self.truncate_locals(scope);
         self.finals = exit_finals;
         if !self.loop_breaks() {
             self.restore_bindings(scope, bindings);
         }
         self.land(exit)?;
+        self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         self.finish_break_target(true)
     }
@@ -8253,13 +8285,16 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.convert_at(element, ty, iterable.offset, None)?;
         self.store_local(local, ty, true)?;
-        let initial = self.finals.clone();
+        let mut initial = self.finals.clone();
         let writes = self.begin_loop_writes();
         if self.loop_body_in(body, true)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
+            // A field written before the back edge stays possibly assigned after the loop.
+            initial.possible.extend(self.finals.possible.drain());
             self.code.iinc(index_slot, 1)?;
             self.back_edge(head)?;
         }
+        self.repeat_abrupt_field_writes(&writes)?;
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
@@ -8333,12 +8368,15 @@ impl<'a, 'p> Context<'a, 'p> {
         if erroneous && local.ty.is_none() {
             self.mark_erroneous_local(self.locals.len() - 1);
         }
-        let initial = self.finals.clone();
+        let mut initial = self.finals.clone();
         let writes = self.begin_loop_writes();
         if self.loop_body_in(body, true)? {
             self.check_loop_backedge(&initial.local_writes, &writes)?;
+            // A field written before the back edge stays possibly assigned after the loop.
+            initial.possible.extend(self.finals.possible.drain());
             self.back_edge(head)?;
         }
+        self.repeat_abrupt_field_writes(&writes)?;
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;

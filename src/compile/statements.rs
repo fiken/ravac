@@ -31,7 +31,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         ..
                     }] if !inner.is_empty()) =>
             {
+                let first_site = self.final_write_sites.len();
                 let falls = self.block(body)?;
+                if !falls {
+                    self.keep_abrupt_field_writes(first_site..self.final_write_sites.len());
+                }
                 self.unchecked_try_escape(&[])?;
                 return Ok(falls);
             }
@@ -72,11 +76,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.land(next, self.frame_locals())?;
             }
             Stmt::ForEach(local, iterable, body) => {
-                let before = std::mem::replace(&mut self.conditional, true);
                 let first = self.final_write_sites.len();
                 self.for_each(local, iterable, stmt.offset, body)?;
                 self.end_loop_writes(first);
-                self.conditional = before;
             }
             Stmt::Throw(expr) => return self.throw_statement(stmt, expr),
             Stmt::Locals(locals) => {
@@ -665,7 +667,6 @@ impl<'a, 'p> Context<'a, 'p> {
     fn do_while(&mut self, body: &[Statement], condition: &Expr) -> Result<bool> {
         let scope = self.locals.len();
         let head = self.loop_head();
-        let before = std::mem::replace(&mut self.conditional, true);
         let writes = self.begin_loop_writes();
         let writes_before = self.finals.local_writes.clone();
         let reaches_test = self.loop_body(body)?;
@@ -716,6 +717,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.attribution_error(diagnostic.offset, diagnostic.kind);
             }
             result?;
+            self.keep_dead_field_writes(&writes, &[], Some(condition));
 
             if !self.loop_breaks() {
                 self.recover_bindings(condition, false, scope, false);
@@ -729,9 +731,54 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.match_bindings.retain(|&i| i < scope);
         }
-        self.conditional = before;
+        self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         self.finish_break_target(falls)
+    }
+
+    /// AssignAnalyzer still visits the `for` updates and the `do` condition after an abrupt loop
+    /// body: a field assigned there is possibly assigned when the body repeats.
+    pub(super) fn keep_dead_field_writes(
+        &mut self,
+        writes: &LoopWrites,
+        updates: &[Statement],
+        condition: Option<&Expr>,
+    ) {
+        let fields = std::cell::RefCell::new(Vec::new());
+        let target = |target: &Expr| match target {
+            Expr::Name(name, _) if self.slot(name).is_none() => {
+                fields.borrow_mut().push(name.clone())
+            }
+            Expr::Field(base, name, _) if matches!(**base, Expr::This(_)) => {
+                fields.borrow_mut().push(name.clone())
+            }
+            _ => {}
+        };
+        let visit = |expr: &Expr| {
+            expr.any_operand(&|e| {
+                if let Expr::Assign(to, ..) | Expr::Increment(to, ..) | Expr::Compound(to, ..) = e
+                {
+                    target(to);
+                }
+                false
+            });
+        };
+        for update in updates {
+            match &update.kind {
+                Stmt::Assign(to, value) => {
+                    target(to);
+                    visit(&value.expr);
+                }
+                Stmt::Eval(expr) => visit(expr),
+                _ => {}
+            }
+        }
+        condition.map(visit);
+        let fields = fields.into_inner();
+        for site in &mut self.final_write_sites[writes.first_site..] {
+            site.in_abrupt_cleanup |= site.field && fields.contains(&site.name);
+        }
+        self.repeat_field_exits(&fields, writes);
     }
 
     /// The loop body ends in a `try` whose body is abrupt and whose finalizer writes a blank
@@ -780,7 +827,6 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
-        let before = std::mem::replace(&mut self.conditional, true);
         let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates))?;
         if repeats {
             self.check_loop_backedge(&writes_before, &writes)?;
@@ -810,8 +856,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 // condition's exit keeps the state of the first.
                 self.repeat_loop_exits(&assigned, &writes);
             }
+            self.keep_dead_field_writes(&writes, updates, None);
         }
-        self.conditional = before;
         self.truncate_locals(scope);
         let falls = end.is_some();
         if let Some(exit) = end {
@@ -820,6 +866,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             self.impossible_loop_exit();
         }
+        self.repeat_abrupt_field_writes(&writes)?;
         self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
         // TransPatterns declares the bindings in a block around the loop, whose

@@ -624,6 +624,7 @@ impl Context<'_, '_> {
         let before = self.finals.clone();
         let start = self.code.position();
         self.protected_writes.push(Default::default());
+        let body_writes = self.final_write_sites.len();
         let outer = self.thrown.replace(vec![]);
         let (normal, exits) = match body {
             [
@@ -664,6 +665,7 @@ impl Context<'_, '_> {
         };
         let cleanup = self.resources.pop().unwrap();
         if !normal && falls {
+            self.keep_abrupt_field_writes(body_writes..finalizer_writes);
             for site in &mut self.final_write_sites[finalizer_writes..] {
                 site.in_abrupt_cleanup = true;
             }

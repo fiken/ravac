@@ -1,5 +1,5 @@
 //! Control flow, definite assignment and conditional evaluation.
-use crate::common::{Workspace, compare_program, execute, jdk, success};
+use crate::common::{Workspace, compare_diagnostics, compare_program, execute, jdk, success};
 use std::{fs, process::Command};
 
 #[test]
@@ -145,6 +145,92 @@ fn blank_static_finals_are_assigned_on_every_path() {
             .unwrap();
         assert!(!status.status.success(), "{body}");
     }
+}
+
+#[test]
+fn blank_final_fields_are_assignable_in_loops_that_exit_after_the_write() {
+    let source = r#"package demo; import java.util.*;
+        public class Main {
+            static final Object S;
+            static { int n = 5; while (true) { if (n-- == 3) { S = "static" + n; break; } } }
+            final Object g;
+            { while (true) { if (hashCode() != -1) { g = "init"; break; } } }
+            final Object f;
+            Main(int n) { while (n-- > 0) { if (n == 3) { f = "while" + n; return; } } f = "after"; }
+            Main(long n) { do { if (n == 3) { f = "do"; return; } } while (n-- > 0); f = "after"; }
+            Main(List<Object> list) {
+                for (Object o : list) { if (o == null) { f = "null"; return; } }
+                f = list;
+            }
+            Main(Object[] values) {
+                for (Object o : values) { if (o == null) { f = "null"; throw new IllegalStateException(); } }
+                f = values.length;
+            }
+            Main(String s) {
+                outer:
+                for (;;) {
+                    for (int i = 0; i < s.length(); i++) {
+                        if (s.charAt(i) == 'x') { f = i; break outer; }
+                    }
+                    f = -1;
+                    break;
+                }
+            }
+            Main(char c) {
+                while (c-- > 'a') {
+                    switch (c) { case 'c': f = "switch"; return; default: }
+                    try { if (c == 'b') throw new RuntimeException(); }
+                    catch (RuntimeException e) { f = "catch"; return; }
+                }
+                f = "none";
+            }
+            public static void main(String[] args) {
+                System.out.println(S);
+                System.out.println(new Main(5).f + " " + new Main(2).f + " " + new Main(2).g);
+                System.out.println(new Main(5L).f + " " + new Main(1L).f);
+                System.out.println(new Main(Arrays.asList(1, null)).f + " " + new Main(List.of(1)).f);
+                try { new Main(new Object[] { null }); } catch (IllegalStateException e) { System.out.println("thrown"); }
+                System.out.println(new Main(new Object[2 - 2]).f);
+                System.out.println(new Main("abxd").f + " " + new Main("abc").f);
+                System.out.println(new Main('e').f + " " + new Main('c').f + " " + new Main('a').f);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("blank-final-loop-exit", source),
+        b"static2\nwhile3 after init\ndo after\nnull [1]\nthrown\n0\n2 -1\nswitch catch none\n"
+    );
+}
+
+#[test]
+fn blank_final_field_writes_that_reach_a_loop_back_edge_are_rejected() {
+    let source = r#"import java.util.*;
+class Bad {
+    static class Repeats { final Object f; Repeats(int n) { while (n-- > 0) { f = n; } f = 0; } }
+    static class Continues { final Object f; Continues(int n) { for (int i = 0; i < n; i++) { if (i == 3) { f = i; continue; } } f = 0; } }
+    static class Condition { final Object f; Condition(Object o) { while ((f = o) == null) { } } }
+    static class DoLoop { final Object f; DoLoop(int n) { do { f = n; } while (n-- > 0); } }
+    static class Elements { final Object f; Elements(List<Object> list) { for (Object o : list) { this.f = o; } } }
+    static class Switched { final Object f; Switched(int n) { while (n-- > 0) { switch (n) { case 1: f = n; break; default: } } f = 0; } }
+    static class Nested { final Object f; Nested(int n) { while (n-- > 0) { while (n > 5) { f = n; break; } } f = 0; } }
+    static class Labeled { final Object f; Labeled(int n) { outer: while (n-- > 0) { for (;;) { f = n; continue outer; } } f = 0; } }
+    static class Finalized { final Object f; Finalized(int n) { while (n-- > 0) { try { f = n; return; } finally { n++; } } f = 0; } }
+    static class Guarded { final Object f; Guarded(int n) { while (n-- > 0) { if (n == 3) { try { f = n; return; } finally { } } } f = 0; } }
+    static class Caught { final Object f; Caught(int n) { for (;;) { try { f = n; return; } catch (RuntimeException e) { n++; } } } }
+    static class Broken { final Object f; Broken(int n) { for (int i = 0; i < n; i++) { if (i == 3) { f = i; break; } } f = 0; } }
+    static class Before { final Object f; Before(int n) { f = 0; while (n-- > 0) { if (n == 3) { f = n; return; } } } }
+    static class Deferred { final Object f; Deferred(int n) { while (n-- > 0) { Runnable r = () -> { f = 1; }; return; } f = 0; } }
+    static class Static { static final Object f; static { int n = 5; while (n-- > 0) { if (n == 3) { f = n; break; } } } }
+    static class Initializer { final Object f; { for (int i = 0; i < 3; i++) f = i; } Initializer() { } }
+    static class Updated { final Object f; Updated(int n) { for (;; f = 1) { f = n; break; } } }
+    static class Tested { final Object f; Tested(Object o) { do { f = 1; break; } while ((f = o) == null); } }
+    static class Exited { final Object f; Exited(int n) { for (;; f = 1) { break; } f = 2; } }
+}
+"#;
+    let output = compare_diagnostics("blank-final-loop-repeat", &[("Bad.java", source)], &[]);
+    let count = |key: &str| output.matches(key).count();
+    assert_eq!(count("compiler.err.var.might.be.assigned.in.loop"), 12, "{output}");
+    assert_eq!(count("compiler.err.var.might.already.be.assigned"), 6, "{output}");
+    assert_eq!(count("compiler.err.var.might.not.have.been.initialized"), 4, "{output}");
 }
 
 #[test]
