@@ -215,6 +215,16 @@ impl Context<'_, '_> {
         }
     }
 
+    fn rename_local(&mut self, index: usize, name: String) -> String {
+        let old = std::mem::replace(&mut self.locals[index].0, name);
+        if self.virtual_locals.get(&old) == Some(&index) {
+            self.virtual_locals.remove(&old);
+            self.virtual_locals
+                .insert(self.locals[index].0.clone(), index);
+        }
+        old
+    }
+
     /// Compiles a copy of `finally` statements in the scope enclosing the `try`. A silent copy
     /// keeps the analysis state and drops its diagnostics: the catch-all copy reports them.
     fn finally_copy(
@@ -232,10 +242,9 @@ impl Context<'_, '_> {
         let yields = self.yields.split_off(scope.yields);
         let catches = self.catches.split_off(scope.catches);
         let depth = self.locals.len();
-        let mut hidden = vec![];
-        for (i, (name, _)) in self.locals.iter_mut().enumerate().skip(scope.locals) {
-            hidden.push(std::mem::replace(name, format!("<hidden:{i}>")));
-        }
+        let hidden: Vec<_> = (scope.locals..depth)
+            .map(|i| self.rename_local(i, format!("<hidden:{i}>")))
+            .collect();
         let result = if silent {
             let finals = self.finals.clone();
             let flow = (
@@ -301,7 +310,7 @@ impl Context<'_, '_> {
             self.truncate_locals(depth);
         }
         for (i, name) in hidden.into_iter().enumerate() {
-            self.locals[scope.locals + i].0 = name;
+            self.rename_local(scope.locals + i, name);
         }
         self.catches.extend(catches);
         self.yields.extend(yields);
@@ -986,4 +995,19 @@ impl Context<'_, '_> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn hiding_a_slotless_local_preserves_its_width_across_shadowing() {
+    with_test_context(|ctx| {
+        ctx.push_local("limit", &Type::Long);
+        ctx.virtual_locals.insert("limit".into(), 0);
+        let name = ctx.rename_local(0, "<hidden:0>".into());
+        assert_eq!(ctx.local_slots(), 0);
+        assert_eq!(ctx.push_local("limit", &Type::Int), 0);
+        assert_eq!(ctx.local_slots(), 1);
+        ctx.truncate_locals(1);
+        ctx.rename_local(0, name);
+        assert_eq!(ctx.local_slots(), 0);
+    });
 }

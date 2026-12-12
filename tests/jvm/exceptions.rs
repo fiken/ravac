@@ -277,6 +277,28 @@ fn anonymous_override_keeps_the_enclosing_methods_exception_type() {
 }
 
 #[test]
+fn finally_keeps_constant_locals_out_of_stack_maps() {
+    let source = r#"package demo;
+        class Main {
+            static void run(int n) {
+                try {
+                    final long limit = 3;
+                    if (n < limit) return;
+                    System.out.println(limit);
+                } finally {
+                    int limit = n + 1;
+                    if (limit > 0) System.out.println(limit);
+                }
+            }
+            public static void main(String[] args) {
+                run(0);
+                run(3);
+            }
+        }"#;
+    assert_eq!(compare_program("finally-constant", source), b"1\n3\n4\n");
+}
+
+#[test]
 fn finally_runs_after_normal_return_catch_and_rethrow_paths() {
     let source = r#"package demo; class Main {
         static int sequence;
