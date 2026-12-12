@@ -9486,3 +9486,48 @@ pub(crate) enum AllocationOuter {
 fn none_dereference() -> BodyError {
     BodyError::MethodDeclaration("compiler.err.cant.deref: compiler.misc.type.none".into())
 }
+
+#[cfg(test)]
+fn with_test_context(test: impl FnOnce(&mut Context<'_, '_>)) {
+    use crate::classpath::{ClassPath, Libraries};
+    let home = std::env::var_os("JAVA_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let java = std::process::Command::new("java")
+                .args(["-XshowSettings:properties", "-version"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&java.stderr)
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("java.home = "))
+                .expect("java.home")
+                .into()
+        });
+    let versions = crate::versions::VersionOptions::new(crate::classpath::platform_version(&home))
+        .resolve(
+            false,
+            false,
+            &Default::default(),
+            false,
+            &mut Default::default(),
+            &mut vec![],
+        )
+        .unwrap();
+    let libraries = Libraries::new(
+        || (ClassPath::new(vec![], versions.target), &[]),
+        (Some(&home), versions),
+        Default::default(),
+        false,
+        false,
+        (false, Default::default(), ConcatMode::IndyWithConstants),
+    )
+    .unwrap();
+    let classes = Classes::new(&libraries);
+    let class = classes.get("java/lang/Object").unwrap();
+    test(&mut Context::new(
+        class,
+        &classes,
+        &class.methods[0],
+        &mut Pool::default(),
+    ));
+}

@@ -1779,6 +1779,21 @@ impl<'a> Context<'a, '_> {
             }
         }
     }
+    fn polymorphic_argument(&mut self, index: usize, arg: &Expr) -> Result<Type> {
+        // javac checks deferred branches against the Object varargs element.
+        if matches!(arg, Expr::Switch(_) | Expr::Conditional(..)) && infer::poly_argument(self, arg)
+        {
+            let object = Type::Object("java/lang/Object".into());
+            self.checked_argument(arg, &object, self.argument_position(index))?;
+            return Ok(object);
+        }
+        match self.invocation_expr(arg, CallContext::standalone(arg))? {
+            Type::Void => Err("void argument in signature-polymorphic invocation".into()),
+            Type::Null => Ok(Type::Object("java/lang/Void".into())),
+            ty => Ok(ty),
+        }
+    }
+
     pub(super) fn polymorphic_call(
         &mut self,
         method: &Candidate<'_>,
@@ -1818,14 +1833,8 @@ impl<'a> Context<'a, '_> {
         }
         let mut descriptor = String::from("(");
         let mut slots = 1;
-        for arg in args {
-            let mut ty = self.invocation_expr(arg, CallContext::standalone(arg))?;
-            if ty == Type::Void {
-                return Err("void argument in signature-polymorphic invocation".into());
-            }
-            if ty == Type::Null {
-                ty = Type::Object("java/lang/Void".into());
-            }
+        for (i, arg) in args.iter().enumerate() {
+            let ty = self.polymorphic_argument(i, arg)?;
             descriptor.push_str(&ty.descriptor());
             slots += ty.width();
             if stacked {
@@ -5444,4 +5453,33 @@ fn returns_functional_at(lambda: &crate::syntax::Lambda, offset: usize) -> bool 
         matches!(expr, Expr::Lambda(_) | Expr::MethodReference(..))
             && expr.functional_site() == Some(offset)
     })
+}
+
+#[test]
+fn polymorphic_argument_types_distinguish_reference_and_numeric_conditionals() {
+    let conditional = |yes: Expr, no: Expr| {
+        Expr::Conditional(
+            Box::new(Expr::Boolean(true)),
+            Box::new(yes),
+            Box::new(no),
+            ConditionalSite {
+                start: 0,
+                question: 1,
+                arms: [ConditionalArmSite {
+                    start: 2,
+                    value: 2,
+                    grouped: false,
+                }; 2],
+            },
+        )
+    };
+    with_test_context(|ctx| {
+        let strings = conditional(Expr::String("a".into()), Expr::String("b".into()));
+        assert_eq!(
+            ctx.polymorphic_argument(0, &strings).unwrap(),
+            Type::Object("java/lang/Object".into())
+        );
+        let ints = conditional(Expr::Int(1), Expr::Int(2));
+        assert_eq!(ctx.polymorphic_argument(1, &ints).unwrap(), Type::Int);
+    });
 }

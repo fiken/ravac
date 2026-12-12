@@ -828,6 +828,29 @@ fn wildcard_imports_from_types_in_jars_respect_scope() {
 }
 
 #[test]
+fn signature_polymorphic_calls_target_reference_branches_as_object() {
+    let source = r#"package demo;
+        import java.lang.invoke.MethodHandles;
+        class Main {
+            public static void main(String[] args) throws Throwable {
+                var object = MethodHandles.identity(Object.class);
+                Object a = object.invokeExact(args.length == 0 ? "yes" : "no");
+                Object b = object.invokeExact(switch (args.length) {
+                    case 0 -> "zero";
+                    default -> "many";
+                });
+                var string = MethodHandles.identity(String.class);
+                String c = (String) string.invokeExact((String) (args.length == 0 ? "cast" : null));
+                System.out.println(a + " " + b + " " + c);
+            }
+        }"#;
+    assert_eq!(
+        compare_program("polymorphic-branches", source),
+        b"yes zero cast\n"
+    );
+}
+
+#[test]
 fn signature_polymorphic_calls_use_call_site_descriptors() {
     let w = Workspace::new("polymorphic-invocation");
     fs::write(
