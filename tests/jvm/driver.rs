@@ -1673,3 +1673,27 @@ class Hidden<T> { private <X> Hidden(X x) {} }"#,
     assert!(results[0].ends_with("9 errors\n"));
     assert_eq!(results[0], results[1]);
 }
+
+#[test]
+fn default_output_is_next_to_each_source() {
+    let w = Workspace::new("sibling-output");
+    for (dir, jobs, count) in [("single", "1", 1), ("stream", "1", 40), ("fork", "3", 40)] {
+        let cwd = w.0.join(dir);
+        let mut cmd = crate::common::ravac();
+        cmd.current_dir(&cwd).env("RAVAC_JOBS", jobs).arg("-g:none");
+        for i in 0..count {
+            let folder = cwd.join(format!("src{i}"));
+            fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("C{i}.java"));
+            fs::write(&file, format!("package p; class C{i} {{ class Inner {{}} }}")).unwrap();
+            cmd.arg(file);
+        }
+        success(&mut cmd);
+        for i in 0..count {
+            for suffix in ["", "$Inner"] {
+                assert!(cwd.join(format!("src{i}/C{i}{suffix}.class")).is_file());
+            }
+        }
+        assert!(!cwd.join("p").exists());
+    }
+}

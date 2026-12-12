@@ -659,6 +659,7 @@ fn run() -> Result<ExitCode> {
     for (path, source) in inputs.iter().zip(sources) {
         texts.extend(append(path, source, &mut malformed));
     }
+    libraries.sibling_output = !explicit_dest;
     libraries.source_output = print_source.then(|| output::source::Options {
         directory: explicit_dest.then(|| dest.clone()),
         encoding: encoding_name.to_owned(),

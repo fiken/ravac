@@ -16,6 +16,7 @@ pub(crate) struct NameParens {
 }
 
 pub(crate) struct SourceInfo {
+    pub sibling_dir: Option<std::path::PathBuf>,
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<super::ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
     pub invalid_repeated_annotations: std::cell::RefCell<crate::hash::HashSet<usize>>,

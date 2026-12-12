@@ -542,6 +542,7 @@ struct MemberNames {
 }
 
 pub struct Libraries {
+    pub sibling_output: bool,
     pub source_output: Option<crate::output::source::Options>,
     pub stop: crate::phases::StopPolicy,
     pub policy: Option<crate::phases::Policy>,
@@ -677,6 +678,7 @@ impl Libraries {
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {
+            sibling_output: false,
             source_output: None,
             stop: crate::phases::StopPolicy::new(versions.latest),
             null_check_outer_this: false,
@@ -1034,6 +1036,7 @@ impl Libraries {
             bad_classes,
             legacy_packages,
             // Caches and settings.
+            sibling_output: _,
             source_output: _,
             stop: _,
             policy: _,

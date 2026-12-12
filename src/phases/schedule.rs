@@ -507,7 +507,7 @@ impl<'a> Schedule<'a> {
                         if self.policy.verbose {
                             diagnosticln!("[generate code {}]", display_name(class, classes)?);
                         }
-                        files.push((dest.join(format!("{}.class", class.name)), bytes));
+                        files.push((crate::output::class_path(dest, class, &class.name), bytes));
                         if let Some(file) =
                             crate::classfile::synthetic::output(class, classes, dest)?
                         {

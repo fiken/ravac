@@ -371,7 +371,12 @@ impl Checked<'_> {
                 annotations: self.annotations.as_ref(),
             },
         )?;
-        Ok((output.join("module-info.class"), bytes))
+        let path = if libraries.sibling_output {
+            self.compilation.unit.path.with_file_name("module-info.class")
+        } else {
+            output.join("module-info.class")
+        };
+        Ok((path, bytes))
     }
 }
 

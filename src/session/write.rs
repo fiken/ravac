@@ -72,7 +72,7 @@ impl<'u> Outputs<'u, '_> {
                 continue;
             }
             files.push((
-                dest.join(format!("{}.class", class.name)),
+                output::class_path(dest, class, &class.name),
                 output.finish(class, &classes)?,
             ));
             if let Some(order) = &order {
@@ -303,7 +303,7 @@ impl<'u> Streaming<'u> {
             };
             list.push((
                 parallel::key(self.order.of(class, 0)),
-                dest.join(format!("{}.class", class.name)),
+                output::class_path(dest, class, &class.name),
                 bytes,
             ));
             if let Some((path, bytes)) = synthetic {
@@ -404,7 +404,7 @@ impl<'u, 'd> ChildOutputs<'u, 'd> {
             };
             list.push((
                 parallel::key(self.order.of(class, 0)),
-                self.dest.join(format!("{}.class", class.name)),
+                output::class_path(self.dest, class, &class.name),
                 bytes,
             ));
             if let Some((path, bytes)) = synthetic {

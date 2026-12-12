@@ -349,7 +349,7 @@ pub(crate) fn output(
         .filter(|map| map.used())
         .map(|map| {
             Ok((
-                dest.join(format!("{}.class", map.name)),
+                crate::output::class_path(dest, class, &map.name),
                 map.encode(class, classes)?,
             ))
         })

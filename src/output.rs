@@ -11,6 +11,13 @@ use std::thread;
 
 use crate::syntax::Result;
 
+pub(crate) fn class_path(dest: &Path, class: &crate::syntax::Class, name: &str) -> PathBuf {
+    match class.source.as_ref().and_then(|s| s.sibling_dir.as_ref()) {
+        Some(dir) => dir.join(format!("{}.class", name.rsplit('/').next().unwrap())),
+        None => dest.join(format!("{name}.class")),
+    }
+}
+
 struct PendingFile {
     dest: PathBuf,
     temp: PathBuf,
