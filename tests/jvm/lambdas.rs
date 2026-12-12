@@ -784,3 +784,18 @@ fn lambda_renumbering_preserves_literals_and_unrelated_members() {
         }"#,
     );
 }
+
+#[test]
+fn deep_functional_interface_inherits_its_method() {
+    let mut source = String::from("package demo; interface I0 { int value(); }\n");
+    for i in 1..70 {
+        source.push_str(&format!("interface I{i} extends I{} {{}}\n", i - 1));
+    }
+    source.push_str(
+        "class Main { public static void main(String[] args) {
+        I69 f = () -> 1;
+        System.out.print(f.value());
+    }}",
+    );
+    assert_eq!(compare_program("deep-functional", &source), b"1");
+}

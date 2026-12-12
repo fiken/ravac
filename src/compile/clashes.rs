@@ -864,7 +864,8 @@ pub(super) fn check(
     let mut inherited_position = 0;
     let mut clashed = vec![];
     let mut supertypes_checked = false;
-    let overrides = unimplemented::OverrideClashes::new(classes, class, &receiver);
+    let overrides =
+        std::cell::LazyCell::new(|| unimplemented::OverrideClashes::new(classes, class, &receiver));
     for group in groups.members.iter().filter(|g| g.len() > 1) {
         let mut name_clash = false;
         let n = group

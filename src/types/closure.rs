@@ -54,34 +54,25 @@ pub(crate) fn interface_closure<'a>(
     Ok((result, default_only))
 }
 
-/// The classes of javac's `membersClosure`: the class, its superclass's closure (`Object`'s for an
-/// interface), then its interfaces' closures from last to first. Shared supertypes repeat.
+/// First occurrence of each class in javac's membersClosure order.
 pub(crate) fn members_closure<'a>(classes: &'a Classes<'_>, class: &'a Class) -> Vec<&'a Class> {
-    fn visit<'a>(
-        classes: &'a Classes<'_>,
-        c: &'a Class,
-        active: &mut Vec<&'a str>,
-        out: &mut Vec<&'a Class>,
-    ) {
-        if active.contains(&c.name.as_str()) || active.len() > 64 {
-            return;
+    let mut out = vec![];
+    let mut seen = HashSet::default();
+    let mut pending = vec![class];
+    let find = |name: &str| classes.find(name).ok().flatten();
+    while let Some(c) = pending.pop() {
+        if !seen.insert(c.name.as_str()) {
+            continue;
         }
-        active.push(&c.name);
         out.push(c);
-        let find = |name: &str| classes.find(name).ok().flatten();
+        pending.extend(c.interfaces.iter().filter_map(|i| find(i)));
         if let Some(parent) = c.parent.as_deref().and_then(find) {
-            visit(classes, parent, active, out);
+            pending.push(parent);
         } else if c.flags & INTERFACE != 0
             && let Some(object) = find("java/lang/Object")
         {
-            visit(classes, object, active, out);
+            pending.push(object);
         }
-        for interface in c.interfaces.iter().rev().filter_map(|i| find(i)) {
-            visit(classes, interface, active, out);
-        }
-        active.pop();
     }
-    let mut out = vec![];
-    visit(classes, class, &mut vec![], &mut out);
     out
 }
