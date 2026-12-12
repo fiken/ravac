@@ -1016,6 +1016,18 @@ public class Gen extends AbstractProcessor {
         "Gen\n",
     )
     .unwrap();
+    for disabled in [false, true] {
+        let dest = if disabled { "disabled" } else { "automatic" };
+        let mut cmd = crate::common::ravac();
+        cmd.current_dir(&w.0).args(["-cp", "processors", "-Alabel=ran", "-d", dest]);
+        if disabled {
+            cmd.arg("-proc:none");
+        }
+        let result = cmd.arg("Main.java").output().unwrap();
+        let auto = !disabled && javac_major() < 23;
+        assert_eq!(result.status.success(), auto, "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(w.0.join(dest).join("result.txt").is_file(), auto);
+    }
     for (dest, mode, mut compiler) in [
         (
             "only",

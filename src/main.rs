@@ -345,7 +345,10 @@ fn run() -> Result<ExitCode> {
         lint.listener_messages.read(Path::new(&path))?;
     }
     let scratch;
-    if processing.enabled() {
+    let mut scanned = processing.discover(versions.latest)
+        .then(|| classpath::ClassPath::new(paths.clone(), versions.target));
+    if processing.enabled() || scanned.as_ref().is_some_and(|cp| cp.has_processor()) {
+        scanned = None;
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         scratch = processing::Scratch::new()?;
         let status = processing.run(&inputs, &dest, &scratch)?;
@@ -509,7 +512,8 @@ fn run() -> Result<ExitCode> {
         }
         source_roots.get_or_insert_with(Vec::new);
     }
-    let opening = classpath::ClassPath::spawn(paths, versions.target);
+    let scanned = scanned.filter(|_| module.is_none());
+    let opening = scanned.is_none().then(|| classpath::ClassPath::spawn(paths, versions.target));
     let warn = !lint.quiet && lint.enabled(lint::Category::Path, false);
     let check = |paths: &mut Vec<PathBuf>,
                  probe: &dyn classpath::PathProbe,
@@ -528,7 +532,7 @@ fn run() -> Result<ExitCode> {
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
     let class_path = || {
-        let mut class_path = opening.join();
+        let mut class_path = scanned.unwrap_or_else(|| opening.unwrap().join());
         let mut check = |paths: &mut Vec<PathBuf>, probe: &dyn classpath::PathProbe| {
             check(paths, probe, &mut path_warnings);
         };
