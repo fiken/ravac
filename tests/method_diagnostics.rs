@@ -1002,3 +1002,73 @@ fn raw_allocations_list_erased_inaccessible_constructors() {
     );
 }
 
+#[test]
+fn blank_final_writes_on_dead_and_abrupt_paths() {
+    let errors = compare_diagnostics(
+        "blank-final-abrupt-flow",
+        &[(
+            "Flow.java",
+            r#"class Flow {
+    void dead() {
+        final int i;
+        try { if (false) { i = 0; throw new Exception(); } } catch (Exception e) { i = 1; }
+    }
+    void normal() {
+        final int i;
+        try { if (false) i = 0; } catch (Exception e) { i = 1; }
+    }
+    void loop() {
+        final int i;
+        while (true) { if (true) break; else i = 0; }
+        i = 1;
+    }
+    void cleanup(boolean repeat) {
+        final int i;
+        do { try { break; } finally { i = 0; } } while (repeat);
+    }
+    void update() {
+        for (final int i; (i = 1) > 0; i = i + 1) break;
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.").count(), 4);
+}
+
+#[test]
+fn abrupt_cleanup_writes_reach_only_the_enclosing_loop_test() {
+    let errors = compare_diagnostics(
+        "blank-final-abrupt-cleanup",
+        &[(
+            "Cleanup.java",
+            r#"class Cleanup {
+    void label(boolean c) {
+        final int i;
+        do { l: { try { break l; } finally { i = 0; } } return; } while (c);
+    }
+    void switched(boolean c) {
+        final int i;
+        do {
+            switch (1) { default: try { break; } finally { i = 0; } }
+            throw new RuntimeException();
+        } while (c);
+    }
+    void abruptFinally(boolean c) {
+        final int i;
+        do { try { break; } finally { i = 0; if (c) return; else throw new RuntimeException(); } } while (c);
+    }
+    void whileLoop(boolean c) {
+        final int i;
+        while (c) { try { break; } finally { i = 0; } }
+    }
+    void forLoop(boolean c) {
+        final int i;
+        for (;c;) { try { break; } finally { i = 0; } }
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.").count(), 2);
+}

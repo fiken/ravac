@@ -343,6 +343,34 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
     }
 
+    pub(super) fn wildcard_bound_error(&mut self, result: &Type) -> Option<String> {
+        let Type::Parameterized(name, args) = result else {
+            return None;
+        };
+        if !args
+            .iter()
+            .any(|a| matches!(a, Type::Extends(t) if ivar(t).is_some()))
+        {
+            return None;
+        }
+        let class = self.classes.get(name).ok()?;
+        let (params, _) = formals(class.signature.as_deref()?)?;
+        let vars = types::bindings(self.classes, class, result).ok()?;
+        for ((_, bounds), arg) in params.iter().zip(args) {
+            if let Type::Extends(t) = arg
+                && let Some(i) = ivar(t)
+            {
+                for mut signature in bounds.iter().copied() {
+                    let bound = ty(&mut signature, &vars)?;
+                    if !is_object(&bound) && self.add_upper(i, bound).is_err() {
+                        return self.failure_message();
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// ‹R → T› for an invocation's return type, resolving R first where JLS 18.5.2.1
     /// requires it.
     pub(super) fn return_compatible(&mut self, r: &Type, t: &Type) -> std::result::Result<(), ReturnError> {

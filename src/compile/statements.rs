@@ -692,6 +692,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         } else {
+            if self.ends_in_abrupt_cleanup(body, &writes)
+                && !matches!(
+                    self.loop_constant(condition)?,
+                    Some(crate::constant::Constant::Bool(false))
+                )
+            {
+                self.check_loop_backedge(&writes_before, &writes)?;
+            }
             let mut diagnostics = Vec::new();
             let mut pool = Pool::default();
             let mut probe = self.type_probe(&mut pool);
@@ -716,6 +724,28 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.conditional = before;
         self.finish_break_target(falls)
+    }
+
+    /// The loop body ends in a `try` whose body is abrupt and whose finalizer writes a blank
+    /// final: AssignAnalyzer carries those writes to the back edge.
+    fn ends_in_abrupt_cleanup(&self, body: &[Statement], writes: &LoopWrites) -> bool {
+        fn ends_in_finally(body: &[Statement]) -> bool {
+            match body.last().map(|stmt| &stmt.kind) {
+                Some(Stmt::Finally(..)) => true,
+                Some(
+                    Stmt::Block(b)
+                    | Stmt::Locals(b)
+                    | Stmt::Labeled(_, _, b)
+                    | Stmt::Synchronized(_, b),
+                ) => ends_in_finally(b),
+                Some(Stmt::If(_, yes, no, _)) => ends_in_finally(yes) || ends_in_finally(no),
+                _ => false,
+            }
+        }
+        ends_in_finally(body)
+            && self.final_write_sites[writes.first_site..]
+                .iter()
+                .any(|site| site.in_abrupt_cleanup)
     }
 
     fn loop_statement(
@@ -743,9 +773,25 @@ impl<'a, 'p> Context<'a, 'p> {
             None
         };
         let before = std::mem::replace(&mut self.conditional, true);
-        if self.scoped(scope, |s| s.loop_body_and_updates(body, updates))? {
+        let test_writes = self.final_write_sites.len();
+        let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates))?;
+        if repeats {
             self.check_loop_backedge(&writes_before, &writes)?;
             self.back_edge(head)?;
+        } else {
+            if self.ends_in_abrupt_cleanup(body, &writes) {
+                self.check_loop_backedge(&writes_before, &writes)?;
+            }
+            if !updates.is_empty() {
+                // AssignAnalyzer still visits the updates after an abrupt loop body.
+                for i in writes.first_site..test_writes {
+                    let site = &self.final_write_sites[i];
+                    if updates.iter().any(|stmt| matches!(&stmt.kind, Stmt::Assign(Expr::Name(n, _), _) if n == &site.name))
+                    {
+                        self.assignment_error(AssignmentError::AssignedInLoop, &site.name.clone(), site.offset)?;
+                    }
+                }
+            }
         }
         self.conditional = before;
         self.truncate_locals(scope);
@@ -755,6 +801,10 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals = exit.taken;
         } else {
             self.impossible_loop_exit();
+            if repeats && let Some(exit) = &mut self.breaks.last_mut().unwrap().finals {
+                exit.local_writes
+                    .extend(self.finals.local_writes.iter().cloned());
+            }
         }
         let falls = self.finish_break_target(falls)?;
         // TransPatterns declares the bindings in a block around the loop, whose
@@ -786,6 +836,9 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         .filter(|&value| {
             let other = if value { no } else { yes };
+            if self.classes.compiler_level <= 21 && !self.probing_types && self.pool.emitting {
+                self.omit_dead_classes(other);
+            }
             if self.classes.compiler_level >= 24 {
                 analyzers::declares_no_class_with_lambdas(other)
             } else {

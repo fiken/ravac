@@ -819,6 +819,12 @@ pub(super) fn check_implementations<'a>(
     };
     let object = classes.find("java/lang/Object")?;
     let receiver = types::instance_type(classes, class)?;
+    let unimplemented = std::cell::OnceCell::new();
+    let first_unimplemented = || {
+        unimplemented
+            .get_or_init(|| clashes::first_unimplemented_abstract(classes, class, raw))
+            .clone()
+    };
     for owner in supers.iter().chain(interfaces) {
         for required in owner
             .methods
@@ -826,6 +832,13 @@ pub(super) fn check_implementations<'a>(
             .rev()
             .filter(|m| m.flags & (ABSTRACT | PRIVATE) == ABSTRACT)
         {
+            if flags & ABSTRACT == 0
+                && required.generic()
+                && matches!(required.ret, Type::Variable(..))
+                && let Some(message) = first_unimplemented()
+            {
+                return Ok(Implementations::Missing(message));
+            }
             let signature = required.descriptor();
             if bridges
                 .generated
@@ -1025,7 +1038,7 @@ pub(super) fn check_implementations<'a>(
                 }
                 // javac's `firstUnimplementedAbstract` decides; an invalid override in this
                 // class can leave the requirement without a bridge.
-                match clashes::first_unimplemented_abstract(classes, class, raw) {
+                match first_unimplemented() {
                     Some(message) => return Ok(Implementations::Missing(message)),
                     None => continue,
                 }

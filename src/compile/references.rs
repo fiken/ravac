@@ -2504,11 +2504,15 @@ impl<'a> Context<'a, '_> {
                 "compiler.err.invalid.mref: kindname.method, (compiler.misc.{reason})"
             ));
         }
+        let captured: Vec<_> = args
+            .iter()
+            .map(|arg| types::capture_at(self.classes, arg.clone(), CaptureSite::of(arg)))
+            .collect();
         match self.reference_inapplicable(
             (owner, receiver),
             &candidates,
             (name, explicit),
-            args,
+            &captured,
             &printed,
         ) {
             Ok(Some(message)) => match message.plain {

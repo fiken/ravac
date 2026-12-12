@@ -52,7 +52,20 @@ impl Parser<'_> {
                     } else if self.pattern_start() {
                         self.require_feature("pattern.switch", self.pos, 21);
                         let start = self.words[self.pos].0;
-                        CaseLabel::Pattern(self.pattern()?, start)
+                        let first = self.pos;
+                        let pattern = self.pattern()?;
+                        if self.source.compiler_release <= 21
+                            && matches!(pattern, Pattern::Bind(..))
+                            && self.words[first..self.pos]
+                                .windows(2)
+                                .any(|w| w[0].1 == ">" && w[1].1 == ".")
+                        {
+                            self.report_syntax_error(
+                                self.words[self.pos - 1].0,
+                                DeclarationError::IllegalStartOfType,
+                            );
+                        }
+                        CaseLabel::Pattern(pattern, start)
                     } else {
                         let start = self.words[self.pos].0;
                         let mut offset = start;

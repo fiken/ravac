@@ -1299,13 +1299,12 @@ impl Context<'_, '_> {
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         if let Some(info) = &mut info
             && default.is_none()
-            && let Some(group) = total_group
-            && group + 1 == switch.groups.len()
+            && total_group.is_some()
+            && let Some(group) = switch.groups.len().checked_sub(1)
+            && let Some(number) = info.numbers[group]
         {
-            // javac's `TransPatterns` turns the final unconditional pattern into the default.
-            if let Some(number) = info.numbers[group] {
-                info.keys.retain(|&(key, _)| key != number);
-            }
+            // TransPatterns uses the last pattern as default when a total label exists.
+            info.keys.retain(|&(key, _)| key != number);
             info.default = Some(group);
         }
         let unmatched = if direct.is_some() || indy {
@@ -2011,7 +2010,7 @@ impl Context<'_, '_> {
                 .flat_map(|g| &g.labels)
                 .any(|l| matches!(l, CaseLabel::Pattern(..)));
         if self.classes.source_level < 21
-            || !ty.reference() && !primitive
+            || !ty.reference() && !primitive && *ty != Type::Boolean
             || null_patterns
             || primitive_constants
         {
@@ -2827,6 +2826,9 @@ impl Context<'_, '_> {
                 std::mem::take(&mut info.labels),
             )?;
             self.code.load(slot, &ty)?;
+            if !ty.reference() && !self.primitive_type_switch() {
+                self.convert(&ty, &Type::Object("java/lang/Object".into()))?;
+            }
             self.code.load(index, &Type::Int)?;
             self.code.invoke_dynamic(call, -ty.width());
             let (edges, defaults) = self.code.integer_switch(&mut info.keys);

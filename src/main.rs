@@ -486,6 +486,14 @@ fn run() -> Result<ExitCode> {
         None => None,
     };
     if let Some((reader, _)) = &module_options.module {
+        if reader == "java.base" && module.is_some() && inputs.is_empty() {
+            let key = "compiler.err.no.java.lang";
+            lint.expected.report(Some(key));
+            let report = module::Report::failure(messages::error_line(draw_diagnostics, key, &[]));
+            let status = report.print(&mut lint);
+            lint.print_counts();
+            return Ok(lint.expected.finish(status));
+        }
         let reads_unnamed = module_options
             .reads
             .iter()

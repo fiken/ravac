@@ -473,28 +473,15 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
     code.load(2, &Type::Int)?;
     let mut keys: Vec<(i32, usize)> = (0..order.len()).map(|i| (i as i32, i)).collect();
     let (edges, defaults) = code.integer_switch(&mut keys);
-    let mut to_throw = vec![];
-    for (position, &index) in order.iter().enumerate() {
-        let name = names[index];
-        let case_edges: Vec<_> = edges
-            .iter()
-            .filter(|(g, _)| *g == position)
-            .map(|(_, e)| *e)
-            .collect();
-        code.land_switch(&case_edges, locals());
-        let mut next: Vec<usize> = vec![];
-        for case in cases.iter().filter(|c| c.implementation.2 == name) {
-            if !next.is_empty() {
-                let target = code.mark(locals());
-                for branch in next.drain(..) {
-                    code.patch_jump(branch, target)?;
-                }
-            }
-            code.load(0, &lambda)?;
-            code.indexed(0xb6, getter(pool, "getImplMethodKind", "I"), 0);
-            code.integer(i32::from(case.implementation.0), pool);
-            next.push(code.jump(0xa0, -2));
-            for (getter_name, value) in [
+    let exception = "java/lang/IllegalArgumentException";
+    let exception_type = pool.class(exception);
+    let kind = getter(pool, "getImplMethodKind", "I");
+    // Allocate the validation strings before unboxing adds method references to the pool.
+    let mut validations = vec![];
+    for &index in &order {
+        let mut group = vec![];
+        for case in cases.iter().filter(|c| c.implementation.2 == names[index]) {
+            let checks = [
                 ("getFunctionalInterfaceClass", &case.interface),
                 ("getFunctionalInterfaceMethodName", &case.method),
                 (
@@ -503,10 +490,36 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
                 ),
                 ("getImplClass", &case.implementation.1),
                 ("getImplMethodSignature", &case.implementation.3),
-            ] {
+            ]
+            .map(|(name, value)| (getter(pool, name, "Ljava/lang/String;"), pool.string(value)));
+            group.push((case, checks));
+        }
+        validations.push(group);
+    }
+    let mut to_throw = vec![];
+    for (position, group) in validations.into_iter().enumerate() {
+        let case_edges: Vec<_> = edges
+            .iter()
+            .filter(|(g, _)| *g == position)
+            .map(|(_, e)| *e)
+            .collect();
+        code.land_switch(&case_edges, locals());
+        let mut next: Vec<usize> = vec![];
+        for (case, checks) in group {
+            if !next.is_empty() {
+                let target = code.mark(locals());
+                for branch in next.drain(..) {
+                    code.patch_jump(branch, target)?;
+                }
+            }
+            code.load(0, &lambda)?;
+            code.indexed(0xb6, kind, 0);
+            code.integer(i32::from(case.implementation.0), pool);
+            next.push(code.jump(0xa0, -2));
+            for (method, string) in checks {
                 code.load(0, &lambda)?;
-                code.indexed(0xb6, getter(pool, getter_name, "Ljava/lang/String;"), 0);
-                code.ldc(pool.string(value));
+                code.indexed(0xb6, method, 0);
+                code.ldc(string);
                 code.indexed(0xb6, object_equals, -1);
                 next.push(code.jump(0x99, -1));
             }
@@ -537,8 +550,7 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
     for branch in to_throw {
         code.patch_jump(branch, end)?;
     }
-    let exception = "java/lang/IllegalArgumentException";
-    code.indexed(0xbb, pool.class(exception), 1);
+    code.indexed(0xbb, exception_type, 1);
     code.op(0x59, 1);
     code.ldc(pool.string("Invalid lambda deserialization"));
     code.indexed(

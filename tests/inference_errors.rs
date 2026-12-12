@@ -1632,3 +1632,76 @@ class B { void b() {} }
 "#;
     compare_diagnostics("erroneous-glb-capture", &[("T.java", source)], &[]);
 }
+
+#[test]
+fn wildcard_captures_in_recursive_bounds_and_exact_method_references() {
+    let errors = compare_diagnostics(
+        "inference-wildcard-captures",
+        &[(
+            "Box.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class Box<T> implements Comparable<Box<T>> {
+    public int compareTo(Box<T> other) { return 0; }
+    List<Number> get() { return null; }
+    void set(List<? extends Number> values) {}
+    static <U> void bind(Function<Box<?>, List<U>> get, BiConsumer<Box<?>, List<? extends U>> set) {}
+    static void test(List<Box<?>> wild, List<Box<String>> exact) {
+        Collections.sort(exact);
+        Collections.sort(wild);
+        bind(Box<?>::get, Box<?>::set);
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert!(errors.contains("compiler.misc.type.captureof"));
+    assert!(errors.contains("compiler.misc.invalid.mref"));
+}
+
+#[test]
+fn intersection_inherits_distinct_captures_for_the_implementation_and_interface() {
+    let errors = compare_diagnostics(
+        "intersection-wildcard-implementation",
+        &[(
+            "Bound.java",
+            r#"interface Marker {}
+interface Source<T extends Number> { T get(); }
+class Base<T extends Number> implements Source<T> {
+    public T get() { return null; }
+}
+class Valid<E extends Base<Integer> & Marker> {}
+class Bound<E extends Base<?> & Marker> {}"#,
+        )],
+        &[],
+    );
+    assert_eq!(
+        errors
+            .matches("compiler.err.override.incompatible.ret")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn lambdas_target_interfaces_with_recursively_bounded_parameters() {
+    let errors = compare_diagnostics(
+        "inference-recursive-functional-bound",
+        &[(
+            "T.java",
+            r#"import java.util.function.*;
+class T {
+    interface G<A, B extends Comparable<B>> { B get(A a); }
+    static <T, U extends Comparable<U>> U g(G<String, U> g) { return null; }
+    static <T extends Comparable<T>, U extends T> void k(Function<String, U> f, G<Integer, T> g) {}
+    void m() {
+        String a = g(s -> s);
+        Integer b = g(String::length);
+        k(s -> s, i -> "x");
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert!(errors.is_empty(), "{errors}");
+}

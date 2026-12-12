@@ -937,3 +937,24 @@ public class B {
         &[],
     );
 }
+
+#[test]
+fn a_source_package_hides_an_unexported_module_package() {
+    let errors = compare_diagnostics(
+        "source-package-hides-module-package",
+        &[
+            (
+                "jdk/internal/misc/Mine.java",
+                "package jdk.internal.misc;\npublic class Mine { Unsafe u; }",
+            ),
+            (
+                "q/Use.java",
+                r#"package q;
+import jdk.internal.misc.Unsafe;
+class Use { jdk.internal.misc.Mine m; Unsafe u; jdk.internal.misc.VM vm; }"#,
+            ),
+        ],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.cant.resolve").count(), 4);
+}

@@ -602,6 +602,7 @@ impl<'a> Parser<'a> {
         } else if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
             self.lambda()?
         } else if self.take("switch") {
+            illegal = true;
             Expr::Switch(self.switch(true)?)
         } else if matches!(self.peek(), "++" | "--") {
             let up = self.take("++");
@@ -921,7 +922,7 @@ impl<'a> Parser<'a> {
                 let base_issues = &self.checks.enter_issues[checks.enter..];
                 let ambiguous = base_issues.iter().any(|issue| issue.ambiguous_type());
                 let unresolved = base_issues.iter().any(|i| i.erroneous_type());
-                let variable_creation = !matches!(self.peek(), "[" | "@")
+                let variable_creation = !matches!(self.peek(), "[" | "@" | ".")
                     && self.invalid_variable_application(class_offset, &base);
                 if variable_creation {
                     base = "Ljava/lang/Object;".into();

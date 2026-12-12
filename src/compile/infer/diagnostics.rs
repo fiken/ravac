@@ -3,6 +3,63 @@
 use super::*;
 
 impl<'c, 'l> Solver<'c, 'l, '_> {
+    pub(super) fn recursive_upper_error(&self) -> Option<String> {
+        for (i, var) in self.vars.iter().enumerate() {
+            if var.upper.len() <= var.declared_upper_count
+                || !var
+                    .upper
+                    .iter()
+                    .skip(var.declared_upper_count)
+                    .any(wildcarded)
+            {
+                continue;
+            }
+            let mut recursive = false;
+            let bounds: Vec<_> = var
+                .upper
+                .iter()
+                .map(|t| {
+                    crate::syntax::map_inference(t, &mut |j| {
+                        if j as usize == i {
+                            recursive = true;
+                            None
+                        } else {
+                            self.vars[j as usize].eq.iter().find(|t| proper(t)).cloned()
+                        }
+                    })
+                })
+                .collect();
+            if !recursive {
+                continue;
+            }
+            let classes: Vec<_> = bounds
+                .iter()
+                .filter(|b| {
+                    b.class_name()
+                        .and_then(|n| self.classes.get(&n).ok())
+                        .is_some_and(|c| c.flags & INTERFACE == 0)
+                })
+                .map(|b| self.named(b))
+                .collect();
+            if classes.iter().any(|a| {
+                classes
+                    .iter()
+                    .any(|b| !self.assignable(a, b) && !self.assignable(b, a))
+            }) {
+                let upper = bounds
+                    .iter()
+                    .map(|t| self.show(t))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                return Some(format!(
+                    "(compiler.misc.incompatible.upper.bounds: {}, {upper})",
+                    var.name
+                ));
+            }
+        }
+        None
+    }
+
     /// The recorded bound failure as javac reports it (`Infer.reportBoundError`).
     pub(super) fn failure_message(&self) -> Option<String> {
         let lifted = self.lifted_from.is_some_and(|own| {
@@ -1077,6 +1134,18 @@ pub(in crate::compile) fn functional_bound_error<'e>(
                 }
                 let deferred = ctx.inexact_reference(base, name);
                 if !deferred {
+                    if let Ok((_, inputs, _)) = ctx.functional_signature(&param)
+                        && inputs.iter().any(|p| wildcarded(p) && !proper(p))
+                        && let Some(reason) =
+                            ctx.inferred_lambda_mismatch(arg, &solver.named(&param))
+                    {
+                        let vararg =
+                            method.flags & VARARGS != 0 && index + 1 >= method.params.len();
+                        return Some((
+                            false,
+                            argument_inference_error(&solver.vars, vararg, reason),
+                        ));
+                    }
                     let mut alone = solver.clone();
                     if alone.argument(ctx, arg, &param).is_some() {
                         let grounded = Solver::apply(&param, &alone.solve()?);

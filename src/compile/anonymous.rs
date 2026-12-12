@@ -402,6 +402,24 @@ impl<'a> Context<'a, '_> {
                 _ => ty.clone(),
             })
         } else if anon.diamond {
+            if self.classes.compiler_level <= 21 {
+                for arg in &args.values {
+                    if let Expr::Anonymous(name, site) = arg
+                        && let Ok(child) = self.classes.get(name)
+                        && child.anonymous.as_ref().is_some_and(|a| a.diamond)
+                        && let Ok(base) = self.classes.get(child.anonymous_parent())
+                        && base.flags & (INTERFACE | ABSTRACT) != 0
+                    {
+                        self.case_error(
+                            site.offset,
+                            BodyError::Invocation(format!(
+                                "compiler.err.abstract.cant.be.instantiated: {}",
+                                self.classes.qualified_name(&base.name)
+                            )),
+                        )?;
+                    }
+                }
+            }
             let enclosing = anon.diamond_outer.as_deref();
             let constructor_arguments = !args.values.is_empty()
                 || parent
@@ -1316,6 +1334,15 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {
+        if self.before_super
+            && self.lambda_site.is_some()
+            && self.classes.compiler_level <= 22
+            && class.local.is_some()
+            && class.flags & STATIC == 0
+            && class.enclosing.as_deref() == Some(&self.class.name)
+        {
+            return Ok(true);
+        }
         if class.outer_instance().is_none()
             || (!self.before_super
                 && (self.classes.compiler_level < 24 || self.class.enclosing.is_none()))

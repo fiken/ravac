@@ -558,7 +558,12 @@ impl<'a> Finder<'a, '_> {
         }
         self.signatures(&self.site, this, other)
             .is_some_and(|(mt, ot)| {
-                mt.subsignature(&ot) && (!check_result || returns::can_return(classes, &mt, &ot))
+                mt.subsignature(&ot)
+                    && (!check_result
+                        || (returns::can_return(classes, &mt, &ot)
+                            && !(other.1.generic()
+                                && !this.1.generic()
+                                && matches!(ot.result, Type::Variable(..)))))
             })
     }
 

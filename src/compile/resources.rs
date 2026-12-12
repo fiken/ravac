@@ -638,6 +638,7 @@ impl Context<'_, '_> {
             self.finals.merge(state.clone());
         }
         let cleanup_entry = self.finals.clone();
+        let finalizer_writes = self.final_write_sites.len();
         let falls = if empty {
             // Like javac, a `try` without code leaves only its finalizer.
             self.finalize(index, false)?
@@ -651,6 +652,11 @@ impl Context<'_, '_> {
             falls
         };
         let cleanup = self.resources.pop().unwrap();
+        if !normal && falls {
+            for site in &mut self.final_write_sites[finalizer_writes..] {
+                site.in_abrupt_cleanup = true;
+            }
+        }
         if falls {
             for event in body_exceptions {
                 self.escape(event)?;

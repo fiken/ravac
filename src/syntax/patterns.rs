@@ -280,6 +280,9 @@ impl Parser<'_> {
         let inferred = bare || nested && self.peek() == "var" && !var_record;
         if inferred && self.peek() == "var" {
             self.pos += 1;
+            while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                self.pos += 2;
+            }
         }
         let missing_type =
             self.peek() == "(" || nested && !inferred && matches!(self.peek(), "," | ")");

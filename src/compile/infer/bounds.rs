@@ -380,6 +380,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // javac checks the new bound against the proper ones before the bounds it derives
         // for other variables are incorporated.
         let proper_first = proper(&t) && self.proper_first;
+        // Capture before projecting the equality type through a recursive lower wildcard.
+        let captured = (wildcarded(&t) && proper(&t))
+            .then(|| types::capture_at(self.classes, t.clone(), CaptureSite::part(&t, a)));
+        let upper_source = |u: &Type| {
+            if let Some(source) = &captured
+                && u.direct_arguments()
+                    .iter()
+                    .any(|arg| matches!(arg, Type::Super(b) if ivar(b) == Some(a)))
+            {
+                source
+            } else {
+                &t
+            }
+        };
         for pass in [true, false].into_iter().filter(|_| proper_first) {
             let ordered = |bounds: &Bounds| -> Vec<Type> {
                 bounds
@@ -399,7 +413,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in ordered(&var.upper) {
-                self.bound_subtype(&t, &u)
+                self.bound_subtype(upper_source(&u), &u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }
@@ -415,7 +429,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Lower))?;
             }
             for u in &var.upper {
-                self.bound_subtype(&t, u)
+                self.bound_subtype(upper_source(u), u)
                     .or_else(|()| self.bound_error(a, Bound::Eq, Bound::Upper))?;
             }
         }

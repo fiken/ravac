@@ -250,6 +250,15 @@ impl<'a> Parser<'a> {
                 "final" => FINAL,
                 "abstract" => ABSTRACT,
                 "strictfp" => STRICTFP,
+                "static"
+                    if (!annotations.parsed.is_empty() || flags != 0)
+                        && matches!(
+                            self.words[self.pos + 1].1,
+                            "class" | "interface" | "enum" | "record"
+                        ) =>
+                {
+                    STATIC
+                }
                 _ => break,
             };
             if flags & flag != 0
@@ -366,7 +375,9 @@ impl<'a> Parser<'a> {
                 LocalNameConflict::Shadowed(t.binary.clone())
             }
         });
-        let static_local = annotation || matches!(self.peek(), "record" | "enum" | "interface");
+        let static_local = flags & STATIC != 0
+            || annotation
+            || matches!(self.peek(), "record" | "enum" | "interface");
         let generic_outer = (!static_local
             && self.type_variables.values().any(|v| v.class_parameter))
         .then(|| self.words[self.pos + 2 + usize::from(annotation)].1 == "<");
@@ -379,7 +390,7 @@ impl<'a> Parser<'a> {
         let imports = self.imports.clone();
         let variables = self.type_variables.clone();
         let hidden = self.static_type_variables.len();
-        if annotation || matches!(self.peek(), "record" | "enum" | "interface") {
+        if static_local {
             flags |= STATIC;
             self.static_type_variables
                 .extend(self.type_variables.drain().map(|(name, _)| name));
@@ -397,6 +408,7 @@ impl<'a> Parser<'a> {
         class.hierarchy_sites.as_mut().unwrap().start = start;
         class.member_name = None;
         class.local = Some(Box::new(LocalClass {
+            omitted: Default::default(),
             name_conflict,
             initializer: initializer_lambda.map(|init| {
                 if init.field.is_some() && self.lambda_names.len() > init.outer_lambdas {

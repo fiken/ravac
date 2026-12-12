@@ -146,9 +146,10 @@ impl OverrideProblem {
             Self::Return | Self::UncheckedReturn => {
                 let a = m.signature(classes, receiver).unwrap();
                 let b = p.signature(classes, receiver).unwrap();
-                let actual = a.types_text(classes, std::slice::from_ref(&a.result));
+                let mut printer = crate::diagnostics::TypePrinter::new(classes);
+                let actual = a.restore_names(printer.print(&a.result));
                 let names = if a.names.len() == b.names.len() { a } else { b };
-                let expected = names.types_text(classes, std::slice::from_ref(&b.result));
+                let expected = names.restore_names(printer.print(&b.result));
                 if unchecked {
                     if raw {
                         return format!(

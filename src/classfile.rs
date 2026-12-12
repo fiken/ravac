@@ -1336,7 +1336,7 @@ fn directly_nested<'c>(class: &Class, classes: &'c Classes<'_>) -> Vec<&'c Class
         .iter()
         .rev()
         .filter_map(|name| classes.find(name).ok().flatten())
-        .filter(|c| c.enclosing.as_ref() == Some(&class.name))
+        .filter(|c| c.enclosing.as_ref() == Some(&class.name) && !classes.omitted(c))
         .collect()
 }
 
@@ -1394,6 +1394,9 @@ fn enter_inner<'c: 'a, 'a>(
     let Some(outer) = &class.enclosing else {
         return;
     };
+    if classes.omitted(class) {
+        return;
+    }
     enter_inner(outer, classes, seen, nested);
     nested.push(class);
 }
@@ -2209,16 +2212,18 @@ fn nesting_attributes(
             list_nested(host, classes, &mut listed);
             let mut seen = HashSet::default();
             listed.retain(|c| seen.insert(&c.name));
-            let mut members = vec![];
-            count(&mut members, listed.len() + usize::from(host_map.is_some()))?;
-            if let Some(map) = host_map {
-                u2(&mut members, pool.class(&map.name));
+            if !listed.is_empty() || host_map.is_some() {
+                let mut members = vec![];
+                count(&mut members, listed.len() + usize::from(host_map.is_some()))?;
+                if let Some(map) = host_map {
+                    u2(&mut members, pool.class(&map.name));
+                }
+                for nested in listed {
+                    u2(&mut members, pool.class(&nested.name));
+                }
+                attribute(nest, pool.utf("NestMembers"), members)?;
+                n += 1;
             }
-            for nested in listed {
-                u2(&mut members, pool.class(&nested.name));
-            }
-            attribute(nest, pool.utf("NestMembers"), members)?;
-            n += 1;
         }
     }
     Ok(n)

@@ -596,6 +596,12 @@ impl<'a> Context<'a, '_> {
                 return Ok(None);
             };
             if !matches!(ty, Type::Object(_)) {
+                if owner.name == self.class.name
+                    && bound.class_name().as_deref() != Some(&owner.name)
+                    && ty == owner.declaration_type()
+                {
+                    continue;
+                }
                 inferred = ty;
                 break;
             }

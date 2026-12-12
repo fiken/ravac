@@ -239,6 +239,9 @@ fn diamond_uncached(
                 continue;
             }
             let mut solver = Solver::new(ctx.classes);
+            if ctor.generic() {
+                solver.fresh_prefix = Some(super::fresh_prefix(""));
+            }
             let mut sig = solver.constructor_type(owner, Some(ctor), enclosing)?;
             if expand {
                 calls::expand_varargs(&mut sig.params, args.len())?;
@@ -376,6 +379,35 @@ fn diamond_uncached(
             only_bound_failures = false;
             continue;
         };
+        for (arg, param) in args.iter().zip(&sig.params) {
+            if let Expr::MethodReference(base, name, _, _) = arg
+                && ctx.inexact_reference(base, name)
+                && let Ok((_, inputs, _)) = ctx.functional_signature(param)
+            {
+                let indices = input_variables(&inputs);
+                let partial = crate::syntax::map_inference(param, &mut |i| {
+                    indices
+                        .contains(&(i as usize))
+                        .then(|| values[i as usize].clone())
+                });
+                if !indices.is_empty()
+                    && !proper(&partial)
+                    && checked.ill_formed_target(ctx, &partial, true)
+                {
+                    let diamond = ctx.classes.qualified_name(&owner.name);
+                    let names = checked
+                        .vars
+                        .iter()
+                        .map(|v| v.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let formal = checked.show(&partial);
+                    return Some(Err(format!(
+                        "compiler.err.prob.found.req: (compiler.misc.cant.apply.diamond.1: (compiler.misc.diamond: {diamond}), (compiler.misc.infer.no.conforming.assignment.exists: {names}, (compiler.misc.no.suitable.functional.intf.inst: {formal})))"
+                    )));
+                }
+            }
+        }
         // A poly argument can make a declared bound hold only by unchecked conversion.
         let unchecked = unchecked
             || !anonymous

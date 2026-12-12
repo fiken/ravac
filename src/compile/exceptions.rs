@@ -310,7 +310,12 @@ impl Context<'_, '_> {
         let normal = normal?;
         let thrown = std::mem::replace(&mut self.thrown, enclosing).unwrap();
         let mut handled = vec![false; thrown.len()];
-        let writes = self.protected_writes.pop().unwrap();
+        let mut writes = self.protected_writes.pop().unwrap();
+        if normal {
+            writes
+                .local_writes
+                .extend(self.finals.local_writes.iter().cloned());
+        }
         let empty = self.code.empty_since(start);
         let checkpoint = empty.then(|| self.pool.checkpoint());
         let outer_discard = self.discarded_catch;

@@ -51,6 +51,7 @@ pub struct RecordComponent {
 
 #[derive(Default)]
 pub struct Anonymous {
+    pub omitted: std::cell::Cell<bool>,
     pub first_argument: Option<usize>,
     pub qualified: bool,
     pub diamond: bool,
@@ -137,6 +138,7 @@ pub(super) struct RecordConstructor {
 
 #[derive(Default)]
 pub struct LocalClass {
+    pub omitted: std::cell::Cell<bool>,
     pub name_conflict: Option<LocalNameConflict>,
     pub initializer: Option<LocalInitializer>,
     pub bindings: std::cell::OnceCell<Vec<Capture>>,

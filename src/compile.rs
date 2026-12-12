@@ -364,6 +364,7 @@ struct LoopWrites {
 }
 
 struct FinalWriteSite {
+    in_abrupt_cleanup: bool,
     field: bool,
     name: String,
     offset: Option<usize>,
@@ -2501,6 +2502,16 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, reverse)?;
         let before = otherwise.taken;
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
+        if self.classes.compiler_level <= 21
+            && !self.probing_types
+            && self.pool.emitting
+            && let Some(value) = self.lowered_condition(condition)?
+        {
+            self.omit_dead_classes(&[Statement {
+                offset: None,
+                kind: Stmt::Eval(if value { no } else { yes }.clone()),
+            }]);
+        }
         let pruned = if self.classes.compiler_level >= 24 {
             self.lowered_condition(condition)?
                 .filter(|&value| {
@@ -3600,6 +3611,18 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(Member::Missing);
         };
+        if let Some(site) = offset
+            && field.flags & STATIC != 0
+            && receiver_type
+                .as_ref()
+                .and_then(Type::intersection_bounds)
+                .is_some()
+            && !self.classes.is_subtype(&qualifier.name, &owner.name)?
+            && !self.type_accessible(owner)?
+        {
+            let at = receiver.and_then(Expr::member_offset).unwrap_or(site);
+            self.case_error(at, BodyError::inaccessible_type(self.classes, owner))?;
+        }
         if owner.source.is_none()
             && let Some(site) = offset
             && let Some(name) = self.classes.bad_signature_type(&field.ty)?
@@ -7242,6 +7265,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.assignment_error(AssignmentError::AlreadyAssigned, name, offset)?;
         } else if self.lambda_site.is_some() {
             self.final_write_sites.push(FinalWriteSite {
+                in_abrupt_cleanup: false,
                 field: true,
                 name: name.into(),
                 offset,
@@ -7259,6 +7283,7 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.finals.local_writes.insert(name.to_owned());
         if blank_final && first {
             self.final_write_sites.push(FinalWriteSite {
+                in_abrupt_cleanup: false,
                 field: false,
                 name: name.into(),
                 offset,
@@ -7266,6 +7291,10 @@ impl<'a, 'p> Context<'a, 'p> {
             });
         }
         if first {
+            // A dead arm starts with every variable definitely assigned.
+            if !self.finals.unassigned.contains(name) {
+                return Ok(());
+            }
             for writes in &mut self.protected_writes {
                 writes.local_writes.insert(name.to_owned());
             }

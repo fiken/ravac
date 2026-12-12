@@ -125,7 +125,7 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// Reduces ‹arg → F› for a lambda expression or method reference (JLS 18.2.1).
     pub(super) fn functional(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
-        if self.ill_formed_target(ctx, f) {
+        if self.ill_formed_target(ctx, f, false) {
             return None;
         }
         let resolved;
@@ -142,7 +142,9 @@ impl<'e> Solver<'_, '_, 'e> {
 
     /// javac's descriptor lookup checks the target with the inference variables as their
     /// declared type variables, before inference.
-    fn ill_formed_target(&self, ctx: &Context<'_, '_>, f: &Type) -> bool {
+    /// `partial`: some arguments are already instantiated, so the rest keep bounds that mention
+    /// other inference variables.
+    pub(super) fn ill_formed_target(&self, ctx: &Context<'_, '_>, f: &Type, partial: bool) -> bool {
         let Type::Parameterized(_, args) = f else {
             return false;
         };
@@ -162,7 +164,8 @@ impl<'e> Solver<'_, '_, 'e> {
             };
             Some(Type::Variable(var.name.clone().into(), bound.into()))
         });
-        grounded && check_type(&declared, ctx.classes).is_err()
+        (grounded || partial && args.iter().any(proper))
+            && check_type(&self.named(&declared), ctx.classes).is_err()
     }
 
     /// ‹arg →throws F›: checked exceptions thrown by the body bound the inference

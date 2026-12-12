@@ -4218,7 +4218,19 @@ impl<'a> Context<'a, '_> {
                 {
                     continue;
                 }
-                if errors.reference_bound_checks.contains(&candidate) {
+                if errors.reference_bound_checks.contains(&candidate)
+                    || method.generic()
+                        && !method.fixed_parameters
+                        && args.iter().enumerate().any(|(i, arg)| {
+                            matches!(arg, Expr::MethodReference(..))
+                                && method.inferred_parameter(i)
+                                && method.params.get(i).is_some_and(|t| {
+                                    t.direct_arguments()
+                                        .iter()
+                                        .any(|a| a.direct_wildcard().is_some())
+                                })
+                        })
+                {
                     let inputs = args
                         .iter()
                         .zip(actual.as_slice())

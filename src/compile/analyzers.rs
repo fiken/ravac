@@ -540,6 +540,69 @@ impl<'a> Context<'a, '_> {
     }
 }
 
+impl Context<'_, '_> {
+    /// javac 21's `Lower` drops a dead branch with the classes it declares.
+    pub(super) fn omit_dead_classes(&self, statements: &[Statement]) {
+        let mut found = vec![];
+        dead_classes(statements, &mut found);
+        for name in found {
+            let Ok(class) = self.classes.get(&name) else {
+                continue;
+            };
+            if let Some(anon) = &class.anonymous {
+                anon.omitted.set(true);
+            } else if let Some(local) = &class.local {
+                local.omitted.set(true);
+            }
+        }
+    }
+}
+
+/// Anonymous and local classes in `statements`, outside lambda bodies: `LambdaToMethod` moved
+/// those to methods before `Lower`.
+fn dead_classes(statements: &[Statement], found: &mut Vec<String>) {
+    for stmt in statements {
+        let mut stmt = stmt.clone();
+        statement_exprs(&mut stmt, &mut |e| match e {
+            Expr::Anonymous(name, _) => found.push(name.clone()),
+            Expr::Switch(switch) => {
+                for group in &switch.groups {
+                    dead_classes(&group.body, found);
+                }
+            }
+            _ => {}
+        });
+        match &stmt.kind {
+            Stmt::LocalClass(name) => found.push(name.clone()),
+            Stmt::Synchronized(_, b)
+            | Stmt::Resource(_, _, b, _)
+            | Stmt::ForEach(_, _, b)
+            | Stmt::Labeled(_, _, b)
+            | Stmt::DoWhile(b, _)
+            | Stmt::Locals(b)
+            | Stmt::Block(b)
+            | Stmt::For(b)
+            | Stmt::StaticBlock(_, _, b) => dead_classes(b, found),
+            Stmt::Try(b, catches) => {
+                dead_classes(b, found);
+                for catch in catches {
+                    dead_classes(&catch.body, found);
+                }
+            }
+            Stmt::Finally(a, b, _) | Stmt::Loop(_, a, b, _) | Stmt::If(_, a, b, _) => {
+                dead_classes(a, found);
+                dead_classes(b, found);
+            }
+            Stmt::Switch(switch) => {
+                for group in &switch.groups {
+                    dead_classes(&group.body, found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// javac's `Lower.noClassDefIn`: `statements` declare no local or anonymous class.
 pub(super) fn declares_no_class(statements: &[Statement]) -> bool {
     let mut found = vec![];

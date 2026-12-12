@@ -159,7 +159,10 @@ fn invocation(
     {
         let mut attempt = solver.clone();
         attempt.failure = None;
-        if let Some(id) = ivar(&result_type)
+        if let Some(error) = attempt.wildcard_bound_error(&result_type) {
+            forced_target = true;
+            target_error = Some(error);
+        } else if let Some(id) = ivar(&result_type)
             && solver.incomplete_bound(id).is_some()
             && solver.vars[id]
                 .eq
@@ -179,6 +182,9 @@ fn invocation(
             target_values = Some(values);
         } else if let Err(error) = attempt.return_compatible(&result_type, target) {
             target_error = Some(attempt.result_mismatch(error, &result_type, target, false));
+        } else if let Some(error) = attempt.recursive_upper_error() {
+            forced_target = true;
+            target_error = Some(error);
         } else if let (Some(values), solved_unchecked) = {
             // javac checks the instantiations against their bounds with the call's warner.
             let returned = std::mem::take(&mut attempt.unchecked);
@@ -945,6 +951,9 @@ pub(super) fn argument_target_uncached(
         return None;
     }
     let f = param_for(index)?;
+    if method.name == "<init>" && proper(&f) && matches!(f, Type::Parameterized(..)) {
+        return Some(f);
+    }
     let bare_branch = ivar(&f).is_some() && functional_branch(arg);
     for (j, actual) in prefix.iter().enumerate() {
         solver.argument_compatible(actual, &param_for(j)?).ok()?;

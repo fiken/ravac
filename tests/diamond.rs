@@ -1155,3 +1155,27 @@ public class Main implements Mappers<String> {
         &["demo/Main", "demo/Main$Box", "demo/Mappers", "demo/D", "demo/Nodes"],
     );
 }
+
+#[test]
+fn constructor_with_independent_recursive_bound_preserves_lambda_input() {
+    let result = compare_program(
+        "diamond-recursive-constructor",
+        r#"package demo;
+import java.util.*;
+class Main {
+    record Item<T>(T value) {}
+    static class Order<T extends CharSequence> {
+        final Comparator<Item<T>> cmp;
+        <U extends Comparable<U>> Order(Comparator<Item<T>> cmp) { this.cmp = cmp; }
+    }
+    public static void main(String[] args) {
+        List<Order<String>> orders = List.of(
+            new Order<>(Comparator.comparing((Item<String> i) -> i.value().length())),
+            new Order<String>(Comparator.comparing(i -> i.value().length())));
+        for (Order<String> order : orders)
+            System.out.println(order.cmp.compare(new Item<>("a"), new Item<>("bb")));
+    }
+}"#,
+    );
+    assert_eq!(result, b"-1\n-1\n");
+}

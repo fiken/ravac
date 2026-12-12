@@ -1918,7 +1918,7 @@ impl<'a> Classes<'a> {
 
     /// javac can load a member type directly from a class file during simple name lookup.
     pub fn package_type_flags(&self, name: &str, mode: PackageLookup) -> Result<Option<u16>> {
-        if self.hidden_sources.contains(name) {
+        if self.hidden_sources.contains(name) || self.hidden_by_source_package(name) {
             return Ok(None);
         }
         Ok(self
@@ -2140,6 +2140,29 @@ impl<'a> Classes<'a> {
         } else {
             packages.direct.contains(package)
         }
+    }
+
+    /// A source package hides a module's unexported package of the same name: javac then sees
+    /// only the source classes there.
+    fn hidden_by_source_package(&self, name: &str) -> bool {
+        name.rsplit_once('/').is_some_and(|(package, simple)| {
+            let top = simple.split('$').next().unwrap_or(simple);
+            self.source_package(package, false)
+                && !self.headers.contains_key(name)
+                && !self.headers.contains_key(&format!("{package}/{top}"))
+                && self.source_class(name).is_none()
+                && self.libraries.check_package(package).is_err()
+        })
+    }
+
+    pub fn check_package(&self, package: &str) -> Result<()> {
+        self.libraries.check_package(package).or_else(|err| {
+            if self.source_package(package, false) {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        })
     }
 
     pub fn has_source_package(&self, package: &str) -> bool {
@@ -2725,6 +2748,22 @@ impl<'a> Classes<'a> {
             .or_else(|| self.recovered_supers.get(name))
             .ok_or_else(|| format!("unknown class '{name}'"))
     }
+    /// javac's `Lower` dropped the class, or one enclosing it, with a dead branch.
+    pub fn omitted(&self, class: &Class) -> bool {
+        let mut class = class;
+        loop {
+            if class.anonymous.as_ref().is_some_and(|a| a.omitted.get())
+                || class.local.as_ref().is_some_and(|l| l.omitted.get())
+            {
+                return true;
+            }
+            match class.enclosing.as_deref().map(|outer| self.find(outer)) {
+                Some(Ok(Some(outer))) => class = outer,
+                _ => return false,
+            }
+        }
+    }
+
     pub fn source_class(&self, name: &str) -> Option<&Class> {
         self.source.get(name).copied()
     }
@@ -3573,11 +3612,15 @@ fn decode(
                 }
             }
         } else if name == "RuntimeVisibleAnnotations" || name == "RuntimeInvisibleAnnotations" {
-            if historical_signature && name == "RuntimeInvisibleAnnotations" {
+            if name == "RuntimeInvisibleAnnotations" {
                 class.annotations.extend(marker_annotation(
                     data,
                     &pool,
-                    crate::lint::preview::SIGNATURE_ANNOTATION,
+                    if historical_signature {
+                        crate::lint::preview::SIGNATURE_ANNOTATION
+                    } else {
+                        crate::lint::preview::PREVIEW_ANNOTATION
+                    },
                     "reflective",
                 )?);
             }

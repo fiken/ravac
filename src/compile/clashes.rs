@@ -657,6 +657,17 @@ pub(crate) fn bound_conflict(
             }
         }
     }
+    // An inherited interface method sees a separate capture of the class bound.
+    let inherited_receiver = if has_class && bounds.iter().any(|b| b.direct_wildcard().is_some()) {
+        Some(Type::Intersection(
+            bounds
+                .iter()
+                .map(|b| types::capture_at(classes, b.clone(), CaptureSite::part(b, 1)))
+                .collect(),
+        ))
+    } else {
+        None
+    };
     let receiver = Type::Intersection(types);
     let inheritance = Inheritance {
         classes,
@@ -669,6 +680,11 @@ pub(crate) fn bound_conflict(
     };
     let mut best = None;
     for group in groups.members.iter().filter(|group| group.len() > 1) {
+        if let Some(inherited) = &inherited_receiver {
+            for member in group.iter().filter(|m| m.owner.flags & INTERFACE != 0) {
+                member.signature(classes, inherited);
+            }
+        }
         if let Some(issue) = inheritance
             .inherited_problem(group, 0, true)
             .or_else(|| inheritance.defaults(group).map(Into::into))

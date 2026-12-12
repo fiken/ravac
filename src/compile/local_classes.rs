@@ -88,6 +88,7 @@ impl<'a> Context<'a, '_> {
             for member in group {
                 if let Some(output) =
                     compile(member, self.classes, self.diagnostics.as_deref_mut())?
+                    && !self.classes.omitted(member)
                 {
                     self.classes
                         .local_outputs

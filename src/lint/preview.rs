@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 /// Marker in javac's historical platform signatures (ct.sym).
 pub(crate) const SIGNATURE_ANNOTATION: &str = "jdk/internal/PreviewFeature+Annotation";
 
+pub(crate) const PREVIEW_ANNOTATION: &str = "jdk/internal/javac/PreviewFeature";
+
 pub(crate) fn reflective(
     classes: &crate::classpath::Classes<'_>,
     annotations: &[crate::annotation::Annotation],
     owner: &str,
 ) -> Option<bool> {
-    let annotation = annotations
-        .iter()
-        .find(|a| a.name == SIGNATURE_ANNOTATION)?;
+    let annotation = annotations.iter().find(|a| {
+        a.name == SIGNATURE_ANNOTATION
+            || a.name == PREVIEW_ANNOTATION && a.offset.is_none() && !classes.preview
+    })?;
     if classes
         .system_modules()
         .is_ok_and(|m| m.participates_in_preview(owner))

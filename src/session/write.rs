@@ -45,6 +45,9 @@ impl<'u> Outputs<'u, '_> {
                 continue;
             }
             if let Some(anonymous) = &class.anonymous {
+                if classes.omitted(class) {
+                    continue;
+                }
                 let output = anonymous
                     .bytecode
                     .get()
@@ -251,6 +254,9 @@ impl<'u> Streaming<'u> {
             }
         }
         for &class in anonymous {
+            if classes.omitted(class) {
+                return;
+            }
             match slot(class).map(|slot| slot.borrow_mut()) {
                 Some(mut slot) if slot.is_some() => {
                     let output = slot.as_mut().unwrap();
@@ -372,6 +378,9 @@ impl<'u, 'd> ChildOutputs<'u, 'd> {
         let mut entries = self.compiled.remove(&file).unwrap_or_default();
         entries.extend(self.local.remove(&file).unwrap_or_default());
         for &class in self.anonymous.get(&file).into_iter().flatten() {
+            if classes.omitted(class) {
+                continue;
+            }
             match class
                 .anonymous
                 .as_ref()
