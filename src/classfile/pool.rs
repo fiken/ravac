@@ -115,25 +115,6 @@ impl ConstantPool {
         })
     }
 
-    /// Renames lambda methods in the bootstrap methods and the Utf8 entries.
-    pub(super) fn rename_lambdas(&mut self, renames: &HashMap<String, String>) {
-        self.bootstraps = std::mem::take(&mut self.bootstraps)
-            .into_iter()
-            .map(|bootstrap| bootstrap.renamed(renames))
-            .collect();
-        let mut renamed = vec![];
-        for (index, item) in self.items.iter_mut().enumerate() {
-            if let Constant::Utf8(text) = item
-                && let Some(name) = renames.get(&**text)
-            {
-                self.utf_indices.remove(&**text);
-                *text = name.as_str().into();
-                renamed.push((text.clone(), (index + 1) as u16));
-            }
-        }
-        self.utf_indices.extend(renamed);
-    }
-
     /// Notes the bootstrap methods `code` uses, through `invokedynamic` and `ldc` of a dynamic
     /// constant.
     pub(super) fn note_bootstrap_uses(&mut self, code: &[u8]) {

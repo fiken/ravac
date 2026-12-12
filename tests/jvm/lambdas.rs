@@ -761,3 +761,26 @@ fn pruned_lambdas_leave_no_deduplication_candidates() {
         assert_eq!(crate::common::execute(&w.0).stdout, b"1");
     }
 }
+
+#[test]
+fn lambda_renumbering_preserves_literals_and_unrelated_members() {
+    compare_program(
+        "lambda-names",
+        r#"package demo;
+        class Helper {
+            static void lambda$new$0() { System.out.print("ok"); }
+        }
+        class Main {
+            static Runnable a = () -> {};
+            Runnable b = () -> {};
+            public static void main(String[] args) {
+                System.out.print("lambda$new$0");
+                Helper.lambda$new$0();
+                Runnable r = Helper::lambda$new$0;
+                r.run();
+                a.run();
+                new Main().b.run();
+            }
+        }"#,
+    );
+}
