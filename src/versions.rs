@@ -79,7 +79,8 @@ impl<'a> VersionOptions<'a> {
         Ok(())
     }
 
-    pub fn release_conflicts(&self, system: bool) -> Option<ExitCode> {
+    /// Reports the options `--release` excludes, like javac's `handleReleaseOptions`.
+    pub fn release_conflicts(&self, system: bool) -> bool {
         let mut conflict = false;
         for (option, present) in [
             ("--source", self.source.is_some()),
@@ -92,7 +93,7 @@ impl<'a> VersionOptions<'a> {
                 conflict = true;
             }
         }
-        conflict.then(|| ExitCode::from(2))
+        conflict
     }
 
     pub fn resolve(
@@ -105,11 +106,6 @@ impl<'a> VersionOptions<'a> {
         messages: &mut Vec<String>,
     ) -> Result<Versions, ExitCode> {
         let invalid = ExitCode::from(2);
-        if self.release.is_some()
-            && let Some(code) = self.release_conflicts(system)
-        {
-            return Err(code);
-        }
         let source = self
             .source
             .map(|s| s.0)
@@ -122,14 +118,19 @@ impl<'a> VersionOptions<'a> {
             .unwrap_or(self.latest);
         let minimum = if source < 4 { 1 } else { source };
         if target < minimum {
-            if !lint.quiet {
+            let chosen = self.target.unwrap().1;
+            if self.latest >= 24 {
+                let default = self.latest.to_string();
+                let (key, release) = match self.source {
+                    Some((_, s)) => ("compiler.err.source.target.conflict", s),
+                    None => ("compiler.err.target.default.source.conflict", default.as_str()),
+                };
+                messages.push(messages::error_line(raw, key, &[&release, &chosen]));
+            } else if !lint.quiet {
                 let required = name(minimum);
                 let (key, release) = match self.source {
                     Some((_, s)) => ("compiler.warn.source.target.conflict", s),
-                    None => (
-                        "compiler.warn.target.default.source.conflict",
-                        self.target.unwrap().1,
-                    ),
+                    None => ("compiler.warn.target.default.source.conflict", chosen),
                 };
                 messages.push(messages::warning_line(raw, None, key, &[&release, &required]));
             }
@@ -145,7 +146,8 @@ impl<'a> VersionOptions<'a> {
             let latest = self.latest;
             if source != latest {
                 let key = "compiler.err.preview.not.latest";
-                messages.push(messages::error_line(raw, key, &[&source, &latest]));
+                let chosen = self.source.map_or(source.to_string(), |s| s.1.to_owned());
+                messages.push(messages::error_line(raw, key, &[&chosen, &latest]));
                 return Err(invalid);
             }
         }
@@ -175,7 +177,7 @@ impl<'a> VersionOptions<'a> {
             let s = name(source);
             if self.latest >= 24 {
                 let detail = match self.target {
-                    Some(_) => {
+                    Some((_, target)) => {
                         frag!(raw, &format!("compiler.misc.{key}.with.target"), s, target)
                     }
                     None => frag!(raw, &format!("compiler.misc.{key}"), s),

@@ -120,7 +120,7 @@ public class Main {
     assert_eq!(rejected.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&rejected.stderr),
-        "error: release version 26 not supported\n"
+        "error: release version 26 not supported\nUsage: javac <options> <source files>\nuse --help for a list of possible options\n"
     );
 }
 

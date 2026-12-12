@@ -716,10 +716,21 @@ strictfp class Main {
 fn version_option_diagnostics_and_exit_codes() {
     let w = Workspace::new("version-options");
     fs::write(w.0.join("A.java"), "class A {}").unwrap();
-    let conflict = format!(
-        "- compiler.warn.target.default.source.conflict: 1.8, {}\n",
-        javac_major()
-    );
+    let usage = "Usage: javac <options> <source files>\nuse --help for a list of possible options\n";
+    let (conflict, explicit_conflict) = if javac_major() >= 24 {
+        (
+            format!("- compiler.err.target.default.source.conflict: {}, 1.8\n", javac_major()),
+            "- compiler.err.source.target.conflict: 1.8, 1.7\n",
+        )
+    } else {
+        (
+            format!("- compiler.warn.target.default.source.conflict: 1.8, {}\n", javac_major()),
+            "- compiler.warn.source.target.conflict: 1.8, 8\n",
+        )
+    };
+    let release_conflict =
+        format!("error: option --target cannot be used together with --release\n{usage}");
+    let invalid_source = format!("error: invalid source release: 1.11\n{usage}");
     let (boot_detail, system_detail) = if javac_major() >= 24 {
         (
             ", (compiler.misc.source.no.bootclasspath: 8)",
@@ -738,22 +749,14 @@ fn version_option_diagnostics_and_exit_codes() {
         ("-source 16 --target=16", 0, system.as_str()),
         ("-source 1.8 -target 8 -Werror -Xlint:-options", 0, ""),
         ("--target=1.8", 2, conflict.as_str()),
-        (
-            "-source 1.8 -target 1.7",
-            2,
-            "- compiler.warn.source.target.conflict: 1.8, 8\n",
-        ),
+        ("-source 1.8 -target 1.7", 2, explicit_conflict),
         (
             "--source=7 --target=7 -nowarn",
             2,
             "- compiler.err.option.removed.source: 7, 8\n- compiler.err.option.removed.target: 7, 8\n",
         ),
-        (
-            "--release=11 -target 11",
-            2,
-            "error: option --target cannot be used together with --release\n",
-        ),
-        ("--source=1.11", 2, "error: invalid source release: 1.11\n"),
+        ("--release=11 -target 11", 2, release_conflict.as_str()),
+        ("--source=1.11", 2, invalid_source.as_str()),
     ] {
         let run = Command::new(env!("CARGO_BIN_EXE_ravac"))
             .current_dir(&w.0)
@@ -763,6 +766,74 @@ fn version_option_diagnostics_and_exit_codes() {
             .unwrap();
         assert_eq!(run.status.code(), Some(status), "{args}");
         assert_eq!(String::from_utf8_lossy(&run.stderr), message, "{args}");
+    }
+}
+
+#[test]
+fn version_option_validation_matches_javac() {
+    let w = Workspace::new("version-validation");
+    fs::write(w.0.join("A.java"), "class A {}").unwrap();
+    let latest = javac_major();
+    let preview_release = format!("--enable-preview --release {latest}");
+    let preview_target = format!("--enable-preview -source {latest} -target 17");
+    let cases = [
+        "-target 17",
+        "-target 17 -XDrawDiagnostics",
+        "-source 17 -target 11",
+        "-source 17 -target 11 -XDrawDiagnostics",
+        "--release 17 -source 17 -target 17",
+        "--release 26 -source 17",
+        "--enable-preview -source 1.8",
+        "-source 8 -target 1.8",
+        "-target 17 -nowarn",
+        "-source 1.9 -target 1.8",
+        "--release abc",
+        "--release 7",
+        "-source abc",
+        "-target 26",
+        "-source 17",
+        "-source 17 -Xlint:-options",
+        "-source 11 -target 17",
+        "-source 11 -target 17 -XDrawDiagnostics",
+        "-source 8 -Xlint:-options",
+        "-source 7 -target 7",
+        "-source 1.3 -target 1.1",
+        "-target 8",
+        "--enable-preview",
+        "--enable-preview --release 17 -XDrawDiagnostics",
+        "--enable-preview -target 17",
+        preview_release.as_str(),
+        preview_target.as_str(),
+    ];
+    for (i, args) in cases.into_iter().enumerate() {
+        for argfile in [false, true] {
+            if argfile && i >= 8 {
+                continue;
+            }
+            let run = |mut command: Command, tool: &str| {
+                command
+                    .current_dir(&w.0)
+                    .arg("-d")
+                    .arg(w.0.join(format!("out-{tool}")));
+                if argfile {
+                    fs::write(w.0.join("options"), args).unwrap();
+                    command.arg("@options");
+                } else {
+                    command.args(args.split_whitespace());
+                }
+                let output = command.arg("A.java").output().unwrap();
+                (
+                    output.status.code(),
+                    String::from_utf8(output.stdout).unwrap(),
+                    String::from_utf8(output.stderr).unwrap(),
+                )
+            };
+            assert_eq!(
+                run(Command::new(env!("CARGO_BIN_EXE_ravac")), "ravac"),
+                run(jdk("javac"), "javac"),
+                "{args} (argument file: {argfile})"
+            );
+        }
     }
 }
 

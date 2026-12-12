@@ -178,15 +178,18 @@ fn run() -> Result<ExitCode> {
     };
     if let Some((range, value)) = release_options.last() {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
-        if versions.set("--release", name).is_err() {
-            if !processing::provider_path_available(&vm) {
-                let key = "compiler.err.unsupported.release.version";
-                diagnosticln!("{}", messages::error_line(false, key, &[&value]));
-                return Ok(ExitCode::from(2));
-            }
-            if let Some(code) = versions.release_conflicts(explicit_system) {
-                return Ok(code);
-            }
+        let mut invalid = versions.release_conflicts(explicit_system);
+        let supported = versions.set("--release", name).is_ok();
+        if !supported && !processing::provider_path_available(&vm) {
+            let key = "compiler.err.unsupported.release.version";
+            diagnosticln!("{}", messages::error_line(false, key, &[&value]));
+            invalid = true;
+        }
+        if invalid {
+            diagnosticln!("{}", messages::usage());
+            return Ok(ExitCode::from(2));
+        }
+        if !supported {
             let native = arguments.iter().enumerate().filter_map(|(i, arg)| {
                 (!release_options.iter().any(|(range, _)| range.contains(&i))
                     && class_operands.binary_search(&i).is_err())

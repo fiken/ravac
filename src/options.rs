@@ -394,7 +394,7 @@ impl<'a> Options<'a> {
                     continue;
                 }
                 if let Err(error) = versions.set(option, value) {
-                    diagnosticln!("error: {error}");
+                    diagnosticln!("error: {error}\n{}", crate::messages::usage());
                     return Ok(Err(ExitCode::from(2)));
                 }
             } else if arg == "--system" {
