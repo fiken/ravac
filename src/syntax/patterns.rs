@@ -353,7 +353,9 @@ impl Parser<'_> {
                 self.declaration_errors
                     .push((offset, DeclarationError::RecordPatternAnnotation));
             }
-            if self.source.compiler_release >= 22 && flags & FINAL != 0 {
+            if flags & FINAL != 0 && (self.source.compiler_release >= 22
+                || crate::versions::jdk21_update(self.source.compiler_release, 3))
+            {
                 self.declaration_errors
                     .push((offset, DeclarationError::ModifierNotAllowed("final".into())));
             }

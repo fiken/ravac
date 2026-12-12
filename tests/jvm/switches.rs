@@ -464,6 +464,7 @@ fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
     .unwrap();
     let version = success(jdk("javac").arg("-version"));
     let jdk21 = String::from_utf8_lossy(&version.stdout).starts_with("javac 21");
+    let mut expected = std::collections::HashMap::new();
     for reference in [true, false] {
         let out = w.0.join(if reference { "javac" } else { "ravac" });
         fs::create_dir(&out).unwrap();
@@ -517,11 +518,12 @@ fn unnamed_bindings_and_grouped_switch_patterns_match_javac() {
                 ),
             )
             .unwrap();
-            assert_eq!(
-                compile(&invalid).output().unwrap().status.success(),
-                jdk21 && labels == "CharSequence _, String _ when flag",
-                "{labels}"
-            );
+            let accepted = compile(&invalid).output().unwrap().status.success();
+            if reference {
+                expected.insert(labels, accepted);
+            } else {
+                assert_eq!(accepted, expected[labels], "{labels}");
+            }
         }
     }
 }
