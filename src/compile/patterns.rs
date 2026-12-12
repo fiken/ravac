@@ -356,16 +356,17 @@ impl<'a> Context<'a, '_> {
     ) -> Result<()> {
         let continuation = falls.then(|| self.code.jump(0xa7, 0));
         let throwable = "java/lang/Throwable";
+        // Bindings matched since `scope` are unassigned where an accessor throws.
+        let scope = scope.min(self.locals.len());
+        let bound = self.locals.split_off(scope);
+        let locals = self.frame_locals();
+        self.locals.extend(bound);
         self.code.handlers(
             ranges
                 .into_iter()
                 .map(|(start, end)| (start, end, throwable)),
             throwable,
-            {
-                let mut locals = self.frame_locals();
-                locals.truncate(self.frame_index(scope));
-                locals
-            },
+            locals,
         );
         let cause = self.scratch_slot();
         let ty = Type::Object(throwable.into());

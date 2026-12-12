@@ -677,3 +677,232 @@ fn primitive_instanceof_checks_the_boxed_type_for_unchecked_casts() {
         &["--release", "25", "--enable-preview"],
     );
 }
+
+/// Instruction lines of `javap` for `class`.
+fn instructions(classes: &std::path::Path, class: &str) -> Vec<String> {
+    javap(classes, class)
+        .lines()
+        .filter(|line| {
+            line.split_once(':')
+                .is_some_and(|(pc, _)| !pc.is_empty() && pc.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn bindings_in_constructor_call_arguments_verify_like_javac() {
+    let work = Workspace::new("pattern-constructor-arguments");
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    static class B {
+        final String s;
+        B(int x, boolean b) { s = x + " " + b; }
+        B(int x, boolean b, boolean c) { s = x + " " + b + " " + c; }
+        B(String t) { s = t; }
+        B(int x, Object o) { s = x + ":" + o; }
+    }
+    static int id(int x) { return x; }
+    static Object obj(Object o) { return o; }
+    static void call(int a, boolean b) { System.out.println(a + " " + b); }
+
+    static class C0 extends B { C0(int a, Object o) { super(1, (a > 1 ? "x" : o) instanceof String pb && pb.length() > 1); } }
+    static class C1 extends B {
+        C1(int a, Object o) { this(a, o, (a > 1 ? "xy" : o) instanceof String pb && pb.length() > 1); }
+        C1(int a, Object o, boolean b) { super(a, b); }
+    }
+    static class C2 extends B { C2(int a, Object o, Object p) { super(a, o instanceof String s && p instanceof Integer i && s.length() > i, !(o instanceof String s2) || s2.isEmpty() || a > 3); } }
+    static class C3 extends B { C3(int a, Object o) { super(a > 0 ? (a > 1 ? 2 : 1) : 0, (a > 1 ? (a > 2 ? "xyz" : o) : (a < 0 ? 1 : o)) instanceof String s ? s.length() > 2 : a == 0); } }
+    static class C4 extends B { C4(int a, Object o) { super(1, switch (a) { case 2 -> o instanceof String pb && pb.length() > 1; default -> false; }); } }
+    static class C5 extends B { C5(int a, Object o) { super(1, (a > 1 ? switch (a & 3) { case 2 -> "Aa"; default -> o; } : o) instanceof String pb && pb.length() > 1); } }
+    static class C8 extends B { C8(int a, Object o, Object p) { super((a > 0 ? o : p) instanceof Integer i ? i : -1, (a > 1 ? o : p) instanceof String s && s.length() > 1, (a > 2 ? p : o) instanceof Integer j && j > 0); } }
+    static class C9 extends B { C9(int a, Object o) { super(a, ((Supplier<Object>) () -> a > 1 ? "lam" : o).get() instanceof String s && s.length() > id(a > 0 ? 1 : 2), obj(a > 1 ? o : "m") instanceof String t && t.length() > 1); } }
+    static class C10 extends B { C10(int a, Object o) { super("v" + ((a > 1 ? "x" : o) instanceof String s ? s : "none") + (o instanceof Integer i ? i + a : a)); } }
+    static class C11 extends B { C11(int a, Object o) { super(new B(a, (a > 1 ? "x" : o) instanceof String s && !s.isEmpty()) {}.s + (o instanceof String t ? t : "")); } }
+    static class C12 extends B {
+        final int n;
+        C12(long w, double d, Object o) {
+            super((w > 1 ? o : d) instanceof Double e && w + e > 2 ? e.intValue() : -1, (d > 1 ? o : "dd") instanceof String u && u.length() > 1);
+            int k = 3;
+            if ((k > 2 ? o : "x") instanceof String v && v.length() > 1) k += v.length();
+            n = k;
+        }
+    }
+    static class C13 extends B {
+        C13(int a, Object o) { this(a, (a > 1 ? "xy" : o) instanceof String pb ? pb : o, 1L); }
+        C13(int a, Object o, long l) { super(a + (int) l, o); }
+    }
+    static class C14<T> extends B { C14(int a, T t, Supplier<T> u) { super(a, (a > 1 ? t : u.get()) instanceof String s && s.length() > 1 ? (Object) s : u); } }
+
+    class I0 extends B { I0(int a, Object o) { super(1, (a > 1 ? "x" : o) instanceof String pb && pb.length() > 1); } }
+    class I1 extends I0 { I1(int a, Object o) { super(a > 0 ? a : -a, (a > 1 ? "x" : o) instanceof String pb && pb.length() > 1 ? o : "zz"); } }
+    class Q extends I0 { Q(Object m, int a, Object o) { ((a > 0 ? m : o) instanceof Main mm ? mm : new Main()).super(a, (a > 1 ? "x" : o) instanceof String s && s.length() > 1 ? "q" : o); } }
+
+    static String local(int cap, Object o) {
+        class L extends B {
+            L(int a) { super(a + cap, (a > cap ? "x" : o) instanceof String pb && pb.length() > 1); }
+            L() { this(cap > 0 ? cap : 1); }
+            L(Object p, boolean z) { this((cap > 0 ? p : o) instanceof Integer i ? i : cap); }
+        }
+        return new L().s + new L(5).s + new L("p", true).s + new L((Object) 9, false).s;
+    }
+    enum E {
+        A(1, "s"), B(2, 3), C("cc"), D(1, (id(2) > 1 ? "x" : "yy") instanceof String pb && pb.length() > 1);
+        final String s;
+        E(int a, Object o) { this((a > 1 ? "x" : o) instanceof String pb && pb.length() > 0 ? pb : "n" + a); }
+        E(Object o) { s = o instanceof String t && t.length() > 1 ? t : "short"; }
+    }
+    record R(int a, boolean b) { R(int a) { this(a, (a > 1 ? "x" : obj(a)) instanceof String pb && pb.length() > 1); } }
+    static String anonymous(int a, Object o) {
+        return new B(1, o instanceof String s && s.isEmpty()) {}.s + new B(a, (a > 1 ? "x" : o) instanceof String s && s.length() > 0) {}.s;
+    }
+    String innerAnonymous(int a, Object o) {
+        return new I0(a, (a > 1 ? "x" : o) instanceof String s && s.length() > 0 ? s : o) {}.s;
+    }
+    static BiFunction<Integer, Object, Boolean> value = (a, o) -> (a > 1 ? "x" : o) instanceof String pb && pb.length() > 1;
+    static BiConsumer<Integer, Object> statement = (a, o) -> call(1, (a > 1 ? "x" : o) instanceof String pb && pb.length() > 1);
+
+    public static void main(String[] args) {
+        Main m = new Main();
+        Object[] values = { "", "abc", 3, 2.5, m, null };
+        for (int a = -1; a < 4; a++) {
+            for (Object o : values) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(new C0(a, o).s).append('|').append(new C1(a, o).s).append('|').append(new C2(a, o, a).s).append('|');
+                sb.append(new C3(a, o).s).append('|').append(new C4(a, o).s).append('|').append(new C5(a, o).s).append('|');
+                sb.append(new C8(a, o, a + 1).s).append('|');
+                sb.append(new C9(a, o).s).append('|').append(new C10(a, o).s).append('|').append(new C11(a, o).s).append('|');
+                C12 c = new C12(a, a + 0.5, o);
+                sb.append(c.s).append(c.n).append('|').append(new C13(a, o).s.length()).append('|');
+                sb.append(new C14<>(a, o, () -> o).s.length() > 3).append('|');
+                sb.append(m.new I0(a, o).s).append('|').append(m.new I1(a, o).s.length()).append('|');
+                sb.append(m.new Q(o, a, o).s.length()).append('|').append(local(a, o)).append('|').append(anonymous(a, o)).append('|');
+                sb.append(m.innerAnonymous(a, o).length()).append('|').append(new R(a)).append(value.apply(a, o));
+                System.out.println(sb);
+                statement.accept(a, o);
+            }
+        }
+        for (E e : E.values()) System.out.println(e + " " + e.s);
+    }
+}"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    for debug in ["-g", "-g:none"] {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            success(compiler.current_dir(&work.0).args([
+                "--release",
+                "21",
+                debug,
+                "-d",
+                out,
+                "Main.java",
+            ]));
+            let classes = work.0.join(out);
+            let code: Vec<_> = ["C0", "C1", "C2", "C8", "I1", "Q"]
+                .iter()
+                .map(|class| instructions(&classes, &format!("demo.Main${class}")))
+                .collect();
+            (execute(&classes).stdout, code)
+        };
+        let ours = format!("ours{debug}").replace(':', "-");
+        let reference = format!("reference{debug}").replace(':', "-");
+        assert_eq!(run(ravac(), &ours), run(jdk("javac"), &reference), "{debug}");
+    }
+}
+
+#[test]
+fn prologue_bindings_reach_constructor_call_arguments() {
+    if javac_major() < 25 {
+        return;
+    }
+    let work = Workspace::new("pattern-constructor-prologue");
+    let source = r#"package demo;
+import java.util.function.*;
+class Main {
+    static class B {
+        final String s;
+        B(int x, boolean b) { s = x + " " + b; }
+        B(int x, Object o) { s = x + ":" + o; }
+    }
+    record P(Object a, Object b) {}
+    static class F0 extends B {
+        F0(int a, Object o) {
+            if (!(o instanceof String s)) throw new IllegalArgumentException("no " + o);
+            super(s.length(), (a > 1 ? s : o) instanceof String t && t.length() > a);
+        }
+    }
+    static class F1 extends B {
+        final int n;
+        F1(int a, Object o) {
+            int k = a > 0 ? a : -a;
+            boolean b = (k > 1 ? "x" : o) instanceof String pb && pb.length() > 1;
+            if (!(o instanceof P(String x, Integer y))) { o = new P("pp", k); }
+            this.n = k;
+            super(k + (b ? 1 : 0), (a > 1 ? o : "q") instanceof P(String x, Integer y) && x.length() > y ? (Object) x : o instanceof String z ? z : b);
+        }
+    }
+    static class F2 extends B {
+        F2(int a, Object o) { this(a, o, 0L); }
+        F2(int a, Object o, long l) {
+            Object p = a > 2 ? o : "pre";
+            if (!(p instanceof String s) || s.isEmpty()) {
+                p = "empty";
+            }
+            long m = l + a;
+            super((int) m, (m > 1 ? p : o) instanceof String t && t.length() > 2 ? t : (a > 0 ? o : p) instanceof Integer i ? i + 1 : p);
+        }
+    }
+    static class R0 extends B { R0(int a, Object o) { super(a, (a > 1 ? o : new P("k", 1)) instanceof P(String x, Integer y) && x.length() == y); } }
+    static class R1 extends B { R1(Object o) { super(1, o instanceof P(P(var x, var y), String z) && x != y && z.isEmpty()); } }
+    static class R2 extends B { R2(Object o, Object p) { super(1, o instanceof String s && p instanceof P(String x, Integer y) && x.length() > y + s.length()); } }
+    static class R3 extends B {
+        R3(Object o, Object p) { this(1, (o != null ? o : p) instanceof P(P(String x, Integer y), Object z) && x.length() > y ? z : p instanceof P(var a, String b) ? b + a : p); }
+        R3(int a, Object o) {
+            if (!(o instanceof P(String x, Integer y))) { o = new P("pp", a); }
+            super(a, o);
+        }
+    }
+    class I0 extends B {
+        I0(int a, Object o) {
+            Object q = o instanceof String s0 ? s0 : "none";
+            if (!(q instanceof String s)) throw new IllegalStateException();
+            super(s.length(), (a > 1 ? s : o) instanceof String t && t.length() > a);
+        }
+    }
+    static class F3 extends B {
+        F3(int a, Object o) {
+            while (!(o instanceof String s)) o = String.valueOf(o);
+            Supplier<Object> u = () -> a > 1 ? s : "lam";
+            super(a, u.get() instanceof String t && t.length() > (a > 0 ? 1 : 2) ? s + t : switch (a) { case 0 -> s instanceof String w && w.isEmpty(); default -> (Object) a; });
+        }
+    }
+    public static void main(String[] args) {
+        Main m = new Main();
+        Object[] values = { "", "a", "abc", 0, 3, new P("abc", 3), new P("abc", 1), new P(new P("abc", 2), "z"), new P(new P(1, 2), ""), null };
+        for (int a = -1; a < 4; a++) {
+            for (Object o : values) {
+                StringBuilder sb = new StringBuilder();
+                try { sb.append(new F0(a, o).s); } catch (IllegalArgumentException e) { sb.append(e.getMessage()); }
+                F1 f = new F1(a, o);
+                sb.append('|').append(f.s).append(f.n).append('|').append(new F2(a, o).s).append('|').append(new F3(a, o).s);
+                sb.append('|').append(m.new I0(a, o).s).append('|').append(new R0(a, o).s).append('|').append(new R1(o).s);
+                System.out.println(sb.append('|').append(new R2("s", o).s).append('|').append(new R3(a > 0 ? o : null, o).s));
+            }
+        }
+    }
+}"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    for debug in ["-g", "-g:none"] {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            success(
+                compiler
+                    .current_dir(&work.0)
+                    .args([debug, "-d", out, "Main.java"]),
+            );
+            execute(&work.0.join(out)).stdout
+        };
+        let ours = format!("ours{debug}").replace(':', "-");
+        let reference = format!("reference{debug}").replace(':', "-");
+        assert_eq!(run(ravac(), &ours), run(jdk("javac"), &reference), "{debug}");
+    }
+}

@@ -1215,6 +1215,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 Some(Stmt::Super(_, args) | Stmt::This(args)) => Some(args.offset),
                 _ => None,
             };
+            let explicit_call = body
+                .first()
+                .filter(|s| matches!(s.kind, Stmt::Super(..) | Stmt::This(_)));
             let (owner_name, qualifier, args, last_arg, positions) = match body {
                 [
                     Statement {
@@ -1252,6 +1255,9 @@ impl<'a, 'p> Context<'a, 'p> {
             };
             let scope = self.locals.len();
             self.before_super = true;
+            if let Some(call) = explicit_call {
+                self.hoist_statement(call);
+            }
             if let Some(types) = explicit {
                 self.instruction_annotations(&types.annotations)?;
             }

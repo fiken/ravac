@@ -426,7 +426,7 @@ impl<'a, 'p> Context<'a, 'p> {
     pub(super) fn reserve_slots(&mut self, width: usize) -> usize {
         let scope = self.locals.len();
         for i in 0..width {
-            self.push_local(&format!("{PLACEHOLDER}reserved{i}>"), &Type::Int);
+            self.push_local(&format!("{PLACEHOLDER}reserved{i}>"), &Type::Wildcard);
         }
         scope
     }
@@ -542,6 +542,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 exprs.extend(message.iter());
             }
             Stmt::Switch(switch) => exprs.push(&switch.selector),
+            Stmt::Super(qualifier, args) => {
+                exprs.extend(qualifier.iter());
+                exprs.extend(args.values.iter());
+            }
+            Stmt::This(args) => exprs.extend(args.values.iter()),
             _ => {}
         }
         let mut roots = vec![];
