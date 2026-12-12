@@ -3159,6 +3159,17 @@ fn pool_class<'a>(pool: &[Slot<'a>], index: u16) -> Result<Cow<'a, str>> {
     text(pool, *name)
 }
 
+/// The undecoded name of the class at `index`.
+fn pool_class_bytes<'a>(pool: &[Slot<'a>], index: u16) -> Option<&'a [u8]> {
+    let Some(Slot::Class(name)) = pool.get(usize::from(index)) else {
+        return None;
+    };
+    match pool.get(usize::from(*name)) {
+        Some(Slot::Utf(bytes)) => Some(bytes),
+        _ => None,
+    }
+}
+
 /// Inputs to `decode` besides the bytes.
 #[derive(Clone, Copy)]
 struct Decoding {
@@ -3521,6 +3532,12 @@ fn decode(
     let mut visible = None;
     let mut source_file = None;
     let mut inner_classes = None;
+    // A pool may hold several entries for one class, so indices do not identify it.
+    let this_bytes = pool_class_bytes(&pool, this_index);
+    let is_this = |index: u16| {
+        index == this_index
+            || pool_class_bytes(&pool, index).is_some_and(|name| Some(name) == this_bytes)
+    };
     let member_count = annotation_members.as_ref().map_or(0, |m| m.members.len());
     for _ in 0..r.u2()? {
         let name = text(&pool, r.u2()?)?;
@@ -3592,7 +3609,7 @@ fn decode(
                 let outer = entries.u2()?;
                 let simple = entries.u2()?;
                 let flags = entries.u2()?;
-                if inner == this_index {
+                if is_this(inner) {
                     if simple != 0 {
                         let name = text(&pool, simple)?.into_owned();
                         if outer != 0 {
@@ -3607,7 +3624,7 @@ fn decode(
                     }
                     let mask = PUBLIC | PRIVATE | PROTECTED | STATIC;
                     class.flags = (class.flags & !mask) | (flags & mask);
-                } else if outer == this_index && simple != 0 {
+                } else if is_this(outer) && simple != 0 {
                     class.nested.push(class_name(inner)?);
                 }
             }

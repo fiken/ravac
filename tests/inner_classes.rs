@@ -1087,3 +1087,136 @@ public class Main {
         assert_eq!(execute(&dest).stdout, b"outer3hi\n", "release {release}");
     }
 }
+
+/// Repoints every InnerClasses class index at a new copy of its class and name constants.
+fn duplicate_inner_class_constants(bytes: &[u8]) -> Vec<u8> {
+    let u2 = |at: usize| usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+    let u4 = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let count = u2(8);
+    let mut constants = vec![0..0; count];
+    let (mut at, mut index) = (10, 1);
+    while index < count {
+        let tag = bytes[at];
+        let size = match tag {
+            1 => 3 + u2(at + 1),
+            3 | 4 | 9..=12 | 17 | 18 => 5,
+            5 | 6 => 9,
+            7 | 8 | 16 | 19 | 20 => 3,
+            15 => 4,
+            _ => panic!("constant pool tag {tag}"),
+        };
+        constants[index] = at..at + size;
+        index += if matches!(tag, 5 | 6) { 2 } else { 1 };
+        at += size;
+    }
+    let pool_end = at;
+    at += 6;
+    at += 2 + 2 * u2(at);
+    for _ in 0..2 {
+        let members = u2(at);
+        at += 2;
+        for _ in 0..members {
+            let attributes = u2(at + 6);
+            at += 8;
+            for _ in 0..attributes {
+                at += 6 + u4(at + 2);
+            }
+        }
+    }
+    let mut out = bytes.to_vec();
+    let mut added = vec![];
+    let mut next = count as u16;
+    let attributes = u2(at);
+    at += 2;
+    for _ in 0..attributes {
+        let name = &constants[u2(at)];
+        if bytes[name.start + 3..name.end] == *b"InnerClasses" {
+            for entry in 0..u2(at + 6) {
+                for field in [0, 2] {
+                    let slot = at + 8 + 8 * entry + field;
+                    let class = u2(slot);
+                    if class == 0 {
+                        continue;
+                    }
+                    let utf = constants[u2(constants[class].start + 1)].clone();
+                    added.extend_from_slice(&bytes[utf]);
+                    added.push(7);
+                    added.extend_from_slice(&next.to_be_bytes());
+                    out[slot..slot + 2].copy_from_slice(&(next + 1).to_be_bytes());
+                    next += 2;
+                }
+            }
+        }
+        at += 6 + u4(at + 2);
+    }
+    assert!(!added.is_empty());
+    out[8..10].copy_from_slice(&next.to_be_bytes());
+    out.splice(pool_end..pool_end, added);
+    out
+}
+
+#[test]
+fn inner_classes_entries_name_their_classes_through_duplicate_constants() {
+    let w = Workspace::new("duplicate-inner-class-constants");
+    let lib = w.0.join("lib");
+    let outer = w.0.join("Outer.java");
+    fs::write(
+        &outer,
+        r#"package p;
+public class Outer {
+    public static class Inner { public static int X = 5; public int y = 6; }
+    public class Dyn { public int z = 7; public Dyn(int a) {} }
+    private static class Hidden { public static int H = 1; }
+    public Inner make() { return new Inner(); }
+}"#,
+    )
+    .unwrap();
+    success(
+        jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&lib)
+            .arg(&outer),
+    );
+    let structure = javap(&lib, "p.Outer");
+    for class in fs::read_dir(lib.join("p")).unwrap() {
+        let class = class.unwrap().path();
+        let bytes = fs::read(&class).unwrap();
+        fs::write(class, duplicate_inner_class_constants(&bytes)).unwrap();
+    }
+    assert_eq!(javap(&lib, "p.Outer"), structure);
+
+    let main = w.0.join("Main.java");
+    fs::write(
+        &main,
+        r#"package demo;
+import p.Outer;
+public class Main {
+    public static void main(String[] args) {
+        Outer.Inner inner = new Outer().make();
+        System.out.println(Outer.Inner.X + inner.y + new Outer().new Dyn(1).z);
+    }
+}"#,
+    )
+    .unwrap();
+    let run = |mut compiler: std::process::Command, out: &str| {
+        let out = w.0.join(out);
+        success(
+            compiler
+                .args(["--release", "21", "-cp"])
+                .arg(&lib)
+                .arg("-d")
+                .arg(&out)
+                .arg(&main),
+        );
+        let classpath = std::env::join_paths([&out, &lib]).unwrap();
+        execute(classpath.as_ref()).stdout
+    };
+    assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
+
+    let errors = common::compare_diagnostics(
+        "private-member-through-duplicate-constants",
+        &[("B.java", "class B { int h = p.Outer.Hidden.H; }")],
+        &["-cp", lib.to_str().unwrap()],
+    );
+    assert!(errors.contains("compiler.err.report.access"), "{errors}");
+}
