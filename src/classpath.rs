@@ -438,12 +438,12 @@ impl SearchPath {
         name: &str,
         system_count: usize,
         decoded: bool,
-        read: impl FnOnce(&[u8], Option<&Entry>) -> Result<T>,
+        read: impl FnOnce(&[u8], Option<&Entry>, bool) -> Result<T>,
     ) -> Result<Option<T>> {
         if let Some(signatures) = &mut self.signatures
             && let Some(bytes) = signatures.read(name)?
         {
-            return read(&bytes, None)
+            return read(&bytes, None, true)
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
@@ -475,7 +475,7 @@ impl SearchPath {
                 version: u16::from_be_bytes([bytes[6], bytes[7]]).saturating_sub(44),
             });
         }
-        read(&bytes, Some(entry))
+        read(&bytes, Some(entry), i < system_count)
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
@@ -599,7 +599,7 @@ impl Libraries {
     ) -> Result<Option<T>> {
         self.path
             .borrow_mut()
-            .read_class(name, self.system_count, false, |bytes, _| read(bytes))
+            .read_class(name, self.system_count, false, |bytes, _, _| read(bytes))
     }
 
     /// `class_path` gives the class path and the source roots once the platform is set up.
@@ -2794,7 +2794,7 @@ impl<'a> Classes<'a> {
             name,
             self.system_count,
             !self.lint_classfile,
-            |bytes, entry| {
+            |bytes, entry, platform| {
                 let mut references = self
                     .lint_classfile
                     .then(annotation_members::References::default);
@@ -2824,6 +2824,21 @@ impl<'a> Classes<'a> {
                         },
                     ));
                 }
+                let invalid = if !platform {
+                    let minor = u16::from_be_bytes([bytes[4], bytes[5]]);
+                    let major = u16::from_be_bytes([bytes[6], bytes[7]]);
+                    let max = u16::from(self.compiler_level) + 44;
+                    if (major, minor) < (45, 3)
+                        || major > max + 1
+                        || (major == max + 1 && minor == u16::MAX)
+                    {
+                        Some(BadMember::Version(major, minor, max))
+                    } else {
+                        invalid
+                    }
+                } else {
+                    invalid
+                };
                 if let Some(member) = invalid {
                     let path = entry.map_or_else(
                         || "ct.sym".into(),

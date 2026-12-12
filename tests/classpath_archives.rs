@@ -192,3 +192,30 @@ fn archives_on_the_class_path_resolve_in_order_and_report_broken_files() {
         }
     }
 }
+
+#[test]
+fn class_versions_follow_the_compiler_not_release() {
+    let w = Workspace::new("class-versions");
+    fs::write(w.0.join("Lib.java"), "public class Lib { public static int hi(){return 1;} }").unwrap();
+    fs::write(w.0.join("T.java"), "class T { int f(){ return Lib.hi(); } }").unwrap();
+    success(jdk("javac").current_dir(&w.0).args(["-d", "dep", "Lib.java"]));
+    let lib = w.0.join("dep/Lib.class");
+    let mut bytes = fs::read(&lib).unwrap();
+    let max = u16::from(common::javac_major()) + 44;
+    for version in [max, max + 1, max + 2, 44] {
+        bytes[6..8].copy_from_slice(&version.to_be_bytes());
+        fs::write(&lib, &bytes).unwrap();
+        let run = |mut cmd: std::process::Command| {
+            cmd.current_dir(&w.0)
+                .args(["--release", "17", "-XDrawDiagnostics", "-cp", "dep", "T.java"])
+                .output().unwrap()
+        };
+        let reference = run(jdk("javac"));
+        let ours = run(ravac());
+        assert_eq!(ours.status.code(), reference.status.code(), "{version}");
+        if !reference.status.success() {
+            assert!(String::from_utf8_lossy(&ours.stderr).contains("compiler.misc.wrong.version"),
+                    "{}", String::from_utf8_lossy(&ours.stderr));
+        }
+    }
+}

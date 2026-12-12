@@ -4,6 +4,7 @@ pub(super) enum BadMember {
     Field(usize),
     Method(usize),
     ConstantType(String),
+    Version(u16, u16, u16),
 }
 
 pub(super) enum BadClassFile {
@@ -114,6 +115,9 @@ impl Classes<'_> {
             return crate::diagnostics::completion_failure(&self.display_name(name, raw), raw);
         };
         let cause = match member {
+            BadMember::Version(major, minor, max) => {
+                crate::messages::diag!(raw, "compiler.misc.wrong.version", major, minor, max, 0)
+            }
             BadMember::ConstantType(ty) => {
                 let ty = self.display_name(ty, raw);
                 crate::messages::diag!(raw, "compiler.misc.bad.constant.value.type", ty)
