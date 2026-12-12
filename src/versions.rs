@@ -119,7 +119,7 @@ impl<'a> VersionOptions<'a> {
         let minimum = if source < 4 { 1 } else { source };
         if target < minimum {
             let chosen = self.target.unwrap().1;
-            if self.latest >= 24 {
+            if self.latest >= 22 {
                 let default = self.latest.to_string();
                 let (key, release) = match self.source {
                     Some((_, s)) => ("compiler.err.source.target.conflict", s),
@@ -175,7 +175,7 @@ impl<'a> VersionOptions<'a> {
                 "source.no.system.modules.path"
             };
             let s = name(source);
-            if self.latest >= 24 {
+            if self.latest >= 22 {
                 let detail = match self.target {
                     Some((_, target)) => {
                         frag!(raw, &format!("compiler.misc.{key}.with.target"), s, target)

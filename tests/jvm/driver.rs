@@ -717,7 +717,7 @@ fn version_option_diagnostics_and_exit_codes() {
     let w = Workspace::new("version-options");
     fs::write(w.0.join("A.java"), "class A {}").unwrap();
     let usage = "Usage: javac <options> <source files>\nuse --help for a list of possible options\n";
-    let (conflict, explicit_conflict) = if javac_major() >= 24 {
+    let (conflict, explicit_conflict) = if javac_major() >= 22 {
         (
             format!("- compiler.err.target.default.source.conflict: {}, 1.8\n", javac_major()),
             "- compiler.err.source.target.conflict: 1.8, 1.7\n",
@@ -731,7 +731,7 @@ fn version_option_diagnostics_and_exit_codes() {
     let release_conflict =
         format!("error: option --target cannot be used together with --release\n{usage}");
     let invalid_source = format!("error: invalid source release: 1.11\n{usage}");
-    let (boot_detail, system_detail) = if javac_major() >= 24 {
+    let (boot_detail, system_detail) = if javac_major() >= 22 {
         (
             ", (compiler.misc.source.no.bootclasspath: 8)",
             ", (compiler.misc.source.no.system.modules.path.with.target: 16, 16)",
