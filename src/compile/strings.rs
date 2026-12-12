@@ -91,7 +91,11 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
         context.initializing_field = Some(field);
         // Wait for one missing operand. Cycles remain unresolved.
         let missing = std::cell::Cell::new(None);
-        let Some(value) = context.constant_with(expr, false, Some(&missing)).ok().flatten() else {
+        let Some(value) = context
+            .constant_with(expr, false, Some(&missing))
+            .ok()
+            .flatten()
+        else {
             if let Some(dependency) = missing.get() {
                 waiting.entry(dependency).or_default().push(item);
             }
@@ -475,7 +479,30 @@ impl Context<'_, '_> {
 
     pub(super) fn add(&mut self, left: &Expr, right: &Expr, site: OperatorSite) -> Result<Type> {
         let string = Type::Object(STRING.into());
-        if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?) {
+        let mut first = left;
+        let mut terms = Vec::new();
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first {
+            terms.push((first, rhs.as_ref(), *inner));
+            first = lhs;
+        }
+        // Keep the maximal constant prefix as one operand, as StringConcat.collect does.
+        let mut prefix = self.constant(first)?;
+        while let (Some(l), Some(&(node, rhs, _))) = (&prefix, terms.last()) {
+            let Some(r) = self.constant(rhs)? else { break };
+            let Some(sum) = l
+                .concat(&r)
+                .map(Constant::Text)
+                .or_else(|| l.clone().numeric_sum(r))
+            else {
+                break;
+            };
+            first = node;
+            prefix = Some(sum);
+            terms.pop();
+        }
+        if terms.is_empty()
+            && let (Some(l), Some(r)) = (prefix, self.constant(right)?)
+        {
             if let Some(text) = l.concat(&r) {
                 self.check_string_constant(&text, Some(site.operator))?;
                 self.emit_string(&text);
@@ -499,20 +526,12 @@ impl Context<'_, '_> {
             self.start_builder();
             return self.append_terms(operands.into_iter(), site.operator, &None);
         }
-        let mut first = left;
-        let mut terms = Vec::new();
-        // javac's `StringConcat.collect` keeps a constant operand whole.
-        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first
-            && self.constant(first)?.is_none()
-        {
-            terms.push((rhs.as_ref(), *inner));
-            first = lhs;
-        }
         let mut flat = Vec::new();
         let mut concat_start = None;
         for (term, site) in terms
             .into_iter()
             .rev()
+            .map(|(_, rhs, site)| (rhs, site))
             .chain(std::iter::once((right, site)))
         {
             let start = flat.len();

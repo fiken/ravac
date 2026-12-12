@@ -884,3 +884,16 @@ fn forward_constant_dependencies_resume_without_revisiting_cycles() {
         }"#,
     );
 }
+
+#[test]
+fn runtime_string_chain_preserves_constant_prefix_across_factory_calls() {
+    let terms = "+ i++".repeat(420);
+    let source = format!(r#"package demo; class Main {{
+        public static void main(String[] args) {{
+            int i = 0;
+            String text = 1 + 2 + "x" {terms};
+            System.out.print(text + ":" + i);
+        }}
+    }}"#);
+    compare_program("runtime-string-chain", &source);
+}
