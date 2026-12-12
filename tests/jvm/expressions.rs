@@ -841,3 +841,20 @@ fn unicode_identifiers_link_across_compilers() {
         );
     }
 }
+
+#[test]
+fn nested_string_addition_preserves_numeric_boundaries() {
+    compare_program(
+        "nested-string-add",
+        r#"package demo; class Main {
+            public static void main(String[] args) {
+                int x = 1, y = 2;
+                Integer a = null;
+                System.out.println(x + (y + "x"));
+                System.out.println(x + y + (x + y + "x"));
+                System.out.println(1 + (a + "!"));
+                System.out.println(1 + ((Object)null + "yes"));
+            }
+        }"#,
+    );
+}

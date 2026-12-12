@@ -500,12 +500,18 @@ impl Context<'_, '_> {
             first = lhs;
         }
         let mut flat = Vec::new();
+        let mut concat_start = None;
         for (term, site) in terms
             .into_iter()
             .rev()
             .chain(std::iter::once((right, site)))
         {
+            let start = flat.len();
             self.flatten_concat(term, site, &mut flat)?;
+            // The whole right operand was a String, even if its first term is numeric.
+            if flat.len() > start + 1 {
+                concat_start.get_or_insert(start);
+            }
         }
         let mut terms = flat.into_iter().peekable();
         if self.classes.concat_mode != ConcatMode::Inline
@@ -569,8 +575,12 @@ impl Context<'_, '_> {
                 self.coerce_erased_read(first, &ty)?;
             }
         }
+        let concat_remaining = concat_start.map(|i| terms.len() - i - 1);
         while let Some((rhs, site)) = terms.next() {
-            if ty == string || matches!(rhs, Expr::String(_)) {
+            if ty == string
+                || matches!(rhs, Expr::String(_))
+                || concat_remaining == Some(terms.len())
+            {
                 let terms = std::iter::once((rhs, site)).chain(terms);
                 return self.concat_from_value(ty, site.left, terms, &None);
             }
