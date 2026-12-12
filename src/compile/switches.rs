@@ -179,6 +179,14 @@ struct Dispatch {
 }
 
 impl YieldTarget {
+    pub(super) fn exit_count(&self) -> usize {
+        self.exits.len() + self.taken.len()
+    }
+    pub(super) fn repeat_exits(&mut self, written: &[String]) {
+        for state in [&mut self.state, &mut self.taken_state].into_iter().flatten() {
+            state.local_writes.extend(written.iter().cloned());
+        }
+    }
     pub(super) fn exit_after_cleanup(
         &mut self,
         jump: usize,

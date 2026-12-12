@@ -73,7 +73,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             Stmt::ForEach(local, iterable, body) => {
                 let before = std::mem::replace(&mut self.conditional, true);
+                let first = self.final_write_sites.len();
                 self.for_each(local, iterable, stmt.offset, body)?;
+                self.end_loop_writes(first);
                 self.conditional = before;
             }
             Stmt::Throw(expr) => return self.throw_statement(stmt, expr),
@@ -120,7 +122,12 @@ impl<'a, 'p> Context<'a, 'p> {
             } => return self.return_statement(stmt, value, *parenthesized),
             Stmt::Empty => {}
             Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),
-            Stmt::For(body) => return self.scoped(self.locals.len(), |s| s.for_with_init(body)),
+            Stmt::For(body) => {
+                let first = self.final_write_sites.len();
+                let falls = self.scoped(self.locals.len(), |s| s.for_with_init(body))?;
+                self.end_loop_writes(first);
+                return Ok(falls);
+            }
             Stmt::StaticBlock(offset, _, body) => return self.initializer(body, *offset),
             Stmt::DoWhile(body, condition) => return self.do_while(body, condition),
             Stmt::Loop(Some(test), body, updates, _) if test.any_binding(false, &|_| true) => {
@@ -723,6 +730,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.match_bindings.retain(|&i| i < scope);
         }
         self.conditional = before;
+        self.end_loop_writes(writes.first_site);
         self.finish_break_target(falls)
     }
 
@@ -773,7 +781,6 @@ impl<'a, 'p> Context<'a, 'p> {
             None
         };
         let before = std::mem::replace(&mut self.conditional, true);
-        let test_writes = self.final_write_sites.len();
         let repeats = self.scoped(scope, |s| s.loop_body_and_updates(body, updates))?;
         if repeats {
             self.check_loop_backedge(&writes_before, &writes)?;
@@ -782,15 +789,26 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.ends_in_abrupt_cleanup(body, &writes) {
                 self.check_loop_backedge(&writes_before, &writes)?;
             }
-            if !updates.is_empty() {
-                // AssignAnalyzer still visits the updates after an abrupt loop body.
-                for i in writes.first_site..test_writes {
+            // AssignAnalyzer still visits the updates after an abrupt loop body.
+            let assigned: Vec<String> = updates
+                .iter()
+                .filter_map(assigned_name)
+                .filter(|name| self.slot(name).is_some())
+                .map(String::from)
+                .collect();
+            if self.flow_errors == writes.flow_errors && !assigned.is_empty() {
+                for i in writes.first_site..self.final_write_sites.len() {
                     let site = &self.final_write_sites[i];
-                    if updates.iter().any(|stmt| matches!(&stmt.kind, Stmt::Assign(Expr::Name(n, _), _) if n == &site.name))
+                    if !site.field
+                        && writes.id >= site.first_repeating_loop
+                        && assigned.contains(&site.name)
                     {
-                        self.assignment_error(AssignmentError::AssignedInLoop, &site.name.clone(), site.offset)?;
+                        self.repeated_write_error(i)?;
                     }
                 }
+                // The second pass leaves through the jumps with the updates' writes; the
+                // condition's exit keeps the state of the first.
+                self.repeat_loop_exits(&assigned, &writes);
             }
         }
         self.conditional = before;
@@ -801,11 +819,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.finals = exit.taken;
         } else {
             self.impossible_loop_exit();
-            if repeats && let Some(exit) = &mut self.breaks.last_mut().unwrap().finals {
-                exit.local_writes
-                    .extend(self.finals.local_writes.iter().cloned());
-            }
         }
+        self.end_loop_writes(writes.first_site);
         let falls = self.finish_break_target(falls)?;
         // TransPatterns declares the bindings in a block around the loop, whose
         // `endScopes` reads the position.
@@ -901,5 +916,19 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.resolve_pending();
         }
         Ok(yes_continues || no_continues)
+    }
+}
+
+/// The variable an update statement assigns.
+fn assigned_name(update: &Statement) -> Option<&str> {
+    let target = match &update.kind {
+        Stmt::Assign(target, _) => target,
+        Stmt::Eval(Expr::Increment(target, ..) | Expr::Compound(target, ..)) => &**target,
+        Stmt::Eval(Expr::Assign(target, ..)) => &**target,
+        _ => return None,
+    };
+    match target {
+        Expr::Name(name, _) => Some(name),
+        _ => None,
     }
 }

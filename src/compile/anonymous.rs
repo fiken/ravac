@@ -279,8 +279,10 @@ impl<'a> Context<'a, '_> {
             }
         }
         let parent = self.classes.get(class.anonymous_parent())?;
-        if self.classes.compiler_level >= 24
-            && qualifier.is_none()
+        if qualifier.is_none() && self.local_before_super_in_lambda(parent) {
+            self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
+        } else if qualifier.is_none()
+            && self.classes.compiler_level >= 24
             && self.uninitialized_enclosing_instance(parent)?
         {
             self.case_error(args.offset, BodyError::BeforeConstructor("this".into()))?;
@@ -1333,14 +1335,19 @@ impl<'a> Context<'a, '_> {
         Ok(false)
     }
 
-    pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {
-        if self.before_super
+    /// javac 22 and earlier reject a local class of a lambda in an explicit constructor call:
+    /// the lambda's class has no `this` yet.
+    fn local_before_super_in_lambda(&self, class: &Class) -> bool {
+        self.before_super
             && self.lambda_site.is_some()
             && self.classes.compiler_level <= 22
             && class.local.is_some()
             && class.flags & STATIC == 0
             && class.enclosing.as_deref() == Some(&self.class.name)
-        {
+    }
+
+    pub(super) fn uninitialized_enclosing_instance(&self, class: &Class) -> Result<bool> {
+        if self.local_before_super_in_lambda(class) {
             return Ok(true);
         }
         if class.outer_instance().is_none()

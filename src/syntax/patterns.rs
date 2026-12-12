@@ -23,6 +23,27 @@ pub(super) struct PatternModifiers {
 }
 
 impl Parser<'_> {
+    pub(super) fn modified_pattern(&self, first: usize) -> bool {
+        let word = self.words[first].1;
+        word == "@" || MODIFIERS.iter().any(|(m, _)| *m == word)
+    }
+    /// The first type argument list closing at depth 0 is followed by `.`.
+    pub(super) fn qualified_generic(&self, first: usize) -> bool {
+        let mut depth = 0i32;
+        for w in self.words[first..self.pos].windows(2) {
+            match w[0].1 {
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth <= 0 {
+                        return w[1].1 == ".";
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
     /// Whether a `case` label starts with a pattern.
     pub(super) fn pattern_start(&self) -> bool {
         if self.peek() == "@" && !self.annotation_declaration()

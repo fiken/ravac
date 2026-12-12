@@ -17,6 +17,17 @@ pub(super) struct Cleanup {
     branches: Vec<(BranchTarget, usize, FinalAssignments)>,
 }
 
+impl Cleanup {
+    pub(super) fn pending_branches(&self) -> usize {
+        self.branches.len()
+    }
+    pub(super) fn repeat_branches(&mut self, from: usize, written: &[String]) {
+        for (_, _, state) in self.branches.iter_mut().skip(from) {
+            state.local_writes.extend(written.iter().cloned());
+        }
+    }
+}
+
 enum Finalizer {
     /// A `try` without `finally`, which only records gaps.
     Catches,

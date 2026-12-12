@@ -358,6 +358,10 @@ struct FinalAssignments {
 }
 
 struct LoopWrites {
+    /// Jumps to each enclosing label when the loop began.
+    label_exits: Vec<usize>,
+    branch_exits: Vec<usize>,
+    yield_exits: Vec<usize>,
     id: usize,
     first_site: usize,
     flow_errors: usize,
@@ -365,6 +369,9 @@ struct LoopWrites {
 
 struct FinalWriteSite {
     in_abrupt_cleanup: bool,
+    /// The write is inside a loop that has ended: AssignAnalyzer reports it there as an
+    /// ordinary write when an enclosing loop repeats.
+    in_ended_loop: bool,
     field: bool,
     name: String,
     offset: Option<usize>,
@@ -7266,6 +7273,7 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if self.lambda_site.is_some() {
             self.final_write_sites.push(FinalWriteSite {
                 in_abrupt_cleanup: false,
+                in_ended_loop: false,
                 field: true,
                 name: name.into(),
                 offset,
@@ -7284,6 +7292,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if blank_final && first {
             self.final_write_sites.push(FinalWriteSite {
                 in_abrupt_cleanup: false,
+                in_ended_loop: false,
                 field: false,
                 name: name.into(),
                 offset,
@@ -7898,24 +7907,42 @@ impl<'a, 'p> Context<'a, 'p> {
             id,
             first_site: self.final_write_sites.len(),
             flow_errors: self.flow_errors,
+            label_exits: self.labels.iter().map(|l| l.exit.exits.len()).collect(),
+            branch_exits: self.resources.iter().map(|r| r.pending_branches()).collect(),
+            yield_exits: self.yields.iter().map(|y| y.exit_count()).collect(),
         }
     }
-    fn check_loop_backedge(&mut self, before: &HashSet<String>, writes: &LoopWrites) -> Result<()> {
-        let mut invalidated = Vec::new();
-        for name in self.finals.local_writes.difference(before) {
-            if self.slot(name).is_none() {
-                continue;
-            }
-            if self.final_locals.contains_key(name) {
-                continue;
-            }
-            invalidated.push(name.clone());
+    fn end_loop_writes(&mut self, first: usize) {
+        for site in &mut self.final_write_sites[first..] {
+            site.in_ended_loop = true;
         }
-        for name in invalidated {
-            self.mark_reassigned(&name)?;
+    }
+    fn repeated_write_error(&mut self, site: usize) -> Result<()> {
+        let site = &self.final_write_sites[site];
+        let error = if site.in_ended_loop {
+            AssignmentError::AlreadyAssigned
+        } else {
+            AssignmentError::AssignedInLoop
+        };
+        let (name, offset) = (site.name.clone(), site.offset);
+        self.assignment_error(error, &name, offset)
+    }
+    fn check_loop_backedge(&mut self, before: &HashSet<String>, writes: &LoopWrites) -> Result<()> {
+        let written: Vec<String> = self
+            .finals
+            .local_writes
+            .difference(before)
+            .filter(|name| self.slot(name).is_some())
+            .cloned()
+            .collect();
+        for name in &written {
+            if !self.final_locals.contains_key(name) {
+                self.mark_reassigned(name)?;
+            }
         }
         // AssignAnalyzer repeats a loop body only if the first pass reported nothing.
         let sites = if self.flow_errors == writes.flow_errors {
+            self.repeat_loop_exits(&written, writes);
             writes.first_site..self.final_write_sites.len()
         } else {
             0..0
@@ -7938,11 +7965,35 @@ impl<'a, 'p> Context<'a, 'p> {
                         .is_some_and(|(depth, _)| *depth <= self.loops.len())
             };
             if repeats {
-                let name = name.clone();
-                self.assignment_error(AssignmentError::AssignedInLoop, &name, site.offset)?;
+                self.repeated_write_error(i)?;
             }
         }
         Ok(())
+    }
+    /// The second pass leaves the loop through the same jumps, now with the writes of the first.
+    fn repeat_loop_exits(&mut self, written: &[String], writes: &LoopWrites) {
+        if written.is_empty() {
+            return;
+        }
+        let labels = self
+            .labels
+            .iter_mut()
+            .zip(&writes.label_exits)
+            .filter(|(label, before)| label.exit.exits.len() > **before)
+            .map(|(label, _)| &mut label.exit);
+        for target in self.breaks.last_mut().into_iter().chain(labels) {
+            if let Some(exit) = &mut target.finals {
+                exit.local_writes.extend(written.iter().cloned());
+            }
+        }
+        for (cleanup, before) in self.resources.iter_mut().zip(&writes.branch_exits) {
+            cleanup.repeat_branches(*before, &written);
+        }
+        for (target, before) in self.yields.iter_mut().zip(&writes.yield_exits) {
+            if target.exit_count() > *before {
+                target.repeat_exits(&written);
+            }
+        }
     }
     /// Loop whose condition introduces bindings when false. They remain visible after the loop if
     /// no `break` exits it.
@@ -7974,6 +8025,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.restore_bindings(scope, bindings);
         }
         self.land(exit)?;
+        self.end_loop_writes(writes.first_site);
         self.finish_break_target(true)
     }
     /// Whether a labeled or unlabeled `break` targets the loop now ending.

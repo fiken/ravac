@@ -25,6 +25,7 @@ impl Parser<'_> {
             }
             let group_offset = self.words[self.pos].0;
             let mut labels = vec![];
+            let mut erroneous_label = None;
             if self.take("default") {
                 labels.push(CaseLabel::Default(group_offset));
             } else {
@@ -54,16 +55,19 @@ impl Parser<'_> {
                         let start = self.words[self.pos].0;
                         let first = self.pos;
                         let pattern = self.pattern()?;
+                        // javac 21's `analyzePattern` takes a type with a qualified generic
+                        // class for an expression, unless modifiers precede it.
                         if self.source.compiler_release <= 21
                             && matches!(pattern, Pattern::Bind(..))
-                            && self.words[first..self.pos]
-                                .windows(2)
-                                .any(|w| w[0].1 == ">" && w[1].1 == ".")
+                            && !self.modified_pattern(first)
+                            && self.qualified_generic(first)
                         {
                             self.report_syntax_error(
                                 self.words[self.pos - 1].0,
                                 DeclarationError::IllegalStartOfType,
                             );
+                            // The binding starts the statements of the group.
+                            erroneous_label = Some(self.pos - 1);
                         }
                         CaseLabel::Pattern(pattern, start)
                     } else {
@@ -77,6 +81,10 @@ impl Parser<'_> {
                         }
                     };
                     labels.push(label);
+                    if let Some(binding) = erroneous_label {
+                        self.pos = binding;
+                        break;
+                    }
                     if self.peek() == "," {
                         let pos = if expression { self.pos } else { self.pos + 1 };
                         self.require_feature("multiple.case.labels", pos, 14);

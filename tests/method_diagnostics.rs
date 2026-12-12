@@ -1072,3 +1072,143 @@ fn abrupt_cleanup_writes_reach_only_the_enclosing_loop_test() {
     );
     assert_eq!(errors.matches("compiler.err.").count(), 2);
 }
+
+#[test]
+fn repeated_loops_carry_writes_to_exits_updates_and_inner_loops() {
+    let errors = compare_diagnostics(
+        "blank-final-repeated-loops",
+        &[(
+            "Repeat.java",
+            r#"class Repeat {
+    void exit(boolean c) {
+        final int i;
+        while (c) { if (true) break; else i = 0; }
+        i = 1;
+    }
+    void labeled(boolean c, boolean d) {
+        final int i;
+        outer: while (c) { while (d) { if (true) break outer; else i = 0; } }
+        i = 1;
+    }
+    void earlier(boolean c, boolean x) {
+        final int i;
+        outer: { if (x) break outer; while (c) { if (true) return; else i = 0; } }
+        i = 1;
+    }
+    void body() {
+        for (final int i; ; i += 1) { i = 0; break; }
+    }
+    void increment() {
+        for (final int i; (i = 1) > 0; i++) break;
+    }
+    void initialized() {
+        final int i;
+        for (i = 0; ; i++) { break; }
+    }
+    void inner(boolean c) {
+        final int i;
+        while (c) { for (;;) { i = 0; break; } }
+    }
+    void cleanup(boolean c) {
+        final int i;
+        while (c) { do { try { break; } finally { i = 0; } } while (false); }
+    }
+    void scoped(boolean c, boolean x) {
+        do { int t; t = 1; if (x) break; } while (c);
+        int t;
+        t = 2;
+        Runnable r = () -> System.out.println(t);
+    }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.var.might.already.be.assigned").count(), 4);
+    assert_eq!(errors.matches("compiler.err.var.might.be.assigned.in.loop").count(), 2);
+    assert_eq!(errors.matches("compiler.err.").count(), 6);
+}
+
+#[test]
+fn anonymous_subclass_of_a_lambda_local_class_before_the_constructor_call() {
+    let errors = compare_diagnostics(
+        "anonymous-local-before-ctor",
+        &[(
+            "Early.java",
+            r#"import java.util.function.Supplier;
+class Early {
+    Early(Object r) {}
+    Early(String s) { this((Runnable) () -> { class L {} Supplier<L> z = () -> new L() {}; }); }
+    Early(int s) { this((Runnable) () -> { class L { L(int i) {} } Object z = new L(1) {}; Object y = new L(2); }); }
+    Early(long s) { this((Runnable) () -> { class L { L(Object o) {} } Object z = new L(null) { int f = nope; }; Object y = new L(nope2) {}; }); }
+    void m() { Runnable r = () -> { class L {} Object z = new L() {}; }; }
+}"#,
+        )],
+        &[],
+    );
+    let expected = if common::javac_major() <= 22 { 5 } else { 0 };
+    assert_eq!(errors.matches("compiler.err.cant.ref.before.ctor.called").count(), expected);
+}
+
+#[test]
+fn qualified_generic_type_in_a_case_label() {
+    let errors = compare_diagnostics(
+        "qualified-generic-case-label",
+        &[(
+            "Labels.java",
+            r#"class Labels {
+    static class Outer<T> { class Inner {} static class S {} }
+    void rule(Object o) {
+        switch (o) { case Outer<String>.Inner x when x != null -> {} case Outer.S s -> {} default -> {} }
+    }
+    void group(Object o) {
+        switch (o) { case Outer<String>.Inner x: foo(); break; default: }
+    }
+    void modifiers(Object o) {
+        switch (o) { case final Outer<String>.Inner x -> {} default -> {} }
+    }
+    void argument(Object o) {
+        switch (o) { case java.util.List<Outer<String>.Inner> l -> foo(); default -> {} }
+    }
+    void foo() {}
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(errors.contains("compiler.err.illegal.start.of.type"), common::javac_major() <= 21);
+}
+
+#[test]
+fn abrupt_for_bodies_still_run_the_updates() {
+    let errors = compare_diagnostics(
+        "blank-final-abrupt-for",
+        &[(
+            "Abrupt.java",
+            r#"class Abrupt {
+    int fld;
+    void dead(boolean c) { final int i; for (; c; i = 2) { if (false) { i = 0; } break; } }
+    void shadow() { for (;; fld = 1) { final int fld; fld = 0; break; } }
+    void both(boolean c) { for (final int i; c ? (i = 1) > 0 : (i = 2) > 0; i = 3) break; }
+    void arm(boolean c) { final int i; for (; c; i = 3) { if (false) i = 0; else i = 1; break; } }
+    void cleanup(boolean c) {
+        final int i;
+        a: { try { while (c) { if (c) break a; if (true) continue; else i = 0; } } finally { foo(1); } }
+        i = 1;
+    }
+    int yielded(boolean c, int k) {
+        final int i;
+        int r = switch (k) { default -> { while (c) { if (c) yield 1; if (true) continue; else i = 0; } yield 2; } };
+        i = 1;
+        return r;
+    }
+    void after(boolean c) { final int i; for (; c; i = 2) { break; } i = 3; }
+    void returned(boolean c) { final int i; for (; c; i = 2) { return; } i = 3; }
+    void init(boolean c) { final int i; while (c) { for (i = 0; c; ) { break; } } }
+    void iterable(boolean c) { final int i; while (c) { for (int x : new int[] { i = 0 }) { } } }
+    void foo(int x) {}
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.var.might.already.be.assigned").count(), 5);
+    assert_eq!(errors.matches("compiler.err.var.might.be.assigned.in.loop").count(), 3);
+}
