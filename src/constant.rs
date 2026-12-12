@@ -52,7 +52,13 @@ fn comparison(a: Constant, op: Compare, b: Constant) -> Option<bool> {
     use Constant::*;
     let order = match (a, b) {
         (Bool(a), Bool(b)) if matches!(op, Compare::Eq | Compare::Ne) => a.cmp(&b),
-        (Text(a), Text(b)) if matches!(op, Compare::Eq | Compare::Ne) => a.cmp(&b),
+        (Text(a), Text(b)) if matches!(op, Compare::Eq | Compare::Ne) => {
+            use crate::syntax::unicode::utf16_units;
+            if a == b || utf16_units(&a).eq(utf16_units(&b)) {
+                return Some(matches!(op, Compare::Eq));
+            }
+            return Some(matches!(op, Compare::Ne));
+        }
         (a, b) => {
             let order = match Constant::promote(a, b)? {
                 (Int(a), Int(b)) => Some(a.cmp(&b)),

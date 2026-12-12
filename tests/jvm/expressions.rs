@@ -761,6 +761,9 @@ fn unpaired_surrogates_in_string_literals_match_javac() {
                     case "a\ud800b" -> System.out.println("switch");
                     default -> System.out.println("default");
                 }
+                System.out.println(PAIR == "😀");
+                System.out.println(("\ud83d" + "\ude00") != "😀");
+                System.out.println(("a" + (char)0xd800) == "a\ud800");
                 System.out.println(PAIR.codePointAt(0) == 0x1F600);
             }
         }"#,

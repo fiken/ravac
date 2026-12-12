@@ -46,7 +46,9 @@ impl Constant {
             Int(n) => n.to_string(),
             Long(n) => n.to_string(),
             Bool(b) => b.to_string(),
-            Char(c) => char::from_u32(u32::from(*c))?.to_string(),
+            Char(c) => char::from_u32(u32::from(*c))
+                .unwrap_or_else(|| crate::syntax::unicode::surrogate_char(*c))
+                .to_string(),
             Text(s) => s.clone(),
             Float(n) if n.is_finite() => decimal(*n),
             Double(n) if n.is_finite() => decimal(*n),
