@@ -1,70 +1,101 @@
-# ravac
+# Ravac
 
-ravac is a compiler for the Java programming language, written in Rust. It takes javac's command-line options, reads JDK class libraries and JARs, and writes JVM class files. The goal is the same class files and diagnostics as javac.
+## What?
 
-ravac is very fast. It is a native binary with no JVM startup or warmup, and on Unix it compiles method bodies in parallel worker processes.
+ravac is a fast compiler for the Java programming language, written in Rust.
 
-> **Status: experimental.** ravac compiles large real-world code bases and passes the OpenJDK javac test suite (see [Testing](#testing)), but it is young. Verify its output before you rely on it in production builds.
+## Is it fast?
 
-ravac is written with AI coding agents (OpenAI Codex and Claude Code). Correctness is checked by testing against javac, not by line-by-line human review.
+Yes. Expect 5–20× faster compilation than javac.
 
-## Building
+For instance, spring-core (738 source files) takes about 2 seconds to compile with a cold javac and 0.6 seconds with a warm one. ravac uses about 110 ms. See the [benchmarks](bench/README.md#results).
 
-You need a Rust toolchain with edition 2024 support. At runtime ravac needs a JDK for the class library; it is tested with JDK 21 and 25.
+## Does it work?
+
+ravac tries to match javac, also where javac differs from the Java language specification. It passes all active tests in the OpenJDK javac test suite (JDK 21 and 25) and is checked against javac on about 13,000 test cases from the Eclipse compiler (ECJ). It can still fail on your code. Verify its output before you rely on it in production builds.
+
+javac plug-ins and tools that reach into javac internals (Lombok, Error Prone and the like) do not work. Standard annotation processors do: ravac runs them in a JVM.
+
+Other gotchas:
+
+- Without `-XDrawDiagnostics`, ravac stops type-checking a method body at its first error, so it can report fewer errors than javac.
+- Class files are not byte-identical to javac's. Constant pool order and some instruction sequences differ.
+- `-h` is accepted, but native header files are not generated.
+- Java 25 is the newest supported version.
+- Windows is untested. If ravac works there, it compiles serially.
+
+ravac is written with AI coding agents. Correctness is checked by testing against javac, not by line-by-line human review.
+
+## Installation
 
 ```sh
-cargo build --release
-target/release/ravac -d out examples/mutual/Main.java examples/mutual/Worker.java
-java -Xverify:all -cp out demo.Main
+brew install fiken/tap/ravac
 ```
 
-The example prints `18` and `5`.
+Or with Cargo:
 
-ravac is tested on macOS and Linux. Windows is untested, and there ravac compiles serially.
+```sh
+cargo install --git https://github.com/fiken/ravac
+```
 
-## Usage
+ravac needs a JDK for the class library. It reads it from `JAVA_HOME`, or from `--system`. JDK 21 and 25 are tested.
 
-ravac is used like javac:
+## Get started
+
+### Command line
+
+ravac takes javac's options. `ravac --help` lists them.
 
 ```sh
 ravac -d out -cp lib/a.jar:lib/b.jar --release 21 @sources.txt
 ```
 
-ravac reads the JDK's class library from `JAVA_HOME`, or from `--system`. By default it targets the Java version of that JDK, up to Java 25. `--release 8` through `--release 25` select the class file version and JDK API, reading older APIs from the JDK's `lib/ct.sym`.
-
-Supported options include:
-
-- **Paths:** `-cp`/`--class-path`, `--source-path`, `-d`, `-s`, `-implicit:none`, `@argfiles`
-- **Modules:** `--module-source-path`, `-p`/`--module-path`, `--module-version`, `--add-modules`, `--add-exports`. ravac compiles one named module per invocation.
-- **Code generation:** `--release`, `-g`, `-g:none`, `-g:{lines,vars,source}`, `-parameters`
-- **Source encoding:** `-encoding` (default UTF-8). UTF-8, UTF-16, UTF-16BE, UTF-16LE, US-ASCII, ISO-8859-1 and Windows-1252 are supported.
-- **Warnings:** `-Xlint` with categories such as `cast`, `deprecation`, `dep-ann`, `unchecked`, `rawtypes`, `overrides`, `lossy-conversions` and `auxiliaryclass`, plus `@SuppressWarnings`, `-Werror`, `-nowarn`, `-Xmaxerrs` and `-Xmaxwarns`
-- **Diagnostics:** javac's `file:line: error: message` format, `-Xdiags:verbose` and `-XDrawDiagnostics`
-
-`ravac --help` lists all options.
-
-Set `RAVAC_JOBS` to control parallelism: unset or `0` selects automatically, `1` compiles serially, and `N` uses `N` worker processes.
-
-## Maven
-
-The Maven Compiler Plugin can run ravac as an external compiler. No extra plugin is needed:
+### Maven
 
 ```sh
-mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable=/path/to/ravac
+mvn compile -Dmaven.compiler.fork=true -Dmaven.compiler.executable="$(which ravac)"
 ```
 
-You can also set `<fork>` and `<executable>` in the POM. The plugin checks the compiler version first. For that reason `ravac -version` prints `javac <JDK version> (ravac <version>)`: build tools parse the javac version string. ravac is not javac and is not made by Oracle.
+Or in the POM:
 
-## Annotation processors
+```xml
+<properties>
+  <maven.compiler.fork>true</maven.compiler.fork>
+  <maven.compiler.executable>/path/to/ravac</maven.compiler.executable>
+</properties>
+```
 
-`-processor`, `--processor-path`, `-proc:full`, `-proc:only` and `-Akey=value` work as in javac. When annotation processing is requested, ravac starts a JVM, and the processors run with the JDK's own JSR 269 implementation. ravac then compiles the original and generated sources. Builds without annotation processing do not start a JVM.
+### Gradle
 
-## Limitations
+Gradle only accepts a compiler that sits in a JDK home. Make one from links, with ravac as `bin/javac`:
 
-- ravac is a command-line compiler only. It does not provide the `javax.tools` compiler API, and javac plug-ins (`-Xplugin`) are not supported.
-- Without `-XDrawDiagnostics`, ravac stops type-checking a method body at its first error, so it can report fewer errors than javac.
-- Class files are not byte-identical to javac's. Constant pool order and some instruction sequences differ.
-- Java 25 is the newest supported version.
+```sh
+mkdir -p ~/.ravac-jdk/bin
+ln -s "$JAVA_HOME"/bin/* ~/.ravac-jdk/bin/
+ln -s "$JAVA_HOME"/{conf,lib,release} ~/.ravac-jdk/
+ln -sf "$(which ravac)" ~/.ravac-jdk/bin/javac
+```
+
+Then in `build.gradle`:
+
+```groovy
+tasks.withType(JavaCompile).configureEach {
+    options.fork = true
+    options.forkOptions.executable = "${System.getProperty('user.home')}/.ravac-jdk/bin/javac"
+}
+```
+
+## Building
+
+You need a Rust toolchain with edition 2024 support.
+
+```sh
+cargo build --release
+target/release/ravac -d out examples/mutual/Main.java examples/mutual/Worker.java
+java -cp out demo.Main
+```
+
+[ARCHITECTURE.md](ARCHITECTURE.md) describes how the compiler works.
 
 ## Testing
 
@@ -72,16 +103,7 @@ You can also set `<fork>` and `<executable>` in the POM. The plugin checks the c
 cargo test
 ```
 
-The tests need JDK 21 or newer on `PATH` or in `JAVA_HOME`. The integration tests compile programs with both ravac and javac, run both with `java -Xverify:all` and compare the results.
-
-ravac also runs the OpenJDK javac test suite (`test/langtools/tools/javac`) through jtreg, with ravac in place of javac. All active tests pass:
-
-| JDK | Tests passed | Ignored by jtreg |
-|---|---:|---:|
-| 21 GA | 3,747 | 9 |
-| 25 GA | 3,931 | 4 |
-
-[bench/README.md](bench/README.md) explains how to run the suite and the benchmarks. [ARCHITECTURE.md](ARCHITECTURE.md) describes how the compiler works.
+The tests need JDK 21 or newer on `PATH` or in `JAVA_HOME`. They compile programs with both ravac and javac and compare the results. [bench/README.md](bench/README.md) explains how to run the OpenJDK and ECJ test suites and the benchmarks.
 
 ## Contributing
 
