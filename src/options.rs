@@ -14,6 +14,87 @@ use std::{
     sync::OnceLock,
 };
 
+const NOT_UNICODE: &str = "option value is not valid Unicode";
+
+/// javac options that ravac does not implement.
+const UNSUPPORTED: [&str; 24] = [
+    "--upgrade-module-path", "--boot-class-path", "-bootclasspath", "-Xbootclasspath/p:",
+    "-Xbootclasspath/a:", "-Xbootclasspath:", "-extdirs", "-Djava.ext.dirs=", "-endorseddirs",
+    "-Djava.endorsed.dirs=", "-profile", "--full-version", "-fullversion",
+    "--default-module-for-created-files", "-moreinfo", "-prompt", "-warnunchecked",
+    "-XXuserPathsFirst", "--debug", "--add-opens", "--module", "-m", "--limit-modules",
+    "--multi-release",
+];
+
+fn unsupported(arg: &str) -> bool {
+    UNSUPPORTED.iter().any(|name| match arg.strip_prefix(name) {
+        Some(_) if name.ends_with([':', '=']) => true,
+        Some(rest) => rest.is_empty() || name.starts_with("--") && rest.starts_with('='),
+        None => false,
+    })
+}
+
+/// javac's report for an invalid command line: the error and its usage hint, with exit code 2.
+pub fn command_error(key: &str, args: &[&dyn std::fmt::Display]) -> ExitCode {
+    let line = crate::messages::error_line(false, key, args);
+    diagnosticln!("{line}\n{}", crate::messages::usage());
+    ExitCode::from(2)
+}
+
+/// The key of javac's error for a source file argument that is missing or not a regular file.
+pub fn source_fault(metadata: Option<&std::fs::Metadata>) -> Option<&'static str> {
+    match metadata {
+        None => Some("compiler.err.file.not.found"),
+        Some(metadata) if !metadata.is_file() => Some("compiler.err.file.not.file"),
+        Some(_) => None,
+    }
+}
+
+fn is_source(arg: &std::ffi::OsStr) -> bool {
+    arg.as_encoded_bytes().ends_with(b".java")
+}
+
+/// javac's `Option.SOURCEFILE.matches` for an operand that is not a source file.
+fn class_name(arg: &str) -> bool {
+    let (module, name) = arg.split_once('/').map_or((None, arg), |(m, n)| (Some(m), n));
+    use crate::syntax::valid_qualified_name;
+    module.is_none_or(valid_qualified_name) && valid_qualified_name(name)
+}
+
+/// `-Xstdout`: sends the diagnostics of the compiler and its processor host to `path`.
+fn redirect_output(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::create(path)?;
+        if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// The next argument as the value of the option javac calls `$option`.
+macro_rules! value {
+    ($args:expr, $option:expr) => {
+        match $args.next() {
+            Some(value) => value,
+            None => return Ok(Err(command_error("compiler.err.req.arg", &[&$option]))),
+        }
+    };
+}
+
+macro_rules! text {
+    ($args:expr, $option:expr) => {
+        value!($args, $option).to_str().ok_or(NOT_UNICODE)?
+    };
+}
+
 pub const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-Werror] [-nowarn] [-Xlint|-Xlint:all|-Xlint:none|-Xlint:category,...] [-Xmaxerrs number] [-Xmaxwarns number]
              [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast]
@@ -126,6 +207,29 @@ impl<'a> Options<'a> {
         arguments: &'a [OsString],
         vm: &'a [OsString],
     ) -> Result<std::result::Result<Self, ExitCode>> {
+        let mut inputs = vec![];
+        console::hold();
+        let parsed = Self::read(arguments, vm, &mut inputs);
+        // javac checks a source file when it reads the argument, before the arguments after it.
+        let mut sources = inputs.iter().filter(|path| is_source(path.as_os_str()));
+        let fault = match parsed {
+            Ok(Ok(_)) => None,
+            _ => sources.find_map(|path| {
+                Some((source_fault(std::fs::metadata(path).ok().as_ref())?, path))
+            }),
+        };
+        console::release(fault.is_none());
+        match fault {
+            Some((key, path)) => Ok(Err(command_error(key, &[&path.display()]))),
+            None => parsed,
+        }
+    }
+
+    fn read(
+        arguments: &'a [OsString],
+        vm: &'a [OsString],
+        inputs: &mut Vec<PathBuf>,
+    ) -> Result<std::result::Result<Self, ExitCode>> {
         let mut release_options = vec![];
         let mut class_operands = vec![];
         if arguments.iter().any(|a| a == "-XDrawDiagnostics") || !crate::messages::available() {
@@ -137,7 +241,6 @@ impl<'a> Options<'a> {
         let mut explicit_dest = false;
         let mut print_source = false;
         let mut dest = PathBuf::from(".");
-        let mut inputs = vec![];
         let mut draw_diagnostics = console::raw();
         let mut lint = lint::Lint::default();
         lint.layout = Some(diagnostics::layout::Layout::javac());
@@ -175,11 +278,14 @@ impl<'a> Options<'a> {
             .map(PathBuf::from);
         let mut analyzers = lint::Analyzers::default();
         let mut module_version = None;
+        let (mut help_shown, mut version_shown) = (false, false);
+        // After `-Xstdout` javac writes the help and the version to the file as well.
+        let mut redirected = false;
         while let Some(arg) = args.next() {
             let start = arguments.len() - args.len() - 1;
             if arg == "-d" {
                 explicit_dest = true;
-                dest = args.next().ok_or(USAGE)?.into();
+                dest = value!(args, "-d").into();
             } else if arg == "-printsource"
                 || arg
                     .to_str()
@@ -187,16 +293,15 @@ impl<'a> Options<'a> {
             {
                 print_source = true;
             } else if arg == "-Xmaxerrs" || arg == "-Xmaxwarns" {
-                let limit = diagnostics::DiagnosticLimit::parse(
-                    args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
-                );
+                let limit = value!(args, arg.to_string_lossy()).to_string_lossy();
+                let limit = diagnostics::DiagnosticLimit::parse(&limit);
                 if arg == "-Xmaxerrs" {
                     lint.error_limit = limit;
                 } else {
                     lint.warning_limit = limit;
                 }
             } else if arg == "-encoding" {
-                encoding_name = args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?;
+                encoding_name = text!(args, "-encoding");
             } else if arg == "--should-stop"
                 || arg
                     .to_str()
@@ -204,7 +309,7 @@ impl<'a> Options<'a> {
             {
                 let value = match arg.to_str().and_then(|s| s.strip_prefix("--should-stop=")) {
                     Some(value) => value,
-                    None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
+                    None => text!(args, "--should-stop"),
                 };
                 for option in value.split(';') {
                     stop.set(option.trim())?;
@@ -242,11 +347,10 @@ impl<'a> Options<'a> {
             {
                 optimize_outer_this = value == "true";
             } else if arg == "--diags" || arg.to_str().is_some_and(|s| s.starts_with("--diags=")) {
-                let options = arg
-                    .to_str()
-                    .and_then(|s| s.strip_prefix("--diags="))
-                    .or_else(|| args.next().and_then(|a| a.to_str()))
-                    .ok_or(USAGE)?;
+                let options = match arg.to_str().and_then(|s| s.strip_prefix("--diags=")) {
+                    Some(options) => options,
+                    None => text!(args, "--diags"),
+                };
                 for option in options.split(';') {
                     if let Some(value) = option.strip_prefix("layout=") {
                         lint.layout = Some(diagnostics::layout::Layout::parse(value)?);
@@ -276,11 +380,13 @@ impl<'a> Options<'a> {
                     .to_str()
                     .is_some_and(|s| s.starts_with("--module-source-path="))
             {
-                let value = arg
+                let inline = arg
                     .to_str()
-                    .and_then(|s| s.strip_prefix("--module-source-path="))
-                    .or_else(|| args.next().and_then(|a| a.to_str()))
-                    .ok_or(USAGE)?;
+                    .and_then(|s| s.strip_prefix("--module-source-path="));
+                let value = match inline {
+                    Some(value) => value,
+                    None => text!(args, "--module-source-path"),
+                };
                 if let Err(message) = module_options
                     .module_source_path
                     .get_or_insert_with(Default::default)
@@ -292,7 +398,7 @@ impl<'a> Options<'a> {
             } else if arg == "-sourcepath" || arg == "--source-path" {
                 source_path_pos.get_or_insert(start);
                 source_roots =
-                    Some(env::split_paths(args.next().ok_or(USAGE)?).collect::<Vec<_>>());
+                    Some(env::split_paths(value!(args, "--source-path")).collect::<Vec<_>>());
             } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--source-path=")) {
                 source_path_pos.get_or_insert(start);
                 source_roots = Some(env::split_paths(path).collect());
@@ -361,15 +467,15 @@ impl<'a> Options<'a> {
                     "always" => true,
                     "legacy" | "nonempty" => false,
                     _ => {
-                        diagnosticln!("error: invalid argument for -Xpkginfo option: {mode}");
-                        return Ok(Err(ExitCode::from(2)));
+                        let flag = arg.to_string_lossy();
+                        return Ok(Err(command_error("compiler.err.invalid.flag", &[&flag])));
                     }
                 };
             } else if arg == "-parameters" {
                 emit_parameters = true;
             } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
                 class_path_pos.get_or_insert(start);
-                paths = env::split_paths(args.next().ok_or(USAGE)?).collect();
+                paths = env::split_paths(value!(args, "--class-path")).collect();
             } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--class-path=")) {
                 class_path_pos.get_or_insert(start);
                 paths = env::split_paths(path).collect();
@@ -389,7 +495,7 @@ impl<'a> Options<'a> {
             }) {
                 let value = match inline {
                     Some(v) => v,
-                    None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
+                    None => text!(args, format_args!("--{}", option.trim_start_matches('-'))),
                 };
                 if option == "--release" {
                     release_options.push((start..arguments.len() - args.len(), value));
@@ -401,22 +507,53 @@ impl<'a> Options<'a> {
                 }
             } else if arg == "--system" {
                 explicit_system = true;
-                platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                platform = Some(PathBuf::from(value!(args, "--system")));
             } else if arg == "-h" {
                 // Native header files are not generated.
-                args.next().ok_or(USAGE)?;
-            } else if arg == "--help" || arg == "-help" || arg == "-?" {
-                console::usage();
-                return Ok(Err(ExitCode::SUCCESS));
+                value!(args, "-h");
+            } else if matches!(
+                arg.to_str(),
+                Some("--help" | "-help" | "-?" | "--help-extra" | "-X" | "--help-lint")
+            ) {
+                // Like javac, print once and compile any sources. The platform host passes the
+                // option on to the compiler that already printed.
+                if !std::mem::replace(&mut help_shown, true) && !from_provider {
+                    if redirected {
+                        diagnosticln!("{USAGE}");
+                    } else {
+                        console::usage();
+                    }
+                }
+                continue;
             } else if arg == "-version" || arg == "--version" {
-                // Build tools such as Maven read the javac version from the first word after `javac`.
-                let full = platform
-                    .as_deref()
-                    .and_then(classpath::platform_full_version)
-                    .filter(|v| v.split('.').next() == Some(&versions.latest.to_string()));
-                let version = full.unwrap_or_else(|| versions.latest.to_string());
-                println!("javac {version} (ravac {})", env!("CARGO_PKG_VERSION"));
-                return Ok(Err(ExitCode::SUCCESS));
+                if !std::mem::replace(&mut version_shown, true) && !from_provider {
+                    // Build tools such as Maven read the javac version from the first word after
+                    // `javac`.
+                    let full = platform
+                        .as_deref()
+                        .and_then(classpath::platform_full_version)
+                        .filter(|v| v.split('.').next() == Some(&versions.latest.to_string()));
+                    let version = full.unwrap_or_else(|| versions.latest.to_string());
+                    let line = format!("javac {version} (ravac {})", env!("CARGO_PKG_VERSION"));
+                    if redirected {
+                        diagnosticln!("{line}");
+                    } else {
+                        println!("{line}");
+                    }
+                }
+                continue;
+            } else if arg == "-Xstdout" {
+                let file = Path::new(value!(args, "-Xstdout"));
+                // The platform host's compiler inherits the redirected output.
+                if !from_provider && let Err(error) = redirect_output(file) {
+                    let reason = error.to_string();
+                    let reason = reason.split(" (os error").next().unwrap_or_default();
+                    let detail = format!("{} ({reason})", file.display());
+                    let key = "compiler.err.error.writing.file";
+                    return Ok(Err(command_error(key, &[&file.display(), &detail])));
+                }
+                redirected = true;
+                continue;
             } else if arg == "--disable-line-doc-comments" && versions.latest >= 23 {
                 lint.disable_line_doc_comments = true;
             } else if arg
@@ -425,7 +562,10 @@ impl<'a> Options<'a> {
             {
                 processing.options.push(arg);
                 continue;
-            } else if processing.option(arg, &mut args)? {
+            } else if match processing.option(arg, &mut args) {
+                Ok(known) => known,
+                Err(code) => return Ok(Err(code)),
+            } {
                 continue;
             } else if let Some(kinds) = arg.to_str().and_then(|s| s.strip_prefix("-XDfind=")) {
                 analyzers.set(kinds);
@@ -448,7 +588,7 @@ impl<'a> Options<'a> {
             }) {
                 let value = match inline {
                     Some(v) => v,
-                    None => args.next().ok_or(USAGE)?.to_str().ok_or(USAGE)?,
+                    None => text!(args, if option == "-p" { "--module-path" } else { option }),
                 };
                 if option == "--add-modules" && value.trim_matches(',').is_empty() {
                     let message = if value.is_empty() {
@@ -508,30 +648,28 @@ impl<'a> Options<'a> {
             {
                 // Like javac, accept arbitrary -XD keys and hidden debugging flags. Unrecognized keys
                 // have no effect.
-            } else if arg.as_encoded_bytes().starts_with(b"-J")
-                || arg.as_encoded_bytes().starts_with(b"-Xlint:")
-                || arg == "--disable-line-doc-comments"
-            {
-                let flag = arg.to_string_lossy();
-                let line = crate::messages::error_line(false, "compiler.err.invalid.flag", &[&flag]);
-                diagnosticln!("{line}\n{}", crate::messages::usage());
-                return Ok(Err(ExitCode::from(2)));
-            } else if arg.to_string_lossy().starts_with('-') {
-                return Err(format!(
-                    "unsupported option '{}'\n{USAGE}",
-                    arg.to_string_lossy()
-                ));
-            } else {
-                if !arg.as_encoded_bytes().ends_with(b".java") {
-                    class_operands.push(start);
-                }
+            } else if is_source(arg) && !arg.as_encoded_bytes().starts_with(b"-") {
                 inputs.push(PathBuf::from(arg));
                 continue;
+            } else if arg.to_str().is_some_and(class_name) {
+                class_operands.push(start);
+                inputs.push(PathBuf::from(arg));
+                continue;
+            } else {
+                let flag = arg.to_string_lossy();
+                if unsupported(&flag) {
+                    return Err(format!("unsupported option '{flag}'"));
+                }
+                return Ok(Err(command_error("compiler.err.invalid.flag", &[&flag])));
             }
             processing
                 .options
                 .extend(&arguments[start..arguments.len() - args.len()]);
         }
+        if inputs.is_empty() && (help_shown || version_shown) {
+            return Ok(Err(ExitCode::SUCCESS));
+        }
+        let inputs = std::mem::take(inputs);
         Ok(Ok(Self {
             release_options,
             class_operands,

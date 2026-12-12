@@ -40,18 +40,23 @@ use syntax::Result;
 
 /// Moves body annotation errors of locals to the position javac attributes them at.
 
-/// Returns `None` for missing files and on non-Unix platforms.
-fn inode(path: &Path) -> Option<(u64, u64)> {
+/// Returns `None` on non-Unix platforms.
+fn inode_of(metadata: &fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+        Some((metadata.dev(), metadata.ino()))
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = metadata;
         None
     }
+}
+
+/// Returns `None` for missing files and on non-Unix platforms.
+fn inode(path: &Path) -> Option<(u64, u64)> {
+    fs::metadata(path).ok().as_ref().and_then(inode_of)
 }
 
 /// Included source files by canonical path. Equal canonical paths have the same inode, so
@@ -195,6 +200,15 @@ fn run() -> Result<ExitCode> {
         Ok(options) => options,
         Err(code) => return Ok(code),
     };
+    let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
+    let files = map_source_files(inputs.len(), |i| {
+        Ok(is_source(&inputs[i]).then(|| fs::metadata(&inputs[i]).ok()))
+    })?;
+    for (path, file) in inputs.iter().zip(&files) {
+        if let Some(key) = file.as_ref().and_then(|file| options::source_fault(file.as_ref())) {
+            return Ok(options::command_error(key, &[&path.display()]));
+        }
+    }
     if let Some((range, value)) = release_options.last() {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
         let mut invalid = versions.release_conflicts(explicit_system);
@@ -397,11 +411,9 @@ fn run() -> Result<ExitCode> {
     }
 
     let mut known_paths = KnownSources::default();
-    let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
-    let mut inodes = map_source_files(inputs.len(), |i| {
-        Ok(is_source(&inputs[i]).then(|| inode(&inputs[i])))
-    })?
-    .into_iter();
+    let mut inodes = files
+        .iter()
+        .map(|file| file.as_ref().map(|file| file.as_ref().and_then(inode_of)));
     inputs.retain(|path| {
         inodes
             .next()
@@ -409,12 +421,6 @@ fn run() -> Result<ExitCode> {
             .is_none_or(|inode| known_paths.insert(path, inode))
     });
     if !processing.plugins.is_empty() {
-        if let Some(file) = inputs.iter().find(|path| is_source(path) && !path.exists()) {
-            let key = "compiler.err.file.not.found";
-            let line = messages::error_line(false, key, &[&file.display()]);
-            diagnosticln!("{line}\n{}", messages::usage());
-            return Ok(ExitCode::from(2));
-        }
         return processing.check_plugins(&dest, draw_diagnostics, &mut lint);
     }
     let error_limit = lint.error_limit;
@@ -436,6 +442,22 @@ fn run() -> Result<ExitCode> {
     }
     if from_provider && let Some(path) = &options::env().platform_listener_messages {
         lint.listener_messages.read(Path::new(&path))?;
+    }
+    if !processing.enabled() && !class_operands.is_empty() {
+        let mut names = Vec::new();
+        for &i in &class_operands {
+            let name = arguments[i].to_string_lossy();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let key = "compiler.err.proc.no.explicit.annotation.processing.requested";
+        let names = names.join(",");
+        diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[&names]));
+        lint.expected.report(Some(key));
+        lint.error_count = 1;
+        lint.print_counts();
+        return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
     let scratch;
     classpath::mimic_jdk(versions.latest);

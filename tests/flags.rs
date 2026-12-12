@@ -1003,3 +1003,129 @@ fn header_directory_option_takes_a_value() {
     let missing = common::ravac().arg("-h").output().unwrap();
     assert!(!missing.status.success());
 }
+
+#[test]
+fn command_line_errors_match_javac() {
+    let w = Workspace::new("command-line-errors");
+    fs::write(w.0.join("T.java"), "class T {}").unwrap();
+    fs::create_dir(w.0.join("dir.java")).unwrap();
+    fs::write(w.0.join("flag.args"), "-foo").unwrap();
+    fs::write(w.0.join("value.args"), "T.java -d").unwrap();
+    let run = |mut cmd: Command, line: &str| {
+        let out = cmd
+            .current_dir(&w.0)
+            .env_remove("JDK_JAVAC_OPTIONS")
+            .args(line.split(' '))
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    for (code, lines) in [
+        (
+            2,
+            &[
+                "Missing.java",
+                "T.java Missing.java -foo",
+                "-foo Missing.java",
+                "-XDrawDiagnostics dir.java",
+                "-foo T.java",
+                "T.java -Xfoo",
+                "--bogus=1 T.java",
+                "-g:bogus T.java",
+                "-proc:bogus T.java",
+                "-implicit:bogus T.java",
+                "-Xlint:bogus T.java",
+                "-Xpkginfo:bogus T.java",
+                "-d=out T.java",
+                "a-b T.java",
+                "@flag.args T.java",
+                "@value.args",
+                "T.java -d",
+                "T.java -cp",
+                "T.java -sourcepath",
+                "T.java -encoding",
+                "T.java -source",
+                "T.java --target",
+                "T.java --release",
+                "T.java -s",
+                "T.java -h",
+                "T.java -processor",
+                "T.java -processorpath",
+                "T.java -p",
+                "T.java --add-modules",
+                "T.java -Xmaxerrs",
+                "T.java -Xstdout",
+                "T.java -A",
+                "T.java -A1x=v",
+                "--release abc T.java",
+                "-source abc T.java",
+                "-Xstdout missing/log T.java",
+                "-g",
+                "-proc:only",
+            ][..],
+        ),
+        (
+            1,
+            &[
+                "Nope T.java",
+                "-XDrawDiagnostics Nope a.B Nope",
+                "-processor Nope T.java",
+                "-encoding bogus T.java",
+            ],
+        ),
+        (3, &["@missing.args"]),
+        (0, &["-Xmaxerrs abc -Akey=v T.java"]),
+    ] {
+        for line in lines {
+            let expected = run(jdk("javac"), line);
+            assert_eq!(expected.0, Some(code), "{line}");
+            assert_eq!(run(common::ravac(), line), expected, "{line}");
+        }
+    }
+    // Like javac, the informational options do not stop a compilation.
+    for info in ["-version", "--help", "-X"] {
+        let out = format!("out{info}");
+        success(common::ravac().current_dir(&w.0).args([info, "-d", &out, "T.java"]));
+        assert!(w.0.join(out).join("T.class").is_file(), "{info}");
+        assert_eq!(run(common::ravac(), info).0, Some(0));
+        let invalid = run(common::ravac(), &format!("{info} -foo"));
+        assert_eq!(invalid.0, Some(2));
+        assert!(invalid.2.starts_with("error: invalid flag: -foo\n"), "{invalid:?}");
+    }
+    let unsupported = run(common::ravac(), "--limit-modules java.base T.java");
+    assert_eq!(unsupported.0, Some(1));
+    assert_eq!(unsupported.2, "error: ravac: unsupported option '--limit-modules'\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn xstdout_redirects_compiler_output_like_javac() {
+    let w = Workspace::new("xstdout");
+    fs::write(w.0.join("T.java"), "class T { Missing m; }").unwrap();
+    for args in [
+        &["-Xstdout", "log.txt", "T.java"][..],
+        &["T.java", "-Xstdout", "log.txt", "-foo"],
+        &["-foo", "-Xstdout", "log.txt"],
+        &["-Xstdout", "log.txt", "-Xprint", "java.lang.Runnable"],
+    ] {
+        let run = |mut cmd: Command| {
+            let _ = fs::remove_file(w.0.join("log.txt"));
+            let out = cmd.current_dir(&w.0).args(args).output().unwrap();
+            let log = fs::read_to_string(w.0.join("log.txt")).ok();
+            (out.status.code(), out.stdout, out.stderr, log)
+        };
+        assert_eq!(run(common::ravac()), run(jdk("javac")), "{args:?}");
+    }
+    let version = common::ravac()
+        .current_dir(&w.0)
+        .args(["-Xstdout", "log.txt", "-version"])
+        .output()
+        .unwrap();
+    assert!(version.status.success() && version.stdout.is_empty());
+    let log = fs::read_to_string(w.0.join("log.txt")).unwrap();
+    assert!(log.starts_with("javac "), "{log}");
+}
