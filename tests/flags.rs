@@ -987,3 +987,19 @@ class Trace {
         common::compare_diagnostics("verbose-resolution", &src, &options);
     }
 }
+
+#[test]
+fn header_directory_option_takes_a_value() {
+    let w = Workspace::new("header-directory");
+    fs::write(w.0.join("T.java"), "class T { native void f(); }").unwrap();
+    let mut command = common::ravac();
+    command.current_dir(&w.0).args(["-d", "out", "-h", "headers", "T.java"]);
+    success(&mut command);
+    assert!(w.0.join("out/T.class").exists());
+    for help in ["--help", "-help", "-?"] {
+        let output = success(common::ravac().arg(help));
+        assert!(output.stdout.starts_with(b"usage: ravac"));
+    }
+    let missing = common::ravac().arg("-h").output().unwrap();
+    assert!(!missing.status.success());
+}

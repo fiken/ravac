@@ -19,7 +19,7 @@ pub const USAGE: &str = "usage: ravac [-g|-g:none|-g:lines,vars,source]
              [-Xlint:unchecked] [-Xlint:rawtypes] [-Xlint:serial] [-Xlint:overrides] [-Xlint:cast]
              [-Xlint:dep-ann] [-deprecation|-Xlint:deprecation] [-Xlint:removal] [-Xlint:-strictfp]
              [-parameters] [-encoding charset] [-processor names] [--processor-path path]
-             [-proc:none|only|full] [-s directory] [-XDrawDiagnostics] [-d directory]
+             [-proc:none|only|full] [-s directory] [-h directory] [-XDrawDiagnostics] [-d directory]
              [-cp classpath] [--source-path path | --module-source-path path]
              [-implicit:none|class] [-p|--module-path path] [--module-version version]
              [--add-modules modules] [--add-exports module/package=targets] [--add-reads module=modules]
@@ -400,7 +400,10 @@ impl<'a> Options<'a> {
             } else if arg == "--system" {
                 explicit_system = true;
                 platform = Some(PathBuf::from(args.next().ok_or(USAGE)?));
-            } else if arg == "--help" || arg == "-h" {
+            } else if arg == "-h" {
+                // Native header files are not generated.
+                args.next().ok_or(USAGE)?;
+            } else if arg == "--help" || arg == "-help" || arg == "-?" {
                 console::usage();
                 return Ok(Err(ExitCode::SUCCESS));
             } else if arg == "-version" || arg == "--version" {
