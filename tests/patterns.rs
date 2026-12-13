@@ -2286,3 +2286,24 @@ fn record_patterns_check_the_bounds_of_their_type_arguments() {
     );
     assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 3);
 }
+
+#[test]
+fn patterns_test_components_of_records_with_erroneous_arguments() {
+    let errors = compare_diagnostics(
+        "record-pattern-erroneous-component",
+        &[(
+            "T.java",
+            "class T {
+    record Z<T extends Cloneable>(T t) {}
+    static final class F {}
+    static <M> int test(Z<M> z) {
+        if (z instanceof Z<M>(F x)) return 1;
+        return 2;
+    }
+    static <M> Object cast(Z<M> z) { return (F) z.t(); }
+}",
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 3);
+}

@@ -481,7 +481,8 @@ impl<'a> Context<'a, '_> {
             pattern.misses.extend(misses);
             return self.primitive_binding_value(slot, source, target);
         }
-        if !types::reference_cast(self.classes, source, target)? {
+        // The callers checked the cast. `source` can rule it out below an erroneous argument.
+        if !source.reference() || !target.reference() {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
         let name = target.class_name().ok_or("expected reference pattern")?;
