@@ -772,6 +772,53 @@ fn captured_interface_bounds_are_cast_like_javac() {
     compare_code("captured-interface-casts", source, &[]);
 }
 
+#[test]
+fn lub_of_captures_matches_javac() {
+    let source = r#"import java.util.*;
+        import java.util.stream.*;
+        class Main {
+            interface Sh { default int sh() { return 1; } }
+            interface Nm { default int nm() { return 2; } }
+            static class S implements Sh, Nm { }
+            static class M<T extends Sh & Nm> {
+                T v;
+                M(T v) { this.v = v; }
+                T g() { return v; }
+                List<T> l() { return List.of(v); }
+            }
+            static class C<T extends List<? extends CharSequence>> {
+                T v;
+                C(T v) { this.v = v; }
+                T g() { return v; }
+                List<T> l() { return List.of(v); }
+            }
+            static <X> X two(X a, X b) { return a; }
+            @SafeVarargs static <X> List<X> all(X... x) { return List.of(x); }
+            static void arms(M<? extends Nm> m, boolean b) {
+                System.out.println((b ? m.v : m.l().get(0)).sh());
+                var x = b ? m.v : m.g();
+                System.out.println(x.nm());
+            }
+            static void infer(M<?> m, M<?> n) {
+                System.out.println(two(m.v, n.v).nm());
+                System.out.println(all(m.v, n.g(), m.v).get(0).sh());
+                System.out.println(Stream.of(m.v, m.v).collect(Collectors.toList()).get(0).nm());
+            }
+            static void tables(C<? extends Collection<String>> n, boolean c) {
+                var a = c ? n.v : n.g();
+                var b = c ? n.l() : new ArrayList<>(n.l());
+                var d = switch (n.l().size()) { case 0 -> n.v; default -> n.g(); };
+                System.out.println(a.size() + b.size() + d.size());
+            }
+            public static void main(String[] args) {
+                var m = new M<>(new S());
+                arms(m, true); arms(m, false); infer(m, m);
+                tables(new C<>(new ArrayList<>(List.of("a"))), true);
+            }
+        }"#;
+    compare_code("capture-lub", source, &["a", "b", "d"]);
+}
+
 /// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
 /// and the signatures of the locals in `signatures`.
 fn compare_code(name: &str, source: &str, signatures: &[&str]) {

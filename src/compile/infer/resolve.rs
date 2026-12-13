@@ -223,6 +223,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             {
                 return Some(top.clone());
             }
+            // javac's `MethodResultInfo` gives a captured argument's upper bound as lower bound.
+            let mut bounds = lower.iter().map(|mut t| {
+                while let Type::Capture(c) = t {
+                    t = &c.upper;
+                }
+                t
+            });
+            let first = bounds.next().unwrap();
+            if bounds.all(|t| t == first) {
+                return Some(first.clone());
+            }
             return types::common_reference_type(self.classes, &lower);
         }
         let upper: Vec<_> = var.upper.iter().filter(|t| proper(t)).cloned().collect();

@@ -1,6 +1,12 @@
 use super::*;
 
 pub(crate) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> Option<Type> {
+    // javac takes no `lub` of a single type.
+    if let [first, rest @ ..] = inputs
+        && rest.iter().all(|t| t == first)
+    {
+        return Some(first.clone());
+    }
     common_type(classes, inputs, &mut HashSet::default())
 }
 
@@ -116,7 +122,8 @@ pub(crate) fn common_type(
     visiting: &mut HashSet<String>,
 ) -> Option<Type> {
     let first = inputs.first()?;
-    if inputs.iter().all(|t| t == first) {
+    // javac's `lub` orders and reduces the bounds of an intersection.
+    if !matches!(first, Type::Intersection(_)) && inputs.iter().all(|t| t == first) {
         return Some(first.clone());
     }
     // Type variables count as their upper bounds; javac's `lub` can also keep a shared bound variable.
