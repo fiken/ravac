@@ -385,6 +385,7 @@ impl<'a> Parser<'a> {
             simple: simple.clone(),
             binary: binary.clone(),
             owner_depth,
+            interface: annotation || self.peek() == "interface",
             generic_outer,
         });
         let imports = self.imports.clone();
@@ -405,6 +406,10 @@ impl<'a> Parser<'a> {
         let initializer_lambda = self.initializer_lambda.take();
         let offset = self.words[self.pos + usize::from(annotation)].0;
         let mut class = self.type_header(Some(&host), Some(binary), flags, annotations)?;
+        // javac's class and interface declarations take a `permits` clause and report it.
+        if self.release >= 17 && class.flags & ENUM == 0 && class.components.is_none() {
+            self.permits_clause(&mut class, Sealing::Open)?;
+        }
         class.hierarchy_sites.as_mut().unwrap().start = start;
         class.member_name = None;
         class.local = Some(Box::new(LocalClass {

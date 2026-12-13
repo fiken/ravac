@@ -109,6 +109,7 @@ pub(super) struct LocalType {
     pub(super) simple: String,
     pub(super) binary: String,
     pub(super) owner_depth: usize,
+    pub(super) interface: bool,
     /// A class with an enclosing instance of a generic class, which javac's isReifiable sees
     /// through allparams unless the type is raw.
     pub(super) generic_outer: Option<bool>,

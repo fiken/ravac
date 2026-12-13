@@ -899,6 +899,155 @@ public class Main {
 }
 
 #[test]
+fn anonymous_classes_implement_local_interfaces() {
+    compare_classes(
+        "anonymous-local-interface",
+        r#"package demo;
+import java.lang.annotation.*;
+interface I { default String m() { return "top"; } }
+public class Main {
+    @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME) @interface A {}
+    interface J { default String m() { return "member"; } }
+    String x = "x";
+    static String kinds(int k) {
+        String before = new I() {}.m() + new J() {}.m();
+        interface I { String a(); default String d() { return "d" + a(); } static String s() { return "s"; } }
+        interface J extends I, Comparable<J> { default int compareTo(J o) { return 7; } }
+        abstract class L implements I { final String s; L(String s, int n) { this.s = s + n + k; } }
+        record R(int v) implements I { public String a() { return "R" + v; } }
+        enum E implements I { ONE { public String a() { return "one"; } }, TWO; public String a() { return name(); } }
+        I i = new @A I() { public String a() { return "a" + k; } };
+        J j = new J() { public String a() { return "j" + k; } };
+        L l = new L("l", 4) { public String a() { return s; } };
+        String local = i.d() + I.s() + j.d() + j.compareTo(j) + l.d() + new R(1).d() + E.ONE.d() + E.TWO.d();
+        Class<?> c = i.getClass();
+        return before + local + c.getSuperclass().getSimpleName() + c.getInterfaces()[0].getName() + c.getEnclosingMethod().getName();
+    }
+    <T> String generic(T t) {
+        interface G<X> { X get(); default String show() { return "<" + get() + ">"; } }
+        G<String> explicit = new G<String>() { public String get() { return "s" + t + x; } };
+        G<T> diamond = new G<>() { public T get() { return t; } };
+        var extra = new G<Integer>() { public Integer get() { return 7; } int more = 9; };
+        String shown = explicit.show() + diamond.show() + extra.show() + extra.more;
+        return shown + explicit.getClass().getGenericInterfaces()[0] + diamond.getClass().getGenericInterfaces()[0];
+    }
+    static String self() {
+        interface I {
+            String m();
+            default I twice() { return new I() { public String m() { return I.this.m() + I.this.m(); } }; }
+            static I of(String s) { return new I() { public String m() { return s; } }; }
+        }
+        return I.of("x").twice().twice().m();
+    }
+    public static void main(String[] args) {
+        System.out.println(kinds(4) + new Main().generic(5) + self());
+    }
+}"#,
+        &[
+            "1", "2", "3", "4", "5", "6", "7", "8", "1E$1", "1E", "1G", "1I", "1J", "1L", "2I",
+            "2I$1", "2I$2",
+        ],
+        &[],
+    );
+    compare_classes(
+        "anonymous-local-interface-contexts",
+        r#"package demo;
+import java.util.function.*;
+public class Main {
+    static String sField; String iField; String cField; String x = "x";
+    static { interface I { default String m() { return "static"; } } sField = new I() {}.m(); }
+    { interface I { default String m() { return "instance"; } } iField = new I() {}.m(); }
+    Main() {}
+    Main(int k) {
+        interface I { String m(); }
+        cField = new I() { public String m() { return "ctor" + k + iField; } }.m();
+        cField += switch (k) {
+            case 1 -> { interface W { default String m() { return "arm"; } } yield new W() {}.m(); }
+            default -> { interface W { String m(); } yield new W() { public String m() { return "default" + k; } }.m(); }
+        };
+    }
+    Main(Runnable r) { r.run(); }
+    Main(String s) { this(() -> { interface I { default String m() { return "this"; } } System.out.println(new I() {}.m() + s); }); }
+    IntFunction<String> lambdaField = k -> {
+        interface I { String m(); }
+        return new I() { public String m() { return "field" + k + x; } }.m();
+    };
+    String nested(int k) {
+        interface I { String m(); }
+        Supplier<String> lambda = () -> new I() { public String m() { return "lambda" + k + x; } }.m();
+        class Local { String f() { return new I() { public String m() { return "local" + k + x; } }.m(); } }
+        Object anonymous = new Object() {
+            public String toString() {
+                I outer = new I() {
+                    public String m() { return "outer" + new I() { public String m() { return "inner" + k; } }.m(); }
+                };
+                return outer.m();
+            }
+        };
+        return lambda.get() + new Local().f() + anonymous;
+    }
+    public static void main(String[] args) {
+        System.out.println(sField + new Main().iField + new Main(1).cField + new Main(2).cField);
+        new Main("s");
+        System.out.println(new Main().lambdaField.apply(3) + new Main().nested(6));
+    }
+}"#,
+        &[
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "9$1", "9$1$1", "1I", "6I", "1W", "2W",
+            "1Local", "1Local$1",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn anonymous_classes_of_local_interfaces_keep_javac_diagnostics() {
+    for (name, body) in [
+        ("arguments", "interface I {} Object o = new I(1) {};"),
+        ("constructor-type-arguments", "interface I {} Object o = new <String>I() {};"),
+        ("no-body", "interface I {} Object o = new I();"),
+        ("qualified", "interface I {} Object o = new Main().new I() {};"),
+        ("diamond", "interface I {} Object o = new I<>() {};"),
+        ("sealed", "sealed interface I {} Object o = new I() {};"),
+        (
+            "sealed-permits",
+            "sealed interface I permits A {} final class A implements I {} Object o = new I() {};",
+        ),
+        ("permits", "class C permits D, E {} non-sealed interface I permits C {}"),
+        ("record-permits", "record R() permits D {}"),
+        ("abstract-method", "interface I { void m(); } Object o = new I() {};"),
+        ("weaker-access", "interface I { void m(); } Object o = new I() { void m() {} };"),
+        (
+            "type-arguments",
+            "interface I<T> { T m(); } I<String> o = new I<Integer>() { public Integer m() { return 1; } };",
+        ),
+        ("capture", "int k = 1; interface I { default int m() { return k; } } Object o = new I() {};"),
+        ("out-of-scope", "{ interface I {} } Object o = new I() {};"),
+        ("before-declaration", "Object o = new I() {}; interface I {}"),
+        ("duplicate", "interface I {} class I {} Object o = new I() {};"),
+        ("duplicate-class", "class I {} interface I {} Object o = new I() {};"),
+        (
+            "enum-and-record",
+            "enum E { A } record R() {} Object o = new E() {}; Object p = new R() {};",
+        ),
+        (
+            "supertype-kinds",
+            "interface I {} class C {} class D extends I {} class E implements C {} interface J extends C {}",
+        ),
+        (
+            "switch-group",
+            "switch (1) { case 1: interface X {} Object o = new X() {}; default: Object p = new X() {}; }",
+        ),
+    ] {
+        common::compare_diagnostics(
+            &format!("anonymous-local-interface-{name}"),
+            &[("Main.java", &format!("class Main {{ static void f() {{ {body} }} }}"))],
+            &[],
+        );
+    }
+}
+
+#[test]
 fn local_type_names_shadow_across_class_bodies() {
     compare_classes(
         "local-type-shadowing",
