@@ -80,13 +80,7 @@ impl<'a> Declaration<'a> {
             return Some(Self(self.0, None));
         }
         let owner = classes.find(self.0.enclosing.as_deref()?).ok()??;
-        let method = self.0.declaring_method().and_then(|(name, descriptor)| {
-            owner
-                .methods
-                .iter()
-                .find(|m| &m.name == name && m.descriptor() == *descriptor)
-        });
-        Some(Self(owner, method))
+        Some(Self(owner, self.0.declaring_method_in(owner)))
     }
 
     fn parameter(self, classes: &'a Classes<'_>, name: &str) -> Option<(Self, Type)> {
