@@ -27,6 +27,7 @@ pub(crate) use hierarchy::{
 };
 pub(crate) use inner_statics::check_inner_statics;
 mod hoisting;
+mod memo;
 mod merged_cases;
 mod operators;
 mod patterns;
@@ -6958,17 +6959,18 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
-        let operation = matches!(
-            expr,
-            Expr::Binary(..)
-                | Expr::Unary(..)
-                | Expr::ReferenceCast(..)
-                | Expr::Conditional(..)
-                | Expr::Compare(..)
-                | Expr::And(..)
-                | Expr::Or(..)
-        );
-        let value = if operation {
+        match self.typing_key(expr) {
+            Some(key) => self.typed_once(key, |s| {
+                let ty = s.computed_expr(expr)?;
+                s.keep_conditions(expr, key);
+                Ok(ty)
+            }),
+            None => self.computed_expr(expr),
+        }
+    }
+
+    fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
+        let value = if expr.operation_site().is_some() {
             self.constant_without_lint(expr)?
         } else {
             None
@@ -9356,7 +9358,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_above(&left, code)?;
             return Ok((left, right));
         }
-        if !rhs.contains_switch() {
+        if self.speculative() || !rhs.contains_switch() {
             let outer = std::mem::take(&mut self.code);
             // Record accessors in the operand join the enclosing handler.
             self.code.record_accessors = outer.record_accessors.as_ref().map(|_| Vec::new());

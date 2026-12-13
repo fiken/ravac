@@ -454,3 +454,211 @@ public class X implements Serializable {
         &[],
     );
 }
+
+/// Compiles sources, which takes far longer than the deadline if the time doubles per level.
+fn compile_before_deadline(name: &str, source: &str, flags: &[&str]) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let mut compiler = ravac()
+        .args(flags)
+        .arg("-d")
+        .arg(&workspace.0)
+        .arg(&file)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while compiler.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 120 {
+            compiler.kill().unwrap();
+            compiler.wait().unwrap();
+            panic!("{name}: compilation is not linear in the nesting depth");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn nest(before: &str, inner: &str, after: &str) -> String {
+    const DEPTH: usize = 40;
+    format!("{}{inner}{}", before.repeat(DEPTH), after.repeat(DEPTH))
+}
+
+#[test]
+fn nested_operands_are_typed_once() {
+    let shapes = [
+        ("int", "a + (", "a", ")"),
+        ("int", "(", "a", ") + a"),
+        ("long", "a + (", "l", ")"),
+        ("double", "l * 2 + (", "1.5", ")"),
+        ("int", "boxed + (", "boxed", ")"),
+        ("int", "1 + (", "1", ")"),
+        ("int", "FIELD + (", "FIELD", ")"),
+        ("int", "FIELD + (", "a", ")"),
+        ("int", "local + (", "local", ")"),
+        ("int", "(", "local", ") + local"),
+        ("String", "s + (", "s", ")"),
+        ("String", "a + (", "s", ")"),
+        ("String", "TEXT + (", "TEXT", ")"),
+        ("String", "TEXT + (", "s", ")"),
+        ("String", "s + (a + ", "1", ")"),
+        ("boolean", "p && (", "p", ")"),
+        ("boolean", "true && (", "p", ")"),
+        ("boolean", "false || (", "p", ")"),
+        ("boolean", "p == (a < 2 == ", "p", ")"),
+        ("boolean", "!(p || ", "p", ")"),
+        ("int", "a - (", "a", ")"),
+        ("int", "a << (", "a", ")"),
+        ("int", "-(a + ", "a", ")"),
+        ("long", "(long) (a + ", "a", ")"),
+        ("int", "a + (p ? a : ", "a", ")"),
+        ("int", "array[a + ", "0", "]"),
+        ("int", "Math.max(a, 1 + ", "a", ")"),
+        ("int", "call(a + ", "a", ")"),
+        ("int", "a + switch (a) { case 1 -> ", "a", "; default -> 2; }"),
+        ("int", "(a += a + ", "a", ")"),
+        ("int", "(a <<= 1 + ", "a", ")"),
+        ("String", "(s += ", "s", ")"),
+        ("String", "(s += a + ", "s", ")"),
+        ("Integer", "(boxed += ", "a", ")"),
+        ("int", "new int[] {a + ", "a", "}[0]"),
+        (
+            "Object",
+            "java.util.Optional.of(s).map(y -> y + (a + ",
+            "y",
+            ")).get()",
+        ),
+    ];
+    // Only the body of the lambda nests.
+    let shapes: Vec<_> = shapes
+        .iter()
+        .map(|&(ty, before, inner, after)| {
+            if let Some(call) = before.strip_suffix("y + (a + ") {
+                (ty, format!("{call}{})", nest("y + (a + ", inner, ")")) + ".get()")
+            } else {
+                (ty, nest(before, inner, after))
+            }
+        })
+        .collect();
+    let methods: String = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, expr))| {
+            format!(
+                "static Object m{i}(int a, long l, Integer boxed, boolean p, String s, int[] array) {{
+                    final int local = 2;
+                    {ty} value = {expr};
+                    return value;
+                }}\n"
+            )
+        })
+        .collect();
+    let calls: String = (0..shapes.len())
+        .map(|i| format!("System.out.println(m{i}(0, 2L, 3, true, \"s\", new int[] {{0}}));\n"))
+        .collect();
+    let source = format!(
+        "package demo;
+public class Main {{
+    static final int FIELD = 3;
+    static final String TEXT = \"t\";
+    static int call(int x) {{ return x; }}
+    {methods}
+    public static void main(String[] args) {{
+        {calls}
+    }}
+}}"
+    );
+    compile_before_deadline("nested-operands", &source, &[]);
+    common::compare_program("nested-operands", &source);
+}
+
+#[test]
+fn errors_in_nested_operands_are_found_in_time() {
+    let shapes = [
+        ("int", "a + (", "missing", ")"),
+        ("int", "a + (", "o", ")"),
+        ("int", "a + (", "p", ")"),
+        ("String", "s + (", "call()", ")"),
+        ("String", "s + (a - ", "s", ")"),
+        ("int", "ZERO + (", "a / ZERO", ")"),
+        ("int", "ZERO + (", "1 % (ZERO + 0)", ")"),
+        ("int", "ZERO + (", "(int) ZERO", ")"),
+        ("int", "ZERO + (", "p ? 1 : missing", ")"),
+        ("boolean", "true && (", "a", ")"),
+        ("boolean", "p && (", "o", ")"),
+        ("int", "a * (", "p", ")"),
+        ("byte", "1 + (", "a", ")"),
+        ("String", "(s += ", "missing", ")"),
+    ];
+    let methods: String = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, before, inner, after))| {
+            let expr = nest(before, inner, after);
+            format!("void m{i}(int a, boolean p, String s, Object o) {{ {ty} value = {expr}; }}\n")
+        })
+        .collect();
+    let source = format!(
+        "class Main {{
+    static final int ZERO = 0;
+    static void call() {{ }}
+    {methods}
+}}"
+    );
+    compile_before_deadline("nested-errors", &source, &["-Xlint:all"]);
+    compare_diagnostics(
+        "nested-errors",
+        &[("Main.java", &source)],
+        &["-Xlint:all", "-Xmaxerrs", "1000"],
+    );
+}
+
+/// The same expression has another type or constant value where its names mean something else.
+#[test]
+fn nested_operands_follow_the_names_in_scope() {
+    common::compare_program(
+        "nested-operand-scopes",
+        r#"package demo;
+import java.util.function.*;
+public class Main {
+    static final int X = 1;
+    final int own = 5;
+    interface Text { Object text(String y); }
+    interface Number { Object number(Integer y); }
+    static String pick(Text t, int unused) { return "text " + t.text("a"); }
+    static String pick(Number n, String unused) { return "number " + n.number(1); }
+    static Object show(byte x) { return "byte " + x; }
+    static Object show(int x) { return "int " + x; }
+    static <T, R> R apply(T value, Function<? super T, ? extends R> f) { return f.apply(value); }
+    static String bindings(Object o) {
+        return 1 + (X + (2 + "")) + (o instanceof String X && (1 + (X + (2 + X))).length() > 3)
+            + (1 + (X + (2 + X)));
+    }
+    static int labels(int k) {
+        switch (k) {
+            case 1 + (X + (2 + X)): final int later = 4; return later + (later + (later + k));
+            case -(X + (2 + X)): return X + (k + (X + k));
+            default: return k;
+        }
+    }
+    Object instance(boolean p) {
+        Supplier<Object> s = () -> show((byte) (own + (own + (own + 1)))) + "" + (own + (own + own));
+        return s.get() + "" + show(p ? (byte) 1 : own + (own + own));
+    }
+    public static void main(String[] args) {
+        System.out.println(pick(y -> y + (y + (y + 1)), 1));
+        System.out.println(pick(y -> y + (y + (y + 1)), ""));
+        System.out.println(Main.<Integer, Object>apply(3, y -> y + (y + (y + 1))));
+        System.out.println(Main.<String, Object>apply("3", y -> y + (y + (y + 1))));
+        System.out.println(bindings("text") + labels(5) + labels(-4) + labels(0));
+        System.out.println(new Main().instance(true));
+        final byte small = 1;
+        boolean p = args.length == 0;
+        System.out.println(show(p ? small : 1 + (1 + (1 + 1))));
+        System.out.println(show(p ? small : args.length + (1 + (1 + 1))));
+        Object result = apply(p, q -> q && (q || (q && (!q || (q == (q != (q ^ p)))))));
+        System.out.println(result);
+    }
+}"#,
+    );
+}
