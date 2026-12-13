@@ -738,8 +738,8 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
-    /// The synthetic locals of matched records with their slots, by the number of locals before.
-    wide_records: Vec<(usize, usize, Type)>,
+    /// The slots of the synthetic locals of the records matched in the current statement.
+    wide_records: Vec<(usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
     /// Static type of the last type test's operand.
@@ -1603,6 +1603,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.attribution_at(field.offset, |ctx| {
                         ctx.initialize_field_value(field, init)
                     })?;
+                    self.wide_records.clear();
                     if let Some(before) = before {
                         let stmt = Statement {
                             offset: init.offset,
@@ -5604,8 +5605,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.store(slot, &ty)?;
                 saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
                 self.code.load(slot, &ty)?;
-                self.code
-                    .mark_uninitialized_local(self.frame_index(scope), allocation);
+                self.code.mark_uninitialized_local(slot, allocation);
             }
             saved.names.as_slice()
         } else {
@@ -7938,9 +7938,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn jump_if_within(&mut self, opcode: u8, delta: i32, temps: &[(usize, &Type)]) -> usize {
         let jump = self.code.jump(opcode, delta);
         if self.code.wide() {
-            let depth = self.locals.len();
-            self.wide_records.retain(|&(at, ..)| at <= depth);
-            let records = self.wide_records.iter().map(|(_, slot, ty)| (*slot, ty));
+            let records = self.wide_records.iter().map(|(slot, ty)| (*slot, ty));
             let temps: Vec<_> = records.chain(temps.iter().copied()).collect();
             let locals = primitive_tests::with_temps(self.frame_locals(), &temps);
             self.code.fall_through(locals, self.parameter_slots());
@@ -9621,6 +9619,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => stmt.offset,
         };
         let start = self.code.position();
+        let records = self.wide_records.len();
         let result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
                 return ctx.compile_statement(stmt);
@@ -9630,6 +9629,7 @@ impl<'a, 'p> Context<'a, 'p> {
             ctx.analyze(stmt, &before);
             Ok(falls_through)
         });
+        self.wide_records.truncate(records);
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
             let offset = stmt.offset.or_else(|| match &stmt.kind {
                 Stmt::Local(local, _) => Some(local.name_offset),

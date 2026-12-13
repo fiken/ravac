@@ -323,8 +323,7 @@ impl<'a> Context<'a, '_> {
     /// Frames after wide conditional jumps include the synthetic local of a matched record.
     fn bind_wide_record(&mut self, slot: usize, ty: &Type) {
         if self.code.wide() {
-            let depth = self.locals.len();
-            self.wide_records.push((depth, slot, ty.clone()));
+            self.wide_records.push((slot, ty.clone()));
         }
     }
 

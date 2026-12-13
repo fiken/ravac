@@ -1713,6 +1713,7 @@ public class Main {
             case B b -> -1;
         };
     }
+    // Not compared: ravac keeps 7 wide jumps of constant conditions that javac drops.
     static int negated(int n, int i) {
         while (n-- > 0) {
             if (!((0 > 0 && i > 3))) i++; else i--;
@@ -1770,6 +1771,10 @@ fn patterns_and_constant_tests_in_wide_code_verify() {
         "if (!(o instanceof P(int a, Object b)) || a < 2 || !(b instanceof P(var c, String d))) return i; return c + d.length();",
         "boolean v = (o instanceof Q(Object a, String b) && b.isEmpty()) == (o instanceof P(int c, var d) || o instanceof String); return v ? 1 : 2;",
         "while (i-- > 0 && !(o instanceof P(int a, Object b) && b instanceof Integer n && n > 1)) calls++; return i;",
+        "if (NUMBERS.get(0) instanceof Integer n) i += n; return NUMBERS.get(1) instanceof Integer n && n > 3 ? n : i;",
+        "if (RECORDS.get(0) instanceof P(int a, String s) && a > 1) i += a; return !(RECORDS.get(1) instanceof P(int a, P(int b, Object c))) ? i : b;",
+        "return switch (RECORDS.get(1)) { case P(int a, String s) -> a; case P(int a, P(int b, Integer c)) when b > 4 -> c; case P(int a, Object b) -> i; };",
+        "int u = switch (o) { case Q(Object b, Object f) -> 1; default -> i; }; switch (o) { case P(int x, Object y) -> { long v = new W(switch (o) { case P(int c, Object d) -> { try { yield i; } catch (RuntimeException e) { yield u; } } default -> i; }, 1, i > 1 ? 1 : 2).l; return (int) v; } default -> { return u; } }",
     ];
     let pad = increments(11000);
     let (mut methods, mut runs) = (String::new(), String::new());
@@ -1784,6 +1789,9 @@ fn patterns_and_constant_tests_in_wide_code_verify() {
 public class Main {{
     record P(int x, Object y) {{}}
     record Q(Object x, Object y) {{}}
+    record W(long l, double d, int i) {{}}
+    static java.util.List<Number> NUMBERS = java.util.List.of(5, 6L);
+    static java.util.List<P> RECORDS = java.util.List.of(new P(3, "r"), new P(3, new P(5, 6)));
     static boolean T = true;
     static int calls;
     {methods}
@@ -1796,7 +1804,48 @@ public class Main {{
 }}
 "#
     );
-    let workspace = Workspace::new("wide-patterns");
+    compare_output("wide-patterns", &source);
+}
+
+/// Field initializers after `super` keep the prologue's unassigned bindings out of frames.
+#[test]
+fn prologues_in_wide_code_verify() {
+    if common::javac_major() < 25 {
+        return;
+    }
+    let pad = increments(11000);
+    let classes = [
+        ("so instanceof String s && s.length() > 1 ? so : null", "while (!(v instanceof P(int a, Object b))) v = new P(n, \"w\");", "a"),
+        ("so == null ? 1 : 2", "if (!(v instanceof P(int a, Object b)) || a > n) throw new IllegalStateException();", "a + 1"),
+        ("so instanceof P(int a, Object b) ? a : so", "final long q = 5; while (!(v instanceof String s)) v = \"q\";", "(int) q + s.length()"),
+    ];
+    let (mut members, mut runs) = (String::new(), String::new());
+    for (n, (field, prologue, argument)) in classes.iter().enumerate() {
+        members += &format!(
+            "static class C{n} extends B {{ final Object g = {field}; C{n}(int n, Object v) {{ {prologue} if (n > 99) {{ int i = n; {pad} }} super({argument}); if (v == so) k++; }} }}\n"
+        );
+        runs += &format!("show(new C{n}(1, o).g); ");
+    }
+    let source = format!(
+        r#"package demo;
+public class Main {{
+    record P(int x, Object y) {{}}
+    static Object so = "so";
+    static int k;
+    static class B {{ B(int i) {{ k += i; }} }}
+    {members}
+    static void show(Object g) {{ System.out.println(g + " " + k); }}
+    public static void main(String[] args) {{
+        for (Object o : new Object[] {{ new P(1, 2), new P(0, "q") }}) {{ {runs} }}
+    }}
+}}
+"#
+    );
+    compare_output("wide-prologues", &source);
+}
+
+fn compare_output(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
     let file = workspace.0.join("Main.java");
     fs::write(&file, source).unwrap();
     let outputs = [(ravac(), "ours"), (jdk("javac"), "reference")].map(|(mut compiler, name)| {
