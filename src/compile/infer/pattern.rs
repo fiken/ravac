@@ -17,7 +17,11 @@ pub(in crate::compile) fn pattern_type(
             other => out.push(other.clone()),
         }
     }
+    if source.declared_name() == Some(&class.name) {
+        return Some(source.clone());
+    }
     let mut solver = Solver::new(classes);
+    solver.variable_supertypes = true;
     let pattern = solver.constructor_type(class, None, None)?.result;
     let parameters = solver.vars.len();
     let mut expressions = vec![];
@@ -60,6 +64,9 @@ pub(in crate::compile) fn pattern_type(
             {
                 solver.subtype(&variable, &declared).ok()?;
             }
+            // javac's `capture` intersects the two in this order.
+            let v = &mut *solver.vars[ivar(&variable).expect("captured")];
+            v.declared_upper_count = v.upper.len();
         }
         if projected.len() != captured.len() {
             return None;
@@ -88,15 +95,23 @@ pub(in crate::compile) fn pattern_type(
             continue;
         }
         let mut bounds: Vec<Type> = vec![];
-        for bound in upper.iter().map(|t| substitute(t, &instantiated)) {
+        let upper = solver.vars[i].diagnostic_bounds(Bound::Upper, false);
+        for bound in upper.map(|t| substitute(t, &instantiated)) {
             if !bounds.contains(&bound) {
                 bounds.push(bound);
             }
         }
         let classes = bounds
             .iter()
-            .filter(|b| class_bound(classes, b))
-            .filter(|b| !bounds.iter().any(|o| o != *b && below(&solver, &fresh, o, b, 0)))
+            .enumerate()
+            .filter(|(_, b)| class_bound(classes, b))
+            .filter(|(j, b)| {
+                !bounds.iter().enumerate().any(|(k, o)| {
+                    k != *j
+                        && (below(&solver, &fresh, o, b, 0)
+                            || k < *j && has_superclass(&solver, &fresh, o, b, 0))
+                })
+            })
             .count();
         if classes > 1 {
             return None;
@@ -141,7 +156,7 @@ fn upper_bound(
 ) -> Type {
     visiting.push(i);
     let mut bounds: Vec<Type> = vec![];
-    for bound in &solver.vars[i].upper {
+    for bound in solver.vars[i].diagnostic_bounds(Bound::Upper, false) {
         let bound = projected(solver, instantiated, bound, visiting);
         if !is_object(&bound) && !bounds.contains(&bound) {
             bounds.push(bound);
@@ -198,6 +213,33 @@ fn class_bound(classes: &Classes<'_>, bound: &Type) -> bool {
             .get(name)
             .is_ok_and(|class| class.flags & INTERFACE == 0),
         _ => true,
+    }
+}
+
+/// Whether a supertype of bound `a` has the class of bound `b`. javac's `glb` keeps the first
+/// parameterization of a class.
+fn has_superclass(
+    solver: &Solver<'_, '_, '_>,
+    fresh: &[Option<Type>],
+    a: &Type,
+    b: &Type,
+    depth: usize,
+) -> bool {
+    let Some(name) = b.declared_name() else {
+        return false;
+    };
+    match ivar(a) {
+        Some(i) => {
+            depth < solver.vars.len()
+                && solver.vars[i]
+                    .upper
+                    .iter()
+                    .any(|u| has_superclass(solver, fresh, u, b, depth + 1))
+        }
+        None => matches!(
+            types::as_super(solver.classes, &substitute(a, fresh), name),
+            Ok(Some(_))
+        ),
     }
 }
 

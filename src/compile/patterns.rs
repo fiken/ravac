@@ -585,27 +585,33 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         };
         let owner = self.object(declared.clone())?;
+        // The matched expression's type is captured.
+        let captured = if top {
+            types::capture_at(self.classes, source.clone(), CaptureSite::of(record))
+        } else {
+            source.clone()
+        };
         let mut inferred = Type::Object(owner.name.clone().into());
         if matches!(declared, Type::Object(_))
             && let Type::Parameterized(name, params) = owner.declaration_type()
         {
-            let Some(ty) = infer::pattern_type(self.classes, owner, source) else {
-                self.pattern_error(offset, "compiler.err.pattern.type.cannot.infer".into())?;
-                self.discard(source);
-                self.erroneous_bindings(&record.components, pattern)?;
-                return Ok(None);
-            };
             // javac infers the record's own type parameters too when the value mentions them.
-            inferred = if owner.name == self.class.name
-                && source_bounds(source)
-                    .iter()
-                    .all(|bound| bound.class_name().as_deref() != Some(&owner.name))
-                && ty == owner.declaration_type()
-            {
-                Type::Parameterized(name, vec![Type::Wildcard; params.len()])
-            } else {
-                ty
-            };
+            match infer::pattern_type(self.classes, owner, &captured) {
+                Some(ty)
+                    if owner.name == self.class.name
+                        && source_bounds(source)
+                            .iter()
+                            .all(|bound| bound.class_name().as_deref() != Some(&owner.name))
+                        && ty == owner.declaration_type() =>
+                {
+                    inferred = Type::Parameterized(name, vec![Type::Wildcard; params.len()]);
+                }
+                Some(ty) => inferred = ty,
+                // javac goes on with the raw type.
+                None => {
+                    self.pattern_error(offset, "compiler.err.pattern.type.cannot.infer".into())?;
+                }
+            }
         }
         let target = if matches!(declared, Type::Object(_)) {
             &inferred
@@ -613,17 +619,8 @@ impl<'a> Context<'a, '_> {
             declared
         };
         // Like javac, report an incompatible value after component errors.
-        let raw = matches!(declared, Type::Object(_));
-        let mismatch = if top {
-            // The matched expression's type is captured.
-            let site = CaptureSite::of(record);
-            let captured = types::capture_at(self.classes, source.clone(), site);
-            let unchecked = !unbounded(self.classes, target)?;
-            self.pattern_cast_error(&captured, target, unchecked)?
-        } else {
-            // A nested raw pattern takes its type from the component: no unchecked test assumed.
-            self.pattern_cast_error(source, target, !raw)?
-        };
+        let unchecked = !unbounded(self.classes, target)?;
+        let mismatch = self.pattern_cast_error(&captured, target, unchecked)?;
         let slot = match (
             self.hoisted_slot(hoisting::record_key(record)),
             &mut pattern.record_temp,
@@ -673,6 +670,7 @@ impl<'a> Context<'a, '_> {
         // javac types the components from the captured record type, projected upwards.
         let site = CaptureSite::part(record, 1);
         let captured = types::capture_at(self.classes, implied_bounds(self.classes, target)?, site);
+        let raw = matches!(target, Type::Object(_)) && owner.declaration_type() != *target;
         for component in components {
             let descriptor = format!("(){}", component.ty.descriptor());
             let accessor = owner
@@ -680,6 +678,11 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .find(|m| m.name == component.name && m.descriptor() == descriptor)
                 .ok_or_else(|| format!("missing record accessor {}", component.name))?;
+            if raw {
+                let ty = component.ty.erased();
+                accessors.push((component, descriptor, ty.clone(), ty));
+                continue;
+            }
             let ty = generics::method_types(self.classes, owner, Some(&captured), accessor)?
                 .map(|(_, result)| result.read_type())
                 .map(|result| types::upward(self.classes, result))

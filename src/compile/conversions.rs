@@ -38,7 +38,10 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
         (_, Type::Intersection(bounds)) => bounds
             .last()
             .map_or(Ok(false), |last| unchecked_cast(ctx, from, last)),
-        (Type::Variable(_, bound), _) => unchecked_cast(ctx, &types::upper_bound(bound, from), to),
+        (Type::Variable(_, bound), _) => {
+            let bound = types::upper_bound(bound, from);
+            unchecked_cast(ctx, &types::capture_at(classes, bound, CaptureSite::None), to)
+        }
         (Type::Capture(c), _) => unchecked_cast(ctx, &c.upper, to),
         (_, Type::Parameterized(..) | Type::Member(..)) => {
             if let Some(warn) = types::side_cast_warning(classes, from, to)? {

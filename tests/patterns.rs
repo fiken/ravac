@@ -549,6 +549,72 @@ public class Main {
 }
 
 #[test]
+fn raw_record_patterns_take_the_type_of_a_value_of_their_record() {
+    compare_program(
+        "record-raw-own-type",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    record E<X extends Enum<X>>(X e) {}
+    record C<T extends Comparable<T>>(T t) {}
+    record X<T extends Number & Comparable<T>>(T t) {}
+    record B<T extends Number>(T t) {}
+    record RM<K, V extends List<K>>(K k, V v) {}
+    static String raw(E<?> e) { return e instanceof E(var x) ? x.name() : "-"; }
+    static <T extends E<?>> String variable(T e) { return e instanceof E(var x) ? x.name() : "-"; }
+    static String element(List<? extends E<?>> l) { return l.get(0) instanceof E(var x) ? x.name() : "-"; }
+    static String lower(C<? super String> c) { return c instanceof C(var x) ? x.toString() : "-"; }
+    static int upper(X<? extends Integer> c) { return switch (c) { case X(var x) -> x.intValue(); }; }
+    static int two(RM<?, List<String>> r) { return r instanceof RM(var k, var v) ? v.get(0).length() : -1; }
+    static <Q extends B<? extends Comparable<?>>> int bounded(Q q) { return q instanceof B(var x) ? x.intValue() : -1; }
+    @SuppressWarnings("rawtypes")
+    static int erased(B b) { return b instanceof B(var x) ? x.intValue() : -1; }
+    public static void main(String[] args) {
+        var e = new E<>(Thread.State.NEW);
+        System.out.println(raw(e) + variable(e) + element(List.of(e)) + lower(new C<>("s")) + upper(new X<>(5))
+            + two(new RM<>("k", List.of("abc"))) + bounded(new B<>(7)) + erased(new B<>(8)));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn inferred_types_of_raw_record_patterns_report_like_javac() {
+    compare_diagnostics(
+        "record-raw-inferred-types",
+        &[("U.java", r#"import java.util.*;
+public class U {
+    sealed interface I<T> permits C, E, L {}
+    record C<T extends Comparable<T>>(T t) implements I<T> {}
+    record E<X extends Enum<X>>(X e) implements I<X> {}
+    record L<T extends List<? extends Number>>(T t) implements I<T> {}
+    record B<T extends Number>(List<T> l, List<String> s) {}
+    record P<A>(I<? extends A> a) {}
+    static void same(E<?>[] e, B b) {
+        if (e[0] instanceof E(var x)) { Void v = x; }
+        if (b instanceof B(var x, var y)) { Void v = x; v = y; }
+    }
+    static <Y extends Comparable<Y>, Z extends List<String>, S extends String> void inferred(
+            I<? extends Y> c, P<Y> p, I<? extends Z> l, I<? extends List<String>> m, I<? extends S> s) {
+        if (c instanceof C(var x)) { Void v = x; }
+        if (p instanceof P(C(var x))) { Void v = x; }
+        if (l instanceof L(var x)) { Void v = x; }
+        if (m instanceof L(var x)) { Void v = x; }
+        if (s instanceof C(var x)) { Void v = x; }
+    }
+    static void uninferable(I<Number> i) {
+        if (i instanceof C(var x)) { x.compareTo(null); Void v = x; }
+        if (i instanceof C(String x)) { Void v = x; }
+        if (i instanceof E(long x)) { }
+    }
+}
+"#)],
+        &["-Xlint:-rawtypes"],
+    );
+}
+
+#[test]
 fn raw_record_patterns_keep_recursive_bounds_for_the_unchecked_test() {
     compare_diagnostics(
         "record-recursive-bounds-unchecked",

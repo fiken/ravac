@@ -539,12 +539,15 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         // α <: S and α <: T with supertypes G<S..> and G<T..> imply Si = Ti for
         // non-wildcard arguments.
+        let compared = |u: &Type| {
+            proper_class(u) || self.variable_supertypes && matches!(u, Type::Variable(..))
+        };
         let others: Vec<&Type> = var
             .upper
             .iter()
-            .filter(|u| **u != t && proper_class(u))
+            .filter(|u| **u != t && compared(u))
             .collect();
-        if !others.is_empty() && proper_class(&t) {
+        if !others.is_empty() && compared(&t) {
             for name in self.generic_supertypes(&t) {
                 let Some(Type::Parameterized(_, args)) = self.supertype(&t, &name) else {
                     continue;

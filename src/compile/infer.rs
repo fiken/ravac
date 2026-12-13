@@ -141,6 +141,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     infer_captures: bool,
     /// Check a new bound against the proper bounds first, as javac's incorporation queue does.
     proper_first: bool,
+    /// Compare the supertypes of type variables among the upper bounds too. Method inference
+    /// leaves them out, where the order of checks decides the bound error.
+    variable_supertypes: bool,
     /// The bound error of the first functional node that did not fit (`reduce_nodes`).
     node_failure: Option<String>,
     /// List declared bounds first, as javac does for a variable lifted into an enclosing
@@ -198,6 +201,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             uninferred_failure: None,
             uninferred_upper: false,
             keep_object: false,
+            variable_supertypes: false,
             quiet_raw_bounds: false,
             capture_base: 0,
             applicability_only: false,
