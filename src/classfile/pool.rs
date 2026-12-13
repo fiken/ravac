@@ -131,7 +131,7 @@ impl ConstantPool {
             {
                 self.bootstrap_uses.insert(*bootstrap);
             }
-            pc += branches::instruction_length(code, pc);
+            pc += branches::instruction_length(code, pc, 0);
         }
     }
 

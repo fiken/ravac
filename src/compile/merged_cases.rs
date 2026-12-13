@@ -602,8 +602,6 @@ impl Context<'_, '_> {
         if check.cast.descriptor() != component.ty.erased().descriptor() {
             self.checkcast(&check.cast)?;
         }
-        let scope = self.locals.len();
-        self.record_accessor_ranges(vec![(start, end)], scope)?;
         // javac 22+ types the selector `Object` for targets before 23. javac 21 passes `Object` to
         // the bootstrap.
         let object = Type::Object("java/lang/Object".into());
@@ -620,6 +618,7 @@ impl Context<'_, '_> {
         };
         let temp = self.declare(&format!("<merged-selector:{base}>"), &ty)?;
         self.code.store(temp, &ty)?;
+        self.record_accessor_ranges(vec![(start, end)], base)?;
         let index = self.declare(&format!("<merged-index:{base}>"), &Type::Int)?;
         self.code.op(0x03, 1);
         self.code.store(index, &Type::Int)?;

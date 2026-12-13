@@ -620,6 +620,125 @@ fn case_bindings_in_slots_of_blank_case_locals_stay_assigned() {
 }
 
 #[test]
+fn conditional_arms_keep_the_slots_of_negated_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object l, Object r) {}
+            static Object box(int i) { return i; }
+            static Object pair(int a, int b) { return a > b ? new P(a, b) : (Object) a; }
+            static long widened(int a) {
+                long l = !(box(a) instanceof Integer b) ? a : b;
+                return l;
+            }
+            static long record(int a, int e) {
+                long l = !(pair(a, e) instanceof P(Integer f, Integer b)) ? e : b;
+                return l;
+            }
+            static int nested(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : (a > 3 ? b : f) + b;
+            }
+            static int arm(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : switch (a) {
+                    case 1 -> { int q = 5; int r = 6; yield q + r; }
+                    case 2 -> { long q = b + 5; long r = 6; yield (int) (q + r); }
+                    default -> b;
+                } + b * 100;
+            }
+            static boolean condition(int a, int e) {
+                boolean z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? box(e) instanceof Integer c && c > 2 : (a > 3 ? b : f) + b > 3;
+                return z;
+            }
+            static double twice(int a, int e) {
+                double z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c && c > 2 ? c : 4L) : (a > 3 ? b : f) + b;
+                return z + (!(pair(e, a) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? c : a) : f);
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 6; i++)
+                    for (int j = 0; j < 5; j++)
+                        System.out.print(widened(i) + " " + record(i, j) + " " + nested(i, j) + " " + arm(i, j) + " "
+                            + condition(i, j) + " " + twice(i, j) + ", ");
+            }
+        }"#;
+    compare_program("pattern-conditional-arm-bindings", src);
+}
+
+#[test]
+fn joins_align_assigned_and_blank_wide_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            static int either(Object o, Object p, boolean c) {
+                int h = 0;
+                switch (o) {
+                    case Integer i:
+                        int k = 0;
+                        if (!(p instanceof Box(int x, var y)) || !(o.equals(x) && c)) h += c ? k + 1 : 3;
+                        else h += (int) y + k;
+                    default:
+                        h++;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                System.out.println(either(1, new Box(1, 5), true) + " " + either(1, new Box(2, 5), true) + " "
+                    + either(1, "s", false) + " " + either("s", "s", true));
+            }
+        }"#;
+    compare_program("pattern-join-wide-bindings", src);
+}
+
+#[test]
+fn merged_record_cases_compile_under_held_operands() {
+    let src = r#"package demo;
+        public class Main {
+            record A(int x) {}
+            record B(A a, String s) {}
+            static int operand(int k, Object o) {
+                int h = k + switch (o) {
+                    case B(A(int x), String s) when s.length() > 1 -> x * 2;
+                    case B(A(int x), String s) -> x - 1;
+                    default -> 7;
+                };
+                return Math.max(h, switch (o) {
+                    case B(A(int x), String s) when s.isEmpty() -> 100;
+                    case B(A(int x), String s) -> x;
+                    default -> 0;
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(operand(1, new B(new A(4), "xy")) + " " + operand(1, new B(new A(4), "")) + " "
+                    + operand(1, new B(new A(4), "x")) + " " + operand(1, "s"));
+            }
+        }"#;
+    compare_program("merged-cases-held-operand", src);
+}
+
+#[test]
+fn decided_conditions_drop_their_record_accessors() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            record Pair(Object a, Object b) {}
+            static int decided(Object o) {
+                int h = 0;
+                if (1 < 2 || !(o instanceof Pair(Box(int x, long y), String s))) h++;
+                if (o instanceof Box(int v, long w)) h += v;
+                return h;
+            }
+            static int skipped(Object o) {
+                int h = o.hashCode() & 1;
+                for (; false && o instanceof Pair(Box(int x, long y), String s); ) h += x;
+                return h;
+            }
+            public static void main(String[] args) {
+                Object box = new Box(3, 4);
+                System.out.println(decided(new Pair(box, "s")) + " " + decided(box) + " " + skipped(box));
+            }
+        }"#;
+    compare_program("pattern-decided-condition", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
