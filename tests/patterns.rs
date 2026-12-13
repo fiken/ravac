@@ -885,6 +885,35 @@ fn locals_after_wide_bindings_are_unassigned_in_their_initializers() {
 }
 
 #[test]
+fn dropped_conditions_leave_no_empty_handlers() {
+    let src = r#"package demo;
+        public class Main {
+            static boolean flag = true;
+            static int conditional(int i) {
+                return true ? i : (switch (i) {
+                    case 1 -> { try { yield true; } catch (IllegalStateException e) { yield false; } }
+                    default -> flag;
+                }) ? i : 5;
+            }
+            static boolean shorted(int i, Object o) {
+                return true || switch (o) {
+                    case String s -> { try { yield true; } catch (IllegalStateException e) { yield s.isEmpty(); } }
+                    default -> flag;
+                };
+            }
+            static int live(int i) {
+                int r = i;
+                try { } catch (RuntimeException e) { r = 3; }
+                try { return r; } finally { try { } finally { flag = !flag; } }
+            }
+            public static void main(String[] args) {
+                System.out.println(conditional(1) + " " + shorted(1, "a") + " " + live(2) + flag);
+            }
+        }"#;
+    compare_program("pattern-dropped-handlers", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

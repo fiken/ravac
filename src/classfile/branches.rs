@@ -566,15 +566,28 @@ impl Code {
             index: &index,
             handlers: &self.handlers,
         };
-        // javac emits a handler at an entry point even when its range ends up empty.
-        let empty_entries: Vec<_> = self
+        // javac emits a handler at an entry point even when its range ends up empty, unless the
+        // `try` is dead.
+        let mut empty_handlers: Vec<_> = self
             .handlers
             .iter()
             .filter(|h| h.start >= h.end && h.entry < len && self.frames.contains_key(&h.entry))
-            .map(|h| h.entry)
+            .map(|h| (h.start, h.entry))
             .collect();
-        let roots = std::iter::once(0).chain(empty_entries.iter().copied());
-        let (reachable, active_handlers) = flow.trace(roots, 0..len + 1, |_| false);
+        let mut empty_entries = vec![];
+        let (reachable, active_handlers) = loop {
+            let roots = std::iter::once(0).chain(empty_entries.iter().copied());
+            let flow = flow.trace(roots, 0..len + 1, |_| false);
+            let known = empty_entries.len();
+            empty_handlers.retain(|&(start, entry)| {
+                let live = flow.0[start];
+                empty_entries.extend(live.then_some(entry));
+                !live
+            });
+            if empty_entries.len() == known {
+                break flow;
+            }
+        };
         let mut live = reachable.clone();
         for range in &self.blanks.removed {
             live[range.clone()].fill(false);
