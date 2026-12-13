@@ -3526,3 +3526,24 @@ public class Main {{
         }
     }
 }
+
+#[test]
+fn null_results_exclude_primitive_parameters() {
+    let output = compare_program(
+        "null-results-primitive-parameters",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static String pick(Object... o) { return "objects"; }
+    static String pick(int i) { return "int"; }
+    static <T extends Short> String nested(T t, boolean c) { return String.valueOf(c ? null : c ? t : (short) 2); }
+    static String read(Map<String, ? extends Integer> m, boolean c) { return String.valueOf(c ? m.get("k") : null); }
+    static String varargs(List<? extends Byte> l, boolean c) { return pick(c ? l.get(0) : null); }
+    public static void main(String[] args) {
+        System.out.println(nested((short) 1, false) + read(Map.of("k", 1), true) + read(Map.of(), false));
+        System.out.println(varargs(List.of((byte) 1), true));
+    }
+}"#,
+    );
+    assert_eq!(output, b"21null\nobjects\n");
+}

@@ -619,7 +619,7 @@ impl<'e> Solver<'_, '_, 'e> {
             actual = actual.capture_upper_bound().clone();
         }
         if actual == Type::Null {
-            return Some(());
+            return f.reference().then_some(());
         }
         let actual = types::capture_conversion(ctx.classes, actual, arg);
         let actual = self.lift(&actual)?;
