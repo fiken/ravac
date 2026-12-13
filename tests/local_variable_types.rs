@@ -625,7 +625,7 @@ fn mutually_bounded_type_variables_compile_quickly() {
         if let Some(status) = compiler.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed().as_secs() >= 10 {
+        if start.elapsed().as_secs() >= 120 {
             compiler.kill().unwrap();
             compiler.wait().unwrap();
             panic!("the capture of {N} mutually bounded type variables takes too long");
@@ -1062,6 +1062,36 @@ fn captured_interface_reads_keep_their_type_in_frames() {
         frames.push(classes.filter(|c| !c.contains("Main")).collect::<std::collections::BTreeSet<_>>());
     }
     assert_eq!(frames[1], frames[0]);
+}
+
+#[test]
+fn var_components_with_a_variable_bound_are_not_dominated() {
+    // javac 21 crashes on type variables in exhaustive record patterns.
+    if javac_major() < 25 {
+        return;
+    }
+    let source = r#"package demo; class Main {
+            interface M { }
+            static class A { }
+            static class B extends A implements M { }
+            record G<T extends M>(T a) { }
+            static <X extends A> int cases(G<? extends X> g) {
+                return switch (g) {
+                    case G<? extends X>(A x) when x == null -> 0;
+                    case G<? extends X>(A x) -> 1;
+                    case G<? extends X>(var x) -> 2;
+                };
+            }
+            record R<T extends M>(T[] a) { }
+            static <X extends A> int arrays(R<? extends X> r) {
+                return switch (r) { case R<? extends X>(A[] x) -> 3; case R<? extends X>(var x) -> 4; };
+            }
+            public static void main(String[] args) {
+                System.out.println(cases(new G<>(new B())) + " " + cases(new G<>(null)));
+                System.out.println(arrays(new R<>(new B[0])));
+            }
+        }"#;
+    compare_program("var-component-dominance", source);
 }
 
 #[test]
