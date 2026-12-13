@@ -1816,3 +1816,47 @@ class Main {
         ],
     );
 }
+
+#[test]
+fn concatenation_casts_reads_bounded_by_string() {
+    compare_methods(
+        "concatenation-string-bounds",
+        r#"package demo;
+import java.util.*;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static class Chars<T extends CharSequence> { T t; Chars(T t) { this.t = t; } }
+    static String captured(Box<? extends String> b) { return b.t + "x" + b.get(); }
+    static <T extends String, U extends T> String variable(Box<U> b, T t) { return "x" + b.t + t + b.get(); }
+    static <T extends String & java.io.Serializable> String bounds(Box<T> b, T t) { return b.t + "x" + t; }
+    static String object(Box<? super String> b, Box<? extends CharSequence> c) { return b.t + "x" + c.get(); }
+    static String arms(Box<? extends String> b, boolean c) { return (c ? b.t : b.get()) + "x" + (c ? b.t : 1); }
+    static Object update(Box<? extends String> b) { b.t += "x"; return b.t += "y" + b.t; }
+    static <T extends String> Object updateVariable(Box<T> b, T t) { b.t += "x"; t += "y"; return b.t + "" + t; }
+    static Object updateObject(Box<? super String> b, Box<CharSequence> c, Chars<CharSequence> d) {
+        b.t += "x"; c.t += "y"; d.t += "z" + c.t + 1; return b.t + "" + c.t + d.t;
+    }
+    static Object updateString(Box<String> b) { b.t += "x" + b.t + 1; b.t += 1; b.t += null; return b.t; }
+    @SuppressWarnings("unchecked")
+    static void polluted() {
+        Box<? extends String> b = (Box<String>) (Box<?>) new Box<>(7);
+        try { System.out.println(captured(b)); } catch (ClassCastException e) { System.out.println("cast"); }
+        System.out.println(b.t += "x");
+    }
+    public static void main(String[] args) {
+        for (String s : new String[] {"s", null}) {
+            System.out.println(captured(new Box<>(s)) + variable(new Box<>(s), s) + bounds(new Box<>(s), s));
+            System.out.println(object(new Box<>(s), new Box<>(s)) + arms(new Box<>(s), true) + arms(new Box<>(s), false));
+            System.out.println(update(new Box<>(s)) + "" + updateVariable(new Box<>(s), s));
+            System.out.println(updateObject(new Box<>(s), new Box<>(s), new Chars<>(s)) + "" + updateString(new Box<>(s)));
+        }
+        polluted();
+    }
+}
+"#,
+        &[
+            "captured", "variable", "bounds", "object", "arms", "update", "updateVariable",
+            "updateObject", "updateString", "polluted",
+        ],
+    );
+}

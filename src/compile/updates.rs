@@ -686,22 +686,27 @@ impl<'a> Context<'a, '_> {
         let left = ty.clone().read_type();
         // Like javac's `Lower`, concatenation reads a generic field as its erased type and
         // converts it with `String.valueOf`.
-        if op == BinaryOp::Add
-            && left == Type::Object("java/lang/String".into())
+        let string = Type::Object("java/lang/String".into());
+        let result = if op == BinaryOp::Add
             && let UpdateTarget::Field { field, .. } = target
+            && left.reference()
+            && types::unboxed(&left).is_none()
             && field.ty.descriptor() != left.descriptor()
+            && (left == string
+                || self.type_probe(&mut Pool::default()).expr(rhs).ok() == Some(string))
         {
             target.reserve_store(self);
             target.read_cast(self, ty, duplicate, false)?;
-            let result = self.compound_concat(field.ty.erased(), rhs, site)?;
-            return self.convert_at(&result, ty, Some(site.right), None);
-        }
-        target.reserve_store(self);
-        target.read(self, ty, duplicate)?;
-        if op == BinaryOp::Add && ty.reference() {
             self.concat_result = Some(ty.erased());
-        }
-        let result = self.binary_value(left, op, rhs, site, true);
+            self.compound_concat(field.ty.erased(), rhs, site)
+        } else {
+            target.reserve_store(self);
+            target.read(self, ty, duplicate)?;
+            if op == BinaryOp::Add && ty.reference() {
+                self.concat_result = Some(ty.erased());
+            }
+            self.binary_value(left, op, rhs, site, true)
+        };
         self.concat_result = None;
         let result = result?;
         if result.numeric() && ty.numeric() {

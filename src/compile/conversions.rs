@@ -154,10 +154,11 @@ impl Context<'_, '_> {
         if types::assignable(self.classes, &b, &a)? {
             return Ok(a);
         }
-        if matches!(context, ConditionalContext::StringOperand) {
-            return Ok(Type::Object("java/lang/Object".into()));
-        }
         types::common_reference_type(self.classes, &[a, b])
+            .or_else(|| {
+                matches!(context, ConditionalContext::StringOperand)
+                    .then(|| Type::Object("java/lang/Object".into()))
+            })
             .ok_or_else(|| "cannot determine common type of conditional operands".into())
     }
 
