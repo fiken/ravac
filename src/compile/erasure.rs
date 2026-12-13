@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct ErasedRead {
     pub(super) offset: usize,
     pub(super) descriptor: Type,
+    /// The type frames give the value. An assignment leaves its right side on the stack.
+    pub(super) stacked: Type,
     actual: Type,
 }
 
@@ -29,6 +31,7 @@ impl Context<'_, '_> {
             self.erased_read = Some(Box::new(ErasedRead {
                 offset: site.unwrap(),
                 descriptor: declared.erased(),
+                stacked: declared.erased(),
                 actual: ty.clone(),
             }));
             return Ok(());
@@ -67,6 +70,7 @@ impl Context<'_, '_> {
             self.erased_read = Some(Box::new(ErasedRead {
                 offset,
                 descriptor: declared.erased(),
+                stacked: declared.erased(),
                 actual: ty.clone(),
             }));
             return Ok(true);

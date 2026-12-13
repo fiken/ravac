@@ -1947,3 +1947,43 @@ class Main {
         &["variable", "exact", "bounded", "object", "unrelated", "increment"],
     );
 }
+
+#[test]
+fn compared_assignments_keep_the_stack_type_of_their_value() {
+    let workspace = Workspace::new("compared-assignment-frames");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+public class Main {
+    static class Box<T> { T t; T get() { return t; } }
+    static class Num<T extends Number> { T t; }
+    static boolean exact(int c, String s, Box<String> b) { return (b.t = s) == (c > 0 ? s : null); }
+    static boolean subclass(int c, StringBuilder s, Box<CharSequence> b) { return (b.t = s) == (c > 0 ? s : null); }
+    static boolean read(int c, String s, Box<String> b, Box<String> d) { return (b.t = d.t) == (c > 0 ? s : null); }
+    static boolean call(int c, String s, Box<String> b, Box<String> d) { return (b.t = d.get()) != (c > 0 ? s : null); }
+    static boolean nested(int c, String s, Box<String> b, Box<String> d) { return (b.t = d.t = s) == (c > 0 ? s : null); }
+    static boolean boxed(int c, Integer n, Box<Integer> b) { return (b.t = c) == (c > 0 ? n : null); }
+    static boolean cast(int c, Integer n, Num<Integer> b, Box<Integer> d) { return (b.t = d.t) == (c > 0 ? n : null); }
+    static boolean none(int c, String s, Box<String> b) { return (b.t = null) == (c > 0 ? s : null); }
+    public static void main(String[] args) {
+        Box<String> b = new Box<>(), d = new Box<>();
+        System.out.println(exact(1, "a", b) + " " + read(1, "a", b, d) + " " + call(1, "a", b, d) + " " + nested(1, "a", b, d));
+        System.out.println(subclass(1, new StringBuilder(), new Box<>()) + " " + boxed(1, 1, new Box<>()) + " " + cast(1, 1, new Num<>(), new Box<>()) + " " + none(0, "a", b));
+    }
+}
+"#,
+    )
+    .unwrap();
+    let [reference, ours] = [(jdk("javac"), "reference"), (ravac(), "ours")].map(|(mut compiler, out)| {
+        let out = workspace.0.join(out);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        let stacks = javap(&out, "demo.Main")
+            .lines()
+            .filter(|line| line.starts_with("stack = [ ") || line.starts_with("static "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (execute(&out).stdout, stacks)
+    });
+    assert_eq!(ours, reference);
+}
