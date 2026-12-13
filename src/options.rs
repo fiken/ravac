@@ -162,6 +162,8 @@ pub struct Options<'a> {
     /// An option value or source file was invalid. Like javac, reading stopped there with the
     /// error printed, and the options before it are still validated.
     pub fault: bool,
+    /// The help or the version was printed, so there may be nothing to compile.
+    pub informed: bool,
     pub draw_diagnostics: bool,
     pub lint: lint::Lint,
     pub emit_parameters: bool,
@@ -399,9 +401,9 @@ impl<'a> Options<'a> {
                     break;
                 }
             } else if arg == "-sourcepath" || arg == "--source-path" {
-                source_path_pos.get_or_insert(start);
                 source_roots =
                     Some(env::split_paths(value!("--source-path")).collect::<Vec<_>>());
+                source_path_pos.get_or_insert(start);
             } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--source-path=")) {
                 source_path_pos.get_or_insert(start);
                 source_roots = Some(env::split_paths(path).collect());
@@ -474,8 +476,8 @@ impl<'a> Options<'a> {
             } else if arg == "-parameters" {
                 emit_parameters = true;
             } else if arg == "-cp" || arg == "-classpath" || arg == "--class-path" {
-                class_path_pos.get_or_insert(start);
                 paths = env::split_paths(value!("--class-path")).collect();
+                class_path_pos.get_or_insert(start);
             } else if let Some(path) = arg.to_str().and_then(|s| s.strip_prefix("--class-path=")) {
                 class_path_pos.get_or_insert(start);
                 paths = env::split_paths(path).collect();
@@ -685,9 +687,6 @@ impl<'a> Options<'a> {
                 .options
                 .extend(&arguments[start..arguments.len() - args.len()]);
         }
-        if inputs.is_empty() && (help_shown || version_shown) {
-            return Ok(Err(ExitCode::SUCCESS));
-        }
         Ok(Ok(Self {
             release_options,
             class_operands,
@@ -699,6 +698,7 @@ impl<'a> Options<'a> {
             inputs,
             files,
             fault,
+            informed: help_shown || version_shown,
             draw_diagnostics,
             lint,
             emit_parameters,
