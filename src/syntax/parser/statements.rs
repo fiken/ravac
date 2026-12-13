@@ -1204,7 +1204,7 @@ impl<'a> Parser<'a> {
         }
         // javac 21.0.3 added the primitive types, 23 the type arguments and 24 `_`.
         let javac = self.source.compiler_release;
-        let primitives = javac >= 22 || crate::versions::jdk21_update(javac, 3);
+        let primitives = self.source.javac_21_0_3();
         let tail = &self.words[self.pos + 1..];
         let next = tail[0].1;
         match next {

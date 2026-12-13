@@ -209,6 +209,11 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
+    /// Whether the emulated javac is 21.0.3 or later.
+    pub(super) fn javac_21_0_3(&self) -> bool {
+        self.compiler_release >= 22 || crate::versions::jdk21_update(self.compiler_release, 3)
+    }
+
     /// Called when the token list becomes immutable.
     pub fn seal(&mut self) {
         self.words.seal();

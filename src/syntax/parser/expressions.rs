@@ -745,6 +745,19 @@ impl<'a> Parser<'a> {
                 let mut ty = self.locate_type_arguments(Some(TypeUseSite::At(start)), |p| {
                     p.positioned_type(&mut annotations, TypeTarget::Cast(0), false)
                 })?;
+                // javac's `term3` reports the name missing after a dangling `.` and goes on with
+                // the type.
+                while self.peek() == "." {
+                    self.pos += 1;
+                    if identifier(self.peek()) {
+                        self.pos += 1;
+                    } else {
+                        self.missing(&["<identifier>"]);
+                    }
+                    while self.peek() == "[" && self.words[self.pos + 1].1 == "]" {
+                        self.pos += 2;
+                    }
+                }
                 if self.peek() == "&" {
                     // javac's `Attr.checkIntersection` requires class bounds and stops after an
                     // invalid first bound.

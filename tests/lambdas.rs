@@ -1161,7 +1161,14 @@ fn parenthesized_heads_are_classified_like_javacs_analyze_parens() {
         "Object f = (@A Object) +1;",
         "Object f = (@A Object) o;",
         "Object f = (List<String> & Runnable) + 1;",
+        // javac reports only the name missing after a dangling `.` in a cast type.
+        "Object f = (o.) 1;",
+        "Object f = (java.lang.) o;",
+        "Object f = (o . . String) this;",
+        "Object f = (List<String>. & Runnable) x -> x;",
+        // A pattern since javac 21.0.3.
         "switch (x) { case (final y) -> {} default -> {} }",
+        "switch (o) { case T(final var a) -> {} default -> {} }",
     ] {
         compare_diagnostics(
             "lambda-analyze-parens",

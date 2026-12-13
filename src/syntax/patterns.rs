@@ -69,7 +69,7 @@ impl Parser<'_> {
                         pattern = true;
                     }
                 }
-                "final" if parens > 0 && self.source.compiler_release >= 22 => return true,
+                "final" if parens > 0 && self.source.javac_21_0_3() => return true,
                 "," if parens == 0 && types == 0 => return pattern,
                 "." | "?" | "extends" | "super" | "," => {}
                 "<" => types += 1,
@@ -353,9 +353,7 @@ impl Parser<'_> {
                 self.declaration_errors
                     .push((offset, DeclarationError::RecordPatternAnnotation));
             }
-            if flags & FINAL != 0 && (self.source.compiler_release >= 22
-                || crate::versions::jdk21_update(self.source.compiler_release, 3))
-            {
+            if self.source.javac_21_0_3() && flags & FINAL != 0 {
                 self.declaration_errors
                     .push((offset, DeclarationError::ModifierNotAllowed("final".into())));
             }
