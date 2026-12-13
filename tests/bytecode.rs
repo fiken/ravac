@@ -782,6 +782,14 @@ class Main {
     static int record(Box<Pair<String>> b) { return b.t instanceof Pair<String>(String s, var o) ? s.length() : -1; }
     static int selector(Map<String, String> m) { return switch (m.get("a")) { case String s -> s.length(); }; }
     static boolean plain(Box<String> b) { return b.t instanceof String; }
+    static int assigned(Box<String> b, List<String> l) { return (b.t = l.get(0)) instanceof String s ? s.length() : -1; }
+    static int cast(Box<Integer> b) { return ((Number) b.t) instanceof Integer i ? i : -1; }
+    static int intersection(Box<String> b) {
+        var c = (Comparable<String> & java.io.Serializable) (b.t);
+        return c instanceof CharSequence s ? s.length() : -1;
+    }
+    static int covariant(List<String[]> l) { return l.get(0).clone() instanceof Object[] a ? a.length : -1; }
+    static boolean nothing() { return null instanceof Object o; }
     static void run(String name, IntSupplier f) {
         try { System.out.println(name + " " + f.getAsInt()); }
         catch (RuntimeException e) { System.out.println(name + " " + e.getClass() + " " + e.getStackTrace()[0].getMethodName()); }
@@ -814,6 +822,10 @@ class Main {
             run("lambda", () -> lambda(b));
             run("selector", () -> selector(m));
             run("plain", () -> plain(b) ? 1 : 0);
+            run("assigned", () -> assigned(new Box<>(), l));
+            run("cast", () -> cast(b));
+            run("intersection", () -> intersection(b));
+            if (v != null) run("covariant", () -> covariant(l));
             Box p = new Box();
             p.t = new Pair(v, b);
             run("record", () -> record(p));
@@ -831,7 +843,8 @@ class Main {
         &[
             "call", "element", "field", "wider", "narrower", "object", "bound", "exact",
             "wildcard", "variable", "arrays", "conditional", "switched", "nested",
-            "plainAfterNested", "loop", "record", "selector", "plain",
+            "plainAfterNested", "loop", "record", "selector", "plain", "assigned",
+            "cast", "intersection", "covariant", "nothing",
         ],
     );
 }

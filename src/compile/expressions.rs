@@ -384,8 +384,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
         }
         self.instruction_annotations(annotations)?;
-        let stack = erased.unwrap_or_else(|| actual.clone());
+        let mut stack = erased.unwrap_or_else(|| actual.clone());
         if let Type::Intersection(bounds) = ty {
+            // TransTypes keeps its cast to the erasure inside a parenthesized operand.
+            if site.grouped && stack != Type::Null && !self.needless_checkcast(&stack, ty)? {
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
+                stack = ty.erased();
+            }
             self.intersection_casts(&stack, bounds, target.as_ref())?;
         } else if !self.needless_checkcast(&stack, ty)? {
             self.code.indexed(0xc0, self.pool.class(&name), 0);
