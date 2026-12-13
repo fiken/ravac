@@ -2779,6 +2779,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 true,
             )?;
         }
+        // javac 25 joins the arms in the frame instead of forcing the conditional's type.
+        let joined = match (&left, &right) {
+            (arm, Type::Null) if left_erased.is_none() => Some(arm),
+            (Type::Null, arm) if !right_erased => Some(arm),
+            _ => None,
+        }
+        .filter(|arm| self.classes.compiler_level >= 25 && arm.reference() && ty.reference())
+        .filter(|arm| **arm != Type::Null)
+        .map(Type::erased);
         let arm_site = |index| {
             offsets
                 .filter(|_| matches!(context, ConditionalContext::Assignment(_)))
@@ -2809,7 +2818,8 @@ impl<'a, 'p> Context<'a, 'p> {
         let end = self.code.jump(0xa7, -ty.width());
         self.land_with_bindings(otherwise.jumps, &false_bindings)?;
         self.code.append_expression(right_code)?;
-        self.code.land_value(end, &ty, self.frame_locals())?;
+        self.code
+            .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         wrap_errors(self);
         Ok(ty)
     }

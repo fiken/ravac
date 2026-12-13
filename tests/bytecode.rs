@@ -1948,12 +1948,29 @@ class Main {
     );
 }
 
+/// Compiles `demo.Main` with both compilers and compares the operand stacks of its frames.
+fn compare_frame_stacks(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let [reference, ours] =
+        [(jdk("javac"), "reference"), (ravac(), "ours")].map(|(mut compiler, out)| {
+            let out = workspace.0.join(out);
+            success(compiler.arg("-d").arg(&out).arg(&file));
+            let stacks = javap(&out, "demo.Main")
+                .lines()
+                .filter(|line| line.starts_with("stack = [ ") || line.starts_with("static "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (execute(&out).stdout, stacks)
+        });
+    assert_eq!(ours, reference);
+}
+
 #[test]
 fn compared_assignments_keep_the_stack_type_of_their_value() {
-    let workspace = Workspace::new("compared-assignment-frames");
-    let file = workspace.0.join("Main.java");
-    fs::write(
-        &file,
+    compare_frame_stacks(
+        "compared-assignment-frames",
         r#"package demo;
 public class Main {
     static class Box<T> { T t; T get() { return t; } }
@@ -1973,17 +1990,26 @@ public class Main {
     }
 }
 "#,
-    )
-    .unwrap();
-    let [reference, ours] = [(jdk("javac"), "reference"), (ravac(), "ours")].map(|(mut compiler, out)| {
-        let out = workspace.0.join(out);
-        success(compiler.arg("-d").arg(&out).arg(&file));
-        let stacks = javap(&out, "demo.Main")
-            .lines()
-            .filter(|line| line.starts_with("stack = [ ") || line.starts_with("static "))
-            .collect::<Vec<_>>()
-            .join("\n");
-        (execute(&out).stdout, stacks)
-    });
-    assert_eq!(ours, reference);
+    );
+}
+
+#[test]
+fn conditionals_with_a_null_arm_have_the_frames_of_javac() {
+    compare_frame_stacks(
+        "null-arm-frames",
+        r#"package demo;
+public class Main {
+    static Object binding(Object o) { return o instanceof Double v ? v : null; }
+    static Object plain(int c, String s) { return c > 0 ? s : null; }
+    static CharSequence first(int c, String s) { return c > 0 ? null : s; }
+    static Object array(int c, int[] s) { return c > 0 ? s : null; }
+    static Object read(int c, java.util.List<String> s) { return c > 0 ? s.get(0) : null; }
+    static <T extends Runnable> Object variable(int c, T t) { return c > 0 ? t : null; }
+    public static void main(String[] args) {
+        System.out.println(binding(1.5) + " " + binding("") + " " + plain(1, "a") + " " + first(1, "b") + " " + first(0, "b"));
+        System.out.println(array(0, null) + " " + read(1, java.util.List.of("c")) + " " + variable(0, null));
+    }
+}
+"#,
+    );
 }
