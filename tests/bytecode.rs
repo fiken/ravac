@@ -1466,3 +1466,138 @@ public class Main {
         &["loop", "guarded", "string", "chained", "inner", "folded"],
     );
 }
+
+#[test]
+fn pruned_branches_and_arms_leave_no_frames_or_jump_targets() {
+    compare_methods(
+        "pruned-branches",
+        r#"package demo;
+
+import java.util.List;
+
+public class Main {
+    static final boolean DEBUG = false;
+    static final int LEVEL = 3;
+
+    static int log(int a) {
+        int y = 0;
+        if (a > 0) y = 1;
+        if (DEBUG) {
+            String s = "a" + a;
+            if (s.length() > 1) System.out.println(s);
+        }
+        return y + a;
+    }
+    static int loop(int a) {
+        int y = 0;
+        do {
+            if (DEBUG) {
+                long t = System.nanoTime();
+                if (t > 0) System.out.println(t);
+            }
+            y += a;
+        } while (y < 10);
+        return y;
+    }
+    static int each(List<String> list) {
+        int y = 0;
+        for (String s : list) {
+            if (s.isEmpty()) continue;
+            if (DEBUG) {
+                int len = s.length();
+                for (int i = 0; i < len; i++) System.out.print(s.charAt(i));
+            }
+            y += s.length();
+        }
+        return y;
+    }
+    static long exits(int a) {
+        long h = 17;
+        int w = 0;
+        while (true) {
+            if (w++ > 2) break;
+            if (LEVEL > 5) {
+                int v = 1;
+                if (2 >= a) break;
+            } else {
+                Object u;
+            }
+            if (a > w) h++;
+            if (false) {
+                int v = 1;
+                if (h > a) continue;
+            }
+            h += 2;
+        }
+        return h;
+    }
+    static int otherwise(int a) {
+        int y = 0;
+        if (a > 0) y = 1;
+        if (!DEBUG) {
+            y++;
+        } else {
+            String s = "a" + a;
+            if (s.length() > 1) System.out.println(s);
+        }
+        if (a > 1) y += 2;
+        final boolean local = false;
+        if (local) {
+            String s = "x";
+            while (s.length() < 3) s += "y";
+        }
+        return y;
+    }
+    static int handlers(int a) {
+        int y = 0;
+        if (a > 0) y = 1;
+        try { } catch (RuntimeException e) { y = 2; } finally { y++; }
+        if (a > 1) y += 2;
+        if (DEBUG) {
+            try {
+                if (a == -1) return y;
+            } finally {
+                while (true) { }
+            }
+        }
+        return y;
+    }
+    static int jumps(int a) {
+        int y = 0;
+        for (int i = 0; i < 5; i++) {
+            if (a > i) y++;
+            if (DEBUG) { continue; }
+            y += 10;
+            if (a > 1) y++;
+            if (DEBUG) break;
+            y += 2;
+            if (a > 2) y++;
+            if (DEBUG) return y;
+        }
+        return y;
+    }
+    static long arm(int a, String s) {
+        long h = 17;
+        {
+            Object v = false ? s : "Aa";
+            switch (a) {
+                default:
+                    break;
+                case 1:
+            }
+        }
+        return h + 1;
+    }
+
+    public static void main(String[] args) {
+        for (int a = -1; a < 5; a++) {
+            System.out.println(log(a) + " " + loop(a + 2) + " " + exits(a) + " " + otherwise(a)
+                + " " + handlers(a) + " " + jumps(a) + " " + arm(a, "s"));
+        }
+        System.out.println(each(List.of("a", "", "bc")));
+    }
+}
+"#,
+        &["log", "loop", "each", "exits", "otherwise", "handlers", "jumps", "arm"],
+    );
+}

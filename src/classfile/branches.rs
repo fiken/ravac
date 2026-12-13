@@ -44,6 +44,12 @@ impl BlankLocals {
     }
 }
 
+/// The frame and line entries at the start of code that may be discarded.
+pub struct BeforeDiscard {
+    frame: Option<super::Frame>,
+    lines: super::debug::LineMark,
+}
+
 #[derive(Clone, Copy)]
 struct Instruction {
     pc: usize,
@@ -293,6 +299,21 @@ impl Code {
                 .is_some_and(|r| r.start <= start && r.end == end)
     }
 
+    pub fn before_discard(&self) -> BeforeDiscard {
+        BeforeDiscard {
+            frame: self.frames.get(&self.position()).cloned(),
+            lines: self.debug.line_mark(),
+        }
+    }
+
+    /// Drops the frames and line entries that code to be discarded recorded since `start`,
+    /// including a frame it landed at its end.
+    pub fn forget_since(&mut self, start: usize, before: BeforeDiscard) {
+        self.frames.split_off(&start);
+        self.frames.extend(before.frame.map(|frame| (start, frame)));
+        self.debug.restore_lines(before.lines);
+    }
+
     pub fn discard_empty_try(&mut self, start: usize) {
         let end = self.position();
         if let Some(last) = self.blanks.removed.last_mut()
@@ -443,6 +464,8 @@ impl Code {
                         && to != ops[i].pc
                         && !self.resolved.contains(&from)
                         && !self.blanks.jumps.contains(&ops[i].pc)
+                        // A `goto` in removed code is not there to join.
+                        && !self.blanks.removed.iter().any(|r| r.contains(&target))
                         && self.frames.contains_key(&to)
                         && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
                     {

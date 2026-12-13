@@ -2512,7 +2512,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let false_bindings = condition.recovered_bindings(false);
         self.source_line(offsets.map(|o| o.start));
         self.lower_conditional = true;
+        let alive = self.code.alive();
         let otherwise = self.condition_jumps(condition, reverse)?;
+        let landed = !otherwise.jumps.is_empty();
         let before = otherwise.taken;
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
         if self.classes.compiler_level <= 21
@@ -2559,6 +2561,10 @@ impl<'a, 'p> Context<'a, 'p> {
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
         let (right, mut right_code) = self.nested_code_ahead(ahead, |s| {
+            // The condition's jumps land here, also after the `goto` of a constant one.
+            if landed {
+                s.code.set_alive(alive);
+            }
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
@@ -8708,6 +8714,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let lambdas = self.pool.lambda_mark();
         let alive = self.code.alive();
         let start = self.code.position();
+        let before = self.code.before_discard();
         let (max_stack, max_locals) = (self.code.max_stack, self.code.max_locals);
         self.code.set_alive(false);
         self.code.skipped += 1;
@@ -8718,6 +8725,7 @@ impl<'a, 'p> Context<'a, 'p> {
             cleanup.gaps.truncate(len);
         }
         self.code.skipped -= 1;
+        self.code.forget_since(start, before);
         if self.code.position() > start {
             self.code.discard_empty_try(start);
         }

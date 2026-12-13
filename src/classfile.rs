@@ -199,6 +199,7 @@ impl Held {
     }
 }
 
+#[derive(Clone)]
 struct Frame {
     locals: Vec<Type>,
     uninitialized: Vec<(usize, Option<usize>)>,

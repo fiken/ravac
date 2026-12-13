@@ -50,6 +50,9 @@ impl DebugOptions {
     }
 }
 
+/// The line table's length and its last entry.
+pub(super) type LineMark = (usize, Option<(usize, u16)>);
+
 #[derive(Default)]
 pub(super) struct DebugTables {
     lines: Vec<(usize, u16)>,
@@ -191,6 +194,16 @@ impl Code {
 impl DebugTables {
     pub(super) fn has_line_after(&self, pc: usize) -> bool {
         self.lines.iter().any(|&(at, _)| at > pc)
+    }
+
+    pub(super) fn line_mark(&self) -> LineMark {
+        (self.lines.len(), self.lines.last().copied())
+    }
+
+    /// Drops the entries added since `mark`, which can have replaced its last one.
+    pub(super) fn restore_lines(&mut self, (len, last): LineMark) {
+        self.lines.truncate(len.saturating_sub(1));
+        self.lines.extend(last);
     }
 
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.

@@ -124,6 +124,49 @@ public class Main {
 }
 
 #[test]
+fn pruned_statements_leave_no_line_entries() {
+    use common::{Workspace, jdk, ravac, success};
+    let workspace = Workspace::new("pruned-lines");
+    let source = r#"public class Pruned {
+    static final boolean DEBUG = false;
+    static int then(int n) {
+        int y = 0;
+        while (y++ < n)
+            if (DEBUG)
+                System.out.println(y);
+        return y;
+    }
+    static int otherwise(int n) {
+        int y = 0;
+        while (y++ < n)
+            if (!DEBUG)
+                ;
+            else
+                System.out.println(y);
+        return y;
+    }
+}"#;
+    std::fs::write(workspace.0.join("Pruned.java"), source).unwrap();
+    let tables = |mut tool: std::process::Command, out: &str| {
+        let args = ["--release", "21", "-d", out, "Pruned.java"];
+        success(tool.current_dir(&workspace.0).args(args));
+        let output = success(
+            jdk("javap")
+                .args(["-c", "-l", "-p", "-cp"])
+                .arg(workspace.0.join(out))
+                .arg("Pruned"),
+        );
+        let listing = String::from_utf8(output.stdout).unwrap();
+        let lines = listing.lines().map(str::trim);
+        lines
+            .filter(|line| line.starts_with("line ") || line.starts_with("static "))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tables(ravac(), "ravac"), tables(jdk("javac"), "javac"));
+}
+
+#[test]
 fn coverage_records_statement_and_method_ranges() {
     use common::{Workspace, jdk, ravac, success};
     let workspace = Workspace::new("coverage-ranges");
