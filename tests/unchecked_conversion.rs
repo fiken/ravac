@@ -867,3 +867,21 @@ class D<K, V> {
         &["-Xlint:-unchecked"],
     );
 }
+
+#[test]
+fn compound_concatenation_assigns_to_captured_variables() {
+    let output = compare_program(
+        "compound-concat-captured",
+        r#"package demo;
+        public class Main {
+            static class Box<T> { T t; Box(T t) { this.t = t; } Box<T> self() { return this; } }
+            static Object any(Box<?> b) { b.self().t += "x"; return b.t += "y"; }
+            static Object bounded(Box<? extends CharSequence> b, boolean c) { return c ? (b.t += "x") : null; }
+            static String lower(Box<? super Integer> b) { return switch (b.t += "x") { case String s -> s; default -> "?"; }; }
+            public static void main(String[] args) {
+                System.out.println(any(new Box<>(1)) + " " + bounded(new Box<>("a"), true) + " " + lower(new Box<>(2)));
+            }
+        }"#,
+    );
+    assert_eq!(output, b"1xy ax 2x\n");
+}

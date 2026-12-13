@@ -275,6 +275,9 @@ pub(crate) fn reference_cast_in(
     if let Some(upper) = target.variable_bound() {
         return reference_cast_in(classes, source, &upper_bound(upper, target), active);
     }
+    if let Type::Capture(capture) = target {
+        return reference_cast_in(classes, source, &capture.upper, active);
+    }
     if let Type::Intersection(bounds) = source {
         for bound in bounds {
             if !reference_cast_in(classes, bound, target, active)? {
