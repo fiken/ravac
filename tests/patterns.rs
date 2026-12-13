@@ -714,6 +714,41 @@ fn merged_record_cases_compile_under_held_operands() {
 }
 
 #[test]
+fn yielded_conditions_leave_their_bindings_before_the_branch() {
+    let src = r#"package demo;
+        public class Main {
+            record P(int x, Object y) {}
+            static int calls;
+            static boolean t(int i) { calls++; return (i & 1) == 0; }
+            static int crossed(int i, Object o) {
+                if (switch (i) { case 1 -> t(1); default -> { try { yield o instanceof String s; } finally { calls++; } } }) i++;
+                while (switch (i) { case 1 -> t(1); default -> { try { yield !(o instanceof String s) || t(s.length()); } finally { calls++; } } } && i < 9) i += 2;
+                return (switch (i) { case 2 -> t(i); default -> {
+                    try { yield o instanceof P(int x, String s) && x > s.length(); } catch (IllegalStateException e) { yield t(i); } finally { calls++; }
+                } }) ? i : -i;
+            }
+            static int held(int i, Object o) {
+                return i + Math.max(i, (switch (i) {
+                    case 1 -> { try { yield t(i); } finally { calls++; } }
+                    case 2 -> o instanceof String s && s.length() > 1;
+                    case 3 -> !(o instanceof P(int x, var y)) || x > 2;
+                    default -> { if (o instanceof P(var x, String s)) yield !(o instanceof P(int z, Integer k)); yield o instanceof P p && t(p.x()); }
+                }) ? 10 : 20);
+            }
+            static int plain(int i, Object o) {
+                if (switch (i) { case 1 -> t(1); default -> { t(2); yield !(o instanceof String s && s.length() > 1); } }) i++;
+                return i;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { "", "ab", "abc", 1, new P(1, "s"), new P(4, "ab"), new P(3, 4) })
+                    for (int i = 0; i < 5; i++)
+                        System.out.print(crossed(i, o) + " " + held(i, o) + " " + plain(i, o) + " " + calls + ", ");
+            }
+        }"#;
+    compare_program("pattern-yielded-conditions", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

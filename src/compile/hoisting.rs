@@ -608,6 +608,36 @@ impl<'a, 'p> Context<'a, 'p> {
         }
     }
 
+    /// Compiles a condition whose bindings javac declares around it. Gen loads the value of that
+    /// `LetExpr` before it branches. `None` for other conditions.
+    pub(super) fn declared_condition(
+        &mut self,
+        expr: &Expr,
+        when_true: bool,
+    ) -> Result<Option<ConditionBranch>> {
+        if let Expr::Unary(UnaryOp::Not, value, _) = expr {
+            return self.declared_condition(value, !when_true);
+        }
+        if self.hoist_disabled || !root_kind(expr) {
+            return Ok(None);
+        }
+        let mut scan = self.scan();
+        scan.expr(expr);
+        let declares = scan.decls.first().is_some_and(|d| {
+            self.hoist_roots.contains_key(&self.hoist_key(d.key))
+                && self.placeholder(d.key).is_none()
+        });
+        if !declares {
+            return Ok(None);
+        }
+        self.boolean_value(expr)?;
+        Ok(Some(ConditionBranch {
+            jumps: vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+            taken: self.finals.clone(),
+            primitive_boolean: true,
+        }))
+    }
+
     /// Renames case locals from `start` so they keep their slots until the switch ends. Hoisted
     /// bindings leave with their names; their placeholders keep the slots.
     pub(super) fn retire_case_locals(&mut self, start: usize) {

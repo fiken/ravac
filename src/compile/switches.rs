@@ -1419,11 +1419,15 @@ impl Context<'_, '_> {
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             // Like javac's `visitYield`, the value jumps when false and the true path comes first.
-            let branch = self.condition_jumps_at(
-                expr,
-                false,
-                value.offset.map(|p| (p, "switch.expression")),
-            )?;
+            let scope = self.locals.len();
+            let branch = match self.declared_condition(expr, false)? {
+                Some(branch) => branch,
+                None => self.condition_jumps_at(
+                    expr,
+                    false,
+                    value.offset.map(|p| (p, "switch.expression")),
+                )?,
+            };
             let index = self.yields.len() - 1;
             let stash = self.yields[index].stash.clone();
             // The finalizer of an enclosing `try` reads the position, which lands the false path.
@@ -1445,6 +1449,8 @@ impl Context<'_, '_> {
                 );
             }
             let fall_state = std::mem::replace(&mut self.finals, branch.taken);
+            self.code.close_locals(scope);
+            self.hide_bindings(scope);
             self.land_all(branch.jumps)?;
             if enclosed {
                 self.code.resolve_pending();
