@@ -3177,6 +3177,27 @@ impl<'a, 'p> Context<'a, 'p> {
                 ));
             }
             use crate::diagnostics::MissingQualifier;
+            let hidden = crate::syntax::invisible_package(
+                &path,
+                &|p| self.classes.check_package(p),
+                &|n| {
+                    let mode = crate::syntax::PackageLookup::Simple;
+                    Ok(self.classes.package_type_flags(n, mode)?.is_some())
+                },
+            )?;
+            if let Some(i) = hidden {
+                let names: Vec<&str> = path.split('/').collect();
+                let mut site = base;
+                for _ in i + 1..names.len() {
+                    if let Expr::Field(parent, ..) = site {
+                        site = parent;
+                    }
+                }
+                return Ok(Qualifier::Missing(
+                    site.member_offset().unwrap_or(offset),
+                    BodyError::MissingQualifier(MissingQualifier::Package(names[..=i].join("/"))),
+                ));
+            }
             let missing = match path.rsplit_once('/') {
                 Some((package, name)) => MissingQualifier::Type {
                     package: package.into(),

@@ -738,6 +738,118 @@ fn automatic_module_names_come_from_the_manifest_or_the_file_name() {
 }
 
 #[test]
+fn module_or_class_path_provides_a_package_as_in_javac() {
+    let w = Workspace::new("module-split-packages");
+    for (file, text) in [
+        ("sun/awt/AppContext.java", "package sun.awt; public class AppContext { public static int mine; }"),
+        ("sun/awt/Stub.java", "package sun.awt; public class Stub {}"),
+        ("javax/xml/parsers/Foo.java", "package javax.xml.parsers; public class Foo {}"),
+        (
+            "javax/xml/parsers/DocumentBuilder.java",
+            "package javax.xml.parsers; public class DocumentBuilder { public static int mine; }",
+        ),
+    ] {
+        write(&w.0, &format!("stubs/{file}"), text);
+    }
+    success(jdk("javac").current_dir(&w.0).args([
+        "--release",
+        "8",
+        "-d",
+        "lib",
+        "stubs/sun/awt/AppContext.java",
+        "stubs/sun/awt/Stub.java",
+        "stubs/javax/xml/parsers/Foo.java",
+        "stubs/javax/xml/parsers/DocumentBuilder.java",
+    ]));
+    success(jdk("jar").current_dir(&w.0).args(["cf", "lib.jar", "-C", "lib", "."]));
+
+    // The class path provides a package that no module exports, and hides the module's classes.
+    write(
+        &w.0,
+        "Concealed.java",
+        "import sun.awt.Stub; import sun.awt.*;
+        class Concealed { Object o = sun.awt.AppContext.class; Stub s; AppContext a;
+            int m() { return sun.awt.AppContext.mine; } }",
+    );
+    write(
+        &w.0,
+        "Hidden.java",
+        "import sun.awt.SunToolkit;
+        class Hidden { Object o = sun.awt.SunToolkit.class; sun.awt.AWTAccessor a; }",
+    );
+    // A module that exports the package provides it alone.
+    write(
+        &w.0,
+        "Exported.java",
+        "import javax.xml.parsers.Foo; import javax.xml.parsers.*;
+        class Exported { Foo f; javax.xml.parsers.Foo g; DocumentBuilder b;
+            Object o = javax.xml.parsers.Foo.class; }",
+    );
+    write(
+        &w.0,
+        "Shadowed.java",
+        "class Shadowed { int m() { return javax.xml.parsers.DocumentBuilder.mine; } }",
+    );
+    for cp in ["lib.jar", "lib"] {
+        accepted(&w, "concealed", &["-cp", cp, "Concealed.java"]);
+        rejected(&w, "hidden", &["-cp", cp, "Hidden.java"]);
+        let exported = rejected(&w, "exported", &["-cp", cp, "Exported.java"]);
+        assert!(exported.contains("Foo, , , (compiler.misc.location: kindname.package"));
+        rejected(&w, "shadowed", &["-cp", cp, "Shadowed.java"]);
+        for release in ["11", "17"] {
+            let release = ["--release", release, "-cp", cp];
+            accepted(&w, "concealed", &[&release[..], &["Concealed.java"]].concat());
+            rejected(&w, "exported", &[&release[..], &["Exported.java"]].concat());
+            rejected(&w, "shadowed", &[&release[..], &["Shadowed.java"]].concat());
+        }
+        let exports = "java.desktop/sun.awt=ALL-UNNAMED";
+        let added = ["--add-exports", exports, "-cp", cp];
+        rejected(&w, "added", &[&added[..], &["Concealed.java"]].concat());
+        accepted(&w, "added", &[&added[..], &["Hidden.java"]].concat());
+    }
+    // Before modules, the platform and the class path share each package.
+    let legacy = ["-source", "8", "-target", "8", "-Xlint:-options", "-cp", "lib"];
+    accepted(&w, "legacy", &[&legacy[..], &["Exported.java"]].concat());
+    rejected(&w, "legacy", &[&legacy[..], &["Shadowed.java"]].concat());
+
+    // Without the class path, each use of a class in the hidden package is an error.
+    let invisible = rejected(&w, "invisible", &["Hidden.java"]);
+    assert_eq!(invisible.matches("compiler.err.package.not.visible").count(), 3);
+    write(
+        &w.0,
+        "Body.java",
+        "class Body { int m() { return sun.awt.AppContext.mine; }
+            Object n() { return sun.awt.AppContext.getAppContext(); } }",
+    );
+    rejected(&w, "body", &["Body.java"]);
+    write(
+        &w.0,
+        "Uses.java",
+        "import static sun.awt.AppContext.getAppContext;
+        import static sun.awt.AppContext.*;
+        import sun.awt.Missing;
+        class Uses extends sun.awt.AppContext implements sun.awt.Missing {
+            java.util.List<sun.awt.AppContext> list;
+            Object m(Object o) {
+                if (o instanceof sun.awt.AppContext) return (sun.awt.AppContext) o;
+                Object p = sun.awt.AppContext.getAppContext();
+                Runnable r = sun.awt.AppContext::getAppContext;
+                return new sun.awt.AppContext[] { new sun.awt.AppContext() };
+            }
+        }",
+    );
+    rejected(&w, "uses", &["Uses.java"]);
+    rejected(&w, "uses", &["-cp", "lib", "Uses.java"]);
+    write(
+        &w.0,
+        "Nested.java",
+        "class Nested { sun.awt.SunHints.Key a; sun.awt.SunHints.Nope b;
+            Object o = sun.awt.SunHints.Value.class; }",
+    );
+    rejected(&w, "nested", &["Nested.java"]);
+}
+
+#[test]
 fn runtime_module_options_are_imported_at_the_inherit_option() {
     let w = Workspace::new("module-inherit");
     module_path(&w);

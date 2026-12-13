@@ -945,6 +945,8 @@ fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> Stri
 pub enum MissingQualifier {
     Variable { name: String, owner: String },
     Type { name: String, package: String },
+    /// Package of a class that its module hides from the sources.
+    Package(String),
 }
 
 impl MissingQualifier {
@@ -956,6 +958,11 @@ impl MissingQualifier {
             }
             Self::Variable { name, owner } => match classes.get(owner) {
                 Ok(owner) => missing_lexical_variable(classes, owner, name, raw),
+                Err(error) => error,
+            },
+            Self::Package(package) => match classes.invisible_package(package, raw) {
+                Ok(Some(message)) => message,
+                Ok(None) => diag!(raw, "compiler.err.doesnt.exist", package.replace('/', ".")),
                 Err(error) => error,
             },
         }

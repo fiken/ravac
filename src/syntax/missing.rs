@@ -14,6 +14,9 @@ pub(super) enum Location {
     Record(String),
     Class(String),
     Package(String),
+    /// Package of a class that its module hides from the sources, and where javac would report
+    /// the class if it were missing.
+    InvisiblePackage(String, usize),
     BinaryName {
         binary: String,
         from: String,
@@ -694,7 +697,14 @@ impl EnterIssue {
     }
 
     pub(super) fn recover_missing_supertype(&mut self, offset: usize) -> bool {
-        self.offset == offset && self.recover_missing_type()
+        let site = match &self.problem {
+            Problem::Missing {
+                location: Location::InvisiblePackage(_, site),
+                ..
+            } => *site,
+            _ => self.offset,
+        };
+        site == offset && self.recover_missing_type()
     }
 
     /// A missing member type of a resolved class: its simple name and the class.
@@ -1026,6 +1036,12 @@ impl EnterIssue {
                 return package_message(classes, package_of(binary), absent, raw);
             }
             Location::Package(package) => return package_message(classes, package, absent, raw),
+            Location::InvisiblePackage(package, _) => {
+                return match classes.invisible_package(package, raw)? {
+                    Some(message) => Ok(message),
+                    None => package_message(classes, package, absent, raw),
+                };
+            }
             Location::StaticVariable => {
                 return Ok(crate::diagnostics::static_type_variable(absent, raw));
             }
@@ -1458,6 +1474,21 @@ impl Parser<'_> {
                 }
             }
         }
+        if matches!(location, Location::Package(_)) {
+            let class =
+                |n: &str| Ok((self.lookup.package_type)(n, PackageLookup::Simple)?.is_some());
+            if let Some(i) = invisible_package(name, self.lookup.check_package, &class)? {
+                // javac reports the package, at its last name.
+                let site = match i {
+                    0 => start,
+                    _ => dots.get(i - 1).copied().unwrap_or(start + 2 * i - 1),
+                };
+                let package = name.match_indices('/').nth(i).map_or(name, |(at, _)| &name[..at]);
+                let location = Location::InvisiblePackage(package.into(), offset);
+                self.record_missing_type(self.words[site].0, simple, location, vec![]);
+                return Ok(());
+            }
+        }
         if matches!(location, Location::Package(_)) && name.contains('$') {
             let mut owners = Vec::new();
             let direct_member = |owner: &str, part: &str| {
@@ -1530,7 +1561,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn record_missing_type(
+    pub(super) fn record_missing_type(
         &mut self,
         offset: usize,
         simple: &str,

@@ -540,6 +540,16 @@ impl SystemModules {
         self.resolved.contains(name)
     }
 
+    /// Whether a module in the graph exports `package` to the sources.
+    pub(super) fn exports(&self, package: &str) -> bool {
+        self.exporters.contains_key(package)
+    }
+
+    /// Whether `package` is in modules that all hide it from the sources.
+    pub(super) fn hides(&self, package: &str) -> bool {
+        self.hidden.contains_key(package)
+    }
+
     /// Whether `target` is reachable from `from` through `requires` directives.
     pub fn requires(&self, from: &str, target: &str) -> bool {
         let mut seen = HashSet::default();
@@ -555,13 +565,6 @@ impl SystemModules {
             }
         }
         false
-    }
-
-    pub fn check_package(&self, package: &str) -> Result<()> {
-        match self.inaccessible_package(package, false) {
-            Some(message) => Err(message),
-            None => Ok(()),
-        }
     }
 
     pub fn inaccessible_package(&self, package: &str, raw: bool) -> Option<String> {

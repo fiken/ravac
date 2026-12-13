@@ -91,9 +91,28 @@ impl Lookup<'_> {
                 }
             }
         }
-        access?;
-        Ok(Some(flags))
+        // A class in a package that its module hides is not found: `invisible_package`.
+        Ok(access.is_ok().then_some(flags))
     }
+}
+
+/// javac's `Resolve.lookupInvisibleSymbol` for a qualified name that resolves to no type: the
+/// index of the `/` after the package of a class, possibly nested, that its module hides.
+pub(crate) fn invisible_package(
+    name: &str,
+    check_package: &dyn Fn(&str) -> Result<()>,
+    class: &dyn Fn(&str) -> Result<bool>,
+) -> Result<Option<usize>> {
+    let slashes = name.match_indices('/').take_while(|_| !name.contains('$'));
+    for (i, (slash, _)) in slashes.enumerate() {
+        let flat = name[slash..].replace('/', "$");
+        if check_package(&name[..slash]).is_err()
+            && class(&format!("{}/{}", &name[..slash], &flat[1..]))?
+        {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Default)]

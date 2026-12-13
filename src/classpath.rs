@@ -434,6 +434,18 @@ struct SearchPath {
     index: Option<ArchiveIndex>,
 }
 
+/// What decides whether a module or the class path provides a package that both hold.
+#[derive(Clone, Copy)]
+struct Platform<'a> {
+    modules: &'a OnceCell<SystemModules>,
+    system_count: usize,
+    /// The first entry of the class path, after those of the modules.
+    class_path: usize,
+    /// The sources are in the unnamed module of a modular compilation.
+    unnamed: bool,
+    hidden: &'a Layered<HashSet<String>>,
+}
+
 impl SearchPath {
     fn class_entry(
         &mut self,
@@ -458,26 +470,128 @@ impl SearchPath {
         Ok(None)
     }
 
+    fn index(&mut self) -> Result<&ArchiveIndex> {
+        if self.index.is_none() {
+            for entry in &mut self.entries[..self.binary_count] {
+                if !matches!(entry.kind, EntryKind::Directory | EntryKind::Image { .. }) {
+                    entry.archive()?;
+                }
+            }
+            self.index = Some(ArchiveIndex::new(&self.entries[..self.binary_count]));
+        }
+        Ok(self.index.as_ref().unwrap())
+    }
+
+    fn modules<'m>(&mut self, platform: Platform<'m>) -> Result<&'m SystemModules> {
+        if platform.modules.get().is_none() {
+            let modules = SystemModules::resolve(
+                &mut self.entries[..platform.system_count],
+                vec![],
+                ModuleOptions::default(),
+                false,
+            )?;
+            platform.modules.get_or_init(|| modules);
+        }
+        Ok(platform.modules.get().unwrap())
+    }
+
+    /// javac's `Symtab.lookupPackage` from the unnamed module: a package that a module exports to
+    /// it is that module's, and classes of the class path in it are never found.
+    fn module_package(&mut self, package: &str, platform: Platform) -> Result<bool> {
+        if !platform.unnamed {
+            return Ok(false);
+        }
+        // The index answers for most packages without the module graph.
+        if platform.modules.get().is_none() {
+            let modules = self.index()?.packages.get(package);
+            if modules.is_none_or(|entries| entries[0] >= platform.class_path) {
+                return Ok(false);
+            }
+        }
+        Ok(self.modules(platform)?.exports(package))
+    }
+
+    /// A package that modules hide from it is the class path's if a class file is there, and the
+    /// classes of the modules in it are never found.
+    fn class_path_package(&mut self, package: &str, platform: Platform) -> Result<bool> {
+        let from = platform.class_path;
+        if !platform.unnamed
+            || from == self.binary_count
+            || platform.modules.get().is_some_and(|m| !m.hides(package))
+        {
+            return Ok(false);
+        }
+        self.index()?;
+        let Self { index, entries, .. } = self;
+        let index = index.as_ref().unwrap();
+        let mut held = index
+            .packages
+            .get(package)
+            .is_some_and(|entries| entries.last().is_some_and(|&i| i >= from));
+        for &i in &index.directories {
+            held = held
+                || i >= from
+                    && entries[i]
+                        .directory(package)?
+                        .iter()
+                        .any(|n| n.ends_with(".class"));
+        }
+        Ok(held && self.modules(platform)?.hides(package))
+    }
+
+    /// `class_entry` for the class path alone.
+    fn class_path_entry(
+        &mut self,
+        from: usize,
+        class_file: &str,
+        jmod_file: &str,
+    ) -> Result<Option<usize>> {
+        self.index()?;
+        let name = class_file.strip_suffix(".class").unwrap_or(class_file);
+        for i in self.index.as_ref().unwrap().candidates(name) {
+            if i >= from && self.entries[i].contains_class(class_file, jmod_file)? {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
     /// With `decoded`, `read` receives only the first bytes if `Entry::decoded` already holds the
     /// decoded class.
     fn read_class<T>(
         &mut self,
         name: &str,
-        system_count: usize,
+        platform: Platform,
         decoded: bool,
         read: impl FnOnce(&[u8], Option<&Entry>, bool) -> Result<T>,
     ) -> Result<Option<T>> {
-        if let Some(signatures) = &mut self.signatures
-            && let Some(bytes) = signatures.read(name)?
-        {
+        let mut signature = match &mut self.signatures {
+            Some(signatures) => signatures.read(name)?,
+            None => None,
+        };
+        let jmod_file = format!("classes/{name}.class");
+        let class_file = &jmod_file["classes/".len()..];
+        let mut binary = match signature {
+            Some(_) => None,
+            None => self.class_entry(name, class_file, &jmod_file)?,
+        };
+        let package = ArchiveIndex::package(name);
+        if signature.is_none() && binary.is_none_or(|i| i >= platform.class_path) {
+            if !package.is_empty() && self.module_package(package, platform)? {
+                return Ok(None);
+            }
+        } else if self.class_path_package(package, platform)? {
+            match self.class_path_entry(platform.class_path, class_file, &jmod_file)? {
+                Some(i) => (signature, binary) = (None, Some(i)),
+                None => drop(platform.hidden.write().insert(name.to_owned())),
+            }
+        }
+        if let Some(bytes) = signature {
             return read(&bytes, None, true)
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
-        let jmod_file = format!("classes/{name}.class");
-        let class_file = &jmod_file["classes/".len()..];
-        let binary = self.class_entry(name, class_file, &jmod_file)?;
-        if binary.is_none_or(|i| i >= system_count)
+        if binary.is_none_or(|i| i >= platform.system_count)
             && self.sources.request(&mut self.entries, name, binary)?
         {
             return Ok(None);
@@ -502,7 +616,7 @@ impl SearchPath {
                 version: u16::from_be_bytes([bytes[6], bytes[7]]).saturating_sub(44),
             });
         }
-        read(&bytes, Some(entry), i < system_count)
+        read(&bytes, Some(entry), i < platform.system_count)
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
@@ -599,6 +713,11 @@ pub struct Libraries {
     /// The errors that make javac stop once it has resolved the modules.
     pub module_failure: Option<crate::module::Report>,
     system_count: usize,
+    /// Entries of the system and of the modules on the module path. The class path follows.
+    module_count: usize,
+    /// Loaded classes of modules in a package that the class path provides, where no source
+    /// finds them.
+    class_path_hidden: Layered<HashSet<String>>,
     platform_level: u8,
     missing: Layered<HashSet<String>>,
     legacy_packages: RefCell<HashSet<String>>,
@@ -632,7 +751,18 @@ impl Libraries {
     ) -> Result<Option<T>> {
         self.path
             .borrow_mut()
-            .read_class(name, self.system_count, false, |bytes, _, _| read(bytes))
+            .read_class(name, self.platform(), false, |bytes, _, _| read(bytes))
+    }
+
+    fn platform(&self) -> Platform<'_> {
+        Platform {
+            modules: &self.modules,
+            system_count: self.system_count,
+            class_path: self.module_count,
+            unnamed: self.source_level >= 9
+                && self.modules.get().is_none_or(|m| m.reader().is_none()),
+            hidden: &self.class_path_hidden,
+        }
     }
 
     /// `class_path` gives the class path and the source roots once the platform is set up.
@@ -706,6 +836,7 @@ impl Libraries {
                     .map(|(entry, _)| entry),
             );
         }
+        let module_count = entries.len();
         let (class_path, source_roots) = class_path();
         entries.extend(class_path.entries(versions.target));
         let binary_count = entries.len();
@@ -723,6 +854,8 @@ impl Libraries {
             deduplicate_lambdas: true,
             dump_lambda_deduplication: false,
             system_count,
+            module_count,
+            class_path_hidden: Layered::default(),
             platform_level,
             modules,
             unusable_modules,
@@ -1003,24 +1136,35 @@ impl Libraries {
     }
 
     pub fn check_package(&self, package: &str) -> Result<()> {
-        if self.source_level < 9 {
-            return Ok(());
+        match self.invisible_package(package, false)? {
+            Some(message) => Err(message),
+            None => Ok(()),
         }
-        self.system_modules()?.check_package(package)
+    }
+
+    /// javac's `package.not.visible` for a package that its module hides from the sources, unless
+    /// the class path provides the package.
+    pub fn invisible_package(&self, package: &str, raw: bool) -> Result<Option<String>> {
+        if self.source_level < 9 {
+            return Ok(None);
+        }
+        let hidden = self.system_modules()?.inaccessible_package(package, raw);
+        if hidden.is_some()
+            && self
+                .path
+                .borrow_mut()
+                .class_path_package(package, self.platform())?
+        {
+            return Ok(None);
+        }
+        Ok(hidden)
     }
 
     pub fn system_modules(&self) -> Result<&SystemModules> {
-        if self.modules.get().is_none() {
-            let mut path = self.path.borrow_mut();
-            let modules = SystemModules::resolve(
-                &mut path.entries[..self.system_count],
-                vec![],
-                ModuleOptions::default(),
-                false,
-            )?;
-            self.modules.get_or_init(|| modules);
+        match self.modules.get() {
+            Some(modules) => Ok(modules),
+            None => self.path.borrow_mut().modules(self.platform()),
         }
-        Ok(self.modules.get().unwrap())
     }
 
     pub fn patch_exports(&self, source: &Path) -> Option<&HashSet<String>> {
@@ -1087,7 +1231,7 @@ impl Libraries {
         let mut path = self.path.borrow_mut();
         let SearchPath { sources, entries, .. } = &mut *path;
         if sources.locate(entries, name)?.is_some() {
-            path.read_class(name, self.system_count, true, |_, _, _| Ok(()))?;
+            path.read_class(name, self.platform(), true, |_, _, _| Ok(()))?;
         }
         Ok(())
     }
@@ -1139,6 +1283,8 @@ impl Libraries {
             unusable_modules: _,
             module_failure: _,
             system_count: _,
+            module_count: _,
+            class_path_hidden: _,
             platform_level: _,
             missing: _,
             loaded: _,
@@ -2014,6 +2160,7 @@ impl<'a> Classes<'a> {
         }
         Ok(self
             .find(name)?
+            .filter(|_| !self.class_path_hidden.contains(name))
             .filter(|class| {
                 if class.enclosing.is_none() {
                     !class.implicitly_declared()
@@ -2256,6 +2403,13 @@ impl<'a> Classes<'a> {
         })
     }
 
+    pub fn invisible_package(&self, package: &str, raw: bool) -> Result<Option<String>> {
+        if self.source_package(package, false) {
+            return Ok(None);
+        }
+        self.libraries.invisible_package(package, raw)
+    }
+
     pub fn has_source_package(&self, package: &str) -> bool {
         self.source_package(package, true)
     }
@@ -2273,6 +2427,16 @@ impl<'a> Classes<'a> {
         {
             return Ok(true);
         }
+        let platform = self.platform();
+        let modules = match platform.unnamed {
+            true => Some(path.modules(platform)?),
+            false => None,
+        };
+        // A package that its module hides from the sources exists only on the class path.
+        let exists = |package: &str, entries: &[usize]| {
+            entries.last().is_some_and(|&i| i >= self.module_count)
+                || modules.is_none_or(|m| !m.hides(package))
+        };
         let SearchPath {
             index,
             entries,
@@ -2289,12 +2453,14 @@ impl<'a> Classes<'a> {
             *index = Some(ArchiveIndex::new(&entries[..*binary_count]));
         }
         let index = index.as_ref().unwrap();
-        if index.packages.contains_key(package)
+        if index
+            .packages
+            .get(package)
+            .is_some_and(|entries| exists(package, entries))
             || include_subpackages
-                && index
-                    .packages
-                    .iter()
-                    .any(|(p, entries)| p.starts_with(&prefix) && entries[0] < self.system_count)
+                && index.packages.iter().any(|(p, entries)| {
+                    p.starts_with(&prefix) && entries[0] < self.system_count && exists(p, entries)
+                })
         {
             return Ok(true);
         }
@@ -2883,7 +3049,7 @@ impl<'a> Classes<'a> {
         }
         let class = self.path.borrow_mut().read_class(
             name,
-            self.system_count,
+            self.platform(),
             !self.lint_classfile,
             |bytes, entry, platform| {
                 let mut references = self

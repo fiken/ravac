@@ -288,6 +288,7 @@ impl Context<'_, '_> {
                         | BodyError::ConstructorQualifier(_)
                         | BodyError::GenericArray
                         | BodyError::InvalidFunctionalGround(_)
+                        | BodyError::MissingQualifier(crate::diagnostics::MissingQualifier::Package(_))
                 )
         {
             let message = error.kind.plain_message(self.classes);
