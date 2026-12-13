@@ -27,7 +27,7 @@ pub use imports::ImportPrelude;
 pub use sealed::Sealing;
 pub use words::release_pending as release_token_pages;
 #[cfg(unix)]
-pub use words::{hand_over as release_mappings, stop_releaser};
+pub use words::{hand_over as release_mappings, releaser_joined, stop_releaser};
 mod pretty;
 mod strings;
 mod switches;

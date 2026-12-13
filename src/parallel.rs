@@ -21,12 +21,12 @@ pub fn in_child() -> bool {
     IN_CHILD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-static MAIN_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FORK_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Called by the original main thread once it has started the compiler thread and will do nothing
-/// but join it.
-pub fn main_only_waits() {
-    MAIN_WAITS.store(true, std::sync::atomic::Ordering::Release);
+/// Called by the original main thread once it either will do nothing but join the compiler thread or
+/// is about to run the compiler itself.
+pub fn allow_fork() {
+    FORK_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// An `Rc` that a forked child clones and drops without touching its reference count on an
@@ -949,11 +949,14 @@ mod unix {
         // A lock held by another thread at fork stays locked in the child forever. Threads also
         // take such locks in the standard library and the allocator while they start and exit, so
         // none may be at work here. The main thread may still be starting this one.
-        while !on_main_thread() && !super::MAIN_WAITS.load(Ordering::Acquire) {
+        while !super::FORK_ALLOWED.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
         let mappings = crate::syntax::stop_releaser();
-        debug_assert!(others_gone(), "fork with other threads alive");
+        debug_assert!(
+            crate::syntax::releaser_joined() && others_gone(),
+            "fork with other threads alive"
+        );
         let mut workers = Vec::with_capacity(pipes.len());
         for (k, &((report_read, report_write), (commit_read, commit_write))) in
             pipes.iter().enumerate()

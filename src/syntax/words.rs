@@ -362,6 +362,12 @@ pub fn stop_releaser() -> Batch {
     rest
 }
 
+/// False from the start of a release thread until it is joined, even if it has nothing left to do.
+#[cfg(unix)]
+pub fn releaser_joined() -> bool {
+    RELEASER.lock().unwrap().is_none()
+}
+
 /// Returns the mappings left when the release thread must stop.
 #[cfg(unix)]
 fn release(mut batch: Batch) -> Batch {
