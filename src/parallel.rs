@@ -763,6 +763,53 @@ mod unix {
         footprints: Vec<u64>,
     }
 
+    /// Whether no thread is alive except this one and the original main thread. The kernel may count
+    /// a joined thread for a moment longer.
+    fn others_gone() -> bool {
+        let start = Instant::now();
+        while threads() > 1 + usize::from(!on_main_thread()) {
+            if start.elapsed().as_secs() >= 10 {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn on_main_thread() -> bool {
+        // SAFETY: no preconditions.
+        unsafe { libc::pthread_main_np() == 1 }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_main_thread() -> bool {
+        // SAFETY: no preconditions.
+        unsafe { libc::gettid() == libc::getpid() }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn on_main_thread() -> bool {
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn threads() -> usize {
+        // SAFETY: zero-initialized structure of the type and size `PROC_PIDTASKINFO` requires.
+        unsafe {
+            let mut info: libc::proc_taskinfo = std::mem::zeroed();
+            let size = size_of_val(&info) as i32;
+            let pid = libc::getpid();
+            libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size);
+            info.pti_threadnum as usize
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn threads() -> usize {
+        std::fs::read_dir("/proc/self/task").map_or(1, Iterator::count)
+    }
+
     /// Forks `jobs` children to share `files` source files. `ends` holds each file's final position
     /// in compilation order. Fall back to serial compilation if setup fails before any child
     /// exists.
@@ -796,11 +843,16 @@ mod unix {
             .collect();
         ends.sort_unstable();
         let _ = io::stdout().flush();
+        // A lock held by another thread at fork stays locked in the child forever. Threads also
+        // take such locks in the standard library and the allocator while they start and exit, so
+        // none may be at work here.
+        let mappings = crate::syntax::stop_releaser();
+        debug_assert!(others_gone(), "fork with other threads alive");
         let mut workers = Vec::with_capacity(pipes.len());
         for (k, &((report_read, report_write), (commit_read, commit_write))) in
             pipes.iter().enumerate()
         {
-            // SAFETY: the process is single-threaded here.
+            // SAFETY: no other thread is at work here, see above.
             let pid = unsafe { libc::fork() };
             if pid < 0 {
                 break;
@@ -822,6 +874,7 @@ mod unix {
                 LOG.store(board.log, Ordering::Relaxed);
                 // Freeing inherited lists would write to shared pages.
                 std::mem::forget(workers);
+                std::mem::forget(mappings);
                 return Split::Child(Child {
                     id: (k + 1) as u8,
                     board,
@@ -852,6 +905,9 @@ mod unix {
                 buffer: Vec::new(),
                 ended: false,
             });
+        }
+        if !mappings.is_empty() {
+            crate::syntax::release_mappings(mappings);
         }
         for (i, &((report_read, report_write), (commit_read, commit_write))) in
             pipes.iter().enumerate()

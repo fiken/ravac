@@ -514,3 +514,33 @@ public class U{i} implements java.io.Serializable {{
     assert!(forked.classes == serial.classes, "class files differ");
     assert!(stats.contains("clean 12/12 files"), "{stats}");
 }
+
+/// Token lists of this size are unmapped by a separate thread. Debug builds check that no such
+/// thread is alive at fork, since a child could inherit a lock it holds.
+#[test]
+fn forks_without_other_threads() {
+    let workspace = Workspace::new("fork-threads");
+    let mut files = vec![];
+    for i in 0..6 {
+        let methods: String = (0..60)
+            .map(|m| format!("    static int m{m}(int a) {{ return a * {m} + {i}; }}\n"))
+            .collect();
+        let path = format!("T{i}.java");
+        fs::write(
+            workspace.0.join(&path),
+            format!("class T{i} {{\n{methods}}}\n"),
+        )
+        .unwrap();
+        files.push(path);
+    }
+    let files: Vec<_> = files.iter().map(String::as_str).collect();
+    let result = build(&workspace, ravac_with(&[("RAVAC_JOBS", "3")]), "out", &files);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.classes.len(), 6);
+    assert!(
+        result.stderr.contains("clean 6/6 files"),
+        "{}",
+        result.stderr
+    );
+    assert_children_succeeded(&result, &result.stderr);
+}
