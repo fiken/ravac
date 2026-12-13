@@ -13,17 +13,20 @@ impl<'a> Parser<'a> {
             self.class_lambdas,
             self.in_local_class,
             self.local_signatures,
+            self.local_owner,
         );
         self.class_lambdas = self.lambda_names.len();
         self.in_local_class |= class.local.is_some() || class.anonymous.is_some();
         if class.local.is_some() || class.anonymous.is_some() {
             self.local_signatures = Some((self.attribution_depth(), self.words[self.pos].0));
+            self.local_owner = self.generic_owners.len();
         }
         let class = self.with_annotation_anchor(None, |p| p.class_members(class, simple));
         (
             self.class_lambdas,
             self.in_local_class,
             self.local_signatures,
+            self.local_owner,
         ) = outer;
         class
     }
@@ -90,6 +93,20 @@ impl<'a> Parser<'a> {
         if let Some(sites) = &mut class.hierarchy_sites {
             sites.inner_depth = depth;
             sites.static_boundary = self.static_boundary;
+            let generic = |owner: &Type| !matches!(owner, Type::Object(_));
+            if !sites.enclosing_variables.is_empty()
+                && self.generic_owners[self.local_owner..].iter().any(generic)
+            {
+                let first = self.generic_owners.len().saturating_sub(depth);
+                for mut owner in &self.generic_owners[first..] {
+                    if let Type::Member(_, inner) = owner {
+                        owner = inner;
+                    }
+                    if let Type::Parameterized(_, formals) = owner {
+                        sites.outer_parameters.extend_from_slice(formals);
+                    }
+                }
+            }
         }
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);

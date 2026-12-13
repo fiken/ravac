@@ -243,9 +243,28 @@ pub(crate) fn wildcard_upper(
 ) -> Option<Type> {
     let class = classes.get(owner).ok()?;
     let (parameters, _) = formals(class.signature.as_deref()?)?;
-    let bounds = &parameters.get(index)?.1;
     let mut vars = Bindings::default();
     bind_local_scope(class, &mut vars);
+    let mut index = index;
+    if let Some(sites) = &class.hierarchy_sites
+        && let outer = &sites.outer_parameters
+        && !outer.is_empty()
+    {
+        // javac's `firstIncompatibleTypeArg` gives the wildcards the formals of the whole type in
+        // order, those of the enclosing types first. Their arguments are not known here, so a
+        // bound naming one of them has no upper bound.
+        let is_outer =
+            |name: &str| outer.iter().any(|v| matches!(v, Type::Variable(n, _) if **n == *name));
+        if let Some(variable) = outer.get(index) {
+            let bound = variable.variable_bound()?.resolved();
+            let dependent = bound
+                .contains_variable(&|v| matches!(v, Type::Variable(name, _) if is_outer(name)));
+            return (!dependent).then(|| bound.as_ref().clone());
+        }
+        index -= outer.len();
+        vars.retain(|name, _| !is_outer(name));
+    }
+    let bounds = &parameters.get(index)?.1;
     bind_formals(&mut vars, &parameters, args);
     Some(Type::from_bounds(
         bounds

@@ -257,6 +257,9 @@ pub struct HierarchySites {
     /// For a class in a local scope, the type variables of the enclosing scope that the bounds
     /// of its formals name. Its signature alone cannot resolve them.
     pub enclosing_variables: Vec<(String, Type)>,
+    /// For a member of a generic local class with `enclosing_variables`, the formals of the
+    /// types enclosing an instance, outermost first.
+    pub outer_parameters: Vec<Type>,
 }
 
 pub struct InitializerBlock {

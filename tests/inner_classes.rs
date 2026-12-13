@@ -1017,6 +1017,42 @@ public class Main {
     assert_eq!(output, b"9 9 335 0000\n");
 }
 
+/// The variables of the enclosing types are not those of the wildcard's type: `Box<String>.Cell<?>`
+/// has no argument within `S`.
+#[test]
+fn local_class_wildcards_are_not_within_the_owners_variables() {
+    common::compare_diagnostics(
+        "local-bounds-owner-variables",
+        &[(
+            "Main.java",
+            r#"import java.util.*;
+public class Main {
+    static <T, N extends Number> void m() {
+        class Box<S> {
+            class Cell<W extends S> { W w; }
+            class Other<W extends T> { W w; }
+            void f(List<Cell<?>> l, List<Box<String>.Cell<?>> k, List<Other<?>> o) {
+                List<? extends Cell<? extends S>> a = l;
+                List<? extends Box<String>.Cell<? extends S>> b = k;
+                Box<String>.Cell<? extends S>[] c = (Box<String>.Cell<?>[]) null;
+                List<? extends Other<? extends T>> d = o;
+            }
+        }
+        class Num<S extends N> {
+            class Cell<W extends S> { W w; }
+            void f(List<Cell<?>> l) {
+                List<? extends Cell<? extends N>> a = l;
+                List<? extends Cell<? extends Number>> b = l;
+                List<? extends Cell<? extends S>> d = l;
+            }
+        }
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
 #[test]
 fn local_class_bounds_on_enclosing_type_variables_are_checked() {
     common::compare_diagnostics(

@@ -549,6 +549,7 @@ impl<'a> Source<'a> {
             in_local_class: false,
             body_names: vec![],
             local_signatures: None,
+            local_owner: 0,
             record_duplicates: HashMap::default(),
             block_depth: 0,
             statement_pool: vec![],
