@@ -952,8 +952,33 @@ fn run() -> Result<ExitCode> {
 #[global_allocator]
 static GLOBAL: alloc::Allocator = alloc::Allocator;
 
+/// Like the JVM, uses as many file descriptors as the system permits. Every archive holds one.
+#[cfg(unix)]
+fn raise_file_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let mut max = limit.rlim_max;
+        // macOS refuses more than OPEN_MAX.
+        if cfg!(target_os = "macos") {
+            max = max.min(10240);
+        }
+        if limit.rlim_cur < max {
+            limit.rlim_cur = max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 fn main() -> ExitCode {
     console::phase("start");
+    #[cfg(unix)]
+    raise_file_limit();
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() {

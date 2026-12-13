@@ -1100,3 +1100,18 @@ fn a_directory_that_cannot_be_listed_does_not_hide_classes() {
     assert!(!out.status.success() && error.contains("File name too long"), "{out:?}");
     assert!(!w.0.join("Use.class").exists());
 }
+
+/// Every archive holds a descriptor. Like the JVM, ravac raises the soft limit.
+#[test]
+fn more_archives_than_the_soft_limit_on_open_files() {
+    let w = Workspace::new("classpath-descriptors");
+    fs::write(w.0.join("Use.java"), "class Use {}").unwrap();
+    let archives: Vec<_> = (0..80).map(|i| format!("{i}.jar")).collect();
+    for archive in &archives {
+        fs::write(w.0.join(archive), hand_written(&[stored("x.txt", b"")])).unwrap();
+    }
+    let mut shell = std::process::Command::new("sh");
+    shell.current_dir(&w.0).args(["-c", "ulimit -S -n 64 && exec \"$@\"", "sh"]);
+    shell.arg(env!("CARGO_BIN_EXE_ravac")).args(["-cp", &archives.join(":"), "Use.java"]);
+    success(&mut shell);
+}
