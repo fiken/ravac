@@ -1898,3 +1898,32 @@ class T {{
         assert!(errors.contains("compiler.err.prob.found.req"), "{name}: {errors}");
     }
 }
+
+#[test]
+fn undetermined_nested_calls_take_the_upper_bound_of_the_enclosing_parameter() {
+    compare_diagnostics(
+        "undetermined-nested-call-types",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+class T {
+    static <T extends Number> T num() { return null; }
+    static <T extends Comparable<? super T>> T col(String s) { return null; }
+    static <T> List<T> lst(T t) { return null; }
+    static void two(String s) {}
+    static void two(StringBuffer s) {}
+    void m() {
+        Optional.of(num()).get().intValue();
+        Number n = lst(num()).get(0);
+        Comparable<?> c = Optional.of(col("a")).get();
+        two(Optional.of(col("a")).get());
+        two(col("a"));
+        var v = lst(col("a")).get(0);
+        v.compareTo(null);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

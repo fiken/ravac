@@ -1337,7 +1337,7 @@ impl<'e> Solver<'_, '_, 'e> {
             } else {
                 let mut ready = true;
                 let mut check =
-                    |i: usize| ready &= determined.get_or_insert_with(|| self.determined())[i];
+                    |i: usize| ready &= determined.get_or_insert_with(|| self.determined(true))[i];
                 visit(&c.wildcard, &mut check);
                 visit(&c.upper, &mut check);
                 if !ready {
@@ -1395,7 +1395,10 @@ impl<'e> Solver<'_, '_, 'e> {
     pub(super) fn lift(&mut self, t: &Type) -> Option<Type> {
         fn markers(t: &Type, out: &mut Vec<(String, Type)>) {
             match t {
-                Type::Variable(name, bound) if name.starts_with('#') => {
+                Type::Variable(name, bound)
+                    if name.starts_with('#')
+                        && !name.starts_with(crate::syntax::FRESH_VARIABLE) =>
+                {
                     if !out.iter().any(|(n, _)| **n == **name) {
                         out.push((name.to_string(), (**bound).clone()));
                         markers(bound, out);

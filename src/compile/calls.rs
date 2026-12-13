@@ -4584,6 +4584,22 @@ impl<'a> Context<'a, '_> {
                     offset.is_some() && offset == self.argument_call,
                 )
             };
+            let inferred = match context {
+                CallContext::Target(_) | CallContext::ReferenceResult(_) | CallContext::Evidence => {
+                    inferred
+                }
+                _ if inferred.as_ref().is_none_or(|call| call.unchecked) => inferred,
+                _ => {
+                    let args = match check {
+                        ArgumentCheck::Invocation {
+                            originals: Some(originals),
+                            ..
+                        } => originals,
+                        _ => args,
+                    };
+                    infer::undetermined_invocation(self, method, receiver_type, args).or(inferred)
+                }
+            };
             if inferred.is_none()
                 && let Some(params) =
                     method.generic_member_parameters(self.classes, receiver_type)?

@@ -128,7 +128,8 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// Which variables something other than `Object` determines: a capture, or a
     /// bound whose own variables are determined.
-    pub(super) fn determined(&self) -> Vec<bool> {
+    /// Without `upper`, only equality and lower bounds count.
+    pub(super) fn determined(&self, upper: bool) -> Vec<bool> {
         let mut determined: Vec<bool> = self.vars.iter().map(|v| v.capture.is_some()).collect();
         let mut changed = true;
         while changed {
@@ -141,7 +142,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 };
                 if !determined[i]
                     && (v.eq.iter().chain(&v.lower).any(known)
-                        || v.upper.iter().any(|u| !is_object(u) && known(u)))
+                        || upper && v.upper.iter().any(|u| !is_object(u) && known(u)))
                 {
                     determined[i] = true;
                     changed = true;
@@ -293,6 +294,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         let mut blocker: Vec<Option<usize>> = vec![None; self.vars.len()];
         // The dependency graph node to solve next, when the one picked depends on it.
         let mut node: Vec<usize> = vec![];
+        let mut started: Vec<Started<Self>> = vec![];
         'nodes: while !remaining.is_empty() {
             // Pick the variables whose dependencies are resolved; otherwise the
             // smallest dependency cycle (approximated by all remaining variables
@@ -416,19 +418,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 values[a] = Some(value.clone());
                 if self.infer_captures && self.vars[a].capture.is_some() {
                     self.vars[a].eq.push(value);
-                } else if let Some(fresh) = self.uninferred(a) {
-                    // JLS 18.4 second attempt (javac `instantiateAsUninferredVars`).
-                    let mut attempt = self.clone();
-                    if attempt.add_eq(a, value).is_ok() {
-                        *self = attempt;
-                    } else {
-                        values[a] = Some(fresh.clone());
-                        self.vars[a].eq.push(fresh);
-                    }
                 } else {
                     let mut attempt = self.clone();
                     if attempt.add_eq(a, value).is_ok() {
                         *self = attempt;
+                    } else if let Some(node) = self.roll_back(a, &started, &remaining) {
+                        (*self, values, remaining) = node;
+                        self.substitute_resolved(&values, &remaining)?;
+                        started.clear();
+                        continue 'nodes;
+                    } else if let Some(fresh) = self.uninferred(a) {
+                        // JLS 18.4 second attempt (javac `instantiateAsUninferredVars`).
+                        values[a] = Some(fresh.clone());
+                        self.vars[a].eq.push(fresh);
                     } else if let Some(fresh) = self.fresh_variables(&self.cycle(a, &remaining)) {
                         // JLS 18.4 second attempt for the variables `a` depends on.
                         for (b, t) in fresh {
@@ -518,39 +520,74 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
                 return None;
             }
-            // Substitute the new instantiations into the remaining bounds and
-            // re-incorporate, which can surface new proper bounds.
-            let resolved = |t: &Type| {
-                let mut found = false;
-                visit(t, &mut |i| {
-                    found |= values.get(i).is_some_and(Option::is_some)
-                });
-                found
-            };
-            for &r in &remaining.clone() {
-                let var = self.vars[r].clone();
-                let me = || inference(r);
-                for e in var.eq.iter().filter(|t| resolved(t)) {
-                    let s = substitute(e, &values);
-                    if s != *e && self.equal(&me(), &s).is_err() {
-                        return None;
-                    }
+            if let Some(before) = before
+                && !remaining.is_empty()
+            {
+                started.push((batch[0], before));
+            }
+            self.substitute_resolved(&values, &remaining)?;
+        }
+        Some(values)
+    }
+
+    /// Substitutes the new instantiations into the remaining bounds and re-incorporates, which
+    /// can surface new proper bounds.
+    fn substitute_resolved(&mut self, values: &[Option<Type>], remaining: &[usize]) -> Option<()> {
+        let resolved = |t: &Type| {
+            let mut found = false;
+            visit(t, &mut |i| {
+                found |= values.get(i).is_some_and(Option::is_some)
+            });
+            found
+        };
+        for &r in remaining {
+            let var = self.vars[r].clone();
+            let me = || inference(r);
+            for e in var.eq.iter().filter(|t| resolved(t)) {
+                let s = substitute(e, values);
+                if s != *e && self.equal(&me(), &s).is_err() {
+                    return None;
                 }
-                for u in var.upper.iter().filter(|t| resolved(t)) {
-                    let s = substitute(u, &values);
-                    if s != *u && self.subtype(&me(), &s).is_err() {
-                        return None;
-                    }
+            }
+            for u in var.upper.iter().filter(|t| resolved(t)) {
+                let s = substitute(u, values);
+                if s != *u && self.subtype(&me(), &s).is_err() {
+                    return None;
                 }
-                for l in var.lower.iter().filter(|t| resolved(t)) {
-                    let s = substitute(l, &values);
-                    if s != *l && self.subtype(&s, &me()).is_err() {
-                        return None;
-                    }
+            }
+            for l in var.lower.iter().filter(|t| resolved(t)) {
+                let s = substitute(l, values);
+                if s != *l && self.subtype(&s, &me()).is_err() {
+                    return None;
                 }
             }
         }
-        Some(values)
+        Some(())
+    }
+
+    /// javac instantiates a dependency graph node as a whole: when `a` fails after others of its
+    /// node, the node is rolled back and instantiated with `instantiateAsUninferredVars`.
+    fn roll_back(
+        &self,
+        a: usize,
+        started: &[Started<Self>],
+        remaining: &[usize],
+    ) -> Option<State<Self>> {
+        if self.fresh_prefix.is_none() && !self.uninferred_nodes {
+            return None;
+        }
+        started.iter().find_map(|(first, (solver, values, rest))| {
+            let node = solver.merged_node(*first, rest);
+            if !node.contains(&a) || node.iter().all(|b| remaining.contains(b)) {
+                return None;
+            }
+            let (solver, values) = solver
+                .clone()
+                .uninferred_cycle(&node, values.clone(), true, true)
+                .ok()?;
+            let rest = rest.iter().copied().filter(|r| !node.contains(r));
+            Some((solver, values, rest.collect()))
+        })
     }
 
     fn upper_glb_violation(&self, values: &[Option<Type>]) -> Option<usize> {
@@ -706,6 +743,18 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.discover(n, set, order);
             }
         }
+    }
+
+    /// The variables of `set` in the same node of javac's dependency graph as `a`.
+    fn merged_node(&self, a: usize, set: &[usize]) -> Vec<usize> {
+        let reach = |v: usize| {
+            let mut order = vec![];
+            self.discover(v, set, &mut order);
+            order
+        };
+        let mut node = reach(a);
+        node.retain(|&b| reach(b).contains(&a));
+        node
     }
 
     /// A node of javac's dependency graph that depends on no other, reached from `a`.
@@ -868,6 +917,12 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         substitute(t, &values)
     }
 }
+
+/// A solver with the instantiations so far and the variables left.
+type State<S> = (S, Vec<Option<Type>>, Vec<usize>);
+
+/// The state before the dependency cycle of the given variable was instantiated.
+type Started<S> = (usize, State<S>);
 
 /// Why `uninferred_cycle` failed.
 enum Uninferred {

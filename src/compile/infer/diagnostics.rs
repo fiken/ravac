@@ -1186,7 +1186,7 @@ pub(in crate::compile) fn functional_bound_error<'e>(
                 {
                     if target.is_none()
                         && method.inference_target.is_some()
-                        && ivar(&result).is_some_and(|var| !solver.determined()[var])
+                        && ivar(&result).is_some_and(|var| !solver.determined(true)[var])
                     {
                         return None;
                     }
@@ -1211,7 +1211,7 @@ pub(in crate::compile) fn functional_bound_error<'e>(
                 {
                     if target.is_none()
                         && method.inference_target.is_some()
-                        && !solver.determined()[variable]
+                        && !solver.determined(true)[variable]
                     {
                         return None;
                     }

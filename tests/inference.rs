@@ -1195,6 +1195,52 @@ fn generic_arguments_and_inexact_method_references_keep_their_own_types() {
     assert_eq!(output, b"[x] [y] [x] 1 b\n");
 }
 
+#[test]
+fn calls_with_undetermined_arguments_select_the_overload_javac_selects() {
+    compare_program(
+        "undetermined-argument-overloads",
+        r#"package demo;
+        import java.util.*;
+        public class Main {
+            static Object value = "v";
+            @SuppressWarnings("unchecked")
+            static <V> V attr(Object o, String k) { return (V) value; }
+            @SuppressWarnings("unchecked")
+            static <T extends Comparable<? super T>> T col(String s) { return (T) value; }
+            @SuppressWarnings("unchecked")
+            static <T extends Number> T num() { return (T) (Object) 7; }
+            static <T> List<T> lst(T t) { return Arrays.asList(t); }
+            static <T extends Comparable<? super T>> T maxOf(Collection<? extends T> c) {
+                return c.iterator().next();
+            }
+            static void c2(Comparable<?> c) { System.out.println("Comparable"); }
+            static void c2(Object c) { System.out.println("Object"); }
+            static void n2(Number n) { System.out.println("Number"); }
+            static void n2(Object n) { System.out.println("Object"); }
+            static void s3(String s) { System.out.println("String"); }
+            static void s3(StringBuffer s) { System.out.println("StringBuffer"); }
+            static void s3(Object s) { System.out.println("Object"); }
+            public static void main(String[] args) {
+                var sb = new StringBuilder();
+                sb.append(lst(maxOf(lst(attr(3, "k")))).get(0));
+                sb.append(Optional.of(maxOf(lst(attr(3, "k")))).get());
+                sb.append(Optional.of(col("a")).get());
+                System.out.println(sb);
+                System.out.println(Optional.of(col("a")).get());
+                System.out.println(String.valueOf(lst(col("a")).get(0)));
+                s3(Optional.of(col("a")).get());
+                s3(lst(lst(col("a"))).get(0).get(0));
+                c2(Optional.of(col("a")).get());
+                c2(lst(maxOf(lst(attr(3, "k")))).get(0));
+                n2(Optional.of(num()).get());
+                n2(lst(num()).get(0));
+                var v = Optional.of(num()).get();
+                n2(v);
+            }
+        }"#,
+    );
+}
+
 /// javac itself overflows its stack somewhere above 1,400 calls, depending on the JIT.
 #[test]
 fn long_call_chains_and_deep_expressions_fit_on_the_stack() {

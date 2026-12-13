@@ -255,6 +255,76 @@ fn invocation(
     })
 }
 
+/// Invocation type inference without a target for a method with a type parameter that only the
+/// type parameters of nested generic calls bound from below. javac solves them together, where
+/// the parameter gets its upper bound, and not the type of the argument on its own.
+pub(in crate::compile) fn undetermined_invocation(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<generics::InferredCall> {
+    let nested = |arg| {
+        !specificity::all_results(arg, &mut |part| {
+            !matches!(part, Expr::Call(_, _, _, None, _))
+        })
+    };
+    if !method.generic()
+        || !args.iter().any(nested)
+        || types::hidden_parameters(method.owner, method) != 0
+    {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.fresh_prefix = Some(super::fresh_prefix(""));
+    let MethodType {
+        params,
+        result,
+        thrown,
+    } = solver.method_type(method.owner, receiver, method)?;
+    let own = solver.vars.len();
+    let (mut solver, formals, expanded) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    if solver.unchecked || solver.vars.len() == own {
+        return None;
+    }
+    let known = solver.determined(false);
+    if known[..own].iter().all(|known| *known) {
+        return None;
+    }
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    for (arg, param) in args.iter().zip(&formals) {
+        if poly(arg) && !pertinent(ctx, arg, param) {
+            nodes.push(Deferred::outer(arg, param));
+        }
+    }
+    solver
+        .reduce_nodes(ctx, nodes, &BranchScopes::default())?
+        .is_empty()
+        .then_some(())?;
+    let values = solver.solve()?;
+    // The arguments are already typed against fresh variables of their own.
+    if values[..own].iter().any(|t| {
+        t.contains_variable(&|v| {
+            matches!(v, Type::Variable(name, _) if name.starts_with(crate::syntax::FRESH_VARIABLE))
+        })
+    }) {
+        return None;
+    }
+    let inferred = params.iter().map(|p| Solver::apply(p, &values)).collect();
+    let thrown: Vec<Type> = thrown.iter().map(|t| Solver::apply(t, &values)).collect();
+    Some(generics::InferredCall {
+        unchecked: false,
+        expanded,
+        params: inferred,
+        result: Solver::apply(&result, &values),
+        exceptions: (!thrown.is_empty()).then_some(thrown),
+        target_error: None,
+        forced_target: false,
+    })
+}
+
 /// The phases of JLS 15.12.2.2–.4.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::compile) enum Phase {
