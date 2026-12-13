@@ -4268,6 +4268,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Some(BranchParameters {
                 params: candidates[0].params.clone(),
                 captured: vec![],
+                uncaptured: vec![],
                 selected: None,
                 expand: false,
             }));
@@ -4344,6 +4345,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
+        let uncaptured = (0..args.len())
+            .filter(|&i| self.uncaptured_argument(call.method, i, &args[i]))
+            .collect();
         let selected = Some(
             (std::ptr::from_ref(call.method).addr() - base.addr())
                 / std::mem::size_of::<calls::Candidate>(),
@@ -4351,6 +4355,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Some(BranchParameters {
             params,
             captured: call.captured,
+            uncaptured,
             selected,
             expand: call.expand,
         }))
@@ -4404,23 +4409,23 @@ impl<'a, 'p> Context<'a, 'p> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
-        let result = self.spill_call_arguments(args, &parameters.params, storage);
+        let result = self.spill_call_arguments(args, parameters, storage);
         self.captured_calls.truncate(start);
         result
     }
     fn spill_call_arguments(
         &mut self,
         args: &[Expr],
-        parameter_types: &[Type],
+        parameters: &BranchParameters,
         storage: ArgumentStorage,
     ) -> Result<SavedCallArguments> {
         let stacked = storage == ArgumentStorage::Buffers;
-        if parameter_types.len() < args.len() {
+        if parameters.params.len() < args.len() {
             return Err("inconsistent invocation arity".into());
         }
         let mut saved = SavedCallArguments::default();
         let mut declared = Vec::with_capacity(args.len());
-        for (index, (arg, ty)) in args.iter().zip(parameter_types).enumerate() {
+        for (index, (arg, ty)) in args.iter().zip(&parameters.params).enumerate() {
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
                 let (actual, unchecked) =
@@ -4443,7 +4448,10 @@ impl<'a, 'p> Context<'a, 'p> {
             // A target with the wildcards of the argument's own captures names the saved value by
             // those captures, as the enclosing inference saw them.
             let captured = types::capture_conversion(self.classes, actual.clone(), arg);
-            let own = if captured != *ty && infer::uncapture(&captured, arg) == *ty {
+            let own = if captured != *ty
+                && infer::uncapture(&captured, arg) == *ty
+                && !parameters.uncaptured.contains(&index)
+            {
                 captured
             } else {
                 ty.clone()
@@ -9737,6 +9745,8 @@ pub fn synthetic_conflict(
 struct BranchParameters {
     params: Vec<Type>,
     captured: Vec<infer::CapturedCall>,
+    /// Arguments whose own captures the enclosing inference did not see.
+    uncaptured: Vec<usize>,
     selected: Option<usize>,
     /// The selected method packs trailing arguments into a varargs array.
     expand: bool,

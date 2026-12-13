@@ -1122,14 +1122,23 @@ pub(super) fn argument_target_uncached(
             return Some(target);
         }
     }
-    own.into_iter()
+    let mut targets = own
+        .into_iter()
         .chain([formal])
         .map(|t| uncapture(&t, arg))
-        .find(|target| {
-            let mut pool = Pool::default();
-            ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
-                || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
-        })
+        .collect::<Vec<_>>();
+    let fit = targets.iter().position(|target| {
+        let mut pool = Pool::default();
+        ctx.type_probe(&mut pool).checked_expr(arg, target).is_ok()
+            || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
+    });
+    // javac instantiates a bare variable before checking a nested call's stuck functional
+    // argument against it, and reports the argument there.
+    let stuck = || {
+        matches!(arg, Expr::Call(..)) && nodes[..first].iter().any(|n| ivar(&n.formal).is_some())
+    };
+    fit.or_else(|| stuck().then_some(0))
+        .map(|i| targets.swap_remove(i))
 }
 
 impl<'e> Solver<'_, '_, 'e> {

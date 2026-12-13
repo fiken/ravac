@@ -1898,3 +1898,44 @@ class T {{
         assert!(errors.contains("compiler.err.prob.found.req"), "{name}: {errors}");
     }
 }
+
+#[test]
+fn nested_calls_report_lambdas_against_the_enclosing_instantiation() {
+    for (index, (statement, error)) in [
+        ("int n = o.map(id(x -> x.length())).orElse(3);", "(compiler.misc.inconvertible.types: java.lang.Object, int)"),
+        ("List<Integer> l = s().map(id(id(x -> x.length()))).toList();", "java.util.List<java.lang.Object>"),
+        ("o.map(id(x -> x.missing()));", "(compiler.misc.location.1: kindname.variable, x, java.lang.String)"),
+        ("o.map(Objects.requireNonNull((Integer x) -> 1));", "java.util.function.Function<java.lang.Integer,java.lang.Object>"),
+        ("Comparator<String> c = Comparator.comparing(id(x -> x.length()));", "(compiler.misc.inconvertible.types: int, U)"),
+        ("Comparator<String> c = Comparator.comparing(id(x -> new Object()));", "(compiler.misc.inconvertible.types: java.lang.Object, U)"),
+        ("List.of(o.map(pair(x -> \"s\", F)));", "(compiler.misc.inconvertible.types: java.lang.String, java.lang.Integer)"),
+        ("List.of(o.map(id((Integer x) -> 1)), 1);", "java.util.function.Function<java.lang.Integer,java.lang.Object>"),
+        ("var v = s().collect(Collectors.mapping(x -> x, Collectors.collectingAndThen(Collectors.toList(), l -> l.size()))); v = \"s\";", "java.lang.Integer"),
+        ("Map<String, String> v = s().collect(Collectors.mapping(x -> x, Collectors.collectingAndThen(Collectors.toList(), l -> l.size())));", "(compiler.misc.incompatible.bounds: RR"),
+        ("all(\"abc\", id(x -> x.length()));", "(compiler.misc.not.a.functional.intf: Array)"),
+        ("Comparator<String> c = Objects.requireNonNull(first(id((a, b) -> 1)));", "(compiler.misc.not.a.functional.intf: Array)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            r#"import java.util.*; import java.util.function.*; import java.util.stream.*;
+class T {{
+    static Function<String, Integer> F;
+    static <T> T id(T t) {{ return t; }}
+    static <T> T pair(T a, T b) {{ return a; }}
+    @SafeVarargs static <T> T first(T... t) {{ return t[0]; }}
+    @SafeVarargs static <A, R> List<R> all(A a, Function<? super A, ? extends R>... f) {{ return null; }}
+    static Stream<String> s() {{ return null; }}
+    void m(Optional<String> o) {{ {statement} }}
+}}
+"#
+        );
+        let errors = compare_diagnostics(
+            &format!("nested-lambda-instantiation-{index}"),
+            &[("T.java", &source)],
+            &["-XDrawDiagnostics"],
+        );
+        assert!(errors.contains(error), "{statement}: {errors}");
+    }
+}

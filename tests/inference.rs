@@ -3434,3 +3434,95 @@ public class Main {{
         );
     }
 }
+
+#[test]
+fn nested_calls_with_lambdas_leave_the_enclosing_wildcards_uncaptured() {
+    for (index, statements) in [
+        // One to three identity-like calls, with a message, a supplier and varargs.
+        r#"p(o.map(requireNonNull(x -> x.length())).orElse(3));
+        p(o.map(id(id(id(x -> x)))).orElse(3));
+        p(o.map(requireNonNull(x -> x.length(), "m")).orElse("w"));
+        p(o.map(get(() -> x -> x.length())).orElse(3));
+        p(o.map(first(x -> x.length(), x -> "s")).orElse(3));
+        p(o.map(id(String::length)).orElse("w"));
+        p(o.map(id(StringBuilder::new)).map(id(x -> x.equals("a"))).orElse("w"));
+        p(o.map(id((String x) -> x.length())).orElse("w"));"#,
+        // Conditional results on both sides of the call.
+        r#"p(o.map(id(x -> { if (x.isEmpty()) return 1; return "s"; })).orElse(3));
+        p(o.map(id(B ? x -> x.length() : x -> 1)).orElse("w"));
+        p(o.map(B ? id(x -> x.length()) : id(x -> 1)).orElse("w"));
+        p(o.map(id(switch (K) { case 1 -> x -> x.length(); default -> String::trim; })).orElse(4));
+        p(o.map(switch (K) { case 1 -> id(x -> x.length()); default -> id(x -> 1); }).orElse("w"));
+        p(o.map(id(B ? x -> "s" : F)).orElse(3));
+        p(all("abc", id(B ? x -> "s" : F), id(B ? x -> "s" : F)));"#,
+        // Formals without wildcards still take a captured instantiation.
+        r#"List<? extends Number> l = List.of(1, 2);
+        List<Integer> m = List.of(3);
+        p(only(first(l, m)));
+        p(only(first(l, l)));
+        p(o.map(first(W, F)).orElse(3));"#,
+        // The inferred type is the bound, not a capture of it.
+        r#"var a = o.map(id(x -> x.length()));
+        a = Optional.of("reassigned");
+        Optional<Object> b = o.map(id(x -> x.length()));
+        Optional<Integer> c = o.map(id(x -> x.length()));
+        p(a.get() + " " + b.get() + " " + (c.get() + 1));
+        var d = all("abc", id(x -> x.length()), id(x -> x.isEmpty()));
+        d.add("s");
+        p(d);
+        p(number(id(x -> x.length()), "abc").intValue());
+        Object e = new Cell<>(id(x -> x.length()), "abc").value;
+        p(e);"#,
+        r#"p(s().map(id(x -> x.length())).reduce(0, (x, y) -> y));
+        p(s().flatMap(id(x -> Stream.of(x, 1))).reduce("", (x, y) -> y));
+        p(s().collect(Collectors.mapping(id(x -> x.length()), Collectors.reducing(0, (x, y) -> y))));
+        var m = s().collect(Collectors.toMap(id(x -> x), id(x -> x.length())));
+        m.put("k", 1);
+        p(new TreeMap<>(m));
+        p(CompletableFuture.completedFuture("abc").thenApply(id(x -> x.length())).exceptionally(t -> "s").join());"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            r#"package demo;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+import java.util.stream.*;
+import static java.util.Objects.requireNonNull;
+public class Main {{
+    static boolean B = true;
+    static int K = 1;
+    static Optional<String> o = Optional.of("abc");
+    static class Cell<X, Y> {{ Object value; Cell(Function<? super X, ? extends Y> f, X x) {{ value = f.apply(x); }} }}
+    static Function<String, Integer> F = x -> 8;
+    static Function<? super String, ? extends Integer> W = x -> 7;
+    static <T> T id(T t) {{ return t; }}
+    static <E> E only(List<E> l) {{ return l.get(0); }}
+    static <T> T get(Supplier<? extends T> s) {{ return s.get(); }}
+    @SafeVarargs static <T> T first(T... t) {{ return t[0]; }}
+    static <A, N extends Number> N number(Function<? super A, ? extends N> f, A a) {{ return f.apply(a); }}
+    @SafeVarargs static <A, R> List<R> all(A a, Function<? super A, ? extends R>... fs) {{
+        List<R> l = new ArrayList<>();
+        l.add(fs[0].apply(a));
+        l.add(fs[1].apply(a));
+        return l;
+    }}
+    static Stream<String> s() {{ return Stream.of("bb", "a", "ccc"); }}
+    static void p(Object value) {{ System.out.println(value); }}
+    public static void main(String[] args) {{
+        {statements}
+    }}
+}}
+"#
+        );
+        let name = format!("inference-nested-lambda-uncaptured-{index}");
+        if statements.contains("B ?") {
+            // Ravac writes full stack map frames.
+            compare_program(&name, &source);
+        } else {
+            compare_class_files(&name, &[("demo/Main.java", &source)], &["demo.Main"]);
+        }
+    }
+}
