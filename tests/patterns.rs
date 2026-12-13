@@ -814,6 +814,45 @@ fn switches_retried_in_another_buffer_close_their_blank_locals() {
 }
 
 #[test]
+fn case_bindings_after_blank_locals_of_earlier_cases_stay_assigned() {
+    let src = r#"package demo;
+        public class Main {
+            record D(double d, String s) {}
+            static long body(int a, Object p, boolean c) {
+                long h = a;
+                switch (p) {
+                    case D(double d, String s) when c || a > 2: {
+                        double z;
+                        int k = s.length();
+                        h += k;
+                        break;
+                    }
+                    case D(double d, String s) when !(!(s instanceof String t) || t.isEmpty()):
+                        int k = t.length();
+                        h += k + (long) d;
+                        break;
+                    default:
+                        h += 7;
+                }
+                return h;
+            }
+            static long operand(int a, Object p, boolean c) {
+                return Math.max(a, (switch (p) {
+                    case D(double d, String s) when c || a > 2 -> { double z; yield (c ? a : 0) + s.length(); }
+                    case D(double d, String s) when !(!(s instanceof String t)) -> { if (c) {} yield a + t.length(); }
+                    default -> a;
+                }));
+            }
+            public static void main(String[] args) {
+                for (Object p : new Object[] { new D(1, "ab"), new D(2, ""), 1 })
+                    for (int a = 1; a < 4; a++)
+                        System.out.print(body(a, p, true) + " " + body(a, p, false) + " " + operand(a, p, true) + " " + operand(a, p, false) + ", ");
+            }
+        }"#;
+    compare_program("pattern-slots-after-blank-locals", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

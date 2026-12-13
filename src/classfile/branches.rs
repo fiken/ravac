@@ -278,7 +278,8 @@ impl BlankLocals {
             let (unassigned, _) = flow.trace(roots, range, |pc| stores.contains(&pc));
             if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
-                    if (pc == end || unassigned[pc - start] && !self.binds(pc, frame_slot))
+                    if (pc == end || unassigned[pc - start])
+                        && !self.binds(pc, frame_slot)
                         && let Some(local) = frame_entry(
                             &frame.locals,
                             slots.entry(pc).or_insert_with(|| entry_slots(&frame.locals)),
