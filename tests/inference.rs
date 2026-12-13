@@ -1,6 +1,6 @@
 mod common;
 
-use common::{compare_class_files, compare_diagnostics, compare_program};
+use common::{Workspace, compare_class_files, compare_diagnostics, compare_program, execute, ravac, success};
 
 #[test]
 fn wildcard_lambda_conversion_uses_the_instantiated_function_type() {
@@ -1193,6 +1193,40 @@ fn generic_arguments_and_inexact_method_references_keep_their_own_types() {
         }"#,
     );
     assert_eq!(output, b"[x] [y] [x] 1 b\n");
+}
+
+/// javac itself overflows its stack somewhere above 1,400 calls, depending on the JIT.
+#[test]
+fn long_call_chains_and_deep_expressions_fit_on_the_stack() {
+    let cases: String = (1..1800)
+        .map(|i| format!("if (n == {i}) return {i}; else "))
+        .collect();
+    let source = format!(
+        r#"package demo;
+        import java.util.Optional;
+        public class Main {{
+            static int pick(int n) {{ {cases} return -1; }}
+            public static void main(String[] args) {{
+                var text = new StringBuilder(){};
+                System.out.println(text.length());
+                var mapped = Optional.of(1){};
+                System.out.println(mapped.get());
+                int n = args.length + 7;
+                System.out.println({}n{});
+                System.out.println(pick(1500));
+            }}
+        }}"#,
+        r#".append("a")"#.repeat(3000),
+        ".map(x -> x + 1)".repeat(3000),
+        "(".repeat(3000),
+        ")".repeat(3000),
+    );
+    let workspace = Workspace::new("long-call-chains");
+    let file = workspace.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    let classes = workspace.0.join("classes");
+    success(ravac().arg("-d").arg(&classes).arg(&file));
+    assert_eq!(execute(&classes).stdout, b"3000\n3001\n7\n1500\n");
 }
 
 #[test]
