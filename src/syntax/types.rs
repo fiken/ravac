@@ -613,6 +613,13 @@ impl Type {
         }
     }
 
+    /// Whether the type is an intersection that javac's `makeIntersectionType` gives the erasure
+    /// `Object`, because a variable comes first.
+    pub(crate) fn variable_first(&self) -> bool {
+        let first = self.intersection_bounds().and_then(<[Type]>::first);
+        matches!(first, Some(Self::Variable(..) | Self::Capture(_)))
+    }
+
     pub fn width(&self) -> i32 {
         match self {
             Self::Error(Some(original)) => original.width(),

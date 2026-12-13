@@ -1470,6 +1470,10 @@ impl Context<'_, '_> {
                 | YieldContext::Applicability(_)
                 | YieldContext::Coerce(..)
         );
+        let targeted = matches!(
+            entry.context,
+            YieldContext::Assignment(_) | YieldContext::Argument(_)
+        );
         let declared = match &entry.context {
             YieldContext::Assignment(t) | YieldContext::Argument(t) => Some(t.clone()),
             YieldContext::Standalone | YieldContext::AnonymousQualifier => {
@@ -1514,11 +1518,24 @@ impl Context<'_, '_> {
         // javac 25+ erases that type first.
         if let Some(declared) = &declared
             && self.classes.compiler_level < 25
-            && type_variable_element(declared)
+            && match declared {
+                Type::Intersection(bounds) => {
+                    let converted = targeted && self.code.read_type().is_none();
+                    let stack = self.code.stack_type(&ty);
+                    let mut all = true;
+                    for bound in bounds {
+                        all &= types::assignable(self.classes, &stack, &bound.erased())?;
+                    }
+                    // The own cast of a read with the erasure `Object` is already this one.
+                    ty.reference() && !converted && !all && !ty.variable_first()
+                }
+                _ => type_variable_element(declared),
+            }
             && !matches!(expr, Expr::Null)
             && self.pool.emitting
         {
             self.checkcast(&declared.erased())?;
+            self.code.set_read_type(declared.erased());
         }
         if ty == Type::Void {
             let entry = self.yields.last_mut().unwrap();
@@ -3562,7 +3579,7 @@ fn immediate(value: &Constant, pt: &Type) -> Option<Literal> {
 /// A type variable or an array of them, to which no erased type is assignable.
 fn type_variable_element(ty: &Type) -> bool {
     match ty {
-        Type::Variable(..) => true,
+        Type::Variable(..) | Type::Capture(_) => true,
         Type::Array(inner, _) => type_variable_element(inner),
         _ => false,
     }

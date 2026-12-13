@@ -1064,6 +1064,50 @@ fn captured_interface_reads_keep_their_type_in_frames() {
     assert_eq!(frames[1], frames[0]);
 }
 
+#[test]
+fn yielded_captures_are_cast_like_javac() {
+    let source = r#"import java.util.*;
+        class Main {
+            interface X { }
+            interface Y { }
+            static class S implements X, Y { public String toString() { return "s"; } }
+            static class I<T extends X & Y> {
+                T v;
+                I(T v) { this.v = v; }
+                T get() { return v; }
+            }
+            static <Z> Z id(Z z) { return z; }
+            static Object capture(I<?> i, int n) {
+                return (Y) (switch (n) { case 0: yield i.v; case 1: n++; default: yield i.get(); });
+            }
+            static void inferred(I<?> i, int n) {
+                var l = List.of(switch (n) { case 0: yield id(i.v); case 1: n++; default: yield i.get(); });
+                System.out.println(l.get(0));
+            }
+            static class N<T extends U, U> {
+                T v;
+                N(T v) { this.v = v; }
+                T get() { return v; }
+            }
+            static void bounded(N<? extends Comparable<Integer>, ? extends Number> b, int n) {
+                var v = switch (n) { case 0 -> b.v; default -> b.get(); };
+                System.out.println(v.intValue());
+            }
+            static Object boxed(int n) {
+                return (Comparable<?>) switch (n) { case 0: yield 1.5; case 1: n++; default: yield id("a"); };
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++) {
+                    System.out.println(capture(new I<>(new S()), n));
+                    inferred(new I<>(new S()), n);
+                    bounded(new N<Integer, Number>(n), n);
+                    System.out.println(boxed(n));
+                }
+            }
+        }"#;
+    compare_code("yielded-captures", source, &["l"]);
+}
+
 /// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
 /// and the signatures of the locals in `signatures`.
 fn compare_code(name: &str, source: &str, signatures: &[&str]) {

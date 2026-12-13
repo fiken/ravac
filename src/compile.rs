@@ -5457,6 +5457,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             self.read_cast(&result, &method.ret, site.map(|s| s.arguments))?;
         }
+        if own_result && result.reference() && self.code.read_type().is_none() {
+            self.code.set_read_type(result.erased());
+        }
         Ok(result)
     }
     /// Like javac's `TransTypes.coerce` between erased types, cast only if `from` is not a subtype.
