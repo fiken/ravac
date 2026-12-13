@@ -1649,3 +1649,24 @@ fn bindings_named_like_the_declared_variable_match_javac() {
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
 }
+
+#[test]
+fn component_patterns_cover_only_the_bounds_that_javac_tests() {
+    let errors = compare_diagnostics(
+        "component-of-intersection-type",
+        &[(
+            "T.java",
+            "class T {
+    interface M { }
+    record G<T extends Exception & M>(T t) { }
+    <T extends Exception & M> int second(G<T> g) { return switch (g) { case G<T>(M e) -> 1; }; }
+    <T extends Exception & M> int first(G<T> g) { return switch (g) { case G<T>(Exception e) -> 1; }; }
+    int wildcard(G<?> g) { return switch (g) { case G<?>(M e) -> 1; }; }
+    int both(G<?> g) { return switch (g) { case G<?>(M e) -> 1; case G<?>(Exception e) -> 2; }; }
+}",
+        )],
+        &[],
+    );
+    let expected = if javac_major() >= 24 { 1 } else { 2 };
+    assert_eq!(errors.matches("not.exhaustive").count(), expected, "{errors}");
+}

@@ -21,7 +21,15 @@ impl PatternSite {
 
 pub(super) struct TypedPattern {
     pub ty: Type,
-    components: Option<Vec<(Type, TypedPattern)>>,
+    components: Option<Vec<(Column, TypedPattern)>>,
+}
+
+/// The type of a value that patterns must cover.
+#[derive(Clone)]
+struct Column {
+    ty: Type,
+    /// javac compares the patterns with the erased type instead of each of its bounds.
+    erased: bool,
 }
 
 impl TypedPattern {
@@ -837,7 +845,7 @@ impl<'a> Context<'a, '_> {
                     TypedPattern::binding(target)
                 }
             };
-            children.push((ty.clone(), branch));
+            children.push((self.covered_column(owner, &record.ty, &component.ty, ty), branch));
             pattern.path.pop();
         }
         for fragment in nested {
@@ -899,6 +907,34 @@ impl<'a> Context<'a, '_> {
             ty: target.erased(),
             components: Some(children),
         })
+    }
+
+    /// The value of a component declared with type `declared` and read with type `ty`. An explicit
+    /// wildcard argument stays a wildcard, which javac covers through its erased bound.
+    fn covered_column(
+        &self,
+        owner: &Class,
+        record: &RecordPatternType,
+        declared: &Type,
+        ty: &Type,
+    ) -> Column {
+        let wildcard = if let Type::Variable(name, _) = declared
+            && let Some(Type::Parameterized(_, args)) = record.declared()
+            && let Type::Parameterized(_, formals) = owner.declaration_type()
+        {
+            let named = |f: &Type| matches!(f, Type::Variable(n, _) if n == name);
+            let argument = formals.iter().position(named).and_then(|i| args.get(i));
+            argument.filter(|a| matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+        } else {
+            None
+        };
+        Column {
+            ty: match wildcard {
+                Some(Type::Extends(bound)) => bound.as_ref().clone(),
+                _ => ty.clone(),
+            },
+            erased: wildcard.is_some() || self.classes.compiler_level < 23,
+        }
     }
 
     /// javac's `checkCastablePattern` error when a value of type `from` cannot be tested against a
@@ -1028,12 +1064,11 @@ impl TypedPattern {
             return Ok(false);
         }
         let rows = patterns.iter().map(|p| vec![Some(p)]).collect::<Vec<_>>();
-        covers_rows(
-            classes,
-            std::slice::from_ref(selector),
-            &rows,
-            &mut Vec::new(),
-        )
+        let selector = Column {
+            ty: selector.clone(),
+            erased: false,
+        };
+        covers_rows(classes, &[selector], &rows, &mut Vec::new())
     }
 }
 
@@ -1041,7 +1076,7 @@ type PatternRow<'a> = Vec<Option<&'a TypedPattern>>;
 
 fn covers_rows(
     classes: &Classes<'_>,
-    columns: &[Type],
+    columns: &[Column],
     rows: &[PatternRow<'_>],
     sealed: &mut Vec<String>,
 ) -> Result<bool> {
@@ -1054,15 +1089,15 @@ fn covers_rows(
     // Like javac's `Flow.components`, a variable or intersection is covered when one of its bounds
     // is. Permitted subtypes must still be castable to the whole type.
     if matches!(
-        first,
+        first.ty,
         Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)
     ) {
-        let bounds = source_bounds(first);
+        let bounds = source_bounds(&first.ty);
         let mut specialized = columns.to_vec();
-        for i in 0..bounds.len() {
+        for i in 0..if first.erased { 1 } else { bounds.len() } {
             let mut rotated = bounds.clone();
             rotated.rotate_left(i);
-            specialized[0] = if rotated.len() == 1 {
+            specialized[0].ty = if rotated.len() == 1 {
                 rotated.pop().unwrap()
             } else {
                 Type::Intersection(rotated)
@@ -1078,13 +1113,14 @@ fn covers_rows(
 
 fn covers_columns(
     classes: &Classes<'_>,
-    columns: &[Type],
+    columns: &[Column],
     rows: &[PatternRow<'_>],
     sealed: &mut Vec<String>,
 ) -> Result<bool> {
     let Some((first, rest)) = columns.split_first() else {
         return Ok(true);
     };
+    let first = &first.ty;
     let erased = first.erased();
     let unboxed = types::unboxed(&erased);
     let mut wildcards = Vec::new();
@@ -1122,7 +1158,7 @@ fn covers_columns(
         return Ok(false);
     }
     if let Some((fields, _)) = records.first() {
-        let mut columns: Vec<_> = fields.iter().map(|(t, _)| t.clone()).collect();
+        let mut columns: Vec<_> = fields.iter().map(|(column, _)| column.clone()).collect();
         columns.extend_from_slice(rest);
         let mut expanded = Vec::with_capacity(records.len() + wildcards.len());
         for (fields, tail) in records {
@@ -1160,7 +1196,7 @@ fn covers_columns(
         {
             continue;
         }
-        specialized[0] = ty;
+        specialized[0].ty = ty;
         if !covers_rows(classes, &specialized, rows, sealed)? {
             exhaustive = false;
             break;
