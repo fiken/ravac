@@ -147,7 +147,11 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 fn slot(name: &str, mask: usize) -> usize {
     let mut hasher = crate::hash::FxHasher::default();
     hasher.write(name.as_bytes());
-    (hasher.finish() >> 20) as usize & mask
+    // `FxHasher` carries nothing down from a word's high bytes. Names that differ only there would
+    // share slots.
+    let hash = hasher.finish();
+    let mixed = (hash ^ hash >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (mixed >> 32) as usize & mask
 }
 
 /// Searches backwards for a signature between `floor` and `start`. Start with a small window
@@ -1051,7 +1055,7 @@ impl Archive {
 
 #[cfg(test)]
 mod tests {
-    use super::{Archive, CENTRAL, Entry, inspect, normalized};
+    use super::{Archive, CENTRAL, Entry, inspect, normalized, slot};
     use std::collections::BTreeSet;
     use std::io::{Cursor, Read, Write};
     use std::path::{Path, PathBuf};
@@ -1342,6 +1346,24 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
         path
+    }
+
+    #[test]
+    fn similar_names_get_different_slots() {
+        const COUNT: usize = 1 << 16;
+        for (before, after) in [
+            ("a/b", "/C.class"),
+            ("n", ""),
+            ("abcdef", ""),
+            ("org/example/Some", "Name.class"),
+        ] {
+            let slots: std::collections::HashSet<_> = (0..COUNT)
+                .map(|i| slot(&format!("{before}{i}{after}"), 2 * COUNT - 1))
+                .collect();
+            // Random slots give 79%.
+            let percent = slots.len() * 100 / COUNT;
+            assert!(percent > 70, "{before}<i>{after}: {percent}%");
+        }
     }
 
     /// Packages found at open time match those derived from names, including multi-release archives
