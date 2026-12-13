@@ -76,37 +76,6 @@ impl Context<'_, '_> {
         right: &Expr,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
-        // JLS 15.25 classifies a generic method operand by its type before
-        // instantiation, which only matters where the conditional can be a poly
-        // expression.
-        let poly = matches!(
-            context,
-            ConditionalContext::Assignment(_)
-                | ConditionalContext::Argument(_)
-                | ConditionalContext::PendingArgument
-        );
-        // `isBooleanOrNumeric` rejects type variables, which `condType` unboxes.
-        let unboxed = |t: &Type| {
-            match t {
-                Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) if !poly => {
-                    types::unboxed(t)
-                }
-                _ => types::wrapper_primitive(t),
-            }
-            .unwrap_or_else(|| t.clone())
-        };
-        let (x, y) = (unboxed(a), unboxed(b));
-        let poly = poly
-            && (self.method_variable_result(left) || self.method_variable_result(right));
-        let primitive =
-            (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean) && !poly;
-        let nullable_primitive = !poly
-            && match (&x, &y) {
-                (Type::Null, other) | (other, Type::Null) => {
-                    other.numeric() || *other == Type::Boolean
-                }
-                _ => false,
-            };
         if let ConditionalContext::Argument(target) = context
             && a == b
             && a.reference()
@@ -114,13 +83,29 @@ impl Context<'_, '_> {
         {
             return Ok(a.clone());
         }
+        // `conditional_value` gave a standalone conditional its own context.
         if let ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) =
             context
-            && !primitive
-            && !nullable_primitive
         {
             return Ok(target.clone());
         }
+        // JLS 15.25 classifies a generic method operand by its type before
+        // instantiation, which only matters where the conditional can be a poly
+        // expression. `isBooleanOrNumeric` also rejects type variables, which `condType` unboxes.
+        let pending = matches!(context, ConditionalContext::PendingArgument);
+        let unboxed = |t: &Type| {
+            match t {
+                Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) if !pending => {
+                    types::unboxed(t)
+                }
+                _ => types::wrapper_primitive(t),
+            }
+            .unwrap_or_else(|| t.clone())
+        };
+        let (x, y) = (unboxed(a), unboxed(b));
+        let primitive = (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean)
+            && !(pending
+                && (self.method_variable_result(left) || self.method_variable_result(right)));
         if a == b {
             return Ok(a.clone());
         }

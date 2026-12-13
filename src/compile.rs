@@ -2693,7 +2693,16 @@ impl<'a, 'p> Context<'a, 'p> {
             wrap_errors(self);
             return Ok(result);
         }
-        let ty = self.conditional_type(&left, yes, &right, no, context)?;
+        let right_erased = self
+            .erased_read
+            .as_ref()
+            .is_some_and(|r| Some(r.offset) == erasure::read_site(no));
+        let ty = match context {
+            ConditionalContext::Argument(target) if left_erased.is_some() || right_erased => {
+                target.clone()
+            }
+            _ => self.conditional_type(&left, yes, &right, no, context)?,
+        };
         // Lower replaces a conditional on a constant by the arm it takes, cast to the type of a
         // standalone conditional.
         if ty.reference()
@@ -2767,6 +2776,7 @@ impl<'a, 'p> Context<'a, 'p> {
             || left != ty
                 && (left.reference() != ty.reference()
                     || left.numeric_kind() != ty.numeric_kind()
+                    || ty.reference() && !self.needless_checkcast(&left, &ty)?
                     || !types::assignable(self.classes, &left, &ty)?)
         {
             self.within_code(&mut left_code, |s| {

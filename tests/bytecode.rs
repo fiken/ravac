@@ -1860,3 +1860,31 @@ class Main {
         ],
     );
 }
+
+#[test]
+fn poly_conditionals_pass_their_target_to_each_arm() {
+    compare_methods(
+        "poly-conditional-arms",
+        r#"package demo;
+class Main {
+    interface Named {}
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static int n;
+    static Integer boxed(Box<? extends Integer> b, boolean c) { Integer r = c ? n++ : c ? b.t : b.get(); return r; }
+    static Character constant(Box<? extends Character> b, boolean c) { Character r = c ? (b != null ? b.t : 65) : 'x'; return r; }
+    static String argument(Box<String> b, String s, boolean c) { return String.valueOf(c ? b.t : s) + c(c ? s : b.get()); }
+    static String c(Object o) { return "c" + o; }
+    static <T extends Named & Comparable<T>> Object bounds(T t, Box<String> b, boolean c) { var r = c ? t : b.t; return r; }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Box<String> polluted = (Box<String>) (Box<?>) new Box<>(7);
+        for (boolean c : new boolean[] {true, false}) {
+            System.out.println(boxed(new Box<>(null), c) + " " + constant(new Box<>(null), c));
+            System.out.println(argument(polluted, "s", c) + bounds(null, new Box<>("b"), c));
+        }
+    }
+}
+"#,
+        &["boxed", "constant", "argument", "bounds"],
+    );
+}
