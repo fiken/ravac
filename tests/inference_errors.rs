@@ -1981,3 +1981,22 @@ class T {{
         assert!(errors.contains(error), "{statement}: {errors}");
     }
 }
+
+#[test]
+fn erroneous_conditional_arms_keep_functional_overloads_ambiguous() {
+    let diagnostics = compare_diagnostics(
+        "erroneous-conditional-arm-ambiguity",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T> void f(java.util.function.Supplier<T> s) {}
+    static void f(Runnable r) {}
+    static void sum(boolean c, Object o) { f(c ? ((short) 3 + o) : null); }
+    static void missing(boolean c) { f(c ? null : undefined); }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("ref.ambiguous").count(), 2);
+}

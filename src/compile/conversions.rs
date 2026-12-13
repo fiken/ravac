@@ -68,6 +68,12 @@ impl Context<'_, '_> {
         })
     }
 
+    fn recovered_number(&self, arm: &Expr, ty: &Type) -> bool {
+        (ty.numeric() || *ty == Type::Boolean)
+            && !infer::poly_argument(self, arm)
+            && self.evidence(arm).is_none()
+    }
+
     pub(super) fn conditional_type(
         &self,
         a: &Type,
@@ -83,9 +89,12 @@ impl Context<'_, '_> {
         {
             return Ok(a.clone());
         }
-        // `conditional_value` gave a standalone conditional its own context.
+        // `conditional_value` gave a standalone conditional its own context. An erroneous arm keeps
+        // its recovered number, which no functional target accepts.
         if let ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) =
             context
+            && !self.recovered_number(left, a)
+            && !self.recovered_number(right, b)
         {
             return Ok(target.clone());
         }
