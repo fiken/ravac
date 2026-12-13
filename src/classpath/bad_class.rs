@@ -83,20 +83,105 @@ impl Classes<'_> {
         if self.bad_classes.is_empty() {
             return Ok(None);
         }
-        let mut pending = vec![owner.name.as_str()];
+        self.bad_supertype(&owner.name)
+    }
+
+    /// The class itself or the first of its supertypes that cannot be loaded.
+    pub fn bad_supertype(&self, name: &str) -> Result<Option<String>> {
+        let mut pending = vec![name];
         let mut seen = crate::hash::HashSet::default();
         while let Some(name) = pending.pop() {
-            if self.is_bad_class(name) {
-                return Ok(Some(name.to_owned()));
-            }
             if seen.insert(name)
                 && let Some(class) = self.find(name)?
             {
+                if self.is_bad_class(name) {
+                    return Ok(Some(name.to_owned()));
+                }
                 pending.extend(class.interfaces.iter().map(String::as_str));
                 pending.extend(class.parent.as_deref());
             }
         }
         Ok(None)
+    }
+
+    /// Notes the bad class that javac's `Types.asSuper` fails to complete on its way from
+    /// `source` to `target`.
+    pub(super) fn pass_bad_class(&self, source: &str, target: &str) -> Result<bool> {
+        enum Search {
+            Found,
+            Missing,
+            Bad(String),
+        }
+        fn search<'a>(
+            classes: &'a Classes<'_>,
+            name: &'a str,
+            target: &str,
+            seen: &mut crate::hash::HashSet<&'a str>,
+        ) -> Result<Search> {
+            if name == target {
+                return Ok(Search::Found);
+            }
+            if !seen.insert(name) {
+                return Ok(Search::Missing);
+            }
+            let Some(class) = classes.find(name)? else {
+                return Ok(Search::Missing);
+            };
+            if classes.is_bad_class(name) {
+                return Ok(Search::Bad(name.to_owned()));
+            }
+            if let Some(parent) = &class.parent {
+                match search(classes, parent, target, seen)? {
+                    Search::Missing => {}
+                    end => return Ok(end),
+                }
+            }
+            let interface = classes.find(target)?.is_some_and(|c| c.flags & INTERFACE != 0);
+            if classes.is_bad_class(target) {
+                return Ok(Search::Bad(target.to_owned()));
+            }
+            for parent in class.interfaces.iter().filter(|_| interface) {
+                match search(classes, parent, target, seen)? {
+                    Search::Missing => {}
+                    end => return Ok(end),
+                }
+            }
+            Ok(Search::Missing)
+        }
+        let Search::Bad(name) = search(self, source, target, &mut Default::default())? else {
+            return Ok(false);
+        };
+        self.passed_bad_class.replace(Some(name));
+        Ok(true)
+    }
+
+    /// Like `pass_bad_class` where javac asks for all supertypes.
+    pub fn pass_supertypes(&self, name: &str) -> Result<()> {
+        if !self.bad_classes.is_empty()
+            && let Some(bad) = self.bad_supertype(name)?
+        {
+            self.passed_bad_class.replace(Some(bad));
+        }
+        Ok(())
+    }
+
+    /// Like `pass_bad_class` for a type argument of a functional interface.
+    pub fn pass_type_argument(&self, argument: &Type) -> Result<()> {
+        let ty = match argument {
+            Type::Extends(ty) | Type::Super(ty) => ty,
+            ty => ty,
+        };
+        if let Some(bad) = self.bad_signature_type(ty)? {
+            self.passed_bad_class.replace(Some(bad));
+        }
+        Ok(())
+    }
+
+    pub fn take_passed_bad_class(&self) -> Option<String> {
+        if self.bad_classes.is_empty() {
+            return None;
+        }
+        self.passed_bad_class.take()
     }
 
     pub fn bad_signature_type(&self, ty: &Type) -> Result<Option<String>> {
@@ -141,7 +226,18 @@ impl Classes<'_> {
                 bad_flags_message(method.flags, "method", &member, raw)
             }
         };
-        let name = self.display_name(&class.name, raw);
+        let mut name = self.display_name(&class.name, raw);
+        // Only the outer class tells the simple name of a class that cannot be read.
+        if let BadMember::Unreadable(_) = member
+            && let Some((outer, simple)) = class.name.rsplit_once('$')
+            && self.loaded(outer).is_some()
+            && !self.is_bad_class(outer)
+        {
+            name = match raw {
+                true => format!("{}.{simple}", self.display_name(outer, true)),
+                false => simple.to_owned(),
+            };
+        }
         if raw {
             let file = class.name.rsplit('/').next().unwrap();
             format!(

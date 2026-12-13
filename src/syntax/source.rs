@@ -73,6 +73,8 @@ pub struct SourceChecks {
     pub call_arguments: crate::hash::HashMap<usize, std::rc::Rc<[usize]>>,
     pub grouped_arguments: std::collections::BTreeMap<usize, usize>,
     pub intersections: Vec<(std::ops::Range<usize>, Vec<Type>, String)>,
+    /// The classes bounding type parameters, with the position of the parameter.
+    pub type_bounds: Vec<(usize, String)>,
     pub annotations: Vec<crate::annotation::UseSite>,
     pub repeated_groups: Vec<crate::annotation::RepeatedGroup>,
     pub scoping_annotations: Vec<crate::annotation::ScopingAnnotations>,
@@ -129,6 +131,7 @@ impl SourceChecks {
                 self.parse_warnings.len(),
                 self.name_parens.len(),
                 self.intersections.len(),
+                self.type_bounds.len(),
                 self.annotations.len(),
                 self.repeated_groups.len(),
                 self.scoping_annotations.len(),

@@ -664,6 +664,7 @@ pub fn check(
     sources: &[SourceChecks],
     classes: &Classes<'_>,
     raw: bool,
+    bad_classes: &mut HashSet<String>,
     mut report: impl FnMut(usize, usize, String),
 ) -> Result<()> {
     let mut packages = HashMap::default();
@@ -713,7 +714,15 @@ pub fn check(
                     let Some(c) = classes.find(owner)? else {
                         continue;
                     };
-                    if has_static(classes, c, member, package)? {
+                    let found = has_static(classes, c, member, package)?;
+                    // javac looks for the member in all supertypes.
+                    if let Some(bad) = classes.bad_member_owner(c)? {
+                        if bad_classes.insert(bad.clone()) {
+                            report(file, *offset, classes.bad_class_message(&bad, raw));
+                        }
+                        continue;
+                    }
+                    if found {
                         continue;
                     }
                     let name = classes.qualified_name(owner);

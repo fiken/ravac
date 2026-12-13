@@ -323,6 +323,13 @@ fn value_site(expr: &Expr) -> Option<usize> {
     }
 }
 
+fn bad_class_site(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Call(.., Some(site)) => Some(site.selector),
+        _ => value_site(expr),
+    }
+}
+
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
     matches!(ty, Type::Error(_))
         || *ty == Type::Null
@@ -2227,7 +2234,8 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
-        self.field_assignment_value(value, ty, ty)
+        self.field_assignment_value(value, ty, ty)?;
+        self.report_passed_bad_class(bad_class_site(&value.expr).or(value.offset))
     }
     fn initialize_field_value(&mut self, field: &'a Field, value: &LocatedExpr) -> Result<()> {
         let instance = field.flags & STATIC == 0;
@@ -4923,6 +4931,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if candidates.is_empty() {
             if let Some(site) = site
+                && let Some(bad) = self.classes.bad_member_owner(owner)?
+            {
+                self.case_error(site.selector, BodyError::BadClass(bad))?;
+                return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+            }
+            if let Some(site) = site
                 && (self.diagnostics.is_some() || self.pool.emitting && !self.probing_types)
                 && self.missing_call(
                     (owner, receiver_type.as_ref()),
@@ -6923,6 +6937,24 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
+        let result = self.folded_expr(expr);
+        self.report_passed_bad_class(bad_class_site(expr))?;
+        result
+    }
+
+    /// javac's `attribTree` reports a class that cannot be completed at the innermost tree.
+    fn report_passed_bad_class(&mut self, site: Option<usize>) -> Result<()> {
+        if !self.probing_types
+            && self.pool.emitting
+            && let Some(site) = site.or(self.attribution_site)
+            && let Some(name) = self.classes.take_passed_bad_class()
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
+        }
+        Ok(())
+    }
+
+    fn folded_expr(&mut self, expr: &Expr) -> Result<Type> {
         let operation = matches!(
             expr,
             Expr::Binary(..)
@@ -8407,6 +8439,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        if let Some(site) = self.attribution_site
+            && let Some(name) = self.classes.bad_signature_type(&element)?
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
+        }
         if !erroneous {
             self.check_foreach_var_access(local, &element)?;
         }
@@ -9566,7 +9603,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => stmt.offset,
         };
         let start = self.code.position();
-        let result = self.attribution_at(site, |ctx| {
+        let mut result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
                 return ctx.compile_statement(stmt);
             }
@@ -9575,6 +9612,13 @@ impl<'a, 'p> Context<'a, 'p> {
             ctx.analyze(stmt, &before);
             Ok(falls_through)
         });
+        let value = match &stmt.kind {
+            Stmt::Eval(expr) => bad_class_site(expr),
+            _ => None,
+        };
+        if let Err(error) = self.report_passed_bad_class(value.or(site)) {
+            result = Err(error);
+        }
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
             let offset = stmt.offset.or_else(|| match &stmt.kind {
                 Stmt::Local(local, _) => Some(local.name_offset),

@@ -172,6 +172,8 @@ struct Dispatch {
     direct_unmatched: bool,
     exhaustive: bool,
     enhanced: bool,
+    /// A supertype of the patterns that cannot be loaded.
+    bad_supertype: Option<String>,
     /// `pattern.dominated` positions, reported by javac after bodies and structural errors.
     dominated: Vec<usize>,
     /// Diagnostic count where each group's labels start.
@@ -766,6 +768,7 @@ impl Context<'_, '_> {
             direct_unmatched: false,
             exhaustive: names || default,
             enhanced: null,
+            bad_supertype: None,
             dominated: vec![],
             label_marks: vec![],
         })
@@ -1302,10 +1305,12 @@ impl Context<'_, '_> {
                 prior_patterns.push(TypedPattern::binding(&Type::Object(owner.into())));
             }
         }
-        let exhaustive = default.is_some()
-            || total_pattern
-            || covered
-            || both_booleans(&seen)
+        let complete = default.is_some() || total_pattern || covered || both_booleans(&seen);
+        let bad_supertype = match complete {
+            true => None,
+            false => TypedPattern::bad_supertype(self.classes, ty, &prior_patterns)?,
+        };
+        let exhaustive = complete
             || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         if let Some(info) = &mut info
@@ -1334,6 +1339,7 @@ impl Context<'_, '_> {
             direct_unmatched: direct.is_some() && default.is_none(),
             exhaustive,
             enhanced,
+            bad_supertype,
             dominated: dominated_labels,
             label_marks,
         })
@@ -2969,7 +2975,11 @@ impl Context<'_, '_> {
             });
         }
         dispatch.exhaustive |= unresolved && patterns;
-        if (expression || dispatch.enhanced) && !dispatch.exhaustive {
+        if (expression || dispatch.enhanced)
+            && let Some(name) = dispatch.bad_supertype.take()
+        {
+            self.case_error(switch.selector_offset, BodyError::BadClass(name))?;
+        } else if (expression || dispatch.enhanced) && !dispatch.exhaustive {
             self.case_error(
                 switch.offset,
                 BodyError::SwitchFlow(if expression {

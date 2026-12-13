@@ -198,6 +198,9 @@ impl<'a> Context<'a, '_> {
         let access_site = self.attribution_site.unwrap_or(args.offset);
         let class = self.classes.get(binary)?;
         let anon = class.anonymous.as_ref().ok_or("expected anonymous class")?;
+        if let Some(name) = self.classes.bad_member_owner(class)? {
+            self.case_error(args.offset, BodyError::BadClass(name))?;
+        }
         let enum_parent = class.flags & ENUM == 0
             && self.diagnostics.is_some()
             && !self.probing_types

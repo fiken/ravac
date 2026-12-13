@@ -290,6 +290,11 @@ impl<'u> Entered<'u> {
                 diagnostics.push(located(file, offset, msg));
             }
         }
+        let mut bad_classes = HashSet::default();
+        missing_supers.retain(|(.., kind)| match kind {
+            diagnostics::BodyError::BadClass(name) => bad_classes.insert(name.clone()),
+            _ => true,
+        });
         if !missing_supers.is_empty() {
             recoverable |= diagnostics.is_empty() && errors.is_empty();
             for (file, offset, kind) in missing_supers {
@@ -320,15 +325,18 @@ impl<'u> Entered<'u> {
         // Signature errors of local class members by position, with the class body where javac's
         // MemberEnter reports them.
         let member_enter = std::cell::RefCell::new(HashMap::default());
-        syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
-            import_errors.push(located(f, p, m))
-        })?;
+        syntax::imports::check(
+            &source_checks,
+            &classes,
+            draw_diagnostics,
+            &mut bad_classes,
+            |f, p, m| import_errors.push(located(f, p, m)),
+        )?;
         // javac reports Enter and MemberEnter errors first, then Annotate (including missing annotation
         // names), then Attr.
         let mut annotated = vec![HashSet::default(); source_checks.len()];
         let mut annotations_checked = false;
         let mut annotation_validation = annotation::Validation::default();
-        let mut bad_classes = HashSet::default();
         let invalid_bounds = |classes: &classpath::Classes<'_>| {
             let mut bound_errors = vec![];
             for (file, checks) in source_checks.iter().enumerate() {
@@ -661,6 +669,14 @@ impl<'u> Entered<'u> {
         let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
         let mut bound_errors = invalid_bounds(&classes);
         for (file, checks) in source_checks.iter().enumerate() {
+            for (offset, bound) in &checks.type_bounds {
+                if let Some(bad) = classes.bad_supertype(bound)?
+                    && bad_classes.insert(bad.clone())
+                {
+                    let msg = classes.bad_class_message(&bad, draw_diagnostics);
+                    bound_errors.push(located(file, *offset, msg));
+                }
+            }
             for (span, bounds, package) in &checks.intersections {
                 if let Some(msg) = compile::bound_conflict(
                     span.start,

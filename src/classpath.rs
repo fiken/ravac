@@ -1642,6 +1642,8 @@ pub struct Classes<'a> {
     header_reads: HeaderReads,
     member_names: RefCell<HashMap<String, Option<Rc<MemberNames>>>>,
     pub local_parents: FxFrozenMap<String, Box<LocalParents>>,
+    /// A bad class whose supertypes a search asked for. javac fails to complete it there.
+    passed_bad_class: RefCell<Option<String>>,
     source: HashMap<&'a str, &'a Class>,
 }
 
@@ -1769,6 +1771,7 @@ impl<'a> Classes<'a> {
             header_reads: _,
             member_names: _,
             local_parents: _,
+            passed_bad_class: _,
             source: _,
         } = self;
         ClassNoise {
@@ -1884,6 +1887,7 @@ impl<'a> Classes<'a> {
             header_reads: HeaderReads::default(),
             member_names: RefCell::default(),
             local_parents: FrozenMap::default(),
+            passed_bad_class: Default::default(),
             source: HashMap::default(),
         }
     }
@@ -2454,7 +2458,7 @@ impl<'a> Classes<'a> {
             return Ok(known);
         }
         let result = self.is_subtype_uncached(source, target)?;
-        if bound {
+        if bound && !self.pass_bad_class(source, target)? {
             self.subtype_cache.update(target, |sources| {
                 sources.insert(source.to_owned(), result);
             });

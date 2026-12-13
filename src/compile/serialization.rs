@@ -128,6 +128,9 @@ impl<'a> Context<'a, '_> {
     ) -> Result<FunctionalTarget<'a, 't>> {
         let Type::Intersection(bounds) = target else {
             let descriptor = self.functional_descriptor(target, Some(site))?;
+            for argument in target.direct_arguments() {
+                self.classes.pass_type_argument(argument)?;
+            }
             let interface = self.object(target.clone())?;
             let serializable = self
                 .classes

@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Workspace, jdk, ravac, success};
+use common::{Workspace, javac_major, jdk, ravac, success};
 use std::{fs, io::Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -941,4 +941,108 @@ fn unreadable_files_and_directories_are_treated_like_in_javac() {
     drop(damaged);
     let _damaged = Damaged::link(w.0.join("target/module-info.class"), "module-info.class");
     assert_eq!((write(ravac()).0, write(javac("module-info,loop")).0), (Some(0), Some(0)));
+}
+
+/// A class that cannot be loaded is an error where javac asks for the supertypes of a class that
+/// extends it.
+#[test]
+fn classes_with_unusable_ancestors_are_rejected_where_javac_loads_them() {
+    let w = Workspace::new("classpath-ancestors");
+    let library = [
+        ("A", "public class A { public static void s() {} public void m() {} public interface I {} }"),
+        ("B", "public class B extends A { public void run() {} }"),
+        ("C", "public class C extends B {}"),
+        ("I", "public interface I {}"),
+        ("K", "public interface K extends I { void k(); }"),
+        ("D", "public class D implements K { public void k() {} }"),
+        ("R", "public record R(A a, int i) {}"),
+        ("O", "public class O { public static class N extends A {} }"),
+        ("Res", "public class Res extends A implements AutoCloseable { public void close() {} }"),
+        ("J", "public interface J {}"),
+        ("S", "public sealed interface S extends J permits S1, S2 {}"),
+        ("S1", "public final class S1 implements S {}"),
+        ("S2", "public final class S2 implements S {}"),
+        ("U", "public class U { public static void sup(java.util.function.Supplier<B> s) {} }"),
+    ];
+    fs::create_dir_all(w.0.join("src/p")).unwrap();
+    for (name, text) in library {
+        fs::write(w.0.join(format!("src/p/{name}.java")), format!("package p; {text}")).unwrap();
+    }
+    let sources = library.map(|(name, _)| format!("src/p/{name}.java"));
+    success(jdk("javac").current_dir(&w.0).args(["-d", "cls"]).args(sources));
+    let unreadable = {
+        let _hidden = Damaged::mode(w.0.join("src/p/A.java"), 0);
+        fs::read(w.0.join("src/p/A.java")).is_err()
+    };
+    let bodies = |text: &str| format!("class T {{ void f(Object o) {{ {text} }} }}");
+    // The unusable class, the program and whether javac rejects it.
+    let programs = [
+        ("A", "class T extends p.B {}".into(), true),
+        ("A", "class T extends p.C {}".into(), true),
+        ("B", "class T extends p.C {}".into(), true),
+        ("A", "class T extends p.O.N {}".into(), true),
+        ("A", "class T<X extends p.B> {}".into(), true),
+        ("A", "class T { p.A.I i; }".into(), true),
+        ("A", "import p.A.I; class T {}".into(), true),
+        ("A", "import static p.B.s; class T {}".into(), true),
+        ("I", "class T implements p.K { public void k() {} }".into(), true),
+        ("I", "interface T extends p.K {}".into(), true),
+        ("I", "class T extends p.D {}".into(), true),
+        ("K", "class T extends p.D {}".into(), true),
+        ("I", "class T { p.K k = () -> {}; }".into(), true),
+        ("A", bodies("if (o instanceof p.R(var a, var i)) {}"), true),
+        ("A", bodies("int n = switch (o) { case p.R(var a, int i) -> i; default -> 0; };"), true),
+        ("A", bodies("new p.B().run();"), true),
+        ("A", bodies("new p.B() {};"), true),
+        ("A", bodies("class L extends p.B {}"), true),
+        ("A", bodies("Runnable r = new p.B()::run;"), true),
+        ("A", bodies("try (var r = new p.Res()) {}"), true),
+        ("B", bodies("p.U.sup(() -> null);"), true),
+        (
+            "J",
+            "class T { int f(p.S s) { return switch (s) { case p.S1 a -> 1; case p.S2 b -> 2; }; } }"
+                .into(),
+            javac_major() >= 25,
+        ),
+        ("A", "class T { AutoCloseable c = new p.Res(); }".into(), true),
+        ("A", "class T { p.B b; p.C c; p.O.N n; p.R r; }".into(), false),
+        ("I", "class T { p.K k; p.D d; }".into(), false),
+        ("A", bodies("p.B b = null; b = (p.B) o; o = b;"), false),
+        ("A", bodies("p.C c = new p.C(); p.B b = c;"), false),
+        ("I", bodies("if (o instanceof p.K k) k.hashCode();"), true),
+        ("I", bodies("o = new p.D();"), false),
+    ];
+    // javac may report the variables of a pattern with an unusable type as well.
+    let compile = |mut compiler: std::process::Command| {
+        compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "-d", "out", "-cp", "cls"]);
+        let out = compiler.arg("T.java").output().unwrap();
+        let text = String::from_utf8(out.stderr).unwrap();
+        let mut error = text.lines().next().unwrap_or_default().to_owned();
+        // javac reports the target type of a lambda at the method that has the parameter.
+        if fs::read_to_string(w.0.join("T.java")).unwrap().contains("sup(") {
+            error = error.split(" compiler.").last().unwrap().to_owned();
+        }
+        (out.status.code(), error)
+    };
+    for (damaged, text, rejected) in programs {
+        fs::write(w.0.join("T.java"), &text).unwrap();
+        let path = w.0.join(format!("cls/p/{damaged}.class"));
+        let class = fs::read(&path).unwrap();
+        let mut newer = class.clone();
+        newer[7] = 99;
+        fs::write(&path, newer).unwrap();
+        let ours = compile(ravac());
+        let reference = compile(jdk("javac"));
+        fs::write(&path, class).unwrap();
+        assert_eq!(ours, reference, "version of {damaged}: {text}");
+        assert_eq!(ours.0, Some(rejected.into()), "version of {damaged}: {text}");
+        if unreadable {
+            let _damaged = Damaged::mode(path, 0);
+            let (code, error) = compile(ravac());
+            assert_eq!(code, ours.0, "{damaged}: {text}");
+            let site = |error: &str| error.split("compiler.misc.wrong").next().unwrap().to_owned();
+            let error = error.replace("compiler.misc.unable.to", "compiler.misc.wrong");
+            assert_eq!(site(&error), site(&ours.1), "{damaged}: {text}");
+        }
+    }
 }

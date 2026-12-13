@@ -863,6 +863,11 @@ impl Context<'_, '_> {
             self.truncate_locals(scope);
             return Ok(normal);
         }
+        if let Some(name) = ty.class_name()
+            && let Some(bad) = self.classes.bad_supertype(&name)?
+        {
+            self.case_error(site.statement, BodyError::BadClass(bad))?;
+        }
         let (close, recovered_throws) = if let Some(CloseError { raw, plain, thrown }) =
             self.resource_close_error(&ty, site.statement)?
         {

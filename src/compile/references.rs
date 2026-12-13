@@ -498,6 +498,7 @@ impl<'a> Context<'a, '_> {
         {
             return Err(msg!("compiler.misc.not.a.functional.intf", interface.name));
         }
+        self.classes.pass_supertypes(&interface.name)?;
         let key = std::ptr::from_ref(interface) as usize;
         let bound = self.classes.hierarchy_bound();
         if bound
@@ -4596,6 +4597,12 @@ impl<'a> Context<'a, '_> {
             self.reference_receiver_error(offset, BodyError::BeforeConstructor("this".into()))?;
             self.code.op(0x01, 1);
             return Ok(());
+        }
+        if name != "<init>"
+            && let Some(owner) = owner_type.class_name()
+            && !self.classes.is_bad_class(&owner)
+        {
+            self.classes.pass_supertypes(&owner)?;
         }
         if let Some(name) = method.bad_signature(self.classes)? {
             self.case_error(offset, BodyError::BadClass(name))?;

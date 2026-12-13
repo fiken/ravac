@@ -243,6 +243,14 @@ pub(crate) fn check_inheritance(
                     continue;
                 }
                 if let Some(base) = classes.find(dependency)? {
+                    if class.source.is_none()
+                        && classes.is_bad_class(dependency)
+                        && source.anonymous.is_none()
+                    {
+                        let (file, _) = locations[source.name.as_str()];
+                        let offset = missing_super_site(source, dependency, classes)?;
+                        missing_supers.push((file, offset, BodyError::BadClass(dependency.clone())));
+                    }
                     let source = if locations.contains_key(base.name.as_str()) {
                         base
                     } else {
