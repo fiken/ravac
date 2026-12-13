@@ -819,6 +819,70 @@ fn lub_of_captures_matches_javac() {
     compare_code("capture-lub", source, &["a", "b", "d"]);
 }
 
+#[test]
+fn values_after_a_join_are_cast_like_javac() {
+    let source = r#"import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static abstract class R implements Comparable<R>, java.io.Serializable, Runnable { }
+            static void p(Object o) { System.out.println(o); }
+            static String cast(boolean c, List<String> l) {
+                return (String) (c ? Integer.valueOf(1) : l.size() > 1 ? l.get(0) : l.get(1));
+            }
+            static Supplier<String> reference(boolean c, List<Integer> l) {
+                return (c ? "x" : l.size() > 1 ? l.get(0) : l.get(1))::toString;
+            }
+            static Object bound(boolean c, List<? extends R> l) {
+                return (Runnable) (c ? "x" : l.size() > 1 ? l.get(0) : l.get(1));
+            }
+            static String yielded(int k, List<String> l) {
+                return (String) switch (k) { case 0 -> Integer.valueOf(1); default -> l.get(0); };
+            }
+            static CharSequence nested(int k, boolean c, List<String> l) {
+                return (CharSequence) (c ? switch (k) {
+                    case 0 -> Integer.valueOf(1);
+                    case 1 -> { try { yield l.get(0); } finally { p("finally"); } }
+                    default -> l.get(1);
+                } : l.get(0));
+            }
+            static String concatenation(boolean c, List<? extends R> l, List<String> s) {
+                return "a" + (c ? 1 : s.size() > 1 ? s.get(0) : l.get(0)) + (c ? "x" : s.get(0));
+            }
+            static int select(boolean c, List<? extends R> l, List<String> s) {
+                return switch (c ? 1 : s.size() > 5 ? l.get(0) : s.get(0)) {
+                    case String t -> 1;
+                    case Object o -> 2;
+                };
+            }
+            static void run(Supplier<Object> s) {
+                try { p(s.get()); } catch (ClassCastException e) { p("cast"); }
+            }
+            public static void main(String[] args) {
+                var l = List.of("a", "b");
+                for (boolean c : new boolean[] { true, false }) {
+                    run(() -> cast(c, l));
+                    run(() -> reference(c, List.of(3, 4)).get());
+                    run(() -> bound(c, List.of(new R() {
+                        public int compareTo(R o) { return 0; }
+                        public void run() { }
+                        public String toString() { return "r"; }
+                    }, new R() {
+                        public int compareTo(R o) { return 0; }
+                        public void run() { }
+                    })));
+                    run(() -> concatenation(c, List.of(), l));
+                    run(() -> select(c, List.of(), l));
+                    for (int i = 0; i < 3; i++) {
+                        int k = i;
+                        run(() -> yielded(k, l));
+                        run(() -> nested(k, c, l));
+                    }
+                }
+            }
+        }"#;
+    compare_code("join-casts", source, &[]);
+}
+
 /// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
 /// and the signatures of the locals in `signatures`.
 fn compare_code(name: &str, source: &str, signatures: &[&str]) {

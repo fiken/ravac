@@ -317,6 +317,8 @@ impl Code {
         });
     }
     pub fn append_expression(&mut self, mut expression: Code) -> Result<()> {
+        let read = expression.read.take();
+        let read = read.filter(|(at, _)| *at == expression.position());
         if expression.switches {
             // Switch padding assumed the buffer's origin; re-pad, or realign with `nop`s.
             let origin = self.origin + self.position();
@@ -328,8 +330,8 @@ impl Code {
             self.switches = true;
         }
         let base = self.position();
-        if let Some((at, read)) = expression.read {
-            self.read = Some((base + at, read));
+        if !expression.bytes.is_empty() {
+            self.read = read.map(|(_, ty)| (base + expression.position(), ty));
         }
         let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
         self.handlers
@@ -429,6 +431,7 @@ impl Code {
             self.dead = true;
         }
         self.last_op = Some(self.bytes.len());
+        self.read = None;
         self.bytes.push(opcode);
         self.depth += delta;
         debug_assert!(self.depth >= 0);
@@ -1022,6 +1025,7 @@ impl Code {
     }
     fn frame(&mut self, locals: Vec<Type>) -> &mut Frame {
         let pos = self.position();
+        self.read = None;
         self.frames
             .entry(pos)
             .and_modify(|frame| merge_frame_locals(&mut frame.locals, &locals))

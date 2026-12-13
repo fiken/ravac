@@ -913,6 +913,7 @@ impl Code {
         }
         self.depth = ty.width();
         self.max_stack = self.max_stack.max(self.depth);
+        self.read = None;
         Ok(())
     }
 }
