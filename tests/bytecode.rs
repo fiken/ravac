@@ -1892,6 +1892,7 @@ fn patterns_and_constant_tests_in_wide_code_verify() {
         "if (RECORDS.get(0) instanceof P(int a, String s) && a > 1) i += a; return !(RECORDS.get(1) instanceof P(int a, P(int b, Object c))) ? i : b;",
         "return switch (RECORDS.get(1)) { case P(int a, String s) -> a; case P(int a, P(int b, Integer c)) when b > 4 -> c; case P(int a, Object b) -> i; };",
         "int u = switch (o) { case Q(Object b, Object f) -> 1; default -> i; }; switch (o) { case P(int x, Object y) -> { long v = new W(switch (o) { case P(int c, Object d) -> { try { yield i; } catch (RuntimeException e) { yield u; } } default -> i; }, 1, i > 1 ? 1 : 2).l; return (int) v; } default -> { return u; } }",
+        "Object q = new Q(switch (i) { case 4 -> { try { yield o; } catch (RuntimeException e) { yield i; } } default -> i; }, o instanceof P(int a, var b) && b != null ? b : i); boolean v = q == null || i > 5; if (q instanceof Q(P(int a, Object b), Integer c) && !v) i += a + c; return i;",
     ];
     let pad = increments(11000);
     let (mut methods, mut runs) = (String::new(), String::new());

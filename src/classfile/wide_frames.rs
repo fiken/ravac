@@ -131,7 +131,8 @@ impl Code {
                 for (slot, local) in state.iter_mut().enumerate() {
                     let claim = claimed.get(slot).cloned().flatten();
                     match (&mut *local, claim) {
-                        (Some((_, allocation @ None)), Some((_, claimed))) => *allocation = claimed,
+                        // A claim without a mark follows the constructor call.
+                        (Some((_, allocation)), Some((_, claimed))) => *allocation = claimed,
                         (None, claim) if unstored.get(slot) == Some(&true) => *local = claim,
                         (_, None) if need.get(slot) != Some(&true) => *local = None,
                         _ => {}
