@@ -105,8 +105,8 @@ impl Classes<'_> {
     }
 
     /// Notes the bad class that javac's `Types.asSuper` fails to complete on its way from
-    /// `source` to `target`.
-    pub(super) fn pass_bad_class(&self, source: &str, target: &str) -> Result<bool> {
+    /// `source` to `target`, which are subtypes if `found`.
+    pub(super) fn pass_bad_class(&self, source: &str, target: &str, found: bool) -> Result<bool> {
         enum Search {
             Found,
             Missing,
@@ -147,6 +147,11 @@ impl Classes<'_> {
                 }
             }
             Ok(Search::Missing)
+        }
+        // Only the way to an interface may have skipped a superclass.
+        let interface = matches!(self.find(target), Ok(Some(c)) if c.flags & INTERFACE != 0);
+        if self.bad_classes.is_empty() && !(found && interface) {
+            return Ok(false);
         }
         let Search::Bad(name) = search(self, source, target, &mut Default::default())? else {
             return Ok(false);

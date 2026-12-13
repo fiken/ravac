@@ -2487,7 +2487,7 @@ impl<'a> Classes<'a> {
             return Ok(known);
         }
         let result = self.is_subtype_uncached(source, target)?;
-        if bound && !self.pass_bad_class(source, target)? {
+        if bound && !self.pass_bad_class(source, target, result)? {
             self.subtype_cache.update(target, |sources| {
                 sources.insert(source.to_owned(), result);
             });
