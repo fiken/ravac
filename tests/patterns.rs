@@ -1696,3 +1696,28 @@ fn bindings_named_like_the_declared_variable_match_javac() {
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
 }
+
+#[test]
+fn switch_arguments_of_tested_allocations_verify() {
+    compare_program(
+        "switch-argument-of-tested-allocation",
+        r#"package demo;
+public class Main {
+    record Q(Object a, Object b) {}
+    record W(long l, Object s) {}
+    static Object l(Object o, int n) {
+        if ((Object) new Q(0, switch (o) {
+            case Long p -> { try { yield "n"; } catch (RuntimeException e) { yield o; } }
+            case W(long c, var d) -> o;
+            default -> n;
+        }) instanceof Q p && n > 1) return p;
+        return "none";
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] {5L, new W(3, 4), ""})
+            System.out.println(l(o, 2) + " " + l(o, 1));
+    }
+}
+"#,
+    );
+}
