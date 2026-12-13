@@ -2555,7 +2555,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
-        let (left, mut left_code) = self.nested_code(|s| {
+        let (left, mut left_code) = self.arm_code(yes, 0, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
@@ -2573,7 +2573,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let yes_state = std::mem::replace(&mut self.finals, before);
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
-        let (right, mut right_code) = self.nested_code_ahead(ahead, |s| {
+        let (right, mut right_code) = self.arm_code(no, ahead, |s| {
             // The condition's jumps land here, also after the `goto` of a constant one.
             if landed {
                 s.code.set_alive(alive);
@@ -9112,6 +9112,22 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn nested_code_ahead<T>(&mut self, ahead: usize, f: impl FnOnce(&mut Self) -> T) -> (T, Code) {
         let nested = self.code.nested_ahead(ahead);
+        let outer = std::mem::replace(&mut self.code, nested);
+        let result = f(self);
+        (result, std::mem::replace(&mut self.code, outer))
+    }
+    /// The buffer of a conditional's arm. A switch expression with `try` in it stashes the
+    /// operands held below the conditional, as javac generates the arm in place.
+    fn arm_code<T>(
+        &mut self,
+        arm: &Expr,
+        ahead: usize,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Code) {
+        if !arm.contains_switch() {
+            return self.nested_code_ahead(ahead, f);
+        }
+        let nested = self.code.nested_attached(ahead);
         let outer = std::mem::replace(&mut self.code, nested);
         let result = f(self);
         (result, std::mem::replace(&mut self.code, outer))

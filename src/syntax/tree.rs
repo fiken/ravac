@@ -1045,10 +1045,39 @@ pub struct Switch {
 
 impl Switch {
     /// javac's `Gen.hasTry`: a switch expression containing a `try` that `Lower.visitTry` keeps
-    /// stashes the operand stack.
+    /// stashes the operand stack. The scan includes nested switch expressions and stops at lambdas
+    /// and classes.
     pub fn has_try(&self) -> bool {
+        fn nested(expr: &Expr) -> bool {
+            expr.any_operand(&|e| matches!(e, Expr::Switch(switch) if switch.has_try()))
+        }
+        fn head(switch: &Switch) -> bool {
+            nested(&switch.selector)
+                || switch
+                    .groups
+                    .iter()
+                    .any(|g| g.guard.as_ref().is_some_and(|(guard, _)| nested(guard)))
+        }
+        fn operands(statement: &Statement) -> bool {
+            match &statement.kind {
+                Stmt::Assert(test, detail) => nested(test) || detail.as_ref().is_some_and(nested),
+                Stmt::Yield { value, .. }
+                | Stmt::Local(_, Some(value))
+                | Stmt::ForEach(_, value, _) => nested(&value.expr),
+                Stmt::Synchronized(value, _)
+                | Stmt::Resource(_, value, ..)
+                | Stmt::Throw(value)
+                | Stmt::Eval(value)
+                | Stmt::DoWhile(_, value)
+                | Stmt::If(value, ..)
+                | Stmt::Loop(Some(value), ..) => nested(value),
+                Stmt::Assign(target, value) => nested(target) || nested(&value.expr),
+                Stmt::Switch(switch) => head(switch),
+                _ => false,
+            }
+        }
         fn any(body: &[Statement]) -> bool {
-            body.iter().any(|statement| match &statement.kind {
+            body.iter().any(|statement| operands(statement) || match &statement.kind {
                 // Lower drops the `try` of a resource without a body, keeping only the close.
                 Stmt::Resource(_, _, body, _) => !body.is_empty(),
                 Stmt::Try(body, _) => !body.is_empty(),
@@ -1076,7 +1105,7 @@ impl Switch {
                 _ => false,
             })
         }
-        self.groups.iter().any(|g| any(&g.body))
+        head(self) || self.groups.iter().any(|g| any(&g.body))
     }
 }
 

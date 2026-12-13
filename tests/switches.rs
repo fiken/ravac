@@ -213,6 +213,103 @@ fn yields_through_try_finally_and_monitors_run_like_javac() {
 }
 
 #[test]
+fn switch_expressions_with_try_stash_the_operands_of_enclosing_expressions() {
+    compare_program(
+        "switch-try-stash",
+        r#"package demo;
+        import java.util.*;
+        public class Main {
+            enum E { X, Y, Z }
+            static final StringBuilder log = new StringBuilder();
+            static int sf;
+            int f = 3;
+            int[] arr = {1, 2, 3, 4};
+            String fs = "q";
+            static int thr(int k) { if (k % 4 == 1) throw new IllegalStateException("t" + k); return k + 10; }
+            static final class Res implements AutoCloseable {
+                Res() { log.append('o'); }
+                public void close() { log.append('c'); }
+            }
+            static class Box {
+                final String v;
+                Box(int a, int b) { v = a + "," + b; }
+            }
+            static String g(int a, int b) { return a + "," + b; }
+            static String gs(Object a, String b) { return a + "," + b; }
+            static String gz(int a, boolean b) { return a + "," + b; }
+            static Object o(int k) { return k % 3 == 1 ? "p" + k : (Object) k; }
+            String run(int id, int k) {
+                int x = 7;
+                switch (id) {
+                    case 0: return g(k, k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; } : 7);
+                    case 1: return g(k, k >= 9 ? 7 : switch ("s" + k % 3) { case "s1" -> { try { yield thr(k); } finally { log.append('f'); } } default -> 6; });
+                    case 2: return g(k, k > 9 ? 7 : k < 8 ? switch (E.values()[k % 3]) { case Y -> { try (Res r = new Res()) { yield thr(k); } } case Z -> 20; case X -> 6; } : 8);
+                    case 3: return g(k, switch (k / 6) { case 1 -> 7; default -> switch (o(k)) { case String s -> { try { yield thr(k) + s.length(); } catch (IllegalStateException e) { log.append('r'); throw new IllegalArgumentException("re" + k); } } default -> 6; }; });
+                    case 4: return g(k, switch (k / 6) { case 1: yield 7; default: yield switch (k % 3) { case 1: try { try { yield thr(k); } finally { log.append('i'); } } catch (RuntimeException e) { yield 5; } finally { log.append('o'); } default: yield 6; }; });
+                    case 5: x += k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; } : 7; return "" + x;
+                    case 6: sf += k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } finally { log.append('f'); } } default -> 6; } : 7; return "" + sf;
+                    case 7: f -= k >= 9 ? 7 : switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; }; return "" + f;
+                    case 8: arr[k & 3] <<= k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; } : 7; return Arrays.toString(arr);
+                    case 9: return "a" + k + (k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; } : 7);
+                    case 10: fs += k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; } : 7; return fs;
+                    case 11: return new Box(k, k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; } : 7).v;
+                    case 12: return gs(k, k < 9 ? switch (k % 3) { case 1 -> { try { yield "v" + thr(k); } catch (IllegalStateException e) { yield "c"; } } default -> "d"; } : "n");
+                    case 13: return gz(k, k >= 0 && (k < 9 ? switch (k % 3) { case 1 -> { try { yield thr(k) > 12; } catch (IllegalStateException e) { yield false; } } default -> true; } : k == 0));
+                    case 14: return g(k, switch (k % 2) { case 0 -> 9; default -> { int t = switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; }; yield t + 1; } });
+                    case 15: return g(k, switch (switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; }) { case 5 -> 1; case 6 -> 2; default -> 3; });
+                    case 16: return g(k, switch (k % 2) { case 0 -> 9; default -> { if (switch (k % 3) { case 1 -> { try { yield thr(k) > 12; } catch (IllegalStateException e) { yield true; } } default -> false; }) yield 1; yield 2; } });
+                    case 17: return g(k, switch (k / 6) { case 1 -> 7; default -> 1 + switch (k % 3) { case 1 -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } } default -> 6; }; });
+                    case 18: return gz(k, !switch (o(k)) { case String s -> { try { yield thr(k) > s.length() + 10; } catch (IllegalStateException e) { yield false; } } default -> true; });
+                    case 19: return gz(k, k >= 0 && switch ("s" + k % 3) { case "s1" -> { try { yield thr(k) > 12; } finally { log.append('f'); } } default -> true; });
+                    case 20: return "" + new int[k + 1][switch (o(k)) { case String s -> { try (Res r = new Res()) { yield thr(k) + s.length(); } } default -> 6; } & 3].length;
+                    default: return gz(k, !switch (k % 3) { case 1 -> { yield switch (k / 6) { case 0 -> { try { yield thr(k) > 12; } catch (IllegalStateException e) { yield false; } } default -> k > 6; }; } default -> true; });
+                }
+            }
+            public static void main(String[] args) {
+                for (int id = 0; id < 22; id++) {
+                    for (int k = 0; k < 13; k++) {
+                        log.setLength(0);
+                        sf = 4;
+                        String r;
+                        try { r = new Main().run(id, k); } catch (RuntimeException e) { r = "!" + e; }
+                        System.out.println(id + " " + k + " " + r + " " + log);
+                    }
+                }
+            }
+        }
+    "#,
+    );
+}
+
+#[test]
+fn switch_expressions_with_try_stash_before_the_enum_map() {
+    compare_program(
+        "switch-try-enum-map",
+        r#"package demo;
+        public class Main {
+            static int thr(int k) { if (k == 1) throw new IllegalStateException("t" + k); return k + 10; }
+            static String g(int a, int b) { return a + "," + b; }
+            static String f(int k) {
+                return g(k, switch (Thread.State.values()[k % 3]) {
+                    case BLOCKED -> { try { yield thr(k); } catch (IllegalStateException e) { yield 5; } }
+                    default -> 6;
+                });
+            }
+            static String c(int k) {
+                return g(k, switch (Thread.State.values()[k % 3]) {
+                    case BLOCKED -> { try { yield thr(k) > 12; } catch (IllegalStateException e) { yield true; } }
+                    default -> false;
+                } ? 1 : 2);
+            }
+            public static void main(String[] args) {
+                for (int k = 0; k < 6; k++) System.out.println(f(k) + " " + c(k));
+            }
+        }
+    "#,
+    );
+}
+
+#[test]
 fn yield_type_errors_and_case_kinds_report_like_javac() {
     compare_diagnostics(
         "switch-yield-types",

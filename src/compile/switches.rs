@@ -1400,13 +1400,16 @@ impl Context<'_, '_> {
             )?;
             let index = self.yields.len() - 1;
             let stash = self.yields[index].stash.clone();
+            // The finalizer of an enclosing `try` reads the position, which lands the false path.
+            let enclosed = self.code.alive() && self.resources.len() > depth;
             // javac reloads the stashed operands before each exit, so the false path then also
             // needs its own exit.
             let fall = self.condition_exit(index, depth, crossing, true, &stash)?;
             if branch.jumps.is_empty() {
                 return self.add_condition_exits(when_true, fall, vec![], &branch.taken, !crossing);
             }
-            if !crossing && stash.is_empty() {
+            let enclosed = enclosed && !crossing && stash.is_empty();
+            if !crossing && stash.is_empty() && !enclosed {
                 return self.add_condition_exits(
                     when_true,
                     fall,
@@ -1417,6 +1420,9 @@ impl Context<'_, '_> {
             }
             let fall_state = std::mem::replace(&mut self.finals, branch.taken);
             self.land_all(branch.jumps)?;
+            if enclosed {
+                self.code.resolve_pending();
+            }
             let jump = self.condition_exit(index, depth, crossing, false, &stash)?;
             let jump_state = std::mem::replace(&mut self.finals, fall_state);
             self.add_condition_exits(
@@ -2596,7 +2602,12 @@ impl Context<'_, '_> {
         if !self.code.empty_stack() {
             return Err("switch requires an empty operand stack".into());
         }
-        let map = self.prepare_enum_map(switch)?;
+        // javac stashes the operand stack of a switch expression with `try` before the enum map.
+        let map = if context.is_some() && switch.has_try() {
+            None
+        } else {
+            Some(self.prepare_enum_map(switch)?)
+        };
         let result = self.switch_body_with_map(switch, context, map);
         self.truncate_locals(scope);
         result
@@ -2606,7 +2617,7 @@ impl Context<'_, '_> {
         &mut self,
         switch: &Switch,
         context: Option<YieldContext>,
-        (map_slot, map_on_stack): (Option<usize>, bool),
+        map: Option<(Option<usize>, bool)>,
     ) -> Result<SwitchOutcome> {
         let expression = context.is_some();
         let scope = self.locals.len();
@@ -2651,15 +2662,10 @@ impl Context<'_, '_> {
         // javac's `switchResult` for a condition with `try` takes a slot but holds nothing.
         let condition_try = matches!(context, Some(YieldContext::Condition(_)))
             && !self.probing_types
-            && !trans_patterns
             && switch.has_try()
             && self.code.empty_stack();
-        if condition_try {
-            stash = self.stash_operands()?;
-            self.declare_switch_result(scope, &Type::Boolean, true)?;
-        }
         // Lower evaluates a string selector and its temporaries before the switch on them.
-        let string_selector = result.is_some()
+        let string_selector = (result.is_some() || condition_try)
             && !trans_patterns
             && self
                 .type_probe(&mut Pool::default())
@@ -2667,6 +2673,12 @@ impl Context<'_, '_> {
                 .ok()
                 == Some(Type::Object("java/lang/String".into()));
         let mut deferred = None;
+        if condition_try && string_selector {
+            deferred = Some((scope, Type::Boolean));
+        } else if condition_try && !trans_patterns {
+            stash = self.stash_operands()?;
+            self.declare_switch_result(scope, &Type::Boolean, true)?;
+        }
         let mut result = match result {
             Some(ty) if string_selector => {
                 deferred = Some((scope, ty.clone()));
@@ -2694,6 +2706,10 @@ impl Context<'_, '_> {
                 .ok()
                 .filter(|ty| *ty != Type::Void),
             Some(_) => None,
+        };
+        let (map_slot, map_on_stack) = match map {
+            Some(map) => map,
+            None => self.prepare_enum_map(switch)?,
         };
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
@@ -2739,8 +2755,7 @@ impl Context<'_, '_> {
             return Err("invalid switch selector".into());
         }
         // Without a result slot, a `yield` across cleanup stores into the selector's slot.
-        let handler = switch.has_try();
-        let stack = expression && (result.is_some() || condition_try || !handler);
+        let stack = expression && (result.is_some() || condition_try || !switch.has_try());
         let direct = if map_on_stack {
             Some(DirectSwitch::EnumMap)
         } else if !erroneous
@@ -2784,12 +2799,14 @@ impl Context<'_, '_> {
             self.code.store(slot, &ty)?;
             slot
         };
-        if !indy
-            && trans_patterns
-            && let Some((slot, ty)) = &mut result
-        {
-            stash = self.stash_operands()?;
-            *slot = self.declare_switch_result(scope, ty, true)?;
+        if !indy && trans_patterns {
+            if let Some((slot, ty)) = &mut result {
+                stash = self.stash_operands()?;
+                *slot = self.declare_switch_result(scope, ty, true)?;
+            } else if condition_try {
+                stash = self.stash_operands()?;
+                self.declare_switch_result(scope, &Type::Boolean, true)?;
+            }
         }
         let restart = if indy {
             let index = self.declare(&format!("<switch-index:{scope}>"), &Type::Int)?;
@@ -2798,6 +2815,9 @@ impl Context<'_, '_> {
             if trans_patterns && let Some((slot, ty)) = &mut result {
                 stash = self.stash_operands()?;
                 *slot = self.declare_switch_result(scope, ty, true)?;
+            } else if trans_patterns && condition_try {
+                stash = self.stash_operands()?;
+                self.declare_switch_result(scope, &Type::Boolean, true)?;
             }
             let locals = self.frame_locals();
             Some((index, self.code.mark(locals)))
@@ -2906,13 +2926,17 @@ impl Context<'_, '_> {
         self.string_switch_result = outer_string_result;
         if let Some((stashed, slot)) =
             std::mem::replace(&mut self.string_switch_declared, outer_string_declared)
-            && let Some((result_slot, _)) = &mut result
         {
             stash = stashed;
-            *result_slot = slot;
-        } else if string_selector && let Some((result_slot, ty)) = &mut result {
+            if let Some((result_slot, _)) = &mut result {
+                *result_slot = slot;
+            }
+        } else if string_selector {
             stash = self.stash_operands()?;
-            *result_slot = self.declare_switch_result(scope, ty, true)?;
+            match &mut result {
+                Some((slot, ty)) => *slot = self.declare_switch_result(scope, ty, true)?,
+                None => _ = self.declare_switch_result(scope, &Type::Boolean, true)?,
+            }
         }
         let cases = self.locals.len();
         let mut restarted = false;
@@ -3279,6 +3303,12 @@ impl Context<'_, '_> {
             }
             if matches!(target.context, YieldContext::Condition(_)) {
                 self.restore_stash(&target.stash)?;
+                // javac's `endScopes` for the stashed operands and Lower's temporaries reads the
+                // position.
+                if !target.stash.is_empty() || condition_try && (string_selector || trans_patterns)
+                {
+                    self.code.fix_position();
+                }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;
                 self.finals = target.state.unwrap();
                 return Ok(SwitchOutcome::Condition(ConditionBranch {
@@ -3354,9 +3384,8 @@ impl Context<'_, '_> {
                     locals,
                     &result,
                 )?;
-                if switch_temps {
-                    self.code.resolve_pending();
-                }
+                // javac's `endScopes` for the result temporary reads the position too.
+                self.code.resolve_pending();
                 self.finals = target.state.unwrap();
                 return Ok(SwitchOutcome::Value(result));
             }

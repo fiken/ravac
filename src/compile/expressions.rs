@@ -212,11 +212,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.classes,
         )?;
         check_type(ty, self.classes)?;
-        let spill = lengths.iter().skip(1).any(|n| n.expr.branches());
-        let stacked = spill && !lengths.iter().any(|n| n.expr.contains_switch());
-        let spill = spill && !stacked;
-        let scope = self.locals.len();
-        let first_slot = self.local_slots();
+        // A switch expression with `try` in a later length stashes the held lengths itself.
+        let stacked = lengths.iter().skip(1).any(|n| n.expr.branches());
         for (i, length) in lengths.iter().enumerate() {
             if stacked && i > 0 {
                 self.code.hold_below(vec![Held::Value(Type::Int); i])?;
@@ -226,17 +223,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.release(i);
             }
             value?;
-            if spill {
-                let slot =
-                    self.declare(&format!("<dimension:{}>", self.locals.len()), &Type::Int)?;
-                self.code.store(slot, &Type::Int)?;
-            }
-        }
-        if spill {
-            for slot in first_slot..first_slot + lengths.len() {
-                self.code.load(slot, &Type::Int)?;
-            }
-            self.truncate_locals(scope);
         }
         self.code
             .allocate_array(&ty.descriptor(), lengths.len(), self.pool)?;

@@ -273,6 +273,8 @@ pub struct Code {
     depth: i32,
     held: Vec<Held>,
     held_width: i32,
+    /// A nested buffer that holds the operands below it itself, see [`Self::nested_attached`].
+    attached: bool,
     pub max_stack: i32,
     pub max_locals: usize,
     frames: BTreeMap<usize, Frame>,
@@ -327,7 +329,7 @@ impl Code {
         for (pc, mut frame) in expression.frames {
             frame.relocate(|at| at + base);
             // Exception dispatch clears the operand stack.
-            if !entries.contains(&pc) {
+            if !entries.contains(&pc) && !expression.attached {
                 frame.held.splice(0..0, self.held.iter().cloned());
             }
             self.frames.entry(base + pc).or_insert(frame);
@@ -362,9 +364,10 @@ impl Code {
                 attrs.push(annotation);
             }
         }
+        let below = if expression.attached { 0 } else { self.held_width };
         self.max_stack = self
             .max_stack
-            .max(self.depth + self.held_width + expression.max_stack);
+            .max(self.depth + below + expression.max_stack);
         self.depth += expression.depth;
         self.max_locals = self.max_locals.max(expression.max_locals);
         self.blanks.append(expression.blanks, base);
@@ -518,6 +521,20 @@ impl Code {
         Code {
             origin: self.origin + self.position() + ahead,
             ..self.nested()
+        }
+    }
+
+    /// A nested buffer appended where it is created, with the operands held here held in it too.
+    /// A switch expression with `try` inside it can stash them, and its frames record what is left.
+    pub fn nested_attached(&self, ahead: usize) -> Code {
+        debug_assert_eq!(self.depth, 0);
+        // Frames relocate uninitialized items, which would misplace inherited ones.
+        debug_assert!(!self.held.iter().any(|h| matches!(h, Held::Uninitialized(_))));
+        Code {
+            held: self.held.clone(),
+            held_width: self.held_width,
+            attached: true,
+            ..self.nested_ahead(ahead)
         }
     }
 
