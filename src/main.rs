@@ -332,6 +332,10 @@ fn run() -> Result<ExitCode> {
         Ok(v) => v,
         Err(code) => return Ok(code),
     };
+    // ct.sym marks proprietary classes itself. javac 22 reads it for its own release too.
+    if versions.release.is_some_and(|r| r != versions.latest || r >= 22) {
+        lint.ignore_symbol_file = false;
+    }
     let mut invalid_roots = false;
     for root in module_options.roots.iter().flat_map(|s| s.split(',')) {
         if !matches!(root, "" | "ALL-SYSTEM" | "ALL-MODULE-PATH")
@@ -884,6 +888,7 @@ fn run() -> Result<ExitCode> {
         // Any round that found sources restarts with them, whatever it returned.
         let mut pending = libraries.take_sources();
         if pending.is_empty() {
+            lint.preview.flush_imports(usize::MAX);
             lint.preview.flush_warnings();
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
             lint.print_counts();

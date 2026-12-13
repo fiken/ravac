@@ -234,6 +234,112 @@ public class P<T extends Unsafe> implements SignalHandler {
     }
 }
 
+/// javac resolves a file's imports after it enters all classes and before it completes the
+/// file's first class. Import warnings count against `-Xmaxwarns`, and `--release` keeps them
+/// with `-XDignore.symbol.file`.
+#[test]
+fn proprietary_import_warnings_follow_enter() {
+    const UNSAFE: &str = "import sun.misc.Unsafe;\n";
+    let a = (
+        "A.java",
+        "import sun.misc.Unsafe;\nclass A { Unsafe u = Unsafe.getUnsafe(); }\n",
+    );
+    let b = (
+        "B.java",
+        "import sun.misc.Signal;\nclass B { Signal s = new Signal(\"INT\"); }\n",
+    );
+    let many = (
+        "T.java",
+        "import sun.misc.Unsafe;\nimport com.sun.nio.file.ExtendedOpenOption;\nclass T { Unsafe u = Unsafe.getUnsafe(); Object o = ExtendedOpenOption.NOSHARE_READ; sun.misc.SignalHandler h; sun.reflect.ReflectionFactory f; }\n",
+    );
+    let missing_super = format!("{UNSAFE}class T extends Missing {{ }}\n");
+    let missing_member = format!("{UNSAFE}class T {{ Missing m() {{ return null; }} }}\n");
+    let duplicate = format!("{UNSAFE}class T {{ }}\nclass T {{ }}\n");
+    let misplaced = format!("{UNSAFE}public class Other {{ }}\n");
+    let later = "import sun.misc.Signal;\nclass V extends Absent { }\n";
+    let cyclic = format!("{UNSAFE}class A extends B {{ }}\nclass B extends A {{ }}\n");
+    let unresolved = "import sun.misc.Unsafe;\nimport sun.misc.Nope;\nimport sun.nope.Unsafe;\nimport static sun.misc.Unsafe.getUnsafe;\nimport static sun.misc.Nope.*;\nimport sun.misc.Signal;\nclass T { }\n";
+    let preview = "import com.sun.source.tree.DeconstructionPatternTree;\nimport static com.sun.source.tree.DeconstructionPatternTree.*;\nclass T { DeconstructionPatternTree t; }\n";
+    let cases: &[(&[(&str, &str)], &[&[&str]])] = &[
+        (
+            &[(
+                "T.java",
+                "import com.sun.source.tree.StringTemplateTree;\nclass T { }\n",
+            )],
+            &[&[], &["-Werror"]],
+        ),
+        (
+            &[a, b],
+            &[
+                &["-XDcompilePolicy=byfile", "-Xmaxwarns", "1"],
+                &["-Xlint:all", "-Werror", "-Xmaxwarns", "1"],
+                &["-Xlint:all", "-Werror", "-Xmaxwarns", "2"],
+                &["-Xlint:all", "-Werror"],
+            ],
+        ),
+        (&[("T.java", &missing_super)], &[&[], &["-Werror"]]),
+        (&[("T.java", &missing_member)], &[&[]]),
+        (&[("T.java", &duplicate)], &[&[]]),
+        (&[("T.java", &misplaced)], &[&[]]),
+        (&[("T.java", &missing_super), ("V.java", later)], &[&[]]),
+        (&[("T.java", &cyclic)], &[&[]]),
+        (&[("T.java", unresolved)], &[&[]]),
+        (
+            &[
+                a,
+                (
+                    "B.java",
+                    "import sun.misc.Signal;\nclass B { Missing m; Signal s = new Signal(\"INT\"); }\n",
+                ),
+                (
+                    "C.java",
+                    "import sun.misc.SignalHandler;\nimport static sun.misc.Unsafe.nope;\nclass C { SignalHandler h = SignalHandler.SIG_DFL; }\n",
+                ),
+            ],
+            &[&[]],
+        ),
+        (&[("T.java", preview)], &[&["--release", "20"]]),
+        (
+            &[(
+                "T.java",
+                "import sun.misc.Unsafe;\nclass T { int m() { } }\n",
+            )],
+            &[&[], &["-Werror"]],
+        ),
+        (
+            &[many],
+            &[
+                &["--release", "17", "-XDignore.symbol.file=false"],
+                &["--release", "11", "-XDignore.symbol.file"],
+                &["--release", "21", "-XDignore.symbol.file"],
+                &["-source", "17", "-XDignore.symbol.file"],
+            ],
+        ),
+    ];
+    for (index, (sources, flag_sets)) in cases.iter().enumerate() {
+        let workspace = Workspace::new(&format!("proprietary_enter_{index}"));
+        for (path, source) in *sources {
+            std::fs::write(workspace.0.join(path), source).unwrap();
+        }
+        for flags in *flag_sets {
+            let run = |mut compiler: std::process::Command| {
+                let output = compiler
+                    .current_dir(&workspace.0)
+                    .args(["-XDrawDiagnostics", "-d", "out"])
+                    .args(*flags)
+                    .args(sources.iter().map(|(path, _)| path))
+                    .output()
+                    .unwrap();
+                (
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                )
+            };
+            assert_eq!(run(ravac()), run(jdk("javac")), "case {index} {flags:?}");
+        }
+    }
+}
+
 #[test]
 fn interfaces_do_not_inherit_protected_object_methods() {
     compare_diagnostics(

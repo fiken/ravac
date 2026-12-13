@@ -449,6 +449,15 @@ impl SourceWarnings {
         std::mem::ManuallyDrop::into_inner(this).events
     }
 
+    /// Resolves the single-type imports alone, for a round that stops before `check_used_types`.
+    pub(super) fn check_imports(&mut self, classes: &Classes<'_>) {
+        for (name, offset) in std::mem::take(&mut self.preview_imports) {
+            if proprietary(classes, &name) {
+                self.events.push(proprietary_use(classes, &name, offset, None));
+            }
+        }
+    }
+
     pub fn check_used_types(
         &mut self,
         classes: &Classes<'_>,
@@ -469,7 +478,12 @@ impl SourceWarnings {
             if proprietary(classes, &name) {
                 self.events.push(proprietary_use(classes, &name, offset, None));
             }
-            if let Ok(Some(class)) = classes.find(&name) {
+            // javac suppresses the preview lint in imports. The error remains.
+            if classes.historical_signatures()
+                && let Ok(Some(class)) = classes.find(&name)
+                && super::preview::reflective(classes, &class.annotations, &class.name)
+                    == Some(false)
+            {
                 preview_type(class, offset);
             }
         }

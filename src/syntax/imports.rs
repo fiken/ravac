@@ -67,6 +67,17 @@ pub enum Check {
     ModuleNotRead(Option<String>, String),
 }
 
+impl Check {
+    /// Whether javac reports the error once the file's first class is complete, not while it
+    /// resolves the import.
+    pub fn deferred(&self) -> bool {
+        matches!(
+            self,
+            Check::Conflict(..) | Check::DeclaredHere(_) | Check::Static { .. } | Check::Package(_)
+        )
+    }
+}
+
 pub(super) fn access_through_message(classes: &Classes, c: &str, owner: &str, raw: bool) -> String {
     let name = classes.qualified_name(c);
     let owner = classes.qualified_name(owner);

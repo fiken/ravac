@@ -246,6 +246,11 @@ impl<'a> Schedule<'a> {
         }
     }
 
+    /// Counts warnings printed before the schedule against `-Xmaxwarns`.
+    pub fn count_warnings(&mut self, count: usize) {
+        self.warnings += count;
+    }
+
     pub fn entered(&mut self, entries: Vec<Located>) {
         for (_, pos, text) in entries {
             self.report(Message {

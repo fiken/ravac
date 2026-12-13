@@ -169,6 +169,7 @@ impl<'u> Entered<'u> {
                 }
             }
         }
+        let name_clashes = !name_errors.is_empty();
         if binary.compiler_level >= 25 {
             type_errors.append(&mut name_errors);
         }
@@ -182,6 +183,11 @@ impl<'u> Entered<'u> {
             name_errors.sort_by_key(|(file, offset, _)| (*file, *offset));
             diagnostics.append(&mut name_errors);
         }
+        let entered_classes = if name_clashes {
+            diagnostics.len()
+        } else {
+            type_enter_count
+        };
         let emit_descriptor =
             binary.source_output.is_none() && module.is_some_and(|m| m.emit_descriptor);
         let module_constants = module.is_some_and(|m| m.unit.declaration.annotated);
@@ -215,6 +221,7 @@ impl<'u> Entered<'u> {
             syntax::missing::resolve_access(&mut checks.enter_issues, &classes)?;
         }
         let enter_issues = enter_issues && source_checks.iter().any(|c| !c.enter_issues.is_empty());
+        lint.preview.completion_errors = (entered_classes, usize::MAX);
         let mut header_errors = Vec::new();
         // With missing types, javac reports duplicates among the member signatures in MemberEnter.
         let mut member_duplicates = Vec::new();
@@ -300,6 +307,14 @@ impl<'u> Entered<'u> {
             }
         }
         let mut import_errors = Vec::new();
+        let deferred_imports: HashSet<_> = source_checks
+            .iter()
+            .enumerate()
+            .flat_map(|(file, checks)| {
+                let deferred = checks.imports.iter().filter(|(_, check)| check.deferred());
+                deferred.map(move |(offset, _)| (file, *offset))
+            })
+            .collect();
         let mut body_issues = 0..0;
         let mut body_anchored = false;
         // Signature errors of local class members by position, with the class body where javac's
@@ -451,6 +466,7 @@ impl<'u> Entered<'u> {
                     diagnostics.splice(slot..slot, own);
                 }
                 diagnostics.append(&mut imports);
+                lint.preview.completion_errors.1 = diagnostics.len();
                 let before = diagnostics.len();
                 annotation::attribute(
                     &source_checks,
@@ -544,6 +560,14 @@ impl<'u> Entered<'u> {
                         diagnostics.extend(invalid_bounds(&classes));
                     }
                     let module_errors = module_report.map_or(&[][..], |r| &r.errors);
+                    lint.import_warnings(
+                        &mut warnings,
+                        &classes,
+                        draw_diagnostics,
+                        &diagnostics,
+                        &deferred_imports,
+                        &located,
+                    );
                     let status = print_diagnostics(&diagnostics, module_errors, &[], lint);
                     classes.report_annotation_members(draw_diagnostics, lint);
                     classes.report_unknown_targets(
@@ -701,6 +725,14 @@ impl<'u> Entered<'u> {
                     diagnostics.push(located(file, offset, msg));
                 }
             }
+            lint.import_warnings(
+                &mut warnings,
+                &classes,
+                draw_diagnostics,
+                &diagnostics,
+                &deferred_imports,
+                &located,
+            );
             let report = lint.report(
                 &mut warnings,
                 inputs,
@@ -818,6 +850,31 @@ impl<'u> Entered<'u> {
             }
             source.events.append(&mut classes.warnings.borrow_mut());
             source.resolve_suppressions(&units, &origins, file, &classes);
+        }
+        let imports = lint.warning_count;
+        lint.import_warnings(
+            &mut warnings,
+            &classes,
+            draw_diagnostics,
+            &diagnostics,
+            &deferred_imports,
+            &located,
+        );
+        // javac checks -Werror between Enter and Attr. Flow does not run after the error.
+        if lint.werror
+            && lint.warning_count > imports
+            && diagnostics.is_empty()
+            && errors.is_empty()
+            && module_report.is_none_or(|r| r.error_count() == 0)
+        {
+            diagnostics.push((
+                0,
+                0,
+                diagnostics::keys::Message::from(
+                    lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                )
+                .with_raw(&lint::warnings_error(true)),
+            ));
         }
         let before_attr = diagnostics.len();
         let has_bound_errors = !bound_errors.is_empty();

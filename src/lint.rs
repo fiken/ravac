@@ -1149,15 +1149,22 @@ impl Lint {
     }
 
     /// Reports proprietary classes in imports. javac resolves imports during Enter, before it
-    /// attributes any class.
+    /// attributes any class. `entered` holds the Enter errors so far and `deferred` the positions
+    /// of import errors javac reports after it resolves the file's imports.
     pub fn import_warnings(
         &mut self,
         sources: &mut [SourceWarnings],
         classes: &Classes<'_>,
         raw: bool,
+        entered: &[Located],
+        deferred: &HashSet<(usize, usize)>,
         located: impl Fn(usize, usize, String) -> Located,
     ) {
+        let (start, end) = self.preview.completion_errors;
+        let end = end.min(entered.len());
+        let start = start.min(end);
         for (file, source) in sources.iter_mut().enumerate() {
+            source.check_imports(classes);
             let SourceWarnings {
                 events, top_levels, ..
             } = source;
@@ -1169,14 +1176,21 @@ impl Lint {
                 .collect();
             imports.sort_by_key(|e| e.offset);
             for event in imports {
+                let slot = entered[start..end]
+                    .iter()
+                    .position(|d| {
+                        (d.0, d.1) > (file, event.offset)
+                            || d.0 == file && deferred.contains(&(d.0, d.1))
+                    })
+                    .map_or(end, |i| start + i);
                 let Some(message) = event.kind.message(classes, raw) else {
                     continue;
                 };
                 self.expected.report(Some("compiler.warn.sun.proprietary"));
                 if self.warning_count < self.warning_limit.0 {
                     self.preview
-                        .warnings
-                        .push(located(file, event.offset, message).2.text);
+                        .imports
+                        .push((slot, located(file, event.offset, message).2.text));
                 }
                 self.warning_count += 1;
             }

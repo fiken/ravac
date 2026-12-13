@@ -219,11 +219,13 @@ pub fn print_diagnostics(
         .take(lint.error_limit.0)
         .enumerate()
     {
+        lint.preview.flush_imports(index);
         if index == leading {
             lint.preview.flush_warnings();
         }
         diagnosticln!("{message}");
     }
+    lint.preview.flush_imports(usize::MAX);
     lint.preview.flush_warnings();
     let shown = diagnostics.len().min(lint.error_limit.0);
     for message in errors.iter().take(lint.error_limit.0 - shown) {

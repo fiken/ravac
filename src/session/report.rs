@@ -182,27 +182,6 @@ impl<'c, 'd> Bodies<'c, 'd> {
         }
         let has_paren_errors = diagnostics.len() != before_parens;
         let module_errors = module_report.map_or(0, module::Report::error_count);
-        let imports = lint.warning_count;
-        lint.import_warnings(&mut warnings, &classes, draw_diagnostics, &located);
-        // javac checks -Werror between Enter and Attr.
-        if lint.werror
-            && lint.warning_count > imports
-            && before_attr == 0
-            && module_errors == 0
-            && errors.is_empty()
-        {
-            diagnostics.insert(
-                0,
-                (
-                    0,
-                    0,
-                    diagnostics::keys::Message::from(
-                        lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
-                    )
-                    .with_raw(&lint::warnings_error(true)),
-                ),
-            );
-        }
         let before = lint.warning_count;
         classes.report_annotation_members(draw_diagnostics, lint);
         classes.report_unknown_targets(
@@ -310,9 +289,17 @@ impl<'c, 'd> Bodies<'c, 'd> {
         if let Some(mut schedule) = schedule {
             let entered = before_attr.min(diagnostics.len());
             let leading = lint.preview.leading_errors.min(entered);
-            schedule.entered(diagnostics.drain(..leading).collect());
+            let import_warnings = lint.preview.imports.len();
+            schedule.count_warnings(import_warnings);
+            for (i, diagnostic) in diagnostics.drain(..entered).enumerate() {
+                lint.preview.flush_imports(i);
+                if i == leading {
+                    lint.preview.flush_warnings();
+                }
+                schedule.entered(vec![diagnostic]);
+            }
+            lint.preview.flush_imports(usize::MAX);
             lint.preview.flush_warnings();
-            schedule.entered(diagnostics.drain(..entered - leading).collect());
             schedule.messages(
                 erasure_errors.into_iter().map(|(_, error)| error).collect(),
                 &warnings,
@@ -329,8 +316,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 .iter()
                 .filter(|((_, _, m), _)| !m.is_error() && !m.is_note())
                 .count();
-            lint.warning_count -=
-                count + report.flow_warnings.len() + report.warn_warnings.len() + listener_warnings;
+            lint.warning_count -= import_warnings
+                + count
+                + report.flow_warnings.len()
+                + report.warn_warnings.len()
+                + listener_warnings;
             schedule.listeners(report.listeners, &warnings);
             schedule.messages(report.warnings, &warnings, Phase::Attr, false);
             schedule.messages(report.flow_warnings, &warnings, Phase::Flow, false);
@@ -401,6 +391,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
         let leading = lint.preview.leading_errors.min(entered_issues);
         for (i, (_, _, message)) in diagnostics.iter().enumerate() {
+            lint.preview.flush_imports(i);
             if i == leading {
                 lint.preview.flush_warnings();
             }
@@ -409,6 +400,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             diagnosticln!("{message}");
         }
+        lint.preview.flush_imports(usize::MAX);
         lint.preview.flush_warnings();
         if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
             let _ = report.print(lint);

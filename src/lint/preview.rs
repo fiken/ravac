@@ -81,6 +81,11 @@ pub(crate) struct Diagnostics {
     pub warnings: Vec<String>,
     /// Errors reported before `warnings`, from member declarations entered before the warnings.
     pub leading_errors: usize,
+    /// Proprietary import warnings, each with the number of Enter errors reported before it.
+    pub imports: Vec<(usize, String)>,
+    /// Enter errors javac reports while it completes classes: after it enters them all, and
+    /// before it attributes annotations and bodies. It resolves a file's imports in between.
+    pub completion_errors: (usize, usize),
     reported: BTreeSet<PathBuf>,
     deferred: BTreeSet<PathBuf>,
     verbose: bool,
@@ -96,6 +101,14 @@ impl Diagnostics {
             self.reported.insert(path.into());
         } else {
             self.deferred.insert(path.into());
+        }
+    }
+
+    /// Prints the import warnings that precede the Enter error at index `errors`.
+    pub fn flush_imports(&mut self, errors: usize) {
+        let ready = self.imports.partition_point(|(slot, _)| *slot <= errors);
+        for (_, warning) in self.imports.drain(..ready) {
+            diagnosticln!("{warning}");
         }
     }
 
