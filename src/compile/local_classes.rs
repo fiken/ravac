@@ -93,10 +93,23 @@ impl<'a> Context<'a, '_> {
         if let Some(anon) = &host.anonymous {
             anon.compiled.set(true);
         }
-        let group = &self.classes.local_groups[host.name.as_str()];
+        let mut group = self.classes.local_groups[host.name.as_str()].clone();
+        // A static local class can use classes that the method declaring it declared earlier.
+        group.sort_by_cached_key(|member| {
+            let mut statics = 0;
+            let mut class = *member;
+            while class.name != host.name {
+                statics += usize::from(class.local.is_some());
+                match class.enclosing.as_deref().map(|e| self.classes.get(e)) {
+                    Some(Ok(outer)) => class = outer,
+                    _ => break,
+                }
+            }
+            statics
+        });
         let mut ends = Vec::with_capacity(group.len());
         let base = self.diagnostics.as_ref().map_or(0, |d| d.len());
-        for member in group {
+        for member in &group {
             let output = compile(member, self.classes, self.diagnostics.as_deref_mut())?;
             if member.anonymous.is_some() {
                 anonymous = output;
@@ -111,7 +124,7 @@ impl<'a> Context<'a, '_> {
             ends.push(self.diagnostics.as_ref().map_or(0, |d| d.len()));
         }
         if let Some(diagnostics) = self.diagnostics.as_deref_mut() {
-            inline_member_diagnostics(group, base, &ends, diagnostics);
+            inline_member_diagnostics(&group, base, &ends, diagnostics);
         }
         if self.probing_types {
             return Ok(anonymous);

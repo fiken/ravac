@@ -649,6 +649,88 @@ public class Main {
 }
 
 #[test]
+fn local_records_cannot_create_inner_classes_of_the_enclosing_body() {
+    let mut cases = vec![];
+    for (host, start, end) in [
+        ("anonymous", "new B() {", "}.q()"),
+        ("local", "class L {", "} new L().q()"),
+    ] {
+        for (kind, class) in [
+            ("record", "record R() { Object h() { return new Q(); } }"),
+            ("enum", "enum R { X; Object h() { return new Q(); } }"),
+            ("interface", "interface R { default Object h() { return new Q(); } }"),
+            ("subclass", "record R() { Object h() { class T extends Q { } return new T(); } }"),
+            ("lambda", "record R() { Supplier<Q> h() { return () -> new Q(); } }"),
+            ("nested", "record R() { Object h() { return new B() { Object q() { return new Q(); } }; } }"),
+            ("member", "record R() { static class M { Object h() { return new Q(); } } }"),
+        ] {
+            cases.push((
+                format!("{host}-{kind}"),
+                format!(
+                    "package demo; import java.util.function.Supplier;
+                    class Main {{ static class B {{ Object q() {{ return null; }} }}
+                        static void m(int p) {{ {start} int f = 9; Object q() {{
+                            class Q {{ public String toString() {{ return \"Q\" + p + f; }} }}
+                            {class}
+                            return null;
+                        }} {end}; }} }}"
+                ),
+            ));
+        }
+    }
+    let current = common::javac_major() >= 24;
+    for (name, source) in &cases {
+        // javac 25 reports the missing instance in `Lower`, or crashes.
+        if current {
+            let workspace = Workspace::new(name);
+            let file = workspace.0.join("Main.java");
+            fs::write(&file, source).unwrap();
+            let output = ravac().arg("-d").arg(&workspace.0).arg(&file).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{name}");
+        } else {
+            let errors = common::compare_diagnostics(name, &[("Main.java", source)], &[]);
+            assert!(errors.contains("non-static.cant.be.ref"), "{errors}");
+        }
+    }
+    let errors = common::compare_diagnostics(
+        "local-record-error-order",
+        &[(
+            "Main.java",
+            "class Main { void m() { new Object() { void h() {
+                int b = \"\";
+                record R(int q) { int h() { return \"\"; } class M { int z = \"\"; } }
+                int d = \"\";
+                class L { int y = \"\"; static class N { int z = \"\"; } }
+                int f = \"\";
+            } }; } }",
+        )],
+        &[],
+    );
+    assert!(errors.contains("7 errors"), "{errors}");
+    let output = common::compare_program(
+        "local-record-in-anonymous-class",
+        r#"package demo;
+public class Main {
+    static class B { Object q() { return "B"; } }
+    static Object m(int p) {
+        return new B() {
+            int f = 9;
+            Object q() {
+                record S(int s) { }
+                class Q { Object g() { return new R(new S(p + f)).h(); } record R(S s) { Object h() { return s; } } }
+                record T() { static Object t = new Object() { public String toString() { return "t" + new S(3); } }; }
+                return new Q().g() + "" + T.t;
+            }
+        }.q();
+    }
+    public static void main(String[] args) { System.out.println(m(1)); }
+}
+"#,
+    );
+    assert_eq!(output, b"S[s=10]tS[s=3]\n");
+}
+
+#[test]
 fn members_in_local_records_keep_captures_when_another_class_has_errors() {
     for (name, kind) in [
         ("record", "record R()"),
