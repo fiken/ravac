@@ -11,13 +11,6 @@ pub(super) fn full_version(home: &Path) -> Option<String> {
         .map(Into::into)
 }
 
-/// Update number of the JDK at `home`: 3 for `21.0.3`, 0 for `21`.
-pub(super) fn update(home: &Path) -> u8 {
-    full_version(home)
-        .and_then(|v| v.split(['.', '-', '+']).nth(2)?.parse().ok())
-        .unwrap_or(0)
-}
-
 pub(super) fn version(home: &Path) -> Result<u8> {
     let path = home.join("release");
     let data = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

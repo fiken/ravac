@@ -556,8 +556,6 @@ pub struct Libraries {
     pub emit_parameters: bool,
     pub debug: crate::classfile::DebugOptions,
     pub compiler_level: u8,
-    /// Update number of the emulated javac, such as 3 for 21.0.3.
-    pub compiler_update: u8,
     pub source_level: u8,
     pub target_level: u8,
     pub preview: bool,
@@ -700,7 +698,6 @@ impl Libraries {
             concat_mode: output.2,
             fail_complete: None,
             compiler_level: versions.latest,
-            compiler_update: versions.update,
             source_level: versions.source,
             target_level: versions.target,
             preview: versions.preview,
@@ -1082,7 +1079,6 @@ impl Libraries {
             emit_parameters: _,
             debug: _,
             compiler_level: _,
-            compiler_update: _,
             source_level: _,
             target_level: _,
             preview: _,
@@ -3796,10 +3792,6 @@ pub(crate) fn auxiliary_source(class: &str, file: &str) -> bool {
 /// Feature version of the JDK at `home`, from its `release` file.
 pub fn platform_version(home: &Path) -> Option<u8> {
     releases::version(home).ok()
-}
-
-pub fn platform_update(home: &Path) -> u8 {
-    releases::update(home)
 }
 
 pub fn platform_full_version(home: &Path) -> Option<String> {

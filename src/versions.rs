@@ -21,8 +21,6 @@ pub(crate) struct VersionOptions<'a> {
     /// Highest release the emulated javac accepts: the version of the JDK in
     /// `JAVA_HOME`, capped at `CURRENT`, or `CURRENT` without a readable JDK.
     pub latest: u8,
-    /// Update number of that JDK, such as 3 for 21.0.3.
-    pub update: u8,
     source: Option<(u8, &'a str)>,
     target: Option<(u8, &'a str)>,
     release: Option<u8>,
@@ -38,8 +36,6 @@ pub(crate) struct Versions {
     pub preview: bool,
     /// Release of the emulated javac; preview features belong to this release.
     pub latest: u8,
-    /// Update number of the emulated javac.
-    pub update: u8,
 }
 
 fn name(version: u8) -> String {
@@ -54,7 +50,6 @@ impl<'a> VersionOptions<'a> {
     pub fn new(platform: Option<u8>) -> Self {
         Self {
             latest: platform.map_or(CURRENT, |v| v.clamp(8, CURRENT)),
-            update: 0,
             source: None,
             target: None,
             release: None,
@@ -249,7 +244,6 @@ impl<'a> VersionOptions<'a> {
             release: self.release,
             preview: self.preview,
             latest: self.latest,
-            update: self.update,
         })
     }
 }

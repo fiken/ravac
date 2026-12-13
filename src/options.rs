@@ -158,13 +158,9 @@ impl<'a> Options<'a> {
         let mut concat_mode = None;
         let mut fail_complete = None;
         let mut expected = diagnostics::keys::ExpectedKeys::default();
-        let java_home = env::var_os("JAVA_HOME");
-        let java_home = java_home.as_deref().map(Path::new);
-        let java_version = java_home.and_then(classpath::platform_version);
-        let mut versions = versions::VersionOptions::new(java_version);
-        if java_version == Some(versions.latest) {
-            versions.update = java_home.map_or(0, classpath::platform_update);
-        }
+        let mut versions = versions::VersionOptions::new(
+            env::var_os("JAVA_HOME").and_then(|home| classpath::platform_version(Path::new(&home))),
+        );
         let mut stop = phases::StopPolicy::new(versions.latest);
         let mut policy = None;
         let mut explicit_system = false;
