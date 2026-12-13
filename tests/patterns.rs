@@ -534,6 +534,92 @@ fn blank_locals_after_wide_bindings_are_unassigned_at_their_slots() {
 }
 
 #[test]
+fn case_bindings_in_slots_of_blank_case_locals_stay_assigned() {
+    let src = r#"package demo;
+        class Main {
+            record P(Object a, Integer b) {}
+            record Dd(double d, String s) {}
+            record W(long l, double d, Object q) {}
+            record R(int a) {}
+            static long blank(Object o, Object p) {
+                long h = 0;
+                switch (o) {
+                    case P(Object a, Integer i):
+                        Object z;
+                        if (h > 0) z = p; else z = o;
+                        h++;
+                        break;
+                    case Dd(double d, String s):
+                        h += s.length();
+                        break;
+                    default:
+                        h += 7;
+                }
+                return h;
+            }
+            static long wide(Object o) {
+                long h = 0;
+                switch (o) {
+                    case W(long l, double d, Object q):
+                        int b = 3;
+                        h += b + l;
+                        break;
+                    case Long n:
+                        h += n;
+                        break;
+                    case String s:
+                        h += s.length();
+                        break;
+                    default:
+                        h += 7;
+                }
+                return h;
+            }
+            static int nested(int k, Object o) {
+                int h = k;
+                switch (k) {
+                    case 6:
+                        int a = 1;
+                    case 9:
+                        switch (o) {
+                            case Integer p:
+                                long b;
+                                break;
+                            case R(int p) when p > 2:
+                                h += p;
+                                break;
+                            case R(int p):
+                                int c = 4;
+                            case null, default:
+                                h++;
+                        }
+                }
+                return h;
+            }
+            static int argument(int k, Object o) {
+                return Math.max(k, switch (k) { case 1 -> 2; default -> 3; }) + switch (o) {
+                    case W(long l, double d, Object q):
+                        int b;
+                        if (k > 1) b = 3; else b = 4;
+                        yield b + (int) l;
+                    case Long n:
+                        yield (int) (long) n;
+                    case String s:
+                        yield s.length();
+                    default:
+                        yield 7;
+                };
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { new P(1, 2), new Dd(1, "xy"), new W(4, 2, "q"), 5L, "abc", 'c', 8, new R(1), new R(3) })
+                    System.out.print(blank(o, o) + " " + wide(o) + " " + nested(6, o) + " " + nested(9, o) + " "
+                        + argument(1, o) + " " + argument(2, o) + ", ");
+            }
+        }"#;
+    compare_program("pattern-bindings-in-blank-slots", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (

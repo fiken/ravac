@@ -9,6 +9,9 @@ pub(super) struct BlankLocals {
     scopes: Vec<(Scope, Option<usize>)>,
     removed: Vec<std::ops::Range<usize>>,
     stores: Vec<(usize, usize)>,
+    /// Case entries and the first slot of their bindings, which the dispatch may have stored in
+    /// slots of earlier cases' blank locals.
+    entries: Vec<(usize, usize)>,
     /// `goto`s over blank code that javac does not emit.
     jumps: Vec<usize>,
 }
@@ -39,6 +42,8 @@ impl BlankLocals {
         );
         self.stores
             .extend(other.stores.into_iter().map(|(pc, slot)| (base + pc, slot)));
+        self.entries
+            .extend(other.entries.into_iter().map(|(pc, slot)| (base + pc, slot)));
         self.jumps
             .extend(other.jumps.into_iter().map(|pc| base + pc));
     }
@@ -226,6 +231,15 @@ impl ControlFlow<'_> {
 }
 
 impl BlankLocals {
+    /// Whether `slot` belongs to the switch whose case starts at `pc`. Its frame there holds only
+    /// the bindings of that case.
+    fn binds(&self, pc: usize, slot: usize) -> bool {
+        let at = self.entries.partition_point(|&(entry, _)| entry < pc);
+        self.entries
+            .get(at)
+            .is_some_and(|&(entry, first)| entry == pc && first <= slot)
+    }
+
     fn ranges(
         &self,
         flow: &ControlFlow<'_>,
@@ -257,7 +271,7 @@ impl BlankLocals {
             let (unassigned, _) = flow.trace(roots, range, |pc| stores.contains(&pc));
             if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
-                    if (pc == end || unassigned[pc - start])
+                    if (pc == end || unassigned[pc - start] && !self.binds(pc, frame_slot))
                         && let Some(local) = frame_entry(&frame.locals, frame_slot)
                         && !frame.uninitialized.iter().any(|(index, _)| *index == local)
                     {
@@ -387,6 +401,11 @@ impl Code {
         self.blanks.jumps.push(jump);
     }
 
+    /// Marks a case entry whose pattern bindings start at `first_slot`.
+    pub fn case_entry(&mut self, first_slot: usize) {
+        self.blanks.entries.push((self.position(), first_slot));
+    }
+
     pub fn blank_store(&mut self, slot: usize) {
         self.blanks.stores.push((self.position(), slot));
     }
@@ -428,6 +447,7 @@ impl Code {
         self.folded.retain(|&(at, ..)| at < start);
         self.fixed.retain(|&pc| pc <= start);
         self.resolved.retain(|&pc| pc < start);
+        self.blanks.entries.retain(|&(pc, _)| pc <= start);
         self.dead_jumps.retain(|&pc| pc < start);
         let displaced = self.landing.0 > start;
         for landing in [&mut self.landing, &mut self.previous_landing] {
@@ -833,6 +853,9 @@ impl Code {
         }
         self.fixed.retain(|&pc| pc <= jump);
         self.resolved.retain(|&pc| pc < jump);
+        for (pc, _) in &mut self.blanks.entries {
+            *pc = (*pc).min(jump);
+        }
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
         self.debug.settle_line(jump);
@@ -1140,6 +1163,9 @@ impl BlankLocals {
             *end = map(*end);
         }
         for (pc, _) in &mut self.stores {
+            *pc = map(*pc);
+        }
+        for (pc, _) in &mut self.entries {
             *pc = map(*pc);
         }
         for pc in &mut self.jumps {

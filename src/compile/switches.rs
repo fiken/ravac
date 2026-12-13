@@ -1914,6 +1914,9 @@ impl Context<'_, '_> {
             self.code.land_switch(&arm.switch_edges, locals);
         }
         self.land_all(arm.jumps)?;
+        if !arm.bindings.is_empty() {
+            self.code.case_entry(first_slot);
+        }
         self.truncate_locals(base);
         if !shared.is_empty() {
             // Dispatch placed pattern bindings immediately after the selector.
