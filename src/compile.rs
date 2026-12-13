@@ -9444,22 +9444,20 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             declared_left.clone()
         };
+        let mut erased = false;
         let (mut left, declared_right) =
             self.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
-                let erased = match left_read {
-                    Some(read) if right.reference() => Some(read.descriptor),
-                    Some(read) => {
+                if let Some(read) = left_read {
+                    if !right.reference() {
                         ctx.coerce_read(&read, left)?;
-                        None
+                    } else if !failed_left {
+                        // javac leaves the read uncast below the right operand.
+                        erased = true;
+                        return Ok(read.descriptor);
                     }
-                    None => None,
-                };
+                }
                 if failed_left {
                     return Ok(left.clone());
-                }
-                // The read keeps its erased type on the stack.
-                if let Some(erased) = erased {
-                    return Ok(erased);
                 }
                 let left = if equality && right.reference() {
                     left.clone()
@@ -9468,6 +9466,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 };
                 Ok(ctx.promote_left(&left, right))
             })?;
+        if erased {
+            left = declared_left.clone();
+        }
         if declared_right == Type::Void {
             self.report_body_error(site.right, BodyError::VoidNotAllowed)?;
         }

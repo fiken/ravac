@@ -431,6 +431,45 @@ fn equality_operands_follow_javacs_comparison_kinds() {
 }
 
 #[test]
+fn comparisons_of_generic_reads_check_their_declared_types() {
+    compare_diagnostics(
+        "generic-read-comparisons",
+        &[(
+            "M.java",
+            r#"import java.util.*;
+class M {
+    static class Box<T> { T v; T get() { return v; } }
+    enum E { A } enum G { B }
+    static <T> T id(T t) { return t; }
+    static boolean lists(List<String> a, List<Integer> b) { return a.get(0) == b.get(0); }
+    static boolean maps(Map<String, Long> m, Integer i) { return m.get("k") != i; }
+    static void f(Box<String> b, Box<Integer> i, Box<E> e, Box<int[]> ia, Box<? extends Number> w, List<String> ls, List<Integer> li, Object o, boolean q) {
+        boolean r = id(b.v) == i.v;
+        r = b.v == 1;
+        r = b.v < i.v;
+        r = b.v == (q ? i.v : i.get());
+        r = id(ls) == li;
+        r = e.v == G.B;
+        r = ia.v == b.v;
+        r = ia.v == null;
+        r = w.v == b.v;
+        r = w.v == i.v;
+        r = w.v == 1;
+        r = (b.v = "s") == i.v;
+        r = i.v == (Runnable) o;
+        r = b.v == (Runnable) o;
+        r = b.v == switch (1) { default -> { try { yield i.v; } finally { } } };
+        if (id(b.v) == i.v) {}
+        while (b.v != i.v) {}
+        String s = "" + (b.v == i.v);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn casts_to_primitives_unbox_then_widen() {
     compare_diagnostics(
         "primitive-cast-unboxing",
