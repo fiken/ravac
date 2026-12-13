@@ -314,6 +314,15 @@ struct MethodType {
 }
 
 impl<'e> Solver<'_, '_, 'e> {
+    /// Records that the variables from `first` on are declared in a class file, if `owner` is.
+    fn mark_binary(&mut self, first: usize, owner: &Class) {
+        if owner.source.is_none() {
+            for i in first..self.vars.len() {
+                self.vars[i].binary = true;
+            }
+        }
+    }
+
     /// Introduces inference variables for the type parameters of `method`, a member
     /// of `owner` accessed through `receiver`, and returns its type in their terms.
     fn method_type(
@@ -334,6 +343,7 @@ impl<'e> Solver<'_, '_, 'e> {
             owner.erroneous_formals(Some(method)),
             &types::ScopedBounds::method(self.classes, owner, method, receiver),
         )?;
+        self.mark_binary(first, owner);
         let traced = self.trace.is_some()
             && (self.classes.where_clauses || self.classes.disambiguate_tvars);
         if (traced || self.origins.is_some())

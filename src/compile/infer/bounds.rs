@@ -5,6 +5,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(super) struct Var {
     pub(super) diamond_parameter: bool,
+    /// Declared in a class file.
+    pub(super) binary: bool,
     pub(super) name: String,
     pub(super) eq: Bounds,
     pub(super) upper: Bounds,

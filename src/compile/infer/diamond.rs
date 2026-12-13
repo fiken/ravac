@@ -80,7 +80,7 @@ impl ReturnedDiamond {
                 .iter()
                 .zip(&signature.params)
                 .try_for_each(|(arg, param)| {
-                    let arg = solver.lift(arg)?;
+                    let arg = solver.lift(arg, false)?;
                     solver.argument_compatible(&arg, param).ok()
                 });
         let raw = std::mem::replace(&mut solver.unchecked, unchecked);
@@ -763,6 +763,7 @@ impl<'e> Solver<'_, '_, 'e> {
             None => Bindings::default(),
         };
         types::bind_local_scope(owner, &mut outer_vars);
+        let first = self.vars.len();
         let class_vars = self.fresh(
             &class_formals,
             &outer_vars,
@@ -814,6 +815,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 params.push(map_variables(t, &|name, _| class_vars.get(name).cloned()));
             }
         }
+        self.mark_binary(first, owner);
         Some(MethodType {
             params,
             result,

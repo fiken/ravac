@@ -1927,3 +1927,57 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn ambiguous_calls_with_undetermined_arguments_do_not_fail_the_enclosing_call() {
+    compare_diagnostics(
+        "undetermined-ambiguous-nested-calls",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.stream.*;
+class T {
+    static <V> V attr(String k) { return null; }
+    static int f(String s) { return 0; }
+    static <E> List<E> f(List<E> s) { return null; }
+    static <T> void g(T t) {}
+    void m() {
+        g(f(attr("s")));
+        Optional.of(f(attr("s"))).get();
+        Stream.of(f(attr("s"))).toList();
+        List.of("a").stream().collect(Collectors.groupingBy(
+            e -> e.lengthx(), Collectors.mapping(e -> e, Collectors.toList())));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+/// javac drops a variable equivalent to another one from the enclosing inference, but takes
+/// no variable of a class file for equivalent to one of a source file.
+#[test]
+fn equivalent_variables_of_nested_calls_are_left_out_of_bound_errors() {
+    compare_diagnostics(
+        "equivalent-nested-variables",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <T> T keep(T t, int i) { return t; }
+    static <T> T id(T t) { return t; }
+    static <W> void fn(Function<? super Integer, ? extends W> f) {}
+    void m(Function<String, Integer> f) {
+        fn(keep(id(f), 1));
+        fn(keep(id(id(f)), 1));
+        fn(keep(Objects.requireNonNull(f), 1));
+        fn(Objects.requireNonNull(Objects.requireNonNull(f)));
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

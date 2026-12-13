@@ -747,13 +747,19 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
 
     /// The variables of `set` in the same node of javac's dependency graph as `a`.
     fn merged_node(&self, a: usize, set: &[usize]) -> Vec<usize> {
-        let reach = |v: usize| {
-            let mut order = vec![];
-            self.discover(v, set, &mut order);
-            order
-        };
-        let mut node = reach(a);
-        node.retain(|&b| reach(b).contains(&a));
+        let mut node = vec![];
+        self.discover(a, set, &mut node);
+        let mut dependent = vec![a];
+        let mut i = 0;
+        while let Some(&n) = dependent.get(i) {
+            for &v in &node {
+                if !dependent.contains(&v) && self.node_edge(v, n) {
+                    dependent.push(v);
+                }
+            }
+            i += 1;
+        }
+        node.retain(|b| dependent.contains(b));
         node
     }
 

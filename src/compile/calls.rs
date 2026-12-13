@@ -4597,7 +4597,19 @@ impl<'a> Context<'a, '_> {
                         } => originals,
                         _ => args,
                     };
-                    infer::undetermined_invocation(self, method, receiver_type, args).or(inferred)
+                    match infer::undetermined_invocation(self, method, receiver_type, args) {
+                        // The arguments are already typed on their own, and may not fit.
+                        Some(call)
+                            if self.accepts_inferred_arguments(
+                                actual,
+                                &call.params,
+                                call.expanded,
+                            )? =>
+                        {
+                            Some(call)
+                        }
+                        _ => inferred,
+                    }
                 }
             };
             if inferred.is_none()

@@ -1241,6 +1241,62 @@ fn calls_with_undetermined_arguments_select_the_overload_javac_selects() {
     );
 }
 
+#[test]
+fn undetermined_arguments_keep_their_enclosing_calls_applicable() {
+    compare_program(
+        "undetermined-argument-applicability",
+        r#"package demo;
+        import java.util.*;
+        import java.util.concurrent.CompletableFuture;
+        import java.util.function.*;
+        import java.util.stream.*;
+        public class Main {
+            static Object value = 7;
+            @SuppressWarnings("unchecked")
+            static <V> V attr(String k) { return (V) value; }
+            @SuppressWarnings("unchecked")
+            static <N extends Number> N num() { return (N) value; }
+            static <T> T id(T t) { return t; }
+            static <T> T first(T a, T b) { return a; }
+            static <T> List<T> lst(T t) { return Arrays.asList(t); }
+            static <A, R> R let(A a, Function<? super A, ? extends R> f) { return f.apply(a); }
+            static <A> A tap(A a, Consumer<? super A> f) { f.accept(a); return a; }
+            static <A> void pair(A a, List<A> l) { System.out.println(a + " " + l); }
+            interface Matcher<T> {}
+            static <T> Matcher<T> equalTo(T t) { return null; }
+            static <T> void assertThat(T a, Matcher<? super T> m) { System.out.println(a); }
+            static void o(Object x) { System.out.println(x); }
+            public static void main(String[] args) {
+                List<Integer> li = new ArrayList<>(List.of(1, 2));
+                List<String> ls = List.of("a");
+                Collections.fill(new ArrayList<>(li), attr("i"));
+                assertThat(num(), equalTo(attr("s")));
+                o(let(first(li, List.of()), x -> x.size()));
+                o(let(num(), x -> "a"));
+                var r = tap(num(), x -> o(x));
+                o(ls.stream().reduce(num(), (a, b) -> a, (a, b) -> a));
+                o(CompletableFuture.completedFuture(1)
+                    .thenCombine(CompletableFuture.completedFuture(num()), (x, y) -> "s").join());
+                pair(num(), List.of());
+                o(Collections.max(lst(id(attr("i")))));
+                o(lst(Collections.max(lst(id(attr("i"))))).get(0));
+                o(let(let("a", wid(x -> 1)), id(y -> y)));
+                o(let(let("a", wid(x -> 1)), y -> y));
+                Collector<? super String, ?, ?> c = first(
+                    sorted(Comparator.reverseOrder()), Collectors.groupingBy((String x) -> "k"));
+                o(ls.stream().collect(c));
+            }
+            static <X extends Function<? super String, ? extends Integer>> X wid(X x) { return x; }
+            static <T> Collector<T, ?, List<T>> sorted(Comparator<? super T> c) {
+                return Collectors.toList();
+            }
+            static <T> Collector<T, ?, List<T>> sorted(Predicate<? super T> p) {
+                return Collectors.filtering(p, Collectors.toList());
+            }
+        }"#,
+    );
+}
+
 /// javac itself overflows its stack somewhere above 1,400 calls, depending on the JIT.
 #[test]
 fn long_call_chains_and_deep_expressions_fit_on_the_stack() {
