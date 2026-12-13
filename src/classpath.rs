@@ -860,6 +860,8 @@ pub struct Libraries {
     unusable_modules: Vec<(&'static str, PathBuf)>,
     /// The errors that make javac stop once it has resolved the modules.
     pub module_failure: Option<crate::module::Report>,
+    /// The error for a class path archive that javac cannot enter sources with.
+    pub unusable: Option<String>,
     system_count: usize,
     /// Entries of the system and of the modules on the module path. The class path follows.
     module_count: usize,
@@ -1010,6 +1012,7 @@ impl Libraries {
             modules,
             unusable_modules,
             module_failure: None,
+            unusable: None,
             emit_parameters: output.0,
             debug: output.1,
             concat_mode: output.2,
@@ -1447,6 +1450,7 @@ impl Libraries {
             modules: _,
             unusable_modules: _,
             module_failure: _,
+            unusable: _,
             system_count: _,
             module_count: _,
             class_path_hidden: _,

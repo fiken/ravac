@@ -308,6 +308,7 @@ impl Context<'_, '_> {
         selector: &Type,
         expr: &Expr,
         known: Option<Constant>,
+        start: usize,
         offset: usize,
     ) -> Result<Option<(Key, Type)>> {
         if matches!(expr, Expr::Null) && selector.reference() {
@@ -377,7 +378,7 @@ impl Context<'_, '_> {
             )
             && self.convertible(&value.ty(), selector, true)?
         {
-            self.check_primitive_pattern_feature(offset, false);
+            self.check_primitive_pattern_feature(start, false);
             if target == &value.ty() {
                 let key = match value {
                     Constant::Bool(n) => Key::Boolean(*n),
@@ -420,8 +421,24 @@ impl Context<'_, '_> {
             }
             None => {
                 let reported = self.diagnostic_count();
-                let ty = self.expr(expr)?;
+                let functional = matches!(
+                    expr,
+                    Expr::Lambda(..) | Expr::MethodReference(..) | Expr::ArrayConstructor(..)
+                );
+                let ty = if functional {
+                    self.target_expr(expr, selector)?
+                } else {
+                    self.expr(expr)?
+                };
                 if self.discard_failed_value(expr, &ty) {
+                    if enum_selector {
+                        self.case_error(
+                            offset,
+                            BodyError::MethodDeclaration(
+                                "compiler.err.enum.label.must.be.enum.constant".into(),
+                            ),
+                        )?;
+                    }
                     return Ok(None);
                 }
                 self.discard(&ty);
@@ -435,7 +452,7 @@ impl Context<'_, '_> {
                         && let Some(value) = found.field.constant.get()
                     {
                         let value = Constant::from_field(value, &found.field.ty);
-                        return self.case_key(selector, expr, Some(value), offset);
+                        return self.case_key(selector, expr, Some(value), start, offset);
                     }
                     return Ok(None);
                 }
@@ -463,7 +480,7 @@ impl Context<'_, '_> {
                     printer.print(&ty),
                     printer.print(selector)
                 );
-                self.case_error(offset, BodyError::MethodDeclaration(message))?;
+                self.case_error(start, BodyError::MethodDeclaration(message))?;
                 return Ok(None);
             } else {
                 "compiler.err.pattern.or.enum.req"
@@ -934,7 +951,9 @@ impl Context<'_, '_> {
                                 self.check_binding(local)?;
                             }
                             if primitive && !target.reference() {
-                                self.check_primitive_pattern_feature(*pos, false);
+                                let any = local.type_offset == local.name_offset;
+                                let at = if any { local.name_offset } else { *pos };
+                                self.check_primitive_pattern_feature(at, false);
                             }
                             let error = if target.reference() || primitive {
                                 self.pattern_cast_error(ty, target, false)?
@@ -1000,9 +1019,15 @@ impl Context<'_, '_> {
                         // A pattern switch from `typeSwitch` evaluates the guard in the case.
                         if label_index + 1 == group.labels.len() && !indy {
                             self.land_all(std::mem::take(&mut groups[index].jumps))?;
-                            let outer = self.guard_locals.replace(self.locals.len());
-                            misses.extend(self.condition_jumps(guard, false)?.jumps);
-                            self.guard_locals = outer;
+                            if let Some(ty) = guard.invalid_guard() {
+                                let error = BodyError::TypeMismatch(ty, Type::Boolean);
+                                self.case_error(*guard_offset, error)?;
+                                misses.push(self.rejected_condition_jump(false));
+                            } else {
+                                let outer = self.guard_locals.replace(self.locals.len());
+                                misses.extend(self.condition_jumps(guard, false)?.jumps);
+                                self.guard_locals = outer;
+                            }
                         }
                         unconditional = match self.constant(guard)? {
                             Some(Constant::Bool(false)) => {
@@ -1139,7 +1164,7 @@ impl Context<'_, '_> {
                     None
                 };
                 let Some((key, constant_type)) =
-                    self.case_key(ty, expr, known.map(|(c, _)| c).or(poly_label), *offset)?
+                    self.case_key(ty, expr, known.map(|(c, _)| c).or(poly_label), *start, *offset)?
                 else {
                     continue;
                 };
@@ -1783,6 +1808,14 @@ impl Context<'_, '_> {
         }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
+        match self.switch_typing_key(switch) {
+            Some(key) if matches!(context, YieldContext::Standalone) => {
+                self.typed_once(key, |s| s.computed_switch(switch, context))
+            }
+            _ => self.computed_switch(switch, context),
+        }
+    }
+    fn computed_switch(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
         match self.switch_body(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),
@@ -2100,6 +2133,9 @@ impl Context<'_, '_> {
         }
         let mut patterns = false;
         for group in &switch.groups {
+            if group.guard.as_ref().is_some_and(|(guard, _)| guard.invalid_guard().is_some()) {
+                return Ok(false);
+            }
             let mut count = 0;
             for label in &group.labels {
                 match label {
@@ -2138,7 +2174,7 @@ impl Context<'_, '_> {
                 return Ok(false);
             }
         }
-        if self.merge_plan(switch)?.is_none() {
+        if self.merge_plan(switch, ty)?.is_none() {
             return Ok(false);
         }
         Ok(patterns || !self.direct_selector(switch, ty)?)
@@ -2631,12 +2667,18 @@ impl Context<'_, '_> {
             return Err("switch requires an empty operand stack".into());
         }
         // javac stashes the operand stack of a switch expression with `try` before the enum map.
-        let map = if context.is_some() && switch.has_try() {
-            None
+        let (map, held) = if context.is_some() && switch.has_try() {
+            (None, Some(self.code.held_items().to_vec()))
         } else {
-            Some(self.prepare_enum_map(switch)?)
+            (Some(self.prepare_enum_map(switch)?), None)
         };
         let result = self.switch_body_with_map(switch, context, map);
+        // Callers release the operands they hold before they look at the error.
+        if result.is_err()
+            && let Some(held) = held
+        {
+            self.code.restore_held(held);
+        }
         self.truncate_locals(scope);
         result
     }
@@ -2750,6 +2792,8 @@ impl Context<'_, '_> {
         if unresolved {
             ty = Type::Object("java/lang/Object".into());
         }
+        let typed = switch.type_unnamed_labels(&ty);
+        let switch = typed.as_ref().unwrap_or(switch);
         if self.classes.compiler_level >= 23
             && matches!(ty, Type::Long | Type::Float | Type::Double | Type::Boolean)
         {
@@ -2811,7 +2855,7 @@ impl Context<'_, '_> {
             ty = Type::Object("java/lang/Object".into());
         }
         let merge_plan = if indy {
-            self.merge_plan(switch)?.filter(|plan| plan.merges())
+            self.merge_plan(switch, &ty)?.filter(|plan| plan.merges())
         } else {
             None
         };

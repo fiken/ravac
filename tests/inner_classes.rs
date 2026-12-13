@@ -770,6 +770,95 @@ public class Main {
 }
 
 #[test]
+fn enclosing_methods_have_the_constructors_binary_descriptor() {
+    common::compare_class_files(
+        "enclosing-constructors",
+        &[(
+            "Main.java",
+            r#"package demo;
+public class Main {
+    static void show(Object o) {
+        Class<?> c = o.getClass();
+        System.out.println(c + " " + c.getEnclosingConstructor() + " " + c.getEnclosingMethod());
+    }
+    enum E {
+        A(1), B("s", 2);
+        E(int i) {
+            class L { }
+            show(new L());
+            show(new Object() { });
+            Runnable r = () -> new Object() { };
+            r.run();
+        }
+        E(String s, int i) { show(new Object() { }); }
+    }
+    enum Arguments {
+        A((java.util.concurrent.Callable<?>) () -> new Object() { }),
+        B(switch (E.A) { default -> { class L { } yield new L(); } });
+        Arguments(Object o) { }
+    }
+    class Inner {
+        Inner() { show(new Object() { }); }
+        Inner(Main m) { class L { } show(new L()); }
+    }
+    record R(int i, String s) {
+        R { show(new Object() { }); }
+        R(int i) { this(i, ""); show(new Object() { }); }
+    }
+    static void local(Object z) {
+        class K {
+            K(int i) {
+                class L { }
+                show(new L());
+                Runnable r = () -> new Object() { };
+                r.run();
+                System.out.println(z);
+            }
+        }
+        new K(1);
+    }
+    Object field = switch (1) { default -> { class F { } yield new F(); } };
+    public static void main(String[] args) {
+        E.A.name();
+        Arguments.A.name();
+        Main main = new Main();
+        main.new Inner();
+        main.new Inner(main);
+        new R(1);
+        local("z");
+        show(main.field);
+    }
+}
+"#,
+        )],
+        &[
+            "demo.Main$E$1L",
+            "demo.Main$E$1",
+            "demo.Main$E$2",
+            "demo.Main$E$3",
+            "demo.Main$Arguments$1",
+            "demo.Main$Arguments$1L",
+            "demo.Main$Inner$1",
+            "demo.Main$Inner$1L",
+            "demo.Main$R$1",
+            "demo.Main$R$2",
+            "demo.Main$1K$1L",
+            "demo.Main$1K$1",
+            "demo.Main$1F",
+        ],
+    );
+    let errors = common::compare_diagnostics(
+        "duplicate-local-class-in-enum-constant",
+        &[(
+            "Main.java",
+            "enum Main { A(switch (1) { default -> { class L {} class L {} yield 1; } }); Main(int i) {} }",
+        )],
+        &[],
+    );
+    assert!(errors.contains("kindname.variable, A"), "{errors}");
+}
+
+#[test]
 fn outer_instance_fields_count_the_enclosing_types() {
     compare_classes(
         "inner-outer-this",

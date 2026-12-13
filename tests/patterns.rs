@@ -620,6 +620,125 @@ fn case_bindings_in_slots_of_blank_case_locals_stay_assigned() {
 }
 
 #[test]
+fn conditional_arms_keep_the_slots_of_negated_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object l, Object r) {}
+            static Object box(int i) { return i; }
+            static Object pair(int a, int b) { return a > b ? new P(a, b) : (Object) a; }
+            static long widened(int a) {
+                long l = !(box(a) instanceof Integer b) ? a : b;
+                return l;
+            }
+            static long record(int a, int e) {
+                long l = !(pair(a, e) instanceof P(Integer f, Integer b)) ? e : b;
+                return l;
+            }
+            static int nested(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : (a > 3 ? b : f) + b;
+            }
+            static int arm(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : switch (a) {
+                    case 1 -> { int q = 5; int r = 6; yield q + r; }
+                    case 2 -> { long q = b + 5; long r = 6; yield (int) (q + r); }
+                    default -> b;
+                } + b * 100;
+            }
+            static boolean condition(int a, int e) {
+                boolean z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? box(e) instanceof Integer c && c > 2 : (a > 3 ? b : f) + b > 3;
+                return z;
+            }
+            static double twice(int a, int e) {
+                double z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c && c > 2 ? c : 4L) : (a > 3 ? b : f) + b;
+                return z + (!(pair(e, a) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? c : a) : f);
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 6; i++)
+                    for (int j = 0; j < 5; j++)
+                        System.out.print(widened(i) + " " + record(i, j) + " " + nested(i, j) + " " + arm(i, j) + " "
+                            + condition(i, j) + " " + twice(i, j) + ", ");
+            }
+        }"#;
+    compare_program("pattern-conditional-arm-bindings", src);
+}
+
+#[test]
+fn joins_align_assigned_and_blank_wide_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            static int either(Object o, Object p, boolean c) {
+                int h = 0;
+                switch (o) {
+                    case Integer i:
+                        int k = 0;
+                        if (!(p instanceof Box(int x, var y)) || !(o.equals(x) && c)) h += c ? k + 1 : 3;
+                        else h += (int) y + k;
+                    default:
+                        h++;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                System.out.println(either(1, new Box(1, 5), true) + " " + either(1, new Box(2, 5), true) + " "
+                    + either(1, "s", false) + " " + either("s", "s", true));
+            }
+        }"#;
+    compare_program("pattern-join-wide-bindings", src);
+}
+
+#[test]
+fn merged_record_cases_compile_under_held_operands() {
+    let src = r#"package demo;
+        public class Main {
+            record A(int x) {}
+            record B(A a, String s) {}
+            static int operand(int k, Object o) {
+                int h = k + switch (o) {
+                    case B(A(int x), String s) when s.length() > 1 -> x * 2;
+                    case B(A(int x), String s) -> x - 1;
+                    default -> 7;
+                };
+                return Math.max(h, switch (o) {
+                    case B(A(int x), String s) when s.isEmpty() -> 100;
+                    case B(A(int x), String s) -> x;
+                    default -> 0;
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(operand(1, new B(new A(4), "xy")) + " " + operand(1, new B(new A(4), "")) + " "
+                    + operand(1, new B(new A(4), "x")) + " " + operand(1, "s"));
+            }
+        }"#;
+    compare_program("merged-cases-held-operand", src);
+}
+
+#[test]
+fn decided_conditions_drop_their_record_accessors() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            record Pair(Object a, Object b) {}
+            static int decided(Object o) {
+                int h = 0;
+                if (1 < 2 || !(o instanceof Pair(Box(int x, long y), String s))) h++;
+                if (o instanceof Box(int v, long w)) h += v;
+                return h;
+            }
+            static int skipped(Object o) {
+                int h = o.hashCode() & 1;
+                for (; false && o instanceof Pair(Box(int x, long y), String s); ) h += x;
+                return h;
+            }
+            public static void main(String[] args) {
+                Object box = new Box(3, 4);
+                System.out.println(decided(new Pair(box, "s")) + " " + decided(box) + " " + skipped(box));
+            }
+        }"#;
+    compare_program("pattern-decided-condition", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
@@ -1070,6 +1189,121 @@ fn instructions(classes: &std::path::Path, class: &str) -> Vec<String> {
 }
 
 #[test]
+fn merged_record_cases_read_components_as_their_inferred_types() {
+    let work = Workspace::new("merged-component-types");
+    let source = r#"package demo;
+        import java.io.*;
+        import java.util.function.*;
+        class Main {
+            sealed interface R<T, E> {}
+            record Ok<T, E>(T v) implements R<T, E> {}
+            record Er<T, E>(E e) implements R<T, E> {}
+            sealed interface S<E extends Throwable, T> {}
+            record Two<E extends Throwable, T>(T t, E e) implements S<E, T> {}
+            sealed interface H<B> {}
+            record Box<B>(B b) implements H<B> {}
+            static String wildcard(R<? extends Number, ? extends Throwable> r) {
+                return switch (r) {
+                    case Ok<?, ?> o -> "ok";
+                    case Er(RuntimeException x) -> "rt" + x.getMessage();
+                    case Er(var e) -> "e" + e.getMessage();
+                };
+            }
+            static String typed(R<Integer, Exception> r) {
+                return switch (r) {
+                    case Ok(var v) -> "ok" + v.intValue();
+                    case Er(RuntimeException x) when x.getMessage() != null -> "rt" + x.getMessage();
+                    case Er<Integer, Exception>(IOException x) -> "io" + x.getMessage();
+                    case Er(Exception e) -> "e" + e;
+                };
+            }
+            static <N extends Number & Comparable<N>> void statement(R<N, ?> r) {
+                switch (r) {
+                    case Ok(Integer i) -> System.out.println(i + 1);
+                    case Ok(Long l) -> System.out.println(l + 2);
+                    case Ok(var n) -> System.out.println(n == null ? 0 : n.intValue() + n.compareTo(n));
+                    case Er<N, ?> e -> System.out.println("e");
+                }
+            }
+            static String two(S<Exception, Integer> s) {
+                return switch (s) {
+                    case Two(Integer i, RuntimeException x) when i > 1 -> "rt" + i;
+                    case Two(Integer i, IOException x) -> "io" + i;
+                    case Two(var i, var x) -> "x" + (i == null ? 0 : i.intValue()) + x.getMessage();
+                };
+            }
+            static String last(S<Exception, Box<Object>> s) {
+                return switch (s) {
+                    case Two(Box(String t), IOException x) -> "io" + t;
+                    case Two(Box(var t), RuntimeException x) -> "rt" + t;
+                    case Two(var b, var x) -> "last" + b + x.getMessage();
+                };
+            }
+            static String nested(H<Box<? extends Exception>> b) {
+                Supplier<String> s = () -> switch (b) {
+                    case Box(Box(RuntimeException x)) -> "rt" + x.getMessage();
+                    case Box(Box(IOException x)) -> "io" + x.getMessage();
+                    case Box(Box(var x)) -> "x" + x.getMessage();
+                    case Box(var x) -> "box" + x;
+                };
+                return s.get();
+            }
+            public static void main(String[] args) {
+                for (Exception e : new Exception[] {new Exception("a"), new RuntimeException("b"),
+                        new RuntimeException(), new IOException("c")}) {
+                    System.out.println(wildcard(new Er<>(e)) + " " + typed(new Er<>(e)) + " "
+                            + two(new Two<>(1, e)) + " " + two(new Two<>(2, e)) + " "
+                            + nested(new Box<>(new Box<>(e))));
+                }
+                System.out.println(typed(new Er<>(null)) + typed(new Ok<>(4)) + nested(new Box<>(null))
+                        + two(new Two<>(null, new IOException("n"))));
+                System.out.println(last(new Two<>(null, new IOException("l"))) + last(new Two<>(new Box<>("s"), new IOException()))
+                        + last(new Two<>(new Box<>(1), new RuntimeException())) + last(new Two<>(new Box<>(1), new IOException("m"))));
+                statement(new Ok<>(1));
+                statement(new Ok<>(1L));
+                statement(new Ok<>(1.5));
+                statement(new Ok<Integer, String>(null));
+                statement(new Er<Integer, String>(null));
+            }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, out: &str| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(compiler.current_dir(&work.0).args(args));
+        let classes = work.0.join(out);
+        (
+            execute(&classes).stdout,
+            instructions(&classes, "demo.Main"),
+        )
+    };
+    assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
+}
+
+#[test]
+fn record_components_are_tested_against_a_second_bound() {
+    let source = r#"package demo;
+        class Main {
+            interface M {}
+            static class X extends Exception implements M {}
+            record G<E>(E e) {}
+            static <T extends Exception & M> boolean first(G<T> g) { return g instanceof G<T>(Exception e); }
+            static <T extends Exception & M> boolean second(G<T> g) { return g instanceof G<T>(M e); }
+            static <T extends Exception & M> boolean inferred(G<T> g) { return g instanceof G(M e) && e != null; }
+            static <T extends Exception & M> String cases(G<T> g) {
+                return switch (g) { case G<T>(M e) -> "m" + (e != null); case G<T> x -> "other"; };
+            }
+            public static void main(String[] args) {
+                for (X x : new X[] {new X(), null}) {
+                    G<X> g = new G<>(x);
+                    System.out.println(first(g) + " " + second(g) + " " + inferred(g) + " " + cases(g));
+                }
+            }
+        }"#;
+    let output = compare_program("second-bound-component", source);
+    assert_eq!(output, b"true true true mtrue\ntrue false false other\n");
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;
@@ -1284,4 +1518,134 @@ class Main {
         let reference = format!("reference{debug}").replace(':', "-");
         assert_eq!(run(ravac(), &ours), run(jdk("javac"), &reference), "{debug}");
     }
+}
+
+#[test]
+fn parenthesized_guards_after_record_patterns_match_javac() {
+    // javac 24 and newer take `R(..) when (` as a pattern, older ones as a call.
+    let source = r#"package demo;
+class Main {
+    record R(long x, double y) {}
+    record P(Object a, Object b) {}
+    static String test(Object o, boolean b) {
+        return switch (o) {
+            case R(long x, double y) when (x > 1) -> "R" + x;
+            case R(long x, var y) when (x < 0) && b -> "neg" + y;
+            case P(R(var x, double y), String s) when (Object) s != null && (b ? x > 5 : y > 5) -> s + x;
+            case P(var a, P(var c, final Object d)) when ((a == c)) -> "P" + d;
+            case String when when (when.length() > 1) -> when;
+            default -> "none";
+        };
+    }
+    public static void main(String[] args) {
+        Object r = new R(2, 7);
+        Object[] values = { r, new R(1, 1), new R(-1, 2), new P(r, "s"), new P(new R(9, 1), "t"), new P(1, new P(1, 2)), "a", "ab" };
+        for (Object o : values) System.out.print(test(o, true) + test(o, false) + " ");
+    }
+}"#;
+    if common::javac_major() >= 24 {
+        assert!(!compare_program("parenthesized-guards", source).is_empty());
+    } else {
+        let errors = compare_diagnostics("parenthesized-guards", &[("Main.java", source)], &[]);
+        assert!(errors.contains("compiler.err.dot.class.expected"));
+    }
+}
+
+#[test]
+fn ambiguous_case_labels_match_javac() {
+    let compare = |name: &str, labels: &[&str]| {
+        let mut sources = vec![];
+        for label in labels {
+            for (selector, end) in [("Object o", "->"), ("Object o", ":"), ("int o", "->")] {
+                let class = format!("L{}", sources.len());
+                let source = format!(
+                    "class {class} {{
+    record R(Object x, double y) {{}}
+    record Z() {{}}
+    record G<T>(T x) {{ class In {{}} }}
+    static final int X = 1;
+    static int f(int n) {{ return n; }}
+    static boolean when(int n) {{ return n > 1; }}
+    static void test({selector}, int n, boolean b) {{
+        switch (o) {{
+            case {label} {end} {{ }}
+            default {end} {{ }}
+        }}
+    }}
+}}"
+                );
+                sources.push((format!("{class}.java"), source));
+            }
+        }
+        let sources: Vec<_> = sources.iter().map(|(p, s)| (&**p, &**s)).collect();
+        compare_diagnostics(name, &sources, &["-Xmaxerrs", "10000"]);
+    };
+    compare(
+        "ambiguous-label-syntax",
+        &[
+            "R(x) when (x > 1)",
+            "R(x, y)",
+            "1 when (n > 1)",
+            "null when b",
+            "R(int x[], double y)",
+            "R(int, double y)",
+            "R(String)",
+            "G<String>(var x) when (b)",
+            "G<String>.In(var x)",
+            "G<String>.In i when (b)",
+            "G<G<String>> g when (b)",
+            "(G<String>.In i)",
+            "(String s) when b",
+            "String s when x -> x",
+            "String s when b ? x -> x : b",
+            "String s when ((Object) x -> x) == null",
+            "x -> x when (b)",
+            "String... s",
+            "X when b",
+            "f(n) when b",
+            "int when b",
+        ],
+    );
+    compare(
+        "ambiguous-label-attribution",
+        &[
+            "f(n)",
+            "(X)",
+            "L0::f",
+            "L0::new",
+            "Z() when b",
+            "R(var x, var y) when b",
+            "void v",
+            "String s when b ? b : b",
+            "String s when ((Object) n) == null",
+            "String s when when(n)",
+            "String s when 1",
+            "String s when \"s\"",
+            "String s when null",
+            "String[] s[] when b",
+            "String when",
+            "n << 1",
+            "true ? X : X",
+        ],
+    );
+}
+
+#[test]
+fn bindings_named_like_the_declared_variable_match_javac() {
+    let errors = compare_diagnostics(
+        "binding-in-initializer",
+        &[(
+            "T.java",
+            "class T {
+    record P(Object a, Object b) {}
+    void test(Object o) {
+        boolean x = o instanceof String x;
+        boolean y = o instanceof P(var y, var z);
+        Object z = new Object() { boolean f() { return o instanceof P(var z, P(var y, var w)); } };
+    }
+}",
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
 }

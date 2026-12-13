@@ -131,7 +131,7 @@ impl ConstantPool {
             {
                 self.bootstrap_uses.insert(*bootstrap);
             }
-            pc += branches::instruction_length(code, pc);
+            pc += branches::instruction_length(code, pc, 0);
         }
     }
 
@@ -156,6 +156,23 @@ impl ConstantPool {
         let old = std::mem::take(&mut self.bootstraps);
         let mut slots: Vec<Option<bootstrap::Bootstrap>> = old.into_iter().map(Some).collect();
         self.bootstraps = order.iter().map(|&i| slots[i].take().unwrap()).collect();
+        self.renumber_bootstraps(&renumber);
+    }
+
+    /// Renames the lambda methods that bootstrap methods refer to.
+    pub(super) fn rename_lambdas(&mut self, renames: &HashMap<bootstrap::LambdaMember, String>) {
+        let mut renumber = vec![];
+        for bootstrap in std::mem::take(&mut self.bootstraps) {
+            // A new name can match one left by a lambda in pruned code.
+            let (index, _) = self.bootstraps.insert_full(bootstrap.renamed(renames));
+            renumber.push(index as u16);
+        }
+        if self.bootstraps.len() != renumber.len() {
+            self.renumber_bootstraps(&renumber);
+        }
+    }
+
+    fn renumber_bootstraps(&mut self, renumber: &[u16]) {
         for item in &mut self.items {
             let renumbered = match *item {
                 Constant::InvokeDynamic(b, nat) => {

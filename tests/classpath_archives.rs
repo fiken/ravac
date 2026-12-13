@@ -441,7 +441,7 @@ fn hand_written_archives_are_accepted_and_rejected_like_javac() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "error: error reading trailing.jar; zip END header not found\n"
+        "error: error reading trailing.jar; zip END header not found\n1 error\n"
     );
     assert!(
         !jdk("javac")
@@ -1114,4 +1114,122 @@ fn more_archives_than_the_soft_limit_on_open_files() {
     shell.current_dir(&w.0).args(["-c", "ulimit -S -n 64 && exec \"$@\"", "sh"]);
     shell.arg(env!("CARGO_BIN_EXE_ravac")).args(["-cp", &archives.join(":"), "Use.java"]);
     success(&mut shell);
+}
+
+/// javac reads the search paths of the options in their order, also after a bad option value, then
+/// validates the options and only then runs processors and compiles.
+#[test]
+fn search_paths_precede_validation_and_class_names() {
+    let w = Workspace::new("classpath-option-order");
+    let source = r#"import java.util.*; import javax.annotation.processing.*; import javax.lang.model.*; import javax.lang.model.element.*;
+@SupportedAnnotationTypes("*") public class P extends AbstractProcessor {
+    public SourceVersion getSupportedSourceVersion() { return SourceVersion.latest(); }
+    public boolean process(Set<? extends TypeElement> types, RoundEnvironment round) {
+        if (!round.processingOver()) System.err.println("processor ran");
+        return false;
+    }
+}"#;
+    fs::write(w.0.join("P.java"), source).unwrap();
+    fs::write(w.0.join("Main.java"), "class Main {}").unwrap();
+    success(jdk("javac").current_dir(&w.0).args(["--release", "17", "-proc:none", "-d", "classes", "P.java"]));
+    let processor = [
+        stored("META-INF/services/javax.annotation.processing.Processor", b"P\n"),
+        stored("P.class", &fs::read(w.0.join("classes/P.class")).unwrap()),
+    ];
+    fs::write(w.0.join("processor.jar"), hand_written(&processor)).unwrap();
+    let link = stored("META-INF/MANIFEST.MF", b"Class-Path: broken.jar gone2.jar\n");
+    fs::write(w.0.join("link.jar"), hand_written(&[link])).unwrap();
+    fs::write(w.0.join("broken.jar"), "not an archive").unwrap();
+    // zipfs rejects this one, but only when a source is entered.
+    fs::write(w.0.join("dots.jar"), hand_written(&[stored("a/../b", b"")])).unwrap();
+    // Its name gives no module name.
+    fs::write(w.0.join("1.jar"), hand_written(&[stored("b", b"")])).unwrap();
+    fs::write(w.0.join("text.txt"), "").unwrap();
+    fs::write(w.0.join("Syntax.java"), "class Syntax { int i }").unwrap();
+    let run = |mut compiler: std::process::Command, line: &str| {
+        let mut words: Vec<_> = line.split(' ').collect();
+        compiler.env_remove("CLASSPATH").current_dir(&w.0);
+        if let Some(class_path) = words[0].strip_prefix("CLASSPATH=") {
+            compiler.env("CLASSPATH", class_path);
+            words.remove(0);
+        }
+        let out = compiler.args(words).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    for (code, lines) in [
+        (
+            2,
+            &[
+                // A bad option value or source file.
+                "-cp broken.jar Main.java -d",
+                "-cp broken.jar Main.java Missing.java",
+                "-cp broken.jar -d",
+                "-cp processor.jar:broken.jar Main.java -d",
+                "-cp processor.jar Main.java -d",
+                "-cp broken.jar Nope Main.java -d",
+                "-cp gone.jar -Xlint:path -Werror Main.java -d",
+                "-p text.txt Main.java -d",
+                "-p text.txt -cp broken.jar Main.java -source x",
+                "-Xlint:path -cp gone.jar:link.jar -p text.txt Main.java -d",
+                "-Xlint:path -p gone -sourcepath none -cp gone.jar:broken.jar -source 8 Main.java -d",
+                "-nowarn -Xmaxerrs 1 -XDrawDiagnostics -Xlint:path -cp gone.jar:broken.jar -p text.txt Main.java -d",
+                // Nothing to compile.
+                "-Xlint:path -Werror -cp gone.jar:broken.jar -p text.txt",
+                "-Xlint:path -p gone -sourcepath none -cp gone.jar",
+                "-cp broken.jar -version",
+                "-cp broken.jar -version Missing.java",
+                "-Xmaxerrs 1 -cp broken.jar",
+                // The class path option below has no value.
+                "CLASSPATH=broken.jar Main.java -cp",
+                "CLASSPATH=gone.jar -Xlint:path --release 17 -source 8 Main.java -cp",
+                // Class names.
+                "-cp broken.jar Nope Main.java",
+                "-cp processor.jar:broken.jar Nope Main.java",
+                "-Xlint:path -Werror -p text.txt -cp gone.jar Nope Main.java",
+                // Options that javac validates and an encoding that it needs later.
+                "-Xlint:path -sourcepath none -cp gone.jar --add-modules 1bad Main.java",
+                "-cp broken.jar --add-modules 1bad Main.java",
+                "-Xlint:path -p gone -cp broken.jar -source 8 -d text.txt Main.java",
+                "-Xmaxerrs 1 -cp broken.jar --add-modules 1bad Main.java",
+                "-cp broken.jar -encoding bogus Main.java",
+            ][..],
+        ),
+        (
+            1,
+            &[
+                "-Xlint:path -Werror -source 8 -cp gone.jar Nope Main.java",
+                "-Xlint:path,-options -p gone -cp processor.jar:gone.jar Nope Main.java",
+                "-Xlint:path -Werror -cp gone.jar -p 1.jar --add-modules nope Nope Main.java",
+                "-Xlint:path -Werror -cp gone.jar -p 1.jar Main.java",
+                "-Xlint:path -Werror -cp dots.jar:gone.jar Nope Main.java",
+                "-cp dots.jar Nope",
+                "-cp dots.jar Nope Syntax.java",
+                "-cp dots.jar -p 1.jar Syntax.java",
+                "-Xlint:path -Werror -cp gone.jar -encoding bogus Nope Main.java",
+                "-encoding bogus Nope",
+                "-encoding bogus Nope Main.java",
+                "CLASSPATH=broken.jar -p 1.jar --add-modules nope Nope Main.java",
+                "CLASSPATH=broken.jar Nope Main.java",
+                "CLASSPATH=gone.jar:broken.jar -Xlint:path -p gone Nope Main.java",
+            ],
+        ),
+        (
+            0,
+            &[
+                "-Xlint:path -p gone -sourcepath none -cp gone.jar -source 8 Main.java",
+                "-p 1.jar --add-modules nope -source 8 Main.java",
+                "-Xlint:path -Xmaxwarns 2 -source 8 -cp gone.jar Main.java",
+                "CLASSPATH=gone.jar -Xlint:path -p gone -source 8 Main.java",
+                "-Xlint:path,-options -cp processor.jar:gone.jar Main.java",
+                "-Xlint:path -cp gone.jar -version",
+                "-Xlint:path -cp gone.jar -version Missing.java",
+            ],
+        ),
+    ] {
+        for line in lines {
+            let expected = run(jdk("javac"), line);
+            assert_eq!(expected.0, Some(code), "{line}: {}", expected.1);
+            assert_eq!(run(ravac(), line), expected, "{line}");
+        }
+    }
 }

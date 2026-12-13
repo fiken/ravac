@@ -32,7 +32,8 @@ impl<'a> Processing<'a> {
         &mut self,
         arg: &'a OsString,
         args: &mut std::slice::Iter<'a, OsString>,
-    ) -> Result<bool> {
+    ) -> std::result::Result<bool, ExitCode> {
+        use crate::options::command_error;
         let Some(option) = arg.to_str() else {
             return Ok(false);
         };
@@ -46,8 +47,12 @@ impl<'a> Processing<'a> {
                 self.processor_path |= matches!(option, "-processorpath" | "--processor-path");
                 self.processor_module_path |= option == "--processor-module-path";
                 self.requested |= option != "-s";
+                let Some(value) = args.next() else {
+                    let name = if option == "-processorpath" { "--processor-path" } else { option };
+                    return Err(command_error("compiler.err.req.arg", &[&name]));
+                };
                 self.options.push(arg);
-                self.options.push(args.next().ok_or(crate::options::USAGE)?);
+                self.options.push(value);
             }
             s if s.starts_with("-Xplugin:") => self.plugins.push(&s["-Xplugin:".len()..]),
             "-Xprint" => {
@@ -59,7 +64,16 @@ impl<'a> Processing<'a> {
             | "-XDaccessInternalAPI"
             | "-Xlint:processing"
             | "-Xlint:-processing" => self.options.push(arg),
-            s if s.starts_with("-A") => self.options.push(arg),
+            s if s.starts_with("-A") => {
+                let key = s[2..].split('=').next().unwrap_or_default();
+                if s.len() == 2 {
+                    return Err(command_error("compiler.err.empty.A.argument", &[]));
+                }
+                if !key.split('.').all(crate::syntax::valid_identifier) {
+                    return Err(command_error("compiler.err.invalid.A.key", &[&s]));
+                }
+                self.options.push(arg);
+            }
             s if s.starts_with("--processor-path=")
                 || s.starts_with("--processor-module-path=") =>
             {
@@ -79,6 +93,11 @@ impl<'a> Processing<'a> {
 
     pub fn discover(&self, compiler: u8) -> bool {
         compiler < 23 && self.mode.is_none() && !self.requested && !self.print
+    }
+
+    /// `-proc:none`. javac then processes nothing, even with `-Xprint`.
+    pub fn none(&self) -> bool {
+        self.mode == Some("-proc:none")
     }
 
     pub fn enabled(&self) -> bool {

@@ -1,4 +1,4 @@
-use super::{ClassGen, Code};
+use super::{ClassGen, Code, class_gen::DuplicateLambda};
 use crate::syntax::{Expr, Lambda, LambdaBody, Literal, Method, Statement, Stmt, Type};
 
 #[derive(PartialEq, Eq, Hash)]
@@ -314,6 +314,7 @@ impl ClassGen {
         lambda: &Lambda,
         method: &Method,
         code: &mut Code,
+        end: usize,
     ) -> crate::syntax::Result<Option<String>> {
         if !code.helper_uses.is_empty() || code.type_annotations.iter().any(|a| !a.is_empty()) {
             return Ok(None);
@@ -340,6 +341,11 @@ impl ClassGen {
                 && body.bytes == code.bytes
                 && body.handlers == code.handlers
             {
+                self.duplicate_lambdas.push(DuplicateLambda {
+                    canonical: index,
+                    name: method.name.clone(),
+                    end,
+                });
                 return Ok(Some(prior.name.clone()));
             }
         }

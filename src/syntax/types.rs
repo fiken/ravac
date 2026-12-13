@@ -297,6 +297,15 @@ pub(crate) struct VariableDeclaration {
     owner: Option<Rc<str>>,
     pub(super) hidden: bool,
     incomplete: bool,
+    group: Option<Box<VariableGroup>>,
+}
+
+/// Fresh variables made together, whose own bounds only link each other.
+#[derive(Clone, Debug)]
+struct VariableGroup {
+    declaration: Option<Rc<VariableDeclaration>>,
+    /// Keeps the linked bounds alive.
+    _bounds: Rc<[Rc<Type>]>,
 }
 
 impl VariableDeclaration {
@@ -355,8 +364,33 @@ impl VariableBound {
         bound
     }
 
+    /// Makes each of `bounds` keep the others alive.
+    pub(crate) fn group<'a>(bounds: impl Iterator<Item = &'a mut Self>) {
+        let bounds: Vec<_> = bounds.collect();
+        let group: Rc<[Rc<Type>]> = bounds.iter().map(|b| b.upper.clone()).collect();
+        for bound in bounds {
+            let declaration = bound.declaration.take();
+            bound.declaration = Some(Rc::new(VariableDeclaration {
+                group: Some(Box::new(VariableGroup {
+                    declaration: declaration.clone(),
+                    _bounds: group.clone(),
+                })),
+                ..declaration.as_deref().cloned().unwrap_or_default()
+            }));
+        }
+    }
+
+    /// The declaration shared by the links to this variable.
+    fn linked(&self) -> Option<&Rc<VariableDeclaration>> {
+        let declaration = self.declaration.as_ref()?;
+        match &declaration.group {
+            Some(group) => group.declaration.as_ref(),
+            None => Some(declaration),
+        }
+    }
+
     pub(crate) fn same_declaration(&self, other: &Self) -> bool {
-        matches!((&self.declaration, &other.declaration), (Some(a), Some(b)) if Rc::ptr_eq(a,b))
+        matches!((self.linked(), other.linked()), (Some(a), Some(b)) if Rc::ptr_eq(a, b))
     }
 
     pub(crate) fn lexical_owner(&self) -> Option<&str> {
@@ -507,7 +541,7 @@ impl Type {
     /// match.
     pub(crate) fn same_links(&self, other: &Type) -> bool {
         match (self, other) {
-            (Self::Variable(_, a), Self::Variable(_, b)) => match (&a.declaration, &b.declaration) {
+            (Self::Variable(_, a), Self::Variable(_, b)) => match (a.linked(), b.linked()) {
                 (Some(x), Some(y)) => Rc::ptr_eq(x, y),
                 (None, None) => true,
                 _ => false,

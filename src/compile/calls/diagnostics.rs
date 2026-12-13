@@ -801,6 +801,16 @@ impl Context<'_, '_> {
             return Ok(Some(reason));
         }
         let explicit = lambda.params.is_empty() || !lambda.explicit_types.is_empty();
+        // javac grounds a wildcard target by an explicit lambda's parameters before its body.
+        // An uninferred variable appears as an unbounded wildcard.
+        if explicit
+            && lambda.params.len() != params.len()
+            && matches!(to, Type::Parameterized(_, args)
+                if args.iter().any(|arg| matches!(arg, Type::Extends(_) | Type::Super(_))))
+        {
+            *site = MismatchSite::Branch(lambda.offset);
+            return Ok(Some("(compiler.misc.incompatible.arg.types.in.lambda)".into()));
+        }
         if result == Type::Void && (explicit || lambda.params.len() == params.len()) {
             match &lambda.body {
                 LambdaBody::Value(_) if lambda.statement_error.is_some() && !explicit => {

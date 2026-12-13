@@ -27,6 +27,7 @@ pub(crate) use hierarchy::{
 };
 pub(crate) use inner_statics::check_inner_statics;
 mod hoisting;
+mod memo;
 mod merged_cases;
 mod operators;
 mod patterns;
@@ -2730,7 +2731,7 @@ impl<'a, 'p> Context<'a, 'p> {
             })?;
             self.code.append_expression(left_code)?;
             let end = self.code.jump(0xa7, -pt.width());
-            self.land_all(otherwise.jumps)?;
+            self.land_with_bindings(otherwise.jumps, &false_bindings)?;
             self.code.append_expression(right_code)?;
             self.code.land_value(end, pt, self.frame_locals())?;
             wrap_errors(self);
@@ -4275,6 +4276,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Some(BranchParameters {
                 params: candidates[0].params.clone(),
                 captured: vec![],
+                uncaptured: vec![],
                 selected: None,
                 expand: false,
             }));
@@ -4351,6 +4353,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
+        let uncaptured = (0..args.len())
+            .filter(|&i| self.uncaptured_argument(call.method, i, &args[i]))
+            .collect();
         let selected = Some(
             (std::ptr::from_ref(call.method).addr() - base.addr())
                 / std::mem::size_of::<calls::Candidate>(),
@@ -4358,6 +4363,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Some(BranchParameters {
             params,
             captured: call.captured,
+            uncaptured,
             selected,
             expand: call.expand,
         }))
@@ -4411,23 +4417,23 @@ impl<'a, 'p> Context<'a, 'p> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
-        let result = self.spill_call_arguments(args, &parameters.params, storage);
+        let result = self.spill_call_arguments(args, parameters, storage);
         self.captured_calls.truncate(start);
         result
     }
     fn spill_call_arguments(
         &mut self,
         args: &[Expr],
-        parameter_types: &[Type],
+        parameters: &BranchParameters,
         storage: ArgumentStorage,
     ) -> Result<SavedCallArguments> {
         let stacked = storage == ArgumentStorage::Buffers;
-        if parameter_types.len() < args.len() {
+        if parameters.params.len() < args.len() {
             return Err("inconsistent invocation arity".into());
         }
         let mut saved = SavedCallArguments::default();
         let mut declared = Vec::with_capacity(args.len());
-        for (index, (arg, ty)) in args.iter().zip(parameter_types).enumerate() {
+        for (index, (arg, ty)) in args.iter().zip(&parameters.params).enumerate() {
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
                 let (actual, unchecked) =
@@ -4450,7 +4456,10 @@ impl<'a, 'p> Context<'a, 'p> {
             // A target with the wildcards of the argument's own captures names the saved value by
             // those captures, as the enclosing inference saw them.
             let captured = types::capture_conversion(self.classes, actual.clone(), arg);
-            let own = if captured != *ty && infer::uncapture(&captured, arg) == *ty {
+            let own = if captured != *ty
+                && infer::uncapture(&captured, arg) == *ty
+                && !parameters.uncaptured.contains(&index)
+            {
                 captured
             } else {
                 ty.clone()
@@ -4658,6 +4667,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn argument_position(&self, index: usize) -> Option<usize> {
         self.call_positions().get(index).copied()
     }
+    // The receiver compiles in this small frame, so that a long chain of calls fits on the stack.
     fn resolve_target_call(
         &mut self,
         receiver: Option<&Expr>,
@@ -4677,39 +4687,77 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.classes.find("java/lang/System")?.is_none()
             && self.type_name("System")? == "java/lang/System"
         {
-            let [arg] = args else {
-                return Err("println expects one argument".into());
-            };
-            let out = self
-                .pool
-                .field("java/lang/System", "out", "Ljava/io/PrintStream;");
-            self.code.indexed(0xb2, out, 1);
-            let ty = if arg.branches_on_stack() {
-                self.code.hold_below(vec![Held::Value(Type::Object(
-                    "java/io/PrintStream".into(),
-                ))])?;
-                let result = self.expr(arg);
-                self.code.release(1);
-                result?
-            } else {
-                self.expr(arg)?
-            };
-            let descriptor = match &ty {
-                Type::Char => "(C)V",
-                Type::Byte | Type::Short | Type::Int => "(I)V",
-                Type::Float => "(F)V",
-                Type::Double => "(D)V",
-                Type::Long => "(J)V",
-                Type::Boolean => "(Z)V",
-                Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
-                _ => return Err("unsupported println argument type".into()),
-            };
-            let println = self
-                .pool
-                .method("java/io/PrintStream", "println", descriptor);
-            self.code.indexed(0xb6, println, -1 - ty.width());
-            return Ok(Type::Void);
+            return self.bootstrap_println(args);
         }
+        let qualifier = match receiver {
+            None | Some(Expr::Super(..)) => None,
+            Some(expr) => {
+                // javac attributes the arguments first: a `T.super.f` among them reaches the
+                // receiver.
+                let outer = self.super_leak;
+                self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
+                let qualifier = self.receiver_qualifier(expr);
+                self.super_leak = outer;
+                Some(qualifier?)
+            }
+        };
+        self.received_call(
+            (receiver, qualifier),
+            name,
+            args,
+            types,
+            site,
+            context,
+            (access_frames, own_result),
+        )
+    }
+    #[inline(never)]
+    fn bootstrap_println(&mut self, args: &[Expr]) -> Result<Type> {
+        let [arg] = args else {
+            return Err("println expects one argument".into());
+        };
+        let out = self
+            .pool
+            .field("java/lang/System", "out", "Ljava/io/PrintStream;");
+        self.code.indexed(0xb2, out, 1);
+        let ty = if arg.branches_on_stack() {
+            self.code.hold_below(vec![Held::Value(Type::Object(
+                "java/io/PrintStream".into(),
+            ))])?;
+            let result = self.expr(arg);
+            self.code.release(1);
+            result?
+        } else {
+            self.expr(arg)?
+        };
+        let descriptor = match &ty {
+            Type::Char => "(C)V",
+            Type::Byte | Type::Short | Type::Int => "(I)V",
+            Type::Float => "(F)V",
+            Type::Double => "(D)V",
+            Type::Long => "(J)V",
+            Type::Boolean => "(Z)V",
+            Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
+            _ => return Err("unsupported println argument type".into()),
+        };
+        let println = self
+            .pool
+            .method("java/io/PrintStream", "println", descriptor);
+        self.code.indexed(0xb6, println, -1 - ty.width());
+        Ok(Type::Void)
+    }
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn received_call(
+        &mut self,
+        (receiver, qualifier): (Option<&Expr>, Option<Qualifier<'a, Type>>),
+        name: &str,
+        args: &[Expr],
+        types: Option<&InvocationTypes>,
+        site: Option<CallSite>,
+        context: CallContext,
+        (access_frames, own_result): (usize, bool),
+    ) -> Result<Type> {
         let super_target = match receiver {
             Some(Expr::Super(qualifier, offset)) => {
                 Some(self.super_receiver(qualifier.as_deref(), *offset, args)?)
@@ -4744,15 +4792,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match {
-                // javac attributes the arguments first: a `T.super.f` among them reaches the
-                // receiver.
-                let outer = self.super_leak;
-                self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
-                let qualifier = self.receiver_qualifier(expr);
-                self.super_leak = outer;
-                qualifier?
-            } {
+            Some(expr) => match qualifier.ok_or("receiver without a qualifier")? {
                 Qualifier::Class(owner) => {
                     receiver_type = expr.qualifier_variable().cloned();
                     (owner, Some(false))
@@ -5026,8 +5066,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         } else {
             if let CallContext::Target(target) = context {
+                let branches = args
+                    .iter()
+                    .any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)));
                 for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
                     candidate.inference_target = Some(target.clone());
+                    candidate.branch_arguments = branches;
                 }
             }
         }
@@ -6937,7 +6981,14 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
-        let result = self.folded_expr(expr);
+        let result = match self.typing_key(expr) {
+            Some(key) => self.typed_once(key, |s| {
+                let ty = s.computed_expr(expr)?;
+                s.keep_conditions(expr, key);
+                Ok(ty)
+            }),
+            None => self.computed_expr(expr),
+        };
         self.report_passed_bad_class(bad_class_site(expr))?;
         result
     }
@@ -6954,18 +7005,8 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
-    fn folded_expr(&mut self, expr: &Expr) -> Result<Type> {
-        let operation = matches!(
-            expr,
-            Expr::Binary(..)
-                | Expr::Unary(..)
-                | Expr::ReferenceCast(..)
-                | Expr::Conditional(..)
-                | Expr::Compare(..)
-                | Expr::And(..)
-                | Expr::Or(..)
-        );
-        let value = if operation {
+    fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
+        let value = if expr.operation_site().is_some() {
             self.constant_without_lint(expr)?
         } else {
             None
@@ -8213,14 +8254,20 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
-    /// Removes condition bindings from scope while compiling branches where they are invisible.
+    /// Makes the next local an alias of the slot the condition stored the binding in. Reserves
+    /// the hoisted slots again if a scope inside javac's `LetExpr` dropped them.
+    fn alias_declared_binding(&mut self, local: &LocalDecl) -> Option<Type> {
+        let (ty, slot) = self.declared_bindings.get(&local.name_offset).cloned()?;
+        self.hoisted_slot(local.name_offset);
+        self.pending_alias = (slot != self.local_slots()).then_some(slot);
+        Some(ty)
+    }
     /// Declares pattern variables again where the condition introduces them, on javac's hoisted slots.
     fn push_outcome_bindings(&mut self, bindings: &[&LocalDecl], matched: bool) {
         for local in bindings {
-            let Some((ty, slot)) = self.declared_bindings.get(&local.name_offset).cloned() else {
+            let Some(ty) = self.alias_declared_binding(local) else {
                 continue;
             };
-            self.pending_alias = (slot != self.local_slots()).then_some(slot);
             let slot = self.push_declared_local(local, &ty, true);
             if matched {
                 self.match_bindings.insert(self.locals.len() - 1);
@@ -8235,8 +8282,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn land_with_bindings(&mut self, jumps: Vec<usize>, bindings: &[&LocalDecl]) -> Result<()> {
         let scope = self.locals.len();
         for local in bindings {
-            if let Some((ty, slot)) = self.declared_bindings.get(&local.name_offset).cloned() {
-                self.pending_alias = (slot != self.local_slots()).then_some(slot);
+            if let Some(ty) = self.alias_declared_binding(local) {
                 self.push_local(&local.name, &ty);
             }
         }
@@ -8245,6 +8291,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.forget_aliases_from(scope);
         Ok(())
     }
+    /// Removes condition bindings from scope while compiling branches where they are invisible.
     fn hide_bindings(&mut self, scope: usize) -> Vec<HiddenBinding> {
         self.match_bindings.retain(|&i| i < scope);
         let aliases: Vec<_> = (scope..self.locals.len())
@@ -9352,7 +9399,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_above(&left, code)?;
             return Ok((left, right));
         }
-        if !rhs.contains_switch() {
+        if self.speculative() || !rhs.contains_switch() {
             let outer = std::mem::take(&mut self.code);
             // Record accessors in the operand join the enclosing handler.
             self.code.record_accessors = outer.record_accessors.as_ref().map(|_| Vec::new());
@@ -9369,7 +9416,17 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::Or(..)
             | Expr::Matches(..)
             | Expr::Unary(UnaryOp::Not, ..) => Type::Boolean,
-            _ => self.type_probe(&mut Pool::default()).expr(rhs)?,
+            _ => match self.type_probe(&mut Pool::default()).expr(rhs) {
+                Ok(right) => right,
+                Err(error) => {
+                    let reported = self.diagnostic_count();
+                    let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
+                    if self.diagnostic_count() == reported {
+                        return Err(error);
+                    }
+                    return Ok((left, right));
+                }
+            },
         };
         let left = prepare_left(self, &left, &right)?;
         let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
@@ -9728,6 +9785,8 @@ pub fn synthetic_conflict(
 struct BranchParameters {
     params: Vec<Type>,
     captured: Vec<infer::CapturedCall>,
+    /// Arguments whose own captures the enclosing inference did not see.
+    uncaptured: Vec<usize>,
     selected: Option<usize>,
     /// The selected method packs trailing arguments into a varargs array.
     expand: bool,

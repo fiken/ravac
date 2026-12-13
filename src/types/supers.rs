@@ -624,26 +624,6 @@ fn instantiate(template: &Type, vars: &crate::signature::Bindings<'_>) -> Option
     })
 }
 
-/// The method of `outer` that the `enclosing_method` of a class names. The parser records a
-/// constructor as declared: without an enum's name and ordinal, without captures, and with the
-/// enclosing instance of a member class only.
-fn enclosing_declaration<'a>(outer: &'a Class, name: &str, descriptor: &str) -> Option<&'a Method> {
-    outer.methods.iter().find(|m| {
-        if m.name != name {
-            return false;
-        }
-        let declared = m.params.iter().filter(|(p, _)| p != "<name>" && p != "<ordinal>");
-        let mut source = method_descriptor(declared.map(|(_, ty)| ty), &m.ret);
-        if name == "<init>"
-            && outer.member_name.is_some()
-            && let Some(instance) = outer.outer_instance()
-        {
-            source.insert_str(1, &format!("L{instance};"));
-        }
-        source == descriptor
-    })
-}
-
 pub(crate) fn lexical_parameters<'a>(
     classes: &'a Classes<'_>,
     owner: &'a Class,
@@ -655,9 +635,7 @@ pub(crate) fn lexical_parameters<'a>(
             break;
         };
         let outer = classes.find(name).ok()??;
-        if let Some((name, descriptor)) = current.enclosing_method()
-            && let Some(method) = enclosing_declaration(outer, name, descriptor)
-        {
+        if let Some(method) = current.declaring_method_in(outer) {
             scopes.extend(method.binary_signature.as_deref());
         }
         scopes.extend(outer.signature.as_deref());
