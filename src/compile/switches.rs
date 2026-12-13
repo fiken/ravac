@@ -1799,6 +1799,14 @@ impl Context<'_, '_> {
         }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
+        match self.switch_typing_key(switch) {
+            Some(key) if matches!(context, YieldContext::Standalone) => {
+                self.typed_once(key, |s| s.computed_switch(switch, context))
+            }
+            _ => self.computed_switch(switch, context),
+        }
+    }
+    fn computed_switch(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
         match self.switch_body(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),

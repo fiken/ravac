@@ -1919,6 +1919,60 @@ impl Expr {
         }
     }
 
+    /// The position that identifies an operation.
+    pub fn operation_site(&self) -> Option<usize> {
+        match self {
+            Self::Unary(_, _, site)
+            | Self::Binary(_, _, _, site)
+            | Self::Compare(_, _, _, site)
+            | Self::And(_, _, site)
+            | Self::Or(_, _, site) => Some(site.operator),
+            Self::ReferenceCast(_, _, site, _) => Some(site.cast),
+            Self::Conditional(_, _, _, site) => Some(site.question),
+            _ => None,
+        }
+    }
+
+    /// The site of an operation or assignment with an operand that is not a name or a literal.
+    pub fn nested_operation_site(&self) -> Option<usize> {
+        let (nested, site) = match self {
+            Self::Assign(_, a, site) => (a.expr.computed(), Some(*site)),
+            Self::Compound(_, _, a, site) => (a.computed(), Some(site.operator)),
+            Self::Unary(_, a, _) | Self::ReferenceCast(_, a, ..) => {
+                (a.computed(), self.operation_site())
+            }
+            Self::Binary(a, _, b, _)
+            | Self::Compare(a, _, b, _)
+            | Self::And(a, b, _)
+            | Self::Or(a, b, _) => (a.computed() || b.computed(), self.operation_site()),
+            Self::Conditional(a, b, c, _) => (
+                a.computed() || b.computed() || c.computed(),
+                self.operation_site(),
+            ),
+            _ => return None,
+        };
+        site.filter(|_| nested)
+    }
+
+    /// Whether the value depends on operands.
+    fn computed(&self) -> bool {
+        !matches!(
+            self,
+            Self::Int(_)
+                | Self::Long(_)
+                | Self::Float(_)
+                | Self::Double(_)
+                | Self::Char(_)
+                | Self::Boolean(_)
+                | Self::String(_)
+                | Self::Null
+                | Self::Name(..)
+                | Self::This(_)
+                | Self::Field(..)
+                | Self::ClassLiteral(..)
+        )
+    }
+
     pub fn branches(&self) -> bool {
         match self {
             Self::InstanceOf(_, ty, ..) if !ty.reference() => true,

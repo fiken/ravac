@@ -733,6 +733,131 @@ public class Main implements Serializable, I {
 }
 
 #[test]
+fn type_patterns_cast_generic_reads_from_their_erased_type() {
+    compare_methods(
+        "type-patterns-erased-reads",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> { T t; T get() { return t; } Box<T> self() { return this; } T[] all; }
+    static class Num<N extends Number> { N t; N get() { return t; } }
+    static class Text extends Box<String> {
+        int own() { return t instanceof String s ? s.length() : -1; }
+        int call() { return !(super.get() instanceof String s) ? -1 : s.length(); }
+    }
+    record Pair<A>(A a, Box<A> b) {}
+    static int call(Map<String, String> m) { if (m.get("a") instanceof String s) return s.length(); return -1; }
+    static int element(List<Number> l) { return l.get(0) instanceof Number n ? n.intValue() : -1; }
+    static int field(Box<String> b) { return b.self().t instanceof String s && !s.isEmpty() ? s.length() : -1; }
+    static int wider(Box<String> b) { return b.t instanceof CharSequence s ? s.length() : -1; }
+    static int narrower(Box<Number> b) { return b.t instanceof Integer i ? i : -1; }
+    static boolean object(Box<String> b) { return b.t instanceof Object o && o != b; }
+    static int bound(Num<Integer> n) { return n.t instanceof Number i ? i.intValue() : -1; }
+    static int exact(Num<Integer> n) { return (n.get()) instanceof Integer i ? i : -1; }
+    static int wildcard(List<? extends Number> l) { return l.get(0) instanceof Number n ? n.intValue() : -1; }
+    static <T extends CharSequence & Comparable<T>> int variable(Box<T> b) {
+        return b.t instanceof Comparable<?> c && b.get() instanceof CharSequence s ? s.length() : -1;
+    }
+    static <T extends Object & Comparable<T>> int local(T t) { return t instanceof Comparable<?> c ? c.hashCode() : -1; }
+    static int arrays(List<String[]> l) { return l.get(0) instanceof String[] a ? a.length : -1; }
+    static int conditional(Box<String> b, boolean f) { return (f ? b.t : b.get()) instanceof String s ? s.length() : -1; }
+    static int switched(Box<String> b, int i) {
+        return (switch (i) { case 0 -> b.t; default -> b.get(); }) instanceof String s ? s.length() : -1;
+    }
+    static int nested(Box<String> b, List<Integer> l) {
+        return l.get(b.t instanceof String s ? s.length() - s.length() : 0) instanceof Integer i ? i : -1;
+    }
+    static int plainAfterNested(Box<String> b) {
+        return pick(b.t instanceof String s) instanceof Integer i ? i : -1;
+    }
+    static Integer pick(boolean b) { return b ? 1 : 2; }
+    static int loop(Box<String> b) {
+        while (!(b.t instanceof String s)) b.t = "w";
+        return s.length();
+    }
+    static int lambda(Box<String> b) {
+        IntSupplier f = () -> b.t instanceof String s ? s.length() : -1;
+        return f.getAsInt();
+    }
+    static int record(Box<Pair<String>> b) { return b.t instanceof Pair<String>(String s, var o) ? s.length() : -1; }
+    static int selector(Map<String, String> m) { return switch (m.get("a")) { case String s -> s.length(); }; }
+    static boolean plain(Box<String> b) { return b.t instanceof String; }
+    static int assigned(Box<String> b, List<String> l) { return (b.t = l.get(0)) instanceof String s ? s.length() : -1; }
+    static int cast(Box<Integer> b) { return ((Number) b.t) instanceof Integer i ? i : -1; }
+    static int intersection(Box<String> b) {
+        var c = (Comparable<String> & java.io.Serializable) (b.t);
+        return c instanceof CharSequence s ? s.length() : -1;
+    }
+    static int covariant(List<String[]> l) { return l.get(0).clone() instanceof Object[] a ? a.length : -1; }
+    class Inner {}
+    static Object allocated() { return (Runnable & java.io.Serializable) (new Num<Integer>()); }
+    static Object allocatedBody() { return (Runnable & java.io.Serializable) (new Num<Integer>() {}); }
+    static Object allocatedInner(Main m) { return (Runnable & java.io.Serializable) (m.new Inner()); }
+    static Object allocatedArray() { return (Cloneable & java.io.Serializable) (new Object[1]); }
+    static boolean nothing() { return null instanceof Object o; }
+    static void run(String name, IntSupplier f) {
+        try { System.out.println(name + " " + f.getAsInt()); }
+        catch (RuntimeException e) { System.out.println(name + " " + e.getClass() + " " + e.getStackTrace()[0].getMethodName()); }
+    }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        for (Object v : new Object[] {"abc", 7, 2.5, null, new String[2], new StringBuilder("de")}) {
+            Box b = new Box();
+            b.t = v;
+            List l = Arrays.asList(v);
+            Map m = new HashMap();
+            m.put("a", v);
+            Text t = new Text();
+            ((Box) t).t = v;
+            run("own", t::own);
+            run("super", t::call);
+            run("call", () -> call(m));
+            run("element", () -> element(l));
+            run("field", () -> field(b));
+            run("wider", () -> wider(b));
+            run("narrower", () -> narrower(b));
+            run("object", () -> object(b) ? 1 : 0);
+            run("wildcard", () -> wildcard(l));
+            run("variable", () -> variable((Box<String>) b));
+            run("arrays", () -> arrays(l));
+            run("conditional", () -> conditional(b, v == null));
+            run("switched", () -> switched(b, 0));
+            run("nested", () -> nested(b, l));
+            run("after", () -> plainAfterNested(b));
+            run("lambda", () -> lambda(b));
+            run("selector", () -> selector(m));
+            run("plain", () -> plain(b) ? 1 : 0);
+            run("assigned", () -> assigned(new Box<>(), l));
+            run("cast", () -> cast(b));
+            run("local", () -> local("abc"));
+            run("intersection", () -> intersection(b));
+            if (v != null) run("covariant", () -> covariant(l));
+            Box p = new Box();
+            p.t = new Pair(v, b);
+            run("record", () -> record(p));
+            run("loop", () -> loop(b));
+            if (v instanceof Number number) {
+                Num n = new Num();
+                n.t = number;
+                run("bound", () -> bound(n));
+                run("exact", () -> exact(n));
+            }
+        }
+    }
+}
+"#,
+        &[
+            "call", "element", "field", "wider", "narrower", "object", "bound", "exact",
+            "wildcard", "variable", "arrays", "conditional", "switched", "nested",
+            "plainAfterNested", "loop", "record", "selector", "plain", "assigned",
+            "cast", "intersection", "covariant", "nothing", "local",
+            "allocated", "allocatedBody", "allocatedInner", "allocatedArray",
+        ],
+    );
+}
+
+#[test]
 fn record_patterns_cast_only_values_not_already_of_the_record_type() {
     compare_methods(
         "record-pattern-casts",
