@@ -663,6 +663,31 @@ fn conditional_arms_keep_the_slots_of_negated_bindings() {
 }
 
 #[test]
+fn joins_align_assigned_and_blank_wide_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            static int either(Object o, Object p, boolean c) {
+                int h = 0;
+                switch (o) {
+                    case Integer i:
+                        int k = 0;
+                        if (!(p instanceof Box(int x, var y)) || !(o.equals(x) && c)) h += c ? k + 1 : 3;
+                        else h += (int) y + k;
+                    default:
+                        h++;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                System.out.println(either(1, new Box(1, 5), true) + " " + either(1, new Box(2, 5), true) + " "
+                    + either(1, "s", false) + " " + either("s", "s", true));
+            }
+        }"#;
+    compare_program("pattern-join-wide-bindings", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (

@@ -2276,20 +2276,28 @@ pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
     }
 }
 
-/// javac's `State.join`: a local defined differently on two edges is undefined.
+/// javac's `State.join`: a local defined differently on two edges is undefined. An undefined wide
+/// slot takes two entries.
 fn merge_frame_locals(merged: &mut Vec<Type>, other: &[Type]) {
-    let mut kept = 0;
-    for (i, (a, b)) in merged.iter_mut().zip(other).enumerate() {
-        if a != b {
-            if a.width() != b.width() {
-                break;
-            }
-            *a = Type::Wildcard;
-            if b.width() == 2 {
-                break;
-            }
+    let undefined = |locals: &[Type]| locals.starts_with(&[Type::Wildcard, Type::Wildcard]);
+    let (mut kept, mut at) = (0, 0);
+    while let (Some(a), Some(b)) = (merged.get(kept), other.get(at)) {
+        if a.width() == 2 && undefined(&other[at..]) {
+            merged.splice(kept..=kept, [Type::Wildcard, Type::Wildcard]);
+            (kept, at) = (kept + 2, at + 2);
+            continue;
         }
-        kept = i + 1;
+        if b.width() == 2 && undefined(&merged[kept..]) {
+            (kept, at) = (kept + 2, at + 1);
+            continue;
+        }
+        if a != b {
+            if a.width() != b.width() || b.width() == 2 {
+                break;
+            }
+            merged[kept] = Type::Wildcard;
+        }
+        (kept, at) = (kept + 1, at + 1);
     }
     merged.truncate(kept);
     while merged.last() == Some(&Type::Wildcard) {
