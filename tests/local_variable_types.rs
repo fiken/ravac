@@ -883,6 +883,79 @@ fn values_after_a_join_are_cast_like_javac() {
     compare_code("join-casts", source, &[]);
 }
 
+#[test]
+fn switch_takes_the_arm_type_that_all_others_fit() {
+    let source = r#"import java.util.*;
+        class Main {
+            interface X { default int x() { return 1; } }
+            interface Y { default int y() { return 2; } }
+            static class S implements Y, X { }
+            static class B<T extends Object & X & Y> {
+                T v;
+                B(T v) { this.v = v; }
+                T get() { return v; }
+            }
+            static class I<T extends X & Y> {
+                T v;
+                I(T v) { this.v = v; }
+                T get() { return v; }
+            }
+            static <Z> Z id(Z z) { return z; }
+            static int object(B<?> b, int n) {
+                return switch (switch (n) { case 1 -> b.get(); default -> id(b.v); }) {
+                    case X x -> 1;
+                    case Object o -> 2;
+                };
+            }
+            static int interfaces(I<?> b, int n) {
+                return switch (switch (n) { case 1 -> b.get(); default -> id(b.v); }) {
+                    case Y y -> 3;
+                    case Object o -> 4;
+                };
+            }
+            static void raw(List<String> l, List r, int n) {
+                var a = switch (n) { case 1 -> l; default -> r; };
+                var b = switch (n) { case 1 -> r; default -> l; };
+                var c = n == 1 ? l : r;
+                var d = n == 1 ? r : l;
+                System.out.println(a.size() + b.size() + c.size() + d.size());
+            }
+            static void conditional(B<?> b, I<?> i, int n) {
+                System.out.println((n == 1 ? id(b.get()) : id(i.v)) == null);
+                System.out.println((n == 1 ? id(i.v) : id(b.get())) == null);
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 2; n++) {
+                    System.out.println(object(new B<>(new S()), n));
+                    System.out.println(interfaces(new I<>(new S()), n));
+                    raw(List.of("a"), List.of(), n);
+                    conditional(new B<>(new S()), new I<>(new S()), n);
+                }
+            }
+        }"#;
+    let workspace = Workspace::new("switch-arm-type");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut results = vec![];
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(
+            compiler
+                .current_dir(&workspace.0)
+                .args(["-nowarn", "-g", "-d", out, "Main.java"]),
+        );
+        let mut java = jdk("java");
+        let run = success(java.current_dir(&workspace.0).args(["-cp", out, "Main"]));
+        let code = javap(&workspace.0.join(out), "Main");
+        let locals = code.lines().filter(|l| l.contains('<') && l.contains(" Ljava/util/List<"));
+        let locals: Vec<_> = locals.filter_map(|l| l.rsplit(' ').next().map(str::to_owned)).collect();
+        let conditional = code.split("void conditional(").nth(1).unwrap();
+        let conditional = conditional.split("\n\n").next().unwrap().lines();
+        let casts = conditional.filter_map(|l| l.split_once("checkcast"));
+        let casts: Vec<_> = casts.map(|(_, class)| class.to_owned()).collect();
+        results.push((run.stdout, locals, casts));
+    }
+    assert_eq!(results[1], results[0]);
+}
+
 /// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
 /// and the signatures of the locals in `signatures`.
 fn compare_code(name: &str, source: &str, signatures: &[&str]) {

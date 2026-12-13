@@ -65,6 +65,25 @@ fn declares_locals(body: &[Statement]) -> bool {
         .any(|stmt| matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)))
 }
 
+/// javac's `condType` before `lub`: the first type that takes all the others.
+pub(super) fn accepting_type<'t>(
+    classes: &Classes<'_>,
+    arms: &'t [Type],
+) -> Result<Option<&'t Type>> {
+    for ty in arms {
+        // javac unboxes an erroneous type to a number.
+        let mut takes_all = !ty.is_error() || !arms.iter().any(|t| types::unboxed(t).is_some());
+        for other in arms {
+            takes_all &= types::assignable(classes, other, ty)?
+                || types::unchecked_conversion(classes, other, ty)?;
+        }
+        if takes_all {
+            return Ok(Some(ty));
+        }
+    }
+    Ok(None)
+}
+
 fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
     let first = &exits
         .first()
@@ -110,6 +129,9 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
             types::wrapper(&e.ty).map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into()))
         })
         .collect();
+    if let Some(ty) = accepting_type(classes, &boxed)? {
+        return Ok(ty.clone());
+    }
     types::common_reference_type(classes, &boxed)
         .ok_or_else(|| "cannot determine switch result type".into())
 }

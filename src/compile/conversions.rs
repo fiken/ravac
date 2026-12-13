@@ -138,18 +138,14 @@ impl Context<'_, '_> {
         }
         let boxed =
             |t: &Type| types::wrapper(t).map_or_else(|| t.clone(), |(n, _)| Type::Object(n.into()));
-        let a = boxed(a);
-        let b = boxed(b);
-        if types::assignable(self.classes, &a, &b)? {
-            return Ok(b);
-        }
-        if types::assignable(self.classes, &b, &a)? {
-            return Ok(a);
+        let arms = [boxed(a), boxed(b)];
+        if let Some(ty) = switches::accepting_type(self.classes, &arms)? {
+            return Ok(ty.clone());
         }
         if matches!(context, ConditionalContext::StringOperand) {
             return Ok(Type::Object("java/lang/Object".into()));
         }
-        types::common_reference_type(self.classes, &[a, b])
+        types::common_reference_type(self.classes, &arms)
             .ok_or_else(|| "cannot determine common type of conditional operands".into())
     }
 
