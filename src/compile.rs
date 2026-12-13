@@ -8712,7 +8712,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.primitive_pattern_site(site.target, site.value);
             }
             if let Some(error) = self.pattern_cast_error(from, ty, true)? {
-                self.pattern_error(site.value, error)?;
+                if !self.failed_value(value) && !erroneous_value(value, from) {
+                    self.pattern_error(site.value, error)?;
+                }
                 self.discard(from);
                 self.code.default_value(ty);
                 return Ok(Some(ty.clone()));

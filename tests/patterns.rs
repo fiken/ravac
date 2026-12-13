@@ -1701,3 +1701,26 @@ fn unrelated_classes_below_sealed_types_are_disjoint() {
         &[],
     );
 }
+
+#[test]
+fn erroneous_operands_of_primitive_type_tests_are_not_checked() {
+    if common::javac_major() < 25 {
+        return;
+    }
+    let diagnostics = compare_diagnostics(
+        "primitive-test-erroneous-operand",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T> T id(T t) { return t; }
+    static boolean a(Object o) { return id(id(o) + o) instanceof char; }
+    static boolean b(Object o, Integer i) { return id(o + i) instanceof int k && k > 0; }
+    static boolean c() { return id(missing) instanceof int; }
+    static boolean d() { return null instanceof int; }
+}
+"#,
+        )],
+        &["--enable-preview", "--release", "25"],
+    );
+    assert_eq!(diagnostics.matches("inconvertible.types").count(), 1);
+}
