@@ -1112,6 +1112,64 @@ fn many_case_locals_and_guarded_patterns_run_like_javac() {
 }
 
 #[test]
+fn case_constants_without_a_slot_shift_no_later_locals() {
+    let src = r#"package demo;
+        class Main {
+            record R(int a) {}
+            static long plain(int a, boolean z) {
+                long h = 0;
+                switch (a) {
+                    case 0:
+                        final double c = 1.5;
+                        final int k = 2;
+                        long w = (long) c;
+                        h += w + k;
+                        break;
+                    case 1:
+                        String s = "a";
+                        h += s.length();
+                        break;
+                    default:
+                        int f;
+                        if (z) f = 1; else f = 2;
+                        h += f;
+                }
+                return h;
+            }
+            static long pattern(Object o, boolean z) {
+                long h = 0;
+                switch (o) {
+                    case Integer i:
+                        final long c = 4;
+                        final String s = "x";
+                        int w = (int) c + s.length();
+                        h += w + i;
+                        break;
+                    case R(int a) when z:
+                        h += a;
+                        break;
+                    case Long n:
+                        String t;
+                        if (z) t = "abc"; else t = "d";
+                        h += t.length() + (int) (long) n;
+                        break;
+                    default:
+                        double f;
+                        if (z) f = 1; else f = 2;
+                        h += f;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                for (boolean z : new boolean[] { true, false })
+                    System.out.print(plain(0, z) + " " + plain(1, z) + " " + plain(2, z) + " " + pattern(3, z) + " "
+                        + pattern(new R(6), z) + " " + pattern(5L, z) + " " + pattern("", z) + " ");
+            }
+        }"#;
+    compare_program("slotless-case-constants", src);
+}
+
+#[test]
 fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
     let work = Workspace::new("switch-dropped-break-frame");
     let source = r#"package demo;

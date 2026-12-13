@@ -1902,6 +1902,11 @@ impl Context<'_, '_> {
         let aliases: Vec<_> = (base..self.locals.len())
             .map(|i| self.slot_aliases.get(&i).copied())
             .collect();
+        // Aliases and constants javac gives no slot take up none.
+        let widths: Vec<_> = (base..self.locals.len())
+            .zip(&aliases)
+            .map(|(i, alias)| alias.map_or_else(|| self.local_width(i), |_| 0))
+            .collect();
         let shared = self.locals.split_off(base);
         self.forget_aliases_from(base);
         let first_slot = self.local_slots();
@@ -1920,8 +1925,7 @@ impl Context<'_, '_> {
         self.truncate_locals(base);
         if !shared.is_empty() {
             // Dispatch placed pattern bindings immediately after the selector.
-            let owned = shared.iter().zip(&aliases).filter(|(_, alias)| alias.is_none());
-            let width: usize = owned.map(|((_, t), _)| t.width() as usize).sum();
+            let width: usize = widths.iter().sum();
             let mut end = first_slot
                 + arm
                     .bindings
@@ -1938,16 +1942,12 @@ impl Context<'_, '_> {
             // from outside the switch, so a local's first blank scope covers the later cases.
             // The last local with a slot is blank again in every case, which keeps the entry
             // frame apart from frames of the body.
-            let slots: Vec<_> = shared
+            let slots: Vec<_> = widths
                 .iter()
-                .zip(&aliases)
-                .scan(first_slot, |next, ((_, ty), alias)| {
-                    if alias.is_some() {
-                        return Some(None);
-                    }
+                .scan(first_slot, |next, &width| {
                     let slot = *next;
-                    *next += ty.width() as usize;
-                    Some(Some(slot))
+                    *next += width;
+                    Some((width > 0).then_some(slot))
                 })
                 .collect();
             let known = slots.iter().zip(&*blanked).take_while(|(a, b)| a == b);
