@@ -1449,7 +1449,7 @@ impl Context<'_, '_> {
                 let switch = entry.offset;
                 self.own_result = matches!(expr, Expr::Call(..));
                 let first = self.diagnostic_count();
-                let checked = self.located_assignment(value, &expected);
+                let checked = self.yielded_assignment(value, &expected);
                 self.own_result = false;
                 checked?;
                 self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
@@ -1473,8 +1473,11 @@ impl Context<'_, '_> {
             YieldContext::Coerce(pt, own) => self.coerced_value(expr, &pt, &own)?,
             YieldContext::Condition(_) => unreachable!(),
         };
+        self.coerce_own_read(expr)?;
         // TransTypes retypes the erased value to the switch's type, a cast unless assignable.
+        // javac 25+ erases that type first.
         if let Some(declared) = &declared
+            && self.classes.compiler_level < 25
             && type_variable_element(declared)
             && !matches!(expr, Expr::Null)
             && self.pool.emitting
@@ -1647,6 +1650,19 @@ impl Context<'_, '_> {
         }
         entry.taken.extend(taken);
         Ok(())
+    }
+
+    /// Like `located_assignment`, but javac's `TransTypes.visitYield` translates the value for
+    /// its own type, so an erased read is cast to that type and not to the switch's.
+    fn yielded_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
+        let expr = &value.expr;
+        let saved = std::mem::replace(&mut self.assignment_value_site, expr.member_offset());
+        let actual = self.target_expr(expr, ty);
+        self.assignment_value_site = saved;
+        let actual = actual?;
+        self.coerce_own_read(expr)?;
+        let actual = types::capture_value(self.classes, actual, expr);
+        self.convert_assignment_at(&actual, ty, expr, value.offset)
     }
 
     /// javac's `genExpr(value, pt)`: a constant becomes an immediate of type `pt`, and any other

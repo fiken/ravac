@@ -86,6 +86,15 @@ impl Context<'_, '_> {
         Ok(())
     }
 
+    /// Casts a pending erased read of `expr` to its own type.
+    pub(super) fn coerce_own_read(&mut self, expr: &Expr) -> Result<()> {
+        if let Some(read) = self.take_erased_read(expr) {
+            let own = read.actual.clone();
+            self.coerce_read(&read, &own)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn coerce_read(&mut self, read: &ErasedRead, target: &Type) -> Result<()> {
         let target = if target.reference() {
             target.erased()

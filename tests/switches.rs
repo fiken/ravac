@@ -861,3 +861,37 @@ fn exhaustiveness_uses_bounds_and_skips_impossible_permitted_subtypes() {
         &[],
     );
 }
+
+#[test]
+fn switch_arms_report_inaccessible_types_of_erased_values() {
+    let api = r#"package p;
+import java.util.*;
+public class Api {
+    static class Hidden {}
+    public static class Box<X> { public X v; public X get() { return v; } }
+    public static List<Hidden> list = List.of(new Hidden());
+    public static Box<Hidden> box = new Box<>();
+}
+"#;
+    let user = r#"package q;
+import java.util.function.*;
+class Use {
+    static Object plain() { Object o = p.Api.list.get(0); return o; }
+    static Object assigned(int k) { Object o = switch (k) { case 0 -> p.Api.list.get(0); default -> null; }; return o; }
+    static Object field(int k) { Object o = switch (k) { case 0 -> p.Api.box.v; default -> null; }; return o; }
+    static Object returned(int k) { return switch (k) { case 0 -> { yield p.Api.box.get(); } default -> null; }; }
+    static Object argument(int k) { return java.util.Objects.requireNonNull(switch (k) { case 0 -> p.Api.box.v; default -> null; }); }
+    static Object standalone(int k) { var o = switch (k) { case 0 -> p.Api.box.v; default -> p.Api.list.get(0); }; return o; }
+    static String operand(int k) { return "" + switch (k) { case 0 -> p.Api.box.v; default -> p.Api.list.get(0); }; }
+    static Object lambda(int k) { Supplier<Object> s = () -> switch (k) { case 0 -> p.Api.box.v; default -> null; }; return s.get(); }
+    static Object conditional(int k) { Object o = switch (k) { case 0 -> k > 0 ? p.Api.box.v : null; default -> null; }; return o; }
+    static Object whole(int k) { return switch (k) { case 0 -> p.Api.box; default -> null; }; }
+}
+"#;
+    let errors = compare_diagnostics(
+        "switch-arm-inaccessible-type",
+        &[("p/Api.java", api), ("q/Use.java", user)],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.not.def.public.cant.access").count(), 9);
+}

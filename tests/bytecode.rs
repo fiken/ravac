@@ -504,6 +504,116 @@ public class Main {
 }
 
 #[test]
+fn switch_arms_cast_erased_values_to_their_own_type() {
+    compare_methods(
+        "switch-arm-own-type-cast",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main<T, I extends Number & Comparable<I>> {
+    static class Box<X> { X v; }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static <X> List<X> polluted(Object o) { return (List) List.of(o, o); }
+    static List<String> ls = polluted(5);
+    static List<Integer> li = polluted("s");
+    static Box<String> bx = new Box<>();
+    T t; I i; List<T> lt = polluted(1); List<I> lii = polluted(2);
+    static Object assigned(int k) {
+        Object v = switch (k) { case 0 -> ls.get(0); default -> "x"; };
+        return v;
+    }
+    static Object returned(int k) {
+        return switch (k) { case 0 -> ls.get(0); default -> "x"; };
+    }
+    static Object yielded(int k) {
+        Object v = switch (k) { case 0: yield ls.get(0); default: { try { yield bx.v; } finally { k++; } } };
+        return v;
+    }
+    static Object field(String s) {
+        Object v;
+        v = switch (s) { case "0" -> bx.v; default -> "x"; };
+        return v;
+    }
+    static Number widened(int k) {
+        return switch (k) { case 0 -> li.get(0); default -> 1; };
+    }
+    static long unboxed(int k) {
+        return switch (k) { case 0 -> li.get(0); default -> 1L; };
+    }
+    static Object nested(int k) {
+        Object v = switch (k) { case 0 -> switch (k) { case 0 -> { yield ls.get(0); } default -> "y"; }; default -> "x"; };
+        return v;
+    }
+    static Object lambda(int k) {
+        Supplier<Object> s = () -> switch (k) { case 0 -> ls.get(0); default -> "x"; };
+        return s.get();
+    }
+    static Object conditional(int k) {
+        Object v = switch (k) { case 0 -> k == 0 ? ls.get(0) : bx.v; default -> "x"; };
+        return v;
+    }
+    static Object argument(int k) {
+        return Objects.requireNonNull(switch (k) { case 0 -> ls.get(0); default -> bx.v; });
+    }
+    static Object standalone(int k) {
+        var v = switch (k) { case 0 -> ls.get(0); default -> bx.v; };
+        return v;
+    }
+    T variable(int k) {
+        T v = switch (k) { case 0 -> lt.get(0); case 1 -> t; default -> null; };
+        return v;
+    }
+    Comparable<I> bound(int k) {
+        return switch (k) { case 0 -> lii.get(0); default -> i; };
+    }
+    static void run(String name, IntFunction<Object> f) {
+        for (int k = 0; k < 2; k++) {
+            try {
+                System.out.println(name + " " + f.apply(k));
+            } catch (ClassCastException e) {
+                System.out.println(name + " CCE");
+            }
+        }
+    }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        ((Box) bx).v = 6;
+        Main<String, Integer> m = new Main<>();
+        run("assigned", Main::assigned);
+        run("returned", Main::returned);
+        run("yielded", Main::yielded);
+        run("field", k -> field("" + k));
+        run("widened", Main::widened);
+        run("unboxed", Main::unboxed);
+        run("nested", Main::nested);
+        run("lambda", Main::lambda);
+        run("conditional", Main::conditional);
+        run("argument", Main::argument);
+        run("standalone", Main::standalone);
+        run("variable", m::variable);
+        run("bound", m::bound);
+    }
+}
+"#,
+        &[
+            "assigned",
+            "returned",
+            "yielded",
+            "field",
+            "widened",
+            "unboxed",
+            "nested",
+            "lambda$lambda$0",
+            "conditional",
+            "argument",
+            "standalone",
+            "variable",
+            "bound",
+        ],
+    );
+}
+
+#[test]
 fn folded_constants_retain_their_qualifying_classes() {
     let w = Workspace::new("folded-constant-classes");
     let dir = w.0.join("p");
