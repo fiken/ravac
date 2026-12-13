@@ -60,6 +60,7 @@ pub struct Anonymous {
     pub diamond_outer: Option<Box<Type>>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
+    pub in_lambda: bool,
     /// Annotations on the superclass's leaf type. javac places them on the enclosing method's `new`
     /// instruction with the anonymous class's inner-type path.
     pub new_annotations: Vec<Annotation>,
@@ -147,6 +148,10 @@ pub struct LocalClass {
     pub has_outer: std::cell::Cell<bool>,
     pub name: String,
     pub enclosing_method: Option<(String, String)>,
+    /// The declaration type when a bound names a type variable of the enclosing scope, which
+    /// the signature alone cannot resolve.
+    pub declaration: std::cell::OnceCell<Type>,
+    pub in_lambda: bool,
 }
 
 impl LocalClass {
@@ -251,6 +256,12 @@ pub struct HierarchySites {
     /// Interfaces with wildcard arguments and their index among the interfaces. javac's header
     /// check drops them after its hierarchy phase cached them in parameterized references.
     pub wildcard_interfaces: Vec<(usize, Type)>,
+    /// For a class in a local scope, the type variables of the enclosing scope that the bounds
+    /// of its formals name. Its signature alone cannot resolve them.
+    pub enclosing_variables: Vec<(String, Type)>,
+    /// For a member of a generic local class with `enclosing_variables`, the formals of the
+    /// types enclosing an instance, outermost first.
+    pub outer_parameters: Vec<Type>,
 }
 
 pub struct InitializerBlock {
@@ -388,10 +399,32 @@ impl Class {
             })
     }
 
+    /// Whether a lambda in the enclosing class declares the class.
+    pub fn in_lambda(&self) -> bool {
+        self.anonymous.as_ref().is_some_and(|a| a.in_lambda)
+            || self.local.as_ref().is_some_and(|l| l.in_lambda)
+    }
+
     /// Method declaring the class, excluding initializers referenced by `enclosing_method`.
     pub fn declaring_method(&self) -> Option<&(String, String)> {
         self.enclosing_method()
             .filter(|(name, desc)| name != "<clinit>" && !desc.is_empty())
+    }
+
+    /// `declaring_method` among the methods of `owner`, the enclosing class.
+    pub fn declaring_method_in<'a>(&self, owner: &'a Class) -> Option<&'a Method> {
+        let (name, desc) = self.declaring_method()?;
+        let mut methods = owner.methods.iter().filter(|m| m.name == *name);
+        methods.find(|m| owner.source_descriptor(m) == *desc)
+    }
+
+    /// The descriptor of the method as declared, without an enum constructor's name and ordinal.
+    pub fn source_descriptor(&self, method: &Method) -> String {
+        let desc = method.descriptor();
+        match method.name == "<init>" && self.is_enum_declaration() {
+            true => desc.replacen("(Ljava/lang/String;I", "(", 1),
+            false => desc,
+        }
     }
 
     pub fn classfile_flags(&self) -> u16 {
@@ -441,6 +474,9 @@ impl Class {
     }
 
     pub fn declaration_type(&self) -> Type {
+        if let Some(declared) = self.local.as_ref().and_then(|l| l.declaration.get()) {
+            return declared.clone();
+        }
         if let Some((signature, ty)) = &*self.declaration_type_cache.borrow()
             && *signature == self.signature
         {
@@ -1044,6 +1080,23 @@ pub struct Switch {
 }
 
 impl Switch {
+    /// A copy where `_` labels have the selector's type, if there are any.
+    pub fn type_unnamed_labels(&self, selector: &Type) -> Option<Self> {
+        let untyped = |label: &CaseLabel| {
+            matches!(label, CaseLabel::Pattern(Pattern::Bind(local, _), _) if local.ty.is_none())
+        };
+        if !self.groups.iter().any(|g| g.labels.iter().any(untyped)) {
+            return None;
+        }
+        let mut typed = self.clone();
+        for label in typed.groups.iter_mut().flat_map(|g| &mut g.labels) {
+            if let CaseLabel::Pattern(Pattern::Bind(local, _), _) = label {
+                local.ty.get_or_insert_with(|| selector.clone());
+            }
+        }
+        Some(typed)
+    }
+
     /// javac's `Gen.hasTry`: a switch expression containing a `try` that `Lower.visitTry` keeps
     /// stashes the operand stack. The scan includes nested switch expressions and stops at lambdas
     /// and classes.
@@ -1594,6 +1647,20 @@ impl Expr {
             Self::ScopedName(_, ty @ Type::Variable(..), _) => Some(ty),
             _ => None,
         }
+    }
+
+    /// The type of a literal guard that is not `boolean`.
+    pub fn invalid_guard(&self) -> Option<Type> {
+        Some(match self {
+            Self::Int(_) => Type::Int,
+            Self::Long(_) => Type::Long,
+            Self::Float(_) => Type::Float,
+            Self::Double(_) => Type::Double,
+            Self::Char(_) => Type::Char,
+            Self::String(_) => Type::Object("java/lang/String".into()),
+            Self::Null => Type::Null,
+            _ => return None,
+        })
     }
 
     pub fn uses_diamond(&self) -> bool {

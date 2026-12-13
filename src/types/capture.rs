@@ -69,9 +69,8 @@ pub(crate) fn capture_arguments(
     if !has_wildcard(args) {
         return;
     }
-    let parameters = classes
-        .get(name)
-        .ok()
+    let class = classes.get(name).ok();
+    let parameters = class
         .and_then(|class| class.signature.as_deref())
         .and_then(formals)
         .map(|(parameters, _)| parameters)
@@ -82,6 +81,9 @@ pub(crate) fn capture_arguments(
             bindings(classes, class, outer).ok()
         })
         .unwrap_or_default();
+    if let Some(class) = class {
+        bind_local_scope(class, &mut vars);
+    }
     bind_formals(&mut vars, &parameters, args);
     let mut dependent = Vec::new();
     for (index, arg) in args.iter_mut().enumerate() {

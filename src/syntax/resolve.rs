@@ -12,6 +12,7 @@ pub enum ClassParameters {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PackageLookup {
     Simple,
+    OnDemand,
     Qualified,
 }
 
@@ -38,6 +39,8 @@ pub struct Lookup<'a> {
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,
     pub has_package: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
+    /// `check_package` for `import p.*`.
+    pub check_import: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str, Option<(&str, HeaderPart)>) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub superclass: &'a dyn Fn(&str) -> Result<Option<String>>,
@@ -91,9 +94,28 @@ impl Lookup<'_> {
                 }
             }
         }
-        access?;
-        Ok(Some(flags))
+        // A class in a package that its module hides is not found: `invisible_package`.
+        Ok(access.is_ok().then_some(flags))
     }
+}
+
+/// javac's `Resolve.lookupInvisibleSymbol` for a qualified name that resolves to no type: the
+/// index of the `/` after the package of a class, possibly nested, that its module hides.
+pub(crate) fn invisible_package(
+    name: &str,
+    check_package: &dyn Fn(&str) -> Result<()>,
+    class: &dyn Fn(&str) -> Result<bool>,
+) -> Result<Option<usize>> {
+    let slashes = name.match_indices('/').take_while(|_| !name.contains('$'));
+    for (i, (slash, _)) in slashes.enumerate() {
+        let flat = name[slash..].replace('/', "$");
+        if check_package(&name[..slash]).is_err()
+            && class(&format!("{}/{}", &name[..slash], &flat[1..]))?
+        {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Default)]
@@ -388,7 +410,7 @@ impl Imports {
             match import {
                 OnDemand::Package(prefix) => {
                     let binary = [prefix, "/", name].concat();
-                    if (lookup.package_type)(&binary, PackageLookup::Simple)?
+                    if (lookup.package_type)(&binary, PackageLookup::OnDemand)?
                         .is_some_and(|flags| flags & PUBLIC != 0)
                     {
                         consider(binary)?;

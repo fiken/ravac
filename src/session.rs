@@ -76,6 +76,7 @@ pub fn compile(
         parameters: &|n| libraries.class_parameters(n),
         has_package: &|p| libraries.has_package(p, true),
         check_package: &|p| libraries.check_package(p),
+        check_import: &|p| libraries.check_import(p),
         package_type: &|n, mode| declared.package_type(&libraries, n, mode),
         project: &|ty, owner, entering| types::as_super_in_header(&libraries, ty, owner, entering),
         flags: &|name| declared.type_flags(&libraries, name),

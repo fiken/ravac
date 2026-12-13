@@ -90,3 +90,50 @@ fn numeric_constant_sums_still_report_deprecated_fields() {
     assert!(diagnostics.contains("compiler.warn.has.been.deprecated"));
     assert!(diagnostics.contains("compiler.err.warnings.and.werror"));
 }
+
+#[test]
+fn first_lambda_in_source_order_keeps_its_method() {
+    let workspace = Workspace::new("lambda-dedup-finally");
+    fs::write(
+        workspace.0.join("Main.java"),
+        r#"package demo;
+class Main {
+    static void run(Runnable r) { r.run(); }
+    static void shared() {
+        System.out.println(new Throwable().getStackTrace()[1].getMethodName());
+    }
+    static void test(int x) {
+        try {
+            if (x == 1) return;
+            run(() -> run(() -> shared()));
+            run(() -> System.out.println("body"));
+        } finally {
+            run(() -> shared());
+            run(() -> run(() -> shared()));
+            run(() -> System.out.println("finally"));
+        }
+    }
+    public static void main(String[] args) {
+        test(0);
+        test(1);
+        for (var m : Main.class.getDeclaredMethods())
+            if (m.isSynthetic()) System.out.println(m.getName());
+    }
+}"#,
+    )
+    .unwrap();
+    let compile = |mut compiler: Command, output: &str| {
+        let classes = workspace.0.join(output);
+        fs::create_dir(&classes).unwrap();
+        success(
+            compiler
+                .current_dir(&workspace.0)
+                .args(["-g:none", "-d", output, "Main.java"]),
+        );
+        String::from_utf8(execute(&classes).stdout).unwrap()
+    };
+    assert_eq!(
+        compile(ravac(), "native"),
+        compile(jdk("javac"), "reference")
+    );
+}

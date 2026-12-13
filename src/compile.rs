@@ -2734,7 +2734,7 @@ impl<'a, 'p> Context<'a, 'p> {
             if folded {
                 self.drop_wide_jumps(&[end]);
             }
-            self.land_all(otherwise.jumps)?;
+            self.land_with_bindings(otherwise.jumps, &false_bindings)?;
             self.code.append_expression(right_code)?;
             self.code.land_value(end, pt, self.frame_locals())?;
             wrap_errors(self);
@@ -3192,6 +3192,27 @@ impl<'a, 'p> Context<'a, 'p> {
                 ));
             }
             use crate::diagnostics::MissingQualifier;
+            let hidden = crate::syntax::invisible_package(
+                &path,
+                &|p| self.classes.check_package(p),
+                &|n| {
+                    let mode = crate::syntax::PackageLookup::Simple;
+                    Ok(self.classes.package_type_flags(n, mode)?.is_some())
+                },
+            )?;
+            if let Some(i) = hidden {
+                let names: Vec<&str> = path.split('/').collect();
+                let mut site = base;
+                for _ in i + 1..names.len() {
+                    if let Expr::Field(parent, ..) = site {
+                        site = parent;
+                    }
+                }
+                return Ok(Qualifier::Missing(
+                    site.member_offset().unwrap_or(offset),
+                    BodyError::MissingQualifier(MissingQualifier::Package(names[..=i].join("/"))),
+                ));
+            }
             let missing = match path.rsplit_once('/') {
                 Some((package, name)) => MissingQualifier::Type {
                     package: package.into(),
@@ -5006,8 +5027,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         } else {
             if let CallContext::Target(target) = context {
+                let branches = args
+                    .iter()
+                    .any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)));
                 for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
                     candidate.inference_target = Some(target.clone());
+                    candidate.branch_arguments = branches;
                 }
             }
         }
@@ -7256,7 +7281,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.blank_scope(
                     default..local.start,
                     local.slot,
-                    self.frame_index(local.depth - 1),
+                    self.frame_slot(local.depth - 1),
                     self.classes.debug.vars || !local.declaration.annotations.is_empty(),
                 );
                 if self.classes.debug.vars {
@@ -7907,6 +7932,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn land(&mut self, branch: usize) -> Result<()> {
         // javac's `Code.resolve` drops a `goto` to the next instruction.
         if self.code.elide_goto(branch) {
+            self.join_elided();
             return Ok(());
         }
         self.code.land(branch, self.frame_locals())
@@ -7976,6 +8002,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => None,
             },
         })
+    }
+    fn join_elided(&mut self) {
+        let locals = self.frame_locals();
+        self.code.join(&locals);
     }
     /// javac's `Code.entryPoint` reads the position at the loop start.
     fn loop_head(&mut self) -> usize {
@@ -8236,14 +8266,20 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         }
     }
-    /// Removes condition bindings from scope while compiling branches where they are invisible.
+    /// Makes the next local an alias of the slot the condition stored the binding in. Reserves
+    /// the hoisted slots again if a scope inside javac's `LetExpr` dropped them.
+    fn alias_declared_binding(&mut self, local: &LocalDecl) -> Option<Type> {
+        let (ty, slot) = self.declared_bindings.get(&local.name_offset).cloned()?;
+        self.hoisted_slot(local.name_offset);
+        self.pending_alias = (slot != self.local_slots()).then_some(slot);
+        Some(ty)
+    }
     /// Declares pattern variables again where the condition introduces them, on javac's hoisted slots.
     fn push_outcome_bindings(&mut self, bindings: &[&LocalDecl], matched: bool) {
         for local in bindings {
-            let Some((ty, slot)) = self.declared_bindings.get(&local.name_offset).cloned() else {
+            let Some(ty) = self.alias_declared_binding(local) else {
                 continue;
             };
-            self.pending_alias = (slot != self.local_slots()).then_some(slot);
             let slot = self.push_declared_local(local, &ty, true);
             if matched {
                 self.match_bindings.insert(self.locals.len() - 1);
@@ -8258,8 +8294,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn land_with_bindings(&mut self, jumps: Vec<usize>, bindings: &[&LocalDecl]) -> Result<()> {
         let scope = self.locals.len();
         for local in bindings {
-            if let Some((ty, slot)) = self.declared_bindings.get(&local.name_offset).cloned() {
-                self.pending_alias = (slot != self.local_slots()).then_some(slot);
+            if let Some(ty) = self.alias_declared_binding(local) {
                 self.push_local(&local.name, &ty);
             }
         }
@@ -8268,6 +8303,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.forget_aliases_from(scope);
         Ok(())
     }
+    /// Removes condition bindings from scope while compiling branches where they are invisible.
     fn hide_bindings(&mut self, scope: usize) -> Vec<HiddenBinding> {
         self.match_bindings.retain(|&i| i < scope);
         let aliases: Vec<_> = (scope..self.locals.len())
@@ -9454,7 +9490,17 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::Or(..)
             | Expr::Matches(..)
             | Expr::Unary(UnaryOp::Not, ..) => Type::Boolean,
-            _ => self.type_probe(&mut Pool::default()).expr(rhs)?,
+            _ => match self.type_probe(&mut Pool::default()).expr(rhs) {
+                Ok(right) => right,
+                Err(error) => {
+                    let reported = self.diagnostic_count();
+                    let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
+                    if self.diagnostic_count() == reported {
+                        return Err(error);
+                    }
+                    return Ok((left, right));
+                }
+            },
         };
         let left = prepare_left(self, &left, &right)?;
         let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;

@@ -482,10 +482,16 @@ impl Parser<'_> {
             };
             let Some(binary) = binary else {
                 if root.is_none() && wildcard && !is_static {
-                    (self.lookup.check_package)(path)?;
-                    self.checks
-                        .imports
-                        .push((package_offset, Check::Package(path.into())));
+                    if (self.lookup.check_import)(path).is_err() {
+                        // javac reports the hidden package and still imports its classes.
+                        let location =
+                            missing::Location::InvisiblePackage(path.into(), qualifier_offset);
+                        self.record_missing_type(qualifier_offset, "*", location, vec![]);
+                    } else {
+                        self.checks
+                            .imports
+                            .push((package_offset, Check::Package(path.into())));
+                    }
                     let import = OnDemand::Package(path.into());
                     if path != "java/lang" && !file.on_demand.contains(&import) {
                         file.on_demand.push(import);
@@ -495,6 +501,13 @@ impl Parser<'_> {
                     // javac's import phase reports this right after the missing owner.
                     if member.is_some() {
                         self.invalid_type_use(offset, DeclarationError::StaticImportOwner);
+                    } else if !wildcard
+                        && let Some((package, simple)) = path.rsplit_once('/')
+                        && (self.lookup.check_package)(package).is_err()
+                        && (self.lookup.package_type)(path, PackageLookup::Qualified)?.is_some()
+                    {
+                        // javac reports no use of the imported class of a hidden package.
+                        file.add_single(simple, [path.to_owned()], offset, false);
                     }
                 }
                 continue;

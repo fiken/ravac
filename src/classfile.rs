@@ -24,7 +24,7 @@ pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::syntax::{Class, Literal, Result, Type};
+use crate::syntax::{Class, Literal, LocalInitializer, Result, Type};
 
 pub(crate) const MAX_CODE: usize = 65535;
 /// Longest string constant javac accepts, in UTF-16 code units.
@@ -562,6 +562,11 @@ impl Code {
         }
     }
 
+    pub fn restore_held(&mut self, held: Vec<Held>) {
+        self.held_width = held.iter().map(Held::width).sum();
+        self.held = held;
+    }
+
     /// An empty buffer for a subexpression that is appended later.
     pub fn nested(&self) -> Code {
         Code {
@@ -1063,6 +1068,17 @@ impl Code {
         debug_assert_eq!(self.depth, 0);
         self.frame(locals).entry = true;
         self.position()
+    }
+    /// javac's `Code.resolve` joins the state at a dropped `goto` with the branches that are
+    /// pending here. Branches it resolved before the `goto` keep their frame.
+    pub fn join(&mut self, locals: &[Type]) {
+        let pos = self.bytes.len();
+        if self.landing.0 == pos
+            && !self.landing.1.is_empty()
+            && let Some(frame) = self.frames.get_mut(&pos)
+        {
+            merge_frame_locals(&mut frame.locals, locals);
+        }
     }
     fn frame(&mut self, locals: Vec<Type>) -> &mut Frame {
         let pos = self.position();
@@ -2263,37 +2279,35 @@ fn nesting_attributes(
                 attribute(nest, pool.utf("NestHost"), index.to_be_bytes().to_vec())?;
                 n += 1;
             }
-            if class.member_name.is_none() {
+            // javac writes none for a class in a field's initializer outside a lambda.
+            let in_field = class
+                .local
+                .as_ref()
+                .is_some_and(|l| matches!(l.initializer, Some(LocalInitializer::Field(_))));
+            if class.member_name.is_none() && !in_field {
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
                 let method = if let Some((name, desc)) = class.enclosing_method() {
                     let parent = classes.get(owner)?;
                     let mut constructors = parent.methods.iter().filter(|m| m.name == "<init>");
-                    let constructor = if name == "<init>" && desc.is_empty() {
-                        constructors.next_back()
-                    } else if name == "<init>" && parent.local.is_some() {
-                        constructors.find(|m| m.descriptor() == *desc)
-                    } else {
-                        None
+                    let constructor = match name.as_str() {
+                        "<init>" if desc.is_empty() => constructors.next_back(),
+                        "<init>" => class.declaring_method_in(parent),
+                        _ => None,
                     };
-                    if let Some(m) = constructor {
-                        let desc = if desc.is_empty() {
-                            // javac uses the source signature with the enclosing instance,
-                            // excluding captures, name and ordinal.
-                            let mut desc = m.descriptor();
-                            if parent.flags & crate::syntax::ENUM != 0 {
-                                desc = desc.replacen("(Ljava/lang/String;I", "(", 1);
-                            }
+                    let desc = match constructor {
+                        // Before javac 24, `LambdaToMethod` kept the signature from before `Lower`
+                        // added captures, name and ordinal.
+                        Some(m) if classes.compiler_level < 24 && class.in_lambda() => {
+                            let mut desc = parent.source_descriptor(m);
                             if let Some(outer) = parent.outer_instance() {
                                 desc.insert_str(1, &format!("L{outer};"));
                             }
                             desc
-                        } else {
-                            parent.binary_descriptor(m)
-                        };
-                        pool.member(owner, name, &desc).1
-                    } else {
-                        pool.member(owner, name, desc).1
-                    }
+                        }
+                        Some(m) => parent.binary_descriptor(m),
+                        None => desc.clone(),
+                    };
+                    pool.member(owner, name, &desc).1
                 } else {
                     0
                 };
@@ -2335,20 +2349,28 @@ pub(super) fn mark_preview(class: &Class, classes: &Classes, bytes: &mut [u8]) {
     }
 }
 
-/// javac's `State.join`: a local defined differently on two edges is undefined.
+/// javac's `State.join`: a local defined differently on two edges is undefined. An undefined wide
+/// slot takes two entries.
 fn merge_frame_locals(merged: &mut Vec<Type>, other: &[Type]) {
-    let mut kept = 0;
-    for (i, (a, b)) in merged.iter_mut().zip(other).enumerate() {
-        if a != b {
-            if a.width() != b.width() {
-                break;
-            }
-            *a = Type::Wildcard;
-            if b.width() == 2 {
-                break;
-            }
+    let undefined = |locals: &[Type]| locals.starts_with(&[Type::Wildcard, Type::Wildcard]);
+    let (mut kept, mut at) = (0, 0);
+    while let (Some(a), Some(b)) = (merged.get(kept), other.get(at)) {
+        if a.width() == 2 && undefined(&other[at..]) {
+            merged.splice(kept..=kept, [Type::Wildcard, Type::Wildcard]);
+            (kept, at) = (kept + 2, at + 2);
+            continue;
         }
-        kept = i + 1;
+        if b.width() == 2 && undefined(&merged[kept..]) {
+            (kept, at) = (kept + 2, at + 1);
+            continue;
+        }
+        if a != b {
+            if a.width() != b.width() || b.width() == 2 {
+                break;
+            }
+            merged[kept] = Type::Wildcard;
+        }
+        (kept, at) = (kept + 1, at + 1);
     }
     merged.truncate(kept);
     while merged.last() == Some(&Type::Wildcard) {

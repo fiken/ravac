@@ -1781,3 +1781,120 @@ class T{index} {{
         assert_eq!(lines.last(), Some("1 error"), "{errors}");
     }
 }
+
+#[test]
+fn uninferred_variables_are_checked_against_their_bounds() {
+    let workspace = common::Workspace::new("uninferred-variable-bounds");
+    for (name, statement) in [
+        ("A", "var x = Collections.max(Arrays.asList(any(), any()));"),
+        ("B", "var x = c2s(() -> c1s(() -> null));"),
+        ("C", "var x = by(Function.identity()); Comparator<String> c = x;"),
+        ("D", "new ArrayList<String>().sort(Comparator.comparing(x -> c1s(() -> null)));"),
+    ] {
+        let source = format!(
+            r#"import java.util.*;
+import java.util.function.*;
+class {name} {{
+    static <T> T any() {{ return null; }}
+    static <T extends Comparable<? super T>> T c2s(Supplier<? extends T> s) {{ return null; }}
+    static <T extends Comparable<T>> T c1s(Supplier<? extends T> s) {{ return null; }}
+    static <T, U extends Comparable<? super U>> Comparator<T> by(Function<? super T, ? extends U> f) {{ return null; }}
+    static void m() {{ {statement} }}
+}}"#
+        );
+        let file = format!("{name}.java");
+        std::fs::write(workspace.0.join(&file), source).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler
+                .current_dir(&workspace.0)
+                .args(["--release", "21", "-XDrawDiagnostics", &file])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{statement}");
+        }
+    }
+}
+
+#[test]
+fn nested_calls_that_reject_the_enclosing_target_are_typed_without_it() {
+    let lib = r#"import java.util.*; import java.util.function.*; import java.util.stream.*;
+class T {
+    static <T> T id(T t) { return t; }
+    static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+"#;
+    for (name, body) in [
+        ("super", "Collector<? super String, ?, Map<Object, List<Integer>>> v = Collectors.groupingBy(id(String::valueOf), Collectors.mapping((Integer x) -> x + 1, Collectors.toList()));"),
+        ("exact", "Collector<String, ?, Map<Object, List<Integer>>> v = Collectors.groupingBy(id(x -> x), Collectors.mapping((Integer x) -> x + 1, Collectors.toList()));"),
+    ] {
+        let errors = compare_diagnostics(
+            &format!("nested-call-target-{name}"),
+            &[("T.java", &format!("{lib}    void t() {{ {body} }}\n}}\n"))],
+            &[],
+        );
+        assert!(errors.contains("compiler.err"), "{name}: {errors}");
+    }
+
+    let workspace = common::Workspace::new("nested-call-target-collectors");
+    let compile = |index: usize, key: &str, downstream: &str| {
+        let file = format!("T{index}.java");
+        let source = format!(
+            "{}    void t() {{ var v = s().collect(Collectors.groupingBy({key}, {downstream})); }}\n}}\n",
+            lib.replace("class T ", &format!("class T{index} "))
+        );
+        std::fs::write(workspace.0.join(&file), source).unwrap();
+        let result = common::ravac()
+            .current_dir(&workspace.0)
+            .args(["-nowarn", "-d", "out", &file])
+            .output()
+            .unwrap();
+        (result.status.code(), String::from_utf8_lossy(&result.stderr).into_owned())
+    };
+    let keys = ["id(String::valueOf)", "id(x -> x)", "id(id(Object::toString))"];
+    let downstreams = |ty: &str| {
+        [
+            format!("Collectors.mapping(({ty} x) -> x.hashCode(), Collectors.toList())"),
+            format!("id(Collectors.mapping(({ty} x) -> x.hashCode(), Collectors.toList()))"),
+            format!("Collectors.flatMapping(({ty} x) -> Stream.of(x), Collectors.toList())"),
+            format!("Collectors.filtering(({ty} x) -> x != null, Collectors.toList())"),
+            format!("Collectors.reducing(0, ({ty} x) -> 1, Integer::sum)"),
+            format!("Collectors.toMap(({ty} x) -> x.hashCode(), y -> y, (a, b) -> a)"),
+            format!("Collectors.teeing(Collectors.mapping(({ty} x) -> 1, Collectors.toList()), Collectors.counting(), (a, b) -> a)"),
+        ]
+    };
+    let mut index = 0;
+    for key in keys {
+        for (ty, code) in [("Integer", 1), ("String", 0), ("CharSequence", 0)] {
+            for downstream in downstreams(ty) {
+                index += 1;
+                let (status, errors) = compile(index, key, &downstream);
+                assert_eq!(status, Some(code), "{key}, {downstream}: {errors}");
+            }
+        }
+    }
+}
+
+#[test]
+fn branch_arms_that_reject_the_enclosing_target_are_errors() {
+    for (name, body) in [
+        ("lambda", "Stream.of(\"a\").collect(Collectors.mapping(B ? x -> x : id(x -> 1), Collectors.toList()))"),
+        ("to-map", "Stream.of(\"a\").collect(Collectors.toMap(B ? x -> x : id(x -> 1), (Object x) -> 1))"),
+        ("switch", "Stream.of(\"a\").collect(Collectors.mapping(switch (K) { case 1 -> x -> x; default -> id(x -> 1); }, Collectors.toList()))"),
+        ("call", "Stream.of(\"a\").collect(grp(Function.identity(), B ? Collectors.flatMapping((String x) -> Stream.of(x), Collectors.mapping(pick(String::valueOf, (CharSequence x) -> 1), Collectors.toList())) : Collectors.toList()))"),
+        ("switch-call", "Stream.of(\"a\").collect(grp(Function.identity(), switch (K) { case 1 -> Collectors.flatMapping((String x) -> Stream.of(x), Collectors.mapping(pick(String::valueOf, (CharSequence x) -> 1), Collectors.toList())); default -> Collectors.toList(); }))"),
+        ("sibling", "Stream.of(\"a\").collect(Collectors.groupingBy(B ? x -> x : id(x -> 1), Collectors.flatMapping((String x) -> Stream.of(x), Collectors.mapping(pick(String::valueOf, (CharSequence x) -> 1), Collectors.toList()))))"),
+    ] {
+        let source = format!(
+            r#"import java.util.*; import java.util.function.*; import java.util.stream.*;
+class T {{
+    static boolean B; static int K;
+    static <T> T id(T t) {{ return t; }}
+    static <T> T pick(T a, T b) {{ return a; }}
+    static <T, K, R> Collector<T, ?, Map<K, R>> grp(Function<? super T, ? extends K> f, Collector<? super T, ?, R> c) {{ return null; }}
+    Object v = {body};
+}}
+"#
+        );
+        let errors = compare_diagnostics(&format!("branch-arm-target-{name}"), &[("T.java", &source)], &[]);
+        assert!(errors.contains("compiler.err.prob.found.req"), "{name}: {errors}");
+    }
+}

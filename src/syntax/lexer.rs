@@ -75,6 +75,12 @@ pub(crate) fn valid_qualified_name(name: &str) -> bool {
         .all(|word| word != "_" && identifier(word) && word.chars().skip(1).all(identifiers::part))
 }
 
+/// `SourceVersion.isIdentifier`, which accepts keywords.
+pub(crate) fn valid_identifier(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(identifiers::start) && chars.all(identifiers::part)
+}
+
 pub(super) fn type_identifier(word: &str, release: u8) -> bool {
     identifier(word)
         && (release < 14 || word != "yield")

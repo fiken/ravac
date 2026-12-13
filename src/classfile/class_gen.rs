@@ -11,9 +11,35 @@ pub struct PoolCheckpoint {
 pub struct LambdaMark {
     methods: usize,
     count: usize,
-    counted: usize,
+    numbered: usize,
+    duplicates: usize,
+    synthetic_bodies: usize,
     per_method: HashMap<String, usize>,
     deserialize: usize,
+}
+
+/// A lambda method's name, with a number from the class-wide counter or the one for its prefix.
+struct NumberedLambda {
+    prefix: String,
+    number: usize,
+    class_wide: bool,
+    /// Source position in the order javac numbers lambdas: the end of the body in javac 21 and
+    /// the start of the lambda in javac 24+.
+    start: usize,
+    end: usize,
+}
+
+impl NumberedLambda {
+    fn name(&self) -> String {
+        format!("{}{}", self.prefix, self.number)
+    }
+}
+
+/// A lambda that shares the body of the lambda method at index `canonical`.
+pub(super) struct DuplicateLambda {
+    pub(super) canonical: usize,
+    pub(super) name: String,
+    pub(super) end: usize,
 }
 
 /// What a class gets besides its source members: lambda bodies, bridges, access methods and the
@@ -36,9 +62,9 @@ pub struct ClassGen {
     pub(super) synthetic_methods: Vec<(Method, Option<Code>)>,
     pub(super) access_methods: Vec<(Method, Option<Code>)>,
     pub(super) lambda_methods: Vec<(Method, Option<Code>, usize)>,
-    /// Names from the class-wide lambda counter with their source order.
-    counted_lambdas: Vec<(String, usize)>,
-    synthetic_bodies: HashMap<(usize, String), LambdaMember>,
+    numbered_lambdas: Vec<NumberedLambda>,
+    pub(super) duplicate_lambdas: Vec<DuplicateLambda>,
+    synthetic_bodies: indexmap::IndexMap<(usize, String), LambdaMember>,
     lambda_name_counts: HashMap<String, usize>,
 }
 
@@ -91,7 +117,7 @@ impl ClassGen {
         enclosing: &str,
         descriptor: &str,
         per_method: bool,
-        order: usize,
+        (start, end): (usize, usize),
     ) -> String {
         let prefix = format!("lambda${enclosing}$");
         let next = if per_method {
@@ -107,22 +133,40 @@ impl ClassGen {
                 .iter()
                 .any(|m| m.name == name && (!per_method || m.descriptor() == descriptor))
             {
-                if !per_method {
-                    self.counted_lambdas.push((name.clone(), order));
-                }
+                self.numbered_lambdas.push(NumberedLambda {
+                    prefix,
+                    number: *next - 1,
+                    class_wide: !per_method,
+                    start,
+                    end,
+                });
                 return name;
             }
         }
     }
 
-    pub fn indexed_lambda_name(&mut self, prefix: String, start: usize) -> String {
-        let next = self
-            .lambda_name_counts
-            .entry(prefix.clone())
-            .or_insert(start);
-        let name = format!("{prefix}{next}");
+    pub fn serial_lambda_name(&mut self, prefix: String, (start, end): (usize, usize)) -> String {
+        let next = self.lambda_name_counts.entry(prefix.clone()).or_insert(1);
+        let lambda = NumberedLambda {
+            prefix,
+            number: *next,
+            class_wide: false,
+            start,
+            end,
+        };
         *next += 1;
+        let name = lambda.name();
+        self.numbered_lambdas.push(lambda);
         name
+    }
+
+    pub fn numbered_lambdas(&self) -> usize {
+        self.numbered_lambdas.len()
+    }
+
+    /// The last source position in the lambdas numbered since `from`.
+    pub fn lambdas_end(&self, from: usize) -> Option<usize> {
+        self.numbered_lambdas[from..].iter().map(|l| l.end).max()
     }
 
     pub fn synthetic_body(&self, key: usize, descriptor: &str) -> Option<LambdaMember> {
@@ -175,7 +219,9 @@ impl ClassGen {
         LambdaMark {
             methods: self.lambda_methods.len(),
             count: self.lambda_count,
-            counted: self.counted_lambdas.len(),
+            numbered: self.numbered_lambdas.len(),
+            duplicates: self.duplicate_lambdas.len(),
+            synthetic_bodies: self.synthetic_bodies.len(),
             per_method: self.lambda_name_counts.clone(),
             deserialize: self.deserialize_cases.len(),
         }
@@ -190,13 +236,16 @@ impl ClassGen {
         }
         self.lambda_methods.truncate(mark.methods);
         self.lambda_count = mark.count;
-        self.counted_lambdas.truncate(mark.counted);
+        self.numbered_lambdas.truncate(mark.numbered);
+        self.duplicate_lambdas.truncate(mark.duplicates);
+        // A later copy of the same `finally` block creates its lambdas again.
+        self.synthetic_bodies.truncate(mark.synthetic_bodies);
         self.lambda_name_counts = mark.per_method;
         self.deserialize_cases.truncate(mark.deserialize);
     }
 
-    pub fn add_lambda_method(&mut self, method: Method, code: Code, order: usize) {
-        self.lambda_methods.push((method, Some(code), order));
+    pub fn add_lambda_method(&mut self, method: Method, code: Code, end: usize) {
+        self.lambda_methods.push((method, Some(code), end));
     }
 
     /// Lambda methods in javac order (`LambdaToMethod` prepends them), with `$deserializeLambda$`
@@ -219,45 +268,46 @@ impl ClassGen {
             .filter_map(|(method, code)| Some((&*method, code.as_mut()?)))
     }
 
-    pub fn sort_lambdas(&mut self) {
-        self.lambda_methods.sort_by_key(|(_, _, order)| *order);
-    }
-
-    /// javac 21 numbers lambdas as its `LambdaToMethod` analyzer completes them, after their
-    /// bodies and in source order across the class's members. Ravac compiles field initializers
-    /// with each constructor, so renumber the class-wide counter by source order and list the
-    /// lambda methods to match.
+    /// Numbers and lists the lambda methods in source order across the class's members, like
+    /// javac. Ravac compiles field initializers with each constructor, and `finally` blocks at
+    /// the first exit that runs them.
     pub fn order_lambdas(&mut self, class: &Class) {
-        let mut counted = std::mem::take(&mut self.counted_lambdas);
-        self.lambda_methods.sort_by_key(|(_, _, order)| *order);
-        if counted.len() < 2 {
-            return;
+        let lambdas = std::mem::take(&mut self.numbered_lambdas);
+        let mut counters: HashMap<Option<&str>, Vec<usize>> = HashMap::default();
+        for (i, lambda) in lambdas.iter().enumerate() {
+            let counter = (!lambda.class_wide).then_some(lambda.prefix.as_str());
+            counters.entry(counter).or_default().push(i);
         }
-        let split = |name: &str| -> Option<(String, usize)> {
-            let (prefix, number) = name.rsplit_once('$')?;
-            Some((prefix.to_owned(), number.parse().ok()?))
-        };
-        let Some(parts) = counted
-            .iter()
-            .map(|(name, _)| split(name))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
-        };
-        let mut numbers: Vec<usize> = parts.iter().map(|(_, n)| *n).collect();
-        numbers.sort_unstable();
-        let mut by_order: Vec<usize> = (0..counted.len()).collect();
-        by_order.sort_by_key(|&i| (counted[i].1, i));
         let mut renames = HashMap::default();
-        for (&i, number) in by_order.iter().zip(numbers) {
-            let name = format!("{}${number}", parts[i].0);
-            if name != counted[i].0 {
-                renames.insert(std::mem::take(&mut counted[i].0), name);
+        for mut by_order in counters.into_values() {
+            let mut numbers: Vec<usize> = by_order.iter().map(|&i| lambdas[i].number).collect();
+            numbers.sort_unstable();
+            by_order.sort_by_key(|&i| (lambdas[i].start, i));
+            for (&i, number) in by_order.iter().zip(numbers) {
+                let lambda = &lambdas[i];
+                if number != lambda.number {
+                    renames.insert(lambda.name(), format!("{}{number}", lambda.prefix));
+                }
             }
         }
-        let mut members = HashMap::default();
-        for (method, ..) in &mut self.lambda_methods {
-            if let Some(name) = renames.remove(&method.name) {
+        // Of equal lambdas, javac keeps the first.
+        let mut kept = HashMap::default();
+        for duplicate in std::mem::take(&mut self.duplicate_lambdas) {
+            let (_, _, end) = &mut self.lambda_methods[duplicate.canonical];
+            if duplicate.end < *end {
+                *end = duplicate.end;
+                kept.insert(duplicate.canonical, duplicate.name);
+            }
+        }
+        if !renames.is_empty() || !kept.is_empty() {
+            let mut members = HashMap::default();
+            let mut names = HashMap::default();
+            for (i, (method, ..)) in self.lambda_methods.iter_mut().enumerate() {
+                let name = kept.remove(&i).unwrap_or_else(|| method.name.clone());
+                let name = renames.get(&name).cloned().unwrap_or(name);
+                if name == method.name {
+                    continue;
+                }
                 let member = LambdaMember::new(
                     &class.name,
                     &method.name,
@@ -265,14 +315,18 @@ impl ClassGen {
                     class.flags & crate::syntax::INTERFACE != 0,
                 );
                 members.insert(member, name.clone());
-                method.name = name;
+                names.insert(std::mem::replace(&mut method.name, name.clone()), name);
+            }
+            self.constants.rename_lambdas(&members);
+            for case in &mut self.deserialize_cases {
+                let (_, owner, name, _) = &mut case.implementation;
+                if *owner == class.name
+                    && let Some(new) = names.get(name)
+                {
+                    name.clone_from(new);
+                }
             }
         }
-        if !members.is_empty() {
-            self.constants.bootstraps = std::mem::take(&mut self.constants.bootstraps)
-                .into_iter()
-                .map(|bootstrap| bootstrap.renamed(&members))
-                .collect();
-        }
+        self.lambda_methods.sort_by_key(|(_, _, end)| *end);
     }
 }

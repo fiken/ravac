@@ -28,6 +28,7 @@ pub(crate) fn bindings<'a>(
     if let Type::Parameterized(_, args) = actual
         && let Some(parameters) = class_formals(classes, class)
     {
+        bind_local_scope(class, &mut vars);
         vars.extend(
             parameters
                 .iter()
@@ -242,8 +243,28 @@ pub(crate) fn wildcard_upper(
 ) -> Option<Type> {
     let class = classes.get(owner).ok()?;
     let (parameters, _) = formals(class.signature.as_deref()?)?;
-    let bounds = &parameters.get(index)?.1;
     let mut vars = Bindings::default();
+    bind_local_scope(class, &mut vars);
+    let mut index = index;
+    if let Some(sites) = &class.hierarchy_sites
+        && let outer = &sites.outer_parameters
+        && !outer.is_empty()
+    {
+        // javac's `firstIncompatibleTypeArg` gives the wildcards the formals of the whole type in
+        // order, those of the enclosing types first. Their arguments are not known here, so a
+        // bound naming one of them has no upper bound.
+        let is_outer =
+            |name: &str| outer.iter().any(|v| matches!(v, Type::Variable(n, _) if **n == *name));
+        if let Some(variable) = outer.get(index) {
+            let bound = variable.variable_bound()?.resolved();
+            let dependent = bound
+                .contains_variable(&|v| matches!(v, Type::Variable(name, _) if is_outer(name)));
+            return (!dependent).then(|| bound.as_ref().clone());
+        }
+        index -= outer.len();
+        vars.retain(|name, _| !is_outer(name));
+    }
+    let bounds = &parameters.get(index)?.1;
     bind_formals(&mut vars, &parameters, args);
     Some(Type::from_bounds(
         bounds
@@ -275,8 +296,12 @@ pub(crate) fn instance_type_in(
     {
         let shadowed = scope.shadowing_parameters(classes, class);
         let enclosing = std::cell::LazyCell::new(|| {
-            let (owner, site) = outer.as_ref()?;
-            bindings(classes, owner, site).ok()
+            let mut vars = match outer.as_ref() {
+                Some((owner, site)) => bindings(classes, owner, site).ok()?,
+                None => Bindings::default(),
+            };
+            bind_local_scope(class, &mut vars);
+            Some(vars)
         });
         let enclosing = |name: &str, _: Option<&str>| enclosing.as_ref()?.get(name).cloned();
         let owner: std::rc::Rc<str> = class.name.as_str().into();
@@ -610,12 +635,7 @@ pub(crate) fn lexical_parameters<'a>(
             break;
         };
         let outer = classes.find(name).ok()??;
-        if let Some((name, descriptor)) = current.enclosing_method()
-            && let Some(method) = outer
-                .methods
-                .iter()
-                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
-        {
+        if let Some(method) = current.declaring_method_in(outer) {
             scopes.extend(method.binary_signature.as_deref());
         }
         scopes.extend(outer.signature.as_deref());
@@ -630,6 +650,17 @@ pub(crate) fn lexical_parameters<'a>(
         }
     }
     Some(vars)
+}
+
+/// Adds the type variables of the enclosing scope that the bounds of the formals of a class in
+/// a local scope name, where nothing has bound them.
+pub(crate) fn bind_local_scope<'a>(class: &'a Class, vars: &mut Bindings<'a>) {
+    let Some(sites) = &class.hierarchy_sites else {
+        return;
+    };
+    for (name, ty) in &sites.enclosing_variables {
+        vars.entry(name).or_insert_with(|| ty.clone());
+    }
 }
 
 pub(crate) fn receiver_bindings<'a>(

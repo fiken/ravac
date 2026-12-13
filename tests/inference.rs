@@ -3284,3 +3284,119 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn uninferred_variables_keep_their_lower_bounds() {
+    compare_class_files(
+        "inference-uninferred-lower-bounds",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    @SuppressWarnings("unchecked")
+    static <V> V attr(Object o, String k) { return (V) (o + k); }
+    static <T> T any() { return null; }
+    static <T> void o(Supplier<T> s) { System.out.println(s.get()); }
+    static <T extends Comparable<? super T>> T c2s(Supplier<? extends T> s) { return s.get(); }
+    static <E extends Enum<E>> E en(Supplier<? extends E> s) { return s.get(); }
+    interface Foo<X> {} interface Bar<X> {}
+    static <A extends Foo<B>, B extends Bar<A>> A mut(Supplier<? extends A> s) { return s.get(); }
+    static <A extends Foo<B>, B extends Bar<A>> B mut2(Supplier<? extends A> a, Supplier<? extends B> b) { return b.get(); }
+    static <T extends Comparable<T>> T c1n() { return null; }
+    static <T, U extends Comparable<? super U>> Comparator<T> by(Function<? super T, ? extends U> f) { return (a, b) -> 0; }
+    static void sort(List<String> l) { l.sort(Comparator.comparing(x -> attr(x, "k"))); }
+    static Comparator<String> nulls() { Comparator<String> c = Comparator.comparing(x -> null); return c; }
+    static Object max() { Object m = Collections.max(new ArrayList<>()); return m; }
+    static Object grouping() {
+        var c = Collectors.groupingBy(Object::toString, Collectors.maxBy(Comparator.naturalOrder()));
+        return c;
+    }
+    static Object nested() {
+        Object x = c2s(() -> any());
+        String s = c2s(() -> any());
+        var m = mut(() -> any());
+        var n = mut2(() -> any(), () -> c1n());
+        var c = by(Function.identity());
+        Comparator<String> d = by(Function.identity());
+        System.out.println(c.compare(null, null) + d.compare("a", "b"));
+        return en(() -> null);
+    }
+    public static void main(String[] args) {
+        List<String> l = new ArrayList<>(List.of("b", "a"));
+        sort(l);
+        System.out.println(l);
+        o(() -> Comparator.naturalOrder());
+        System.out.println(nested());
+    }
+}
+"#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn explicit_lambdas_below_wrapped_functions_keep_the_collected_types() {
+    compare_class_files(
+        "inference-explicit-lambda-below-wrapper",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+public class Main {
+    static <T> T id(T t) { return t; }
+    static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+    public static void main(String[] args) {
+        var a = s().collect(Collectors.groupingBy(id(String::valueOf), Collectors.mapping((String x) -> x.length(), Collectors.toList())));
+        System.out.println(new TreeMap<>(a).values());
+        var b = s().collect(Collectors.groupingBy(id(x -> x.length()), id(Collectors.mapping((CharSequence x) -> x.charAt(0), Collectors.toList()))));
+        System.out.println(b.get(1).get(0).charValue());
+        Map<Object, List<Integer>> c = s().collect(Collectors.groupingBy(id(x -> x), Collectors.mapping((Object x) -> 1, Collectors.toList())));
+        System.out.println(c.get("a"));
+        Collector<? super String, ?, ? extends Map<?, ?>> d = Collectors.groupingBy(id(x -> x), Collectors.mapping((CharSequence x) -> x.length(), Collectors.toList()));
+        System.out.println(s().collect(d).size());
+        var e = Stream.of(1, 2).collect(Collectors.teeing(Collectors.mapping((Number x) -> x.intValue(), Collectors.toList()), Collectors.groupingBy(id(Object::toString)), (x, y) -> x));
+        System.out.println(e.get(0).intValue());
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn variables_are_solved_before_those_that_depend_on_them() {
+    for (index, statement) in [
+        "var l = List.of(Arrays.asList(any(), \"a\"), \"b\"); System.out.println(l);",
+        "var m = Map.of(\"k\", Arrays.asList(attr(row, \"age\"), \"a\"), \"n\", 1); System.out.println(m.get(\"k\"));",
+        "var l = List.of(Box.of(attr(row, \"name\"), \"a\"), Box.of(1, 2)); Comparable<?>[] c = l.get(0).a(); System.out.println(c.getClass());",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        compare_class_files(
+            &format!("inference-dependency-order-{index}"),
+            &[(
+                "demo/Main.java",
+                &format!(
+                    r#"package demo;
+import java.util.*;
+public class Main {{
+    static Map<String, Object> row = Map.of("age", "1", "name", "n");
+    static <T> T any() {{ return null; }}
+    @SuppressWarnings("unchecked")
+    static <V> V attr(Map<String, ?> m, String k) {{ return (V) m.get(k); }}
+    record Box<T>(T[] a) {{ @SafeVarargs static <T> Box<T> of(T... a) {{ return new Box<>(a); }} }}
+    public static void main(String[] args) {{ {statement} }}
+}}
+"#
+                ),
+            )],
+            &["demo.Main"],
+        );
+    }
+}

@@ -206,6 +206,50 @@ impl<'a> Parser<'a> {
         }
         None
     }
+    /// javac's `isUnboundMemberRef`: whether the `<` at `pos` starts type arguments of a method
+    /// reference's qualifier.
+    fn unbound_member_reference(&self, pos: usize) -> bool {
+        if self.words[pos].1 != "<" {
+            return false;
+        }
+        let mut depth = 0;
+        let mut i = pos;
+        loop {
+            match self.words[i].1 {
+                "(" => match self.parens_end(i) {
+                    Some(end) => i = end,
+                    None => return false,
+                },
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.words[i + 1].1, "." | "[" | "::");
+                    }
+                }
+                "_" | "?" | "extends" | "super" | "." | "]" | "[" | "," | "@" => {}
+                "void" => return false,
+                word if identifier(word) || primitive_keyword(word) => {}
+                _ => return false,
+            }
+            i += 1;
+        }
+    }
+
+    /// Index of the `)` closing the `(` at `open`.
+    fn parens_end(&self, open: usize) -> Option<usize> {
+        let mut depth = 0;
+        for (i, &(_, token)) in self.words.iter().enumerate().skip(open) {
+            match token {
+                "(" => depth += 1,
+                ")" if depth == 1 => return Some(i),
+                ")" => depth -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
     pub(super) fn type_expression_end(&self, name_end: usize) -> (usize, usize) {
         let mut type_end = name_end;
         let mut array_annotations = true;
@@ -353,21 +397,36 @@ impl<'a> Parser<'a> {
             };
             return Ok(Some(Expr::TypeQualifier(ty, site)));
         }
-        if type_end != name_end
-            && end == type_end
-            && matches!(self.words.get(end..end + 2), Some([(_, "."), (_, "class")]))
-        {
-            // javac's `isUnboundMemberRef` takes `A<T>.` as a type, so `ident()` rejects `class`
-            // and `illegal()` follows at the same token.
-            self.pos = end + 1;
+        if self.unbound_member_reference(name_end) {
+            // javac's `term3` reads the qualifier of `A<T>::m`, where `::` is missing.
+            self.pos = self.type_arguments_end(name_end).unwrap_or(end);
+            let mut error = DeclarationError::MissingExpression;
+            while self.take(".") {
+                error = DeclarationError::IllegalStartOfType;
+                if identifier(self.peek()) {
+                    self.pos += 1;
+                } else {
+                    self.missing(&["<identifier>"]);
+                }
+                self.pos = self.type_arguments_end(self.pos).unwrap_or(self.pos);
+            }
+            while self.take("[") {
+                self.accept("]");
+            }
             let here = self.words[self.pos].0;
             self.set_error_end(here);
-            self.report_syntax_error_at(
-                self.previous_end(),
-                here,
-                DeclarationError::Expected(vec!["<identifier>".into()]),
-            );
-            self.report_syntax_error(here, DeclarationError::MissingExpression);
+            self.report_syntax_error(here, error);
+            return Ok(Some(Expr::erroneous(start)));
+        }
+        if primitive && type_end == name_end && self.words[end].1 != "." {
+            // javac's `bracketsSuffix` keeps the type and goes on after it.
+            self.pos = end;
+            while self.take("[") {
+                self.accept("]");
+            }
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error(here, DeclarationError::DotClassExpected);
             return Ok(Some(Expr::erroneous(start)));
         }
         if type_end != name_end
