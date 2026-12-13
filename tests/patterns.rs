@@ -935,6 +935,38 @@ fn decided_conditions_declare_the_bindings_of_the_dropped_branch() {
 }
 
 #[test]
+fn erased_reference_operands_keep_their_type_below_branches() {
+    let src = r#"package demo;
+        public class Main {
+            interface Named {}
+            static class Item implements Named {}
+            static class Box<T extends Named> {
+                T v;
+                Box(T v) { this.v = v; }
+            }
+            static <T> T id(T t) { return t; }
+            static <T, R> R apply(T t, java.util.function.Function<T, R> f) { return f.apply(t); }
+            static int fields(Box<Item> b, int n) {
+                int r = 0;
+                if (b.v == (n == 0 ? id(b.v) : b.v)) r++;
+                if (id(b.v) != (switch (n) { case 0 -> b.v; case 1 -> { try { yield id(b.v); } finally { r += 2; } } default -> new Item(); })) r += 4;
+                return r;
+            }
+            static boolean calls(Object o, Long l) {
+                return id(l) != apply(switch (o) { case String s -> s; default -> "x"; }, x -> l);
+            }
+            static boolean boxed(Long l, int n) {
+                return id(l) == (n > 0 ? 1 : 2L) && id(n) == (switch (n) { case 1 -> 1; default -> 0; });
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++)
+                    System.out.print(fields(new Box<>(new Item()), n) + " " + calls("s", 1000L + n) + " " + boxed(1L, n) + ", ");
+            }
+        }"#;
+    compare_program("erased-held-operand", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

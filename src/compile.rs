@@ -9405,12 +9405,20 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let (mut left, declared_right) =
             self.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
-                if let Some(read) = left_read {
-                    let object = Type::Object("java/lang/Object".into());
-                    ctx.coerce_read(&read, if right.reference() { &object } else { left })?;
-                }
+                let erased = match left_read {
+                    Some(read) if right.reference() => Some(read.descriptor),
+                    Some(read) => {
+                        ctx.coerce_read(&read, left)?;
+                        None
+                    }
+                    None => None,
+                };
                 if failed_left {
                     return Ok(left.clone());
+                }
+                // The read keeps its erased type on the stack.
+                if let Some(erased) = erased {
+                    return Ok(erased);
                 }
                 let left = if equality && right.reference() {
                     left.clone()
