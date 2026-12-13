@@ -94,8 +94,8 @@ impl Context<'_, '_> {
         }
     }
 
-    /// An operator applied to an erroneous `var` local, or a conditional with one as an arm, which
-    /// has javac's error type.
+    /// An operator applied to an erroneous `var` local, or a conditional with one as its true arm,
+    /// which has javac's error type.
     fn erroneous_operation(&self, expr: &Expr) -> bool {
         let operand = |operand: &Expr| {
             matches!(operand, Expr::Name(name, _) if self.erroneous_local(name))
@@ -106,8 +106,9 @@ impl Context<'_, '_> {
             Expr::Binary(lhs, _, rhs, ..)
             | Expr::Compare(lhs, _, rhs, _)
             | Expr::And(lhs, rhs, _)
-            | Expr::Or(lhs, rhs, _)
-            | Expr::Conditional(_, lhs, rhs, _) => operand(lhs) || operand(rhs),
+            | Expr::Or(lhs, rhs, _) => operand(lhs) || operand(rhs),
+            // `Attr.condType` takes the true arm's type when only the false arm is erroneous.
+            Expr::Conditional(_, yes, ..) => operand(yes),
             _ => false,
         }
     }

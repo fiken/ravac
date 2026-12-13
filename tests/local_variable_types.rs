@@ -422,10 +422,14 @@ fn values_derived_from_uninferable_var_locals_are_erroneous() {
                 var h = (x + 1) * 2 - k; h.baz();
                 var i = 1 + (x != null ? 1 : 2); i.baz();
                 var j = x instanceof Runnable; j.baz();
+                var l = c ? 1L : x + 1; l.baz();
+                var n = 1 + (c ? 1 : x); n.baz();
+                var p = c ? 2 : c ? x : 3; p.baz();
+                var r = c ? x + 1 : 2; r.baz();
                 throw x;
             }
         }
     "#;
     let out = compare_diagnostics("lvti-derived", &[("Main.java", src)], &[]);
-    assert_eq!(out.matches("compiler.err.").count(), 3);
+    assert_eq!(out.matches("compiler.err.").count(), 6);
 }
