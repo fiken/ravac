@@ -981,12 +981,8 @@ fn local_beyond_static_class(classes: &Classes<'_>, owner: &Class, name: &str) -
         if c.local.is_some()
             && c.flags & STATIC != 0
             && let Some(outer) = enclosing
-            && let Some((method, descriptor)) = c.declaring_method()
             && let Some(sites) = &c.hierarchy_sites
-            && let Some(m) = outer
-                .methods
-                .iter()
-                .find(|m| m.name == *method && m.descriptor() == *descriptor)
+            && let Some(m) = c.declaring_method_in(outer)
         {
             let mut locals: Vec<&str> = m.params.iter().map(|(n, _)| n.as_str()).collect();
             visible_locals(&m.body, sites.declaration, &mut locals);

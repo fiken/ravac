@@ -878,6 +878,7 @@ impl<'a> Parser<'a> {
                 } else {
                     enclosing_member
                 },
+                in_lambda: self.lambda_names.len() > self.class_lambdas,
                 new_annotations,
                 ..Default::default()
             })),

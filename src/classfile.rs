@@ -24,7 +24,7 @@ pub(crate) use module::{ACC_TRANSITIVE, ModuleOutput, encode_module};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::syntax::{Class, Literal, Result, Type};
+use crate::syntax::{Class, Literal, LocalInitializer, Result, Type};
 
 pub(crate) const MAX_CODE: usize = 65535;
 /// Longest string constant javac accepts, in UTF-16 code units.
@@ -2206,37 +2206,35 @@ fn nesting_attributes(
                 attribute(nest, pool.utf("NestHost"), index.to_be_bytes().to_vec())?;
                 n += 1;
             }
-            if class.member_name.is_none() {
+            // javac writes none for a class in a field's initializer outside a lambda.
+            let in_field = class
+                .local
+                .as_ref()
+                .is_some_and(|l| matches!(l.initializer, Some(LocalInitializer::Field(_))));
+            if class.member_name.is_none() && !in_field {
                 let mut enclosing = pool.class(owner).to_be_bytes().to_vec();
                 let method = if let Some((name, desc)) = class.enclosing_method() {
                     let parent = classes.get(owner)?;
                     let mut constructors = parent.methods.iter().filter(|m| m.name == "<init>");
-                    let constructor = if name == "<init>" && desc.is_empty() {
-                        constructors.next_back()
-                    } else if name == "<init>" && parent.local.is_some() {
-                        constructors.find(|m| m.descriptor() == *desc)
-                    } else {
-                        None
+                    let constructor = match name.as_str() {
+                        "<init>" if desc.is_empty() => constructors.next_back(),
+                        "<init>" => class.declaring_method_in(parent),
+                        _ => None,
                     };
-                    if let Some(m) = constructor {
-                        let desc = if desc.is_empty() {
-                            // javac uses the source signature with the enclosing instance,
-                            // excluding captures, name and ordinal.
-                            let mut desc = m.descriptor();
-                            if parent.flags & crate::syntax::ENUM != 0 {
-                                desc = desc.replacen("(Ljava/lang/String;I", "(", 1);
-                            }
+                    let desc = match constructor {
+                        // Before javac 24, `LambdaToMethod` kept the signature from before `Lower`
+                        // added captures, name and ordinal.
+                        Some(m) if classes.compiler_level < 24 && class.in_lambda() => {
+                            let mut desc = parent.source_descriptor(m);
                             if let Some(outer) = parent.outer_instance() {
                                 desc.insert_str(1, &format!("L{outer};"));
                             }
                             desc
-                        } else {
-                            parent.binary_descriptor(m)
-                        };
-                        pool.member(owner, name, &desc).1
-                    } else {
-                        pool.member(owner, name, desc).1
-                    }
+                        }
+                        Some(m) => parent.binary_descriptor(m),
+                        None => desc.clone(),
+                    };
+                    pool.member(owner, name, &desc).1
                 } else {
                     0
                 };

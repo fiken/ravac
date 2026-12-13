@@ -1407,12 +1407,6 @@ impl<'a> Parser<'a> {
                         .collect::<String>(),
                     ty.descriptor()
                 );
-                let mut descriptor = descriptor;
-                if name == "<init>"
-                    && let Some(outer) = class.outer_instance()
-                {
-                    descriptor.insert_str(1, &format!("L{outer};"));
-                }
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
                 let outer_names = self.body_names.len();
                 self.body_names

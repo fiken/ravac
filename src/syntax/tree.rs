@@ -60,6 +60,7 @@ pub struct Anonymous {
     pub diamond_outer: Option<Box<Type>>,
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
+    pub in_lambda: bool,
     /// Annotations on the superclass's leaf type. javac places them on the enclosing method's `new`
     /// instruction with the anonymous class's inner-type path.
     pub new_annotations: Vec<Annotation>,
@@ -150,6 +151,7 @@ pub struct LocalClass {
     /// The declaration type when a bound names a type variable of the enclosing scope, which
     /// the signature alone cannot resolve.
     pub declaration: std::cell::OnceCell<Type>,
+    pub in_lambda: bool,
 }
 
 impl LocalClass {
@@ -397,10 +399,32 @@ impl Class {
             })
     }
 
+    /// Whether a lambda in the enclosing class declares the class.
+    pub fn in_lambda(&self) -> bool {
+        self.anonymous.as_ref().is_some_and(|a| a.in_lambda)
+            || self.local.as_ref().is_some_and(|l| l.in_lambda)
+    }
+
     /// Method declaring the class, excluding initializers referenced by `enclosing_method`.
     pub fn declaring_method(&self) -> Option<&(String, String)> {
         self.enclosing_method()
             .filter(|(name, desc)| name != "<clinit>" && !desc.is_empty())
+    }
+
+    /// `declaring_method` among the methods of `owner`, the enclosing class.
+    pub fn declaring_method_in<'a>(&self, owner: &'a Class) -> Option<&'a Method> {
+        let (name, desc) = self.declaring_method()?;
+        let mut methods = owner.methods.iter().filter(|m| m.name == *name);
+        methods.find(|m| owner.source_descriptor(m) == *desc)
+    }
+
+    /// The descriptor of the method as declared, without an enum constructor's name and ordinal.
+    pub fn source_descriptor(&self, method: &Method) -> String {
+        let desc = method.descriptor();
+        match method.name == "<init>" && self.is_enum_declaration() {
+            true => desc.replacen("(Ljava/lang/String;I", "(", 1),
+            false => desc,
+        }
     }
 
     pub fn classfile_flags(&self) -> u16 {
