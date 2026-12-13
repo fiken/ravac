@@ -1297,6 +1297,46 @@ fn undetermined_arguments_keep_their_enclosing_calls_applicable() {
     );
 }
 
+/// javac finds no common bound for `T` below another variable below a third one, so the
+/// `Callable` is not applicable.
+#[test]
+fn recursive_bounds_of_undetermined_arguments_select_the_overload_of_javac() {
+    compare_program(
+        "recursive-bound-arguments",
+        r#"package demo;
+        import java.util.*;
+        import java.util.concurrent.Callable;
+        import java.util.function.*;
+        public class Main {
+            @SuppressWarnings("unchecked")
+            static <T extends Comparable<? super T>> T col(String s) { return (T) s; }
+            @SuppressWarnings("unchecked")
+            static <V> V setting(String s) { return (V) s; }
+            static <E> List<E> one(E e) { return Arrays.asList(e); }
+            static <T extends Comparable<? super T>> T largest(Collection<? extends T> c) {
+                return c.iterator().next();
+            }
+            static <A, R> R let(A a, Function<? super A, ? extends R> f) { return f.apply(a); }
+            static void submit(Runnable r) { System.out.println("Runnable"); }
+            static <T> void submit(Callable<T> c) { System.out.println("Callable"); }
+            static void show(Comparable<?> c) { System.out.println("Comparable"); }
+            static void show(Object o) { System.out.println("Object"); }
+            public static void main(String[] args) {
+                submit(() -> Objects.requireNonNull(col("id")));
+                submit(() -> col("id"));
+                var r = let(largest(one(setting("k"))), x -> Optional.of(x));
+                r.ifPresent(x -> show(x));
+                String waiting = largest(one(with(x -> "lambda")));
+                System.out.println(waiting);
+                show(fold(col("fold"), List.of(), x -> x));
+            }
+            @SuppressWarnings("unchecked")
+            static <M> M with(Function<M, String> f) { return (M) f.apply(null); }
+            static <X> X fold(X x, List<X> l, Function<X, X> f) { return f.apply(x); }
+        }"#,
+    );
+}
+
 /// javac itself overflows its stack somewhere above 1,400 calls, depending on the JIT.
 #[test]
 fn long_call_chains_and_deep_expressions_fit_on_the_stack() {

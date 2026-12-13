@@ -423,7 +423,13 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                     if attempt.add_eq(a, value).is_ok() {
                         *self = attempt;
                     } else if let Some(node) = self.roll_back(a, &started, &remaining) {
-                        (*self, values, remaining) = node;
+                        (*self, values, remaining) = match node {
+                            Ok(node) => node,
+                            Err(failed) => {
+                                self.uninferred_bounds(failed);
+                                return None;
+                            }
+                        };
                         self.substitute_resolved(&values, &remaining)?;
                         started.clear();
                         continue 'nodes;
@@ -483,10 +489,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                                                 Some(Box::new((value, bound)));
                                         }
                                         // `reportBoundError` for a fresh variable's bound.
-                                        Uninferred::Upper(b) => {
-                                            self.failure = Some((b, Bound::Upper, Bound::Upper));
-                                            self.uninferred_upper = true;
-                                        }
+                                        Uninferred::Upper(failed) => self.uninferred_bounds(failed),
                                         Uninferred::Other => {}
                                     }
                                     return None;
@@ -566,13 +569,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     }
 
     /// javac instantiates a dependency graph node as a whole: when `a` fails after others of its
-    /// node, the node is rolled back and instantiated with `instantiateAsUninferredVars`.
+    /// node, the node is rolled back and instantiated with `instantiateAsUninferredVars`. Fails
+    /// with the variable whose upper bounds have no glb.
     fn roll_back(
         &self,
         a: usize,
         started: &[Started<Self>],
         remaining: &[usize],
-    ) -> Option<State<Self>> {
+    ) -> Option<std::result::Result<State<Self>, NoGlb>> {
         if self.fresh_prefix.is_none() && !self.uninferred_nodes {
             return None;
         }
@@ -581,13 +585,29 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !node.contains(&a) || node.iter().all(|b| remaining.contains(b)) {
                 return None;
             }
-            let (solver, values) = solver
+            match solver
                 .clone()
                 .uninferred_cycle(&node, values.clone(), true, true)
-                .ok()?;
-            let rest = rest.iter().copied().filter(|r| !node.contains(r));
-            Some((solver, values, rest.collect()))
+            {
+                Ok((solver, values)) => {
+                    let rest = rest.iter().copied().filter(|r| !node.contains(r));
+                    Some(Ok((solver, values, rest.collect())))
+                }
+                Err(Uninferred::Upper(failed)) => Some(Err(failed)),
+                Err(_) => None,
+            }
         })
+    }
+
+    /// Records that a variable of a node has no instantiation as its upper bounds have no glb.
+    fn uninferred_bounds(&mut self, (a, bounds): NoGlb) {
+        if let Some(mut bounds) = bounds {
+            bounds.reverse();
+            self.vars[a].upper = bounds.into();
+            self.vars[a].declared_upper_count = 0;
+        }
+        self.failure = Some((a, Bound::Upper, Bound::Upper));
+        self.uninferred_upper = true;
     }
 
     fn upper_glb_violation(&self, values: &[Option<Type>]) -> Option<usize> {
@@ -666,7 +686,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.fresh_prefix = Some(super::fresh_prefix(""));
             }
             let fresh = if node {
-                self.fresh_variables_checked(&self.node_order(&mentioning), true)
+                let mut order = self.node_order(set);
+                order.retain(|a| mentioning.contains(a));
+                self.fresh_variables_checked(&order, true)
             } else {
                 self.fresh_variables_checked(&mentioning, false)
             };
@@ -676,10 +698,37 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.vars[a].eq = eq;
             }
             let fresh =
-                fresh.map_err(|failed| failed.map_or(Uninferred::Other, Uninferred::Upper))?;
+                fresh.map_err(|failed| match failed {
+                    Some(a) => Uninferred::Upper((a, None)),
+                    None => Uninferred::Other,
+                })?;
+            let order: Vec<usize> = fresh.iter().map(|(b, _)| *b).collect();
             for (b, t) in fresh {
                 values[b] = Some(t.clone());
                 self.vars[b].eq.push(t);
+            }
+            if node && let Some(a) = self.stale_closure(set, &order, &values) {
+                // javac's `substBounds` adds a bound that mentions the variable in front.
+                let mut bounds = self.vars[a].upper.to_vec();
+                let mut node = set.to_vec();
+                node.sort_unstable();
+                for v in node {
+                    let mut one = vec![None; self.vars.len()];
+                    one[v].clone_from(&values[v]);
+                    let (dependent, mut rest): (Vec<_>, Vec<_>) = bounds.into_iter().partition(|t| {
+                        let mut found = false;
+                        visit(t, &mut |i| found |= i == v);
+                        found
+                    });
+                    for t in &dependent {
+                        let t = substitute(t, &one);
+                        if !rest.contains(&t) {
+                            rest.insert(0, t);
+                        }
+                    }
+                    bounds = rest;
+                }
+                return Err(Uninferred::Upper((a, Some(bounds))));
             }
         }
         // javac checks the variables of a merged graph node in reverse discovery order.
@@ -720,6 +769,38 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Err(Uninferred::Other);
         }
         Ok((self, values))
+    }
+
+    /// A variable whose upper bounds have no glb in javac, as one of them is a fresh variable `b`
+    /// whose own bound was pending when that of `a` was made. `Types.closure` caches the
+    /// supertypes `b` had then, among them another inference variable of the node, which is a
+    /// second class beside `b`. `order` is the reverse of the order javac makes the bounds in.
+    fn stale_closure(
+        &self,
+        node: &[usize],
+        order: &[usize],
+        values: &[Option<Type>],
+    ) -> Option<usize> {
+        let mut solver = self.clone();
+        order.iter().enumerate().rev().find_map(|(i, &a)| {
+            let uppers = &self.vars[a].upper;
+            uppers
+                .iter()
+                .filter_map(ivar)
+                .filter(|b| order[..i].contains(b))
+                .filter(|&b| {
+                    let supers = self.vars[b].upper.iter().filter_map(ivar);
+                    supers.into_iter().any(|g| g != b && node.contains(&g))
+                })
+                .any(|b| {
+                    let fresh = substitute(&inference(b), values);
+                    uppers.iter().any(|u| {
+                        let u = substitute(u, values);
+                        solver.subtype(&fresh, &u).is_err() && solver.subtype(&u, &fresh).is_err()
+                    })
+                })
+                .then_some(a)
+        })
     }
 
     /// The discovery order of javac's dependency graph over `set`, whose reverse is the order
@@ -930,11 +1011,13 @@ type State<S> = (S, Vec<Option<Type>>, Vec<usize>);
 /// The state before the dependency cycle of the given variable was instantiated.
 type Started<S> = (usize, State<S>);
 
+/// A variable whose upper bounds have no glb, with the bounds if substitution changed them.
+type NoGlb = (usize, Option<Vec<Type>>);
+
 /// Why `uninferred_cycle` failed.
 enum Uninferred {
     Other,
     /// An instantiation that fails an equality bound.
     Eq(Type, Type),
-    /// The variable whose fresh bound has no glb.
-    Upper(usize),
+    Upper(NoGlb),
 }

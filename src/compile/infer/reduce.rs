@@ -1111,8 +1111,10 @@ impl<'e> Solver<'_, '_, 'e> {
         let mut roots = vec![];
         let mut root = |t: &Type| visit(t, &mut |i| roots.push(i));
         root(&result);
-        for node in &self.deferred[deferred..] {
-            root(&node.formal);
+        if !self.overload_phase {
+            for node in &self.deferred[deferred..] {
+                root(&node.formal);
+            }
         }
         for call in self.captured_calls.iter().flatten().skip(captured) {
             root(&call.target);
@@ -1213,6 +1215,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 self.applicability_only,
                 self.infer_captures,
                 self.unchecked,
+                self.fresh_prefix.is_some() || self.uninferred_nodes,
             ),
             &[],
         );

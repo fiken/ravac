@@ -159,6 +159,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Instantiate a failed node as javac's `instantiateAsUninferredVars` does, even without
     /// a prefix of its own.
     uninferred_nodes: bool,
+    /// Keeps of a nested call what its return type reaches, as javac does in overload
+    /// resolution, and not what its implicit lambdas wait for.
+    overload_phase: bool,
     /// Reduces with the JLS 18.5.2.2 driver.
     jls: bool,
     /// The nested calls lifted into this bound set, with the methods they invoke.
@@ -212,6 +215,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             failure: None,
             fresh_prefix: None,
             uninferred_nodes: false,
+            overload_phase: false,
             jls: false,
             lifted_calls: None,
             containment: false,

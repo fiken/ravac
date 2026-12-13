@@ -1952,7 +1952,7 @@ pub(in crate::compile) fn captured_call_argument<'e>(
 /// (JLS 18.5.2.1), as javac's `InferenceException` reports it.
 pub(in crate::compile) enum InvocationFailure {
     /// JLS 18.5.1 rejects the method, with the reason when the bounds give one.
-    Inapplicable(Option<String>),
+    Inapplicable(Rejection),
     /// JLS 18.5.2: the invocation is not compatible with its target.
     Target(String),
 }
@@ -1966,7 +1966,7 @@ pub(in crate::compile) fn invocation_failure(
     nested: bool,
 ) -> Option<InvocationFailure> {
     invocation_failure_reason(ctx, method, receiver, args, target, nested).map_or_else(
-        |reason| Some(InvocationFailure::Inapplicable(reason)),
+        |rejection| Some(InvocationFailure::Inapplicable(rejection)),
         |target| target.map(InvocationFailure::Target),
     )
 }
@@ -1978,6 +1978,75 @@ pub(in crate::compile) fn applicability_failure(
     receiver: Option<&Type>,
     args: &[Expr],
 ) -> Option<String> {
+    rejection(ctx, method, receiver, args, false)?.reason
+}
+
+/// Whether a result of `arg`, or of a lambda there, is a generic call around `depth` others.
+fn nested_calls(arg: &Expr, depth: usize) -> bool {
+    !specificity::all_results(arg, &mut |part| match part {
+        Expr::Call(_, _, args, None, _) => {
+            depth > 0 && !args.iter().any(|arg| nested_calls(arg, depth - 1))
+        }
+        Expr::Lambda(lambda) => {
+            let results = specificity::lambda_results(lambda);
+            !results.iter().any(|result| nested_calls(result, depth))
+        }
+        _ => true,
+    })
+}
+
+/// The reason `method` is inapplicable to `args`, which fit it, as javac finds no glb for the
+/// bounds of a variable. That takes a nested generic call inside another.
+pub(in crate::compile) fn unsolvable_bounds(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<String> {
+    if !args.iter().any(|arg| nested_calls(arg, 1)) {
+        return None;
+    }
+    rejection(ctx, method, receiver, args, true)
+        .filter(|r| r.unsolvable)?
+        .reason
+}
+
+/// `unsolvable_bounds` in javac's check phase, where the results of the implicit lambdas join.
+pub(in crate::compile) fn unsolvable_callbacks(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+) -> Option<String> {
+    if method.fixed_parameters || !method.generic() {
+        return None;
+    }
+    let mut solver = Solver::new(ctx.classes);
+    solver.jls = true;
+    solver.infer_captures = true;
+    solver.uninferred_nodes = true;
+    let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
+    let (mut solver, params, _) = solver.applicability(ctx, method, &params, args)?.ok()?;
+    let mut nodes = std::mem::take(&mut solver.deferred);
+    for (arg, param) in args.iter().zip(&params) {
+        if poly(arg) && !pertinent(ctx, arg, param) {
+            nodes.push(Deferred::outer(arg, param));
+        }
+    }
+    let failed = solver.reduce_nodes(ctx, nodes, &BranchScopes::default())?;
+    if !failed.is_empty() || solver.solve().is_some() || !solver.uninferred_upper {
+        return None;
+    }
+    solver.failure_message()
+}
+
+fn rejection(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    args: &[Expr],
+    uninferred_nodes: bool,
+) -> Option<Rejection> {
     if !method
         .owner
         .erroneous_formals(Some(method.method))
@@ -1990,8 +2059,9 @@ pub(in crate::compile) fn applicability_failure(
     solver.infer_captures = true;
     solver.trace = Some(Box::default());
     solver.proper_first = true;
+    solver.uninferred_nodes = uninferred_nodes;
     let MethodType { params, .. } = solver.method_type(method.owner, receiver, method)?;
-    solver.applicability(ctx, method, &params, args)?.err()?
+    solver.applicability(ctx, method, &params, args)?.err()
 }
 
 fn invocation_failure_reason(
@@ -2001,7 +2071,7 @@ fn invocation_failure_reason(
     args: &[Expr],
     target: &Type,
     nested: bool,
-) -> std::result::Result<Option<String>, Option<String>> {
+) -> std::result::Result<Option<String>, Rejection> {
     if !method
         .owner
         .erroneous_formals(Some(method.method))

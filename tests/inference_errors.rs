@@ -1955,6 +1955,36 @@ class T {
     );
 }
 
+#[test]
+fn recursive_bounds_below_two_undetermined_variables_have_no_solution() {
+    compare_diagnostics(
+        "recursive-bound-below-two-variables",
+        &[(
+            "T.java",
+            r#"import java.util.*;
+import java.util.function.*;
+class T {
+    static <C extends Comparable<? super C>> C col(String s) { return null; }
+    static <X> X id(X x) { return x; }
+    static <O> O either(O a, O b) { return a; }
+    static <O> O either(O a, O b, O... c) { return a; }
+    static <G> void g(G g) {}
+    static <S> S call(Supplier<S> s) { return s.get(); }
+    static <A, R> R let(A a, Function<? super A, ? extends R> f) { return f.apply(a); }
+    void m() {
+        g(id(col("id")));
+        g(either(col("a"), col("b")));
+        call(() -> id(col("id")));
+        let(1, x -> id(col("id")));
+        Objects.requireNonNullElse(id(col("id")), null);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
 /// javac drops a variable equivalent to another one from the enclosing inference, but takes
 /// no variable of a class file for equivalent to one of a source file.
 #[test]
