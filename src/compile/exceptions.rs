@@ -368,6 +368,7 @@ impl Context<'_, '_> {
                 // javac generates no handler, so the annotations have no target.
                 self.code.truncate_annotations(counts);
             }
+            self.code.try_site = catch.offset;
             self.code.handlers(
                 ranges.iter().flat_map(|&(start, end)| {
                     valid().map(move |alternative| (start, end, alternative.name.as_str()))

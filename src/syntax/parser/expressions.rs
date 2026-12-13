@@ -1752,7 +1752,11 @@ impl<'a> Parser<'a> {
             }
             let site = OperatorSite {
                 operator: *offset,
-                left: left_offset,
+                left: if left_grouped && matches!(op, "&&" | "||") {
+                    start
+                } else {
+                    left_offset
+                },
                 right: right_offset,
             };
             let left = Box::new(expr);

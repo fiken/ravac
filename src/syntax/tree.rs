@@ -1064,7 +1064,7 @@ impl Switch {
                 Stmt::Yield { value, .. }
                 | Stmt::Local(_, Some(value))
                 | Stmt::ForEach(_, value, _) => nested(&value.expr),
-                Stmt::Synchronized(value, _)
+                Stmt::Synchronized(value, _, _)
                 | Stmt::Resource(_, value, ..)
                 | Stmt::Throw(value)
                 | Stmt::Eval(value)
@@ -1097,7 +1097,7 @@ impl Switch {
                 | Stmt::For(body)
                 | Stmt::Labeled(_, _, body)
                 | Stmt::ForEach(_, _, body)
-                | Stmt::Synchronized(_, body)
+                | Stmt::Synchronized(_, body, _)
                 | Stmt::DoWhile(body, _) => any(body),
                 Stmt::Loop(_, body, update, _) => any(body) || any(update),
                 Stmt::If(_, yes, no, _) => any(yes) || any(no),
@@ -1132,6 +1132,12 @@ pub struct LocalDecl {
     pub name: String,
     pub ty: Option<Type>,
     pub readonly: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct FinallySite {
+    pub body: usize,
+    pub end: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -1193,14 +1199,15 @@ pub enum Stmt {
     Empty,
     LocalClass(String),
     Assert(Expr, Option<Expr>),
-    Synchronized(Expr, Vec<Statement>),
+    /// The offset of the block is last.
+    Synchronized(Expr, Vec<Statement>, usize),
     Switch(Switch),
     Yield {
         value: LocatedExpr,
         parenthesized: Option<usize>,
     },
     Try(Vec<Statement>, Vec<Catch>),
-    Finally(Vec<Statement>, Vec<Statement>, usize),
+    Finally(Vec<Statement>, Vec<Statement>, FinallySite),
     Resource(Option<Box<LocalDecl>>, Expr, Vec<Statement>, ResourceSite),
     Super(Option<Expr>, InvocationArgs),
     This(InvocationArgs),

@@ -46,6 +46,7 @@ enum Finalizer {
 }
 
 struct CatchAll {
+    site: usize,
     handler: usize,
     exception: usize,
     reserved: usize,
@@ -474,7 +475,7 @@ impl Context<'_, '_> {
     ) -> Result<Vec<Thrown>> {
         let skip = if checked {
             self.code.local(0x19, slot, 1)?;
-            Some(self.code.jump(0xc6, -1))
+            Some(self.jump_if(0xc6, -1))
         } else {
             None
         };
@@ -492,8 +493,10 @@ impl Context<'_, '_> {
 
     /// Starts javac's catch-all handler for code from `start` minus `gaps`, with the exception
     /// stored in a new register segment.
-    fn begin_catch_all(&mut self, start: usize, gaps: &[usize]) -> Result<CatchAll> {
+    /// `site` is the offset of the protected block.
+    fn begin_catch_all(&mut self, start: usize, gaps: &[usize], site: usize) -> Result<CatchAll> {
         let handler = self.code.position();
+        self.code.try_site = site;
         self.code.handlers(
             std::iter::empty(),
             "java/lang/Throwable",
@@ -514,6 +517,7 @@ impl Context<'_, '_> {
         let exception = self.declare(&format!("<exception:{scope}>"), &throwable)?;
         self.code.store(exception, &throwable)?;
         Ok(CatchAll {
+            site,
             handler,
             exception,
             reserved,
@@ -537,6 +541,7 @@ impl Context<'_, '_> {
             )?;
             self.code.op(0xbf, -1);
         }
+        self.code.try_site = catch_all.site;
         self.code
             .catch_all(catch_all.segment, gap, catch_all.handler);
         let mut index = catch_all.reserved;
@@ -553,6 +558,7 @@ impl Context<'_, '_> {
         &mut self,
         monitor: &Expr,
         body: &[Statement],
+        site: usize,
         offset: Option<usize>,
     ) -> Result<bool> {
         let scope = self.locals.len();
@@ -597,7 +603,7 @@ impl Context<'_, '_> {
             None
         };
         let gaps = self.resources[index].gaps.clone();
-        let catch_all = self.begin_catch_all(start, &gaps)?;
+        let catch_all = self.begin_catch_all(start, &gaps, site)?;
         self.finalize(index, false)?;
         let gap = self.resources[index].gaps[gaps.len()];
         self.end_catch_all(catch_all, gap, true, None)?;
@@ -614,8 +620,9 @@ impl Context<'_, '_> {
         &mut self,
         body: &[Statement],
         cleanup: &[Statement],
-        end: usize,
+        site: FinallySite,
     ) -> Result<bool> {
+        let end = site.end;
         let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(end);
         let scope = self.locals.len();
         let index = self.push_cleanup(
@@ -661,7 +668,7 @@ impl Context<'_, '_> {
         } else {
             let gaps = self.resources[index].gaps.clone();
             self.source_line(Some(first));
-            let catch_all = self.begin_catch_all(start, &gaps)?;
+            let catch_all = self.begin_catch_all(start, &gaps, site.body)?;
             let falls = self.finalize(index, false)?;
             let gap = self.resources[index].gaps[gaps.len()];
             self.end_catch_all(catch_all, gap, falls, Some(end))?;
@@ -958,6 +965,7 @@ impl Context<'_, '_> {
         if segment < end {
             segments.push((segment, end, throwable));
         }
+        self.code.try_site = site.statement;
         self.code.handlers(segments, throwable, self.frame_locals());
         self.source_line(Some(site.statement));
         let primary = self.declare(
@@ -967,7 +975,7 @@ impl Context<'_, '_> {
         self.code.local(0x3a, primary, -1)?;
         let skip = if checked {
             self.code.local(0x19, slot, 1)?;
-            Some(self.code.jump(0xc6, -1))
+            Some(self.jump_if(0xc6, -1))
         } else {
             None
         };
@@ -984,6 +992,7 @@ impl Context<'_, '_> {
         }
         let close_end = self.code.position();
         let rethrow = self.code.jump(0xa7, 0);
+        self.code.try_site = site.statement;
         self.code
             .handler(close_start, close_end, throwable, self.frame_locals());
         let suppressed = self.declare(

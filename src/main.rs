@@ -849,6 +849,7 @@ fn run() -> Result<ExitCode> {
         }
         lint.expected = expected.fresh();
         let resolved = qualified_parents.len();
+        let printed = console::printed();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let session = session::Session {
                 inputs: &inputs,
@@ -881,6 +882,10 @@ fn run() -> Result<ExitCode> {
             }
             Ok(Outcome::Restart(Reason::QualifiedParents)) => {
                 debug_assert_ne!(qualified_parents.len(), resolved);
+                continue;
+            }
+            Ok(Outcome::Restart(Reason::WideJumps)) => {
+                console::skip(console::printed() - printed);
                 continue;
             }
             _ => debug_assert_eq!(qualified_parents.len(), resolved),

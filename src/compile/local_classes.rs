@@ -449,7 +449,7 @@ impl FreeNames<'_, '_> {
                         self.expr(v)?;
                     }
                 }
-                Stmt::Synchronized(e, b) => {
+                Stmt::Synchronized(e, b, _) => {
                     self.expr(e)?;
                     self.block(b)?;
                 }
@@ -815,7 +815,7 @@ impl<'s> Liveness<'s> {
             }
             Stmt::Block(b)
             | Stmt::For(b)
-            | Stmt::Synchronized(_, b)
+            | Stmt::Synchronized(_, b, _)
             | Stmt::Resource(_, _, b, _) => self.sequence(b),
             Stmt::Labeled(label, _, b) => {
                 let start = self.jumps.len();

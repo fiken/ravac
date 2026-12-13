@@ -1388,7 +1388,7 @@ impl<'a> Classes<'a> {
             .copied()
     }
 
-    fn diagnostic_message(
+    pub fn diagnostic_message(
         &self,
         text: String,
         raw: impl FnOnce() -> String,

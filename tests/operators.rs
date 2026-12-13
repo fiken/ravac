@@ -100,6 +100,7 @@ fn void_operands_are_reported_at_the_operand() {
     Object b = v() + s;
     Object c = "a" + 1 + v();
     boolean d = v() < 1;
+    boolean e = (v()) && d;
     void m() {
         s += v();
         int n = -v();

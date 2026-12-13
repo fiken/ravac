@@ -1014,7 +1014,7 @@ fn visible_locals<'a>(body: &'a [Statement], at: usize, out: &mut Vec<&'a str>) 
             Stmt::Block(b)
             | Stmt::For(b)
             | Stmt::Labeled(_, _, b)
-            | Stmt::Synchronized(_, b)
+            | Stmt::Synchronized(_, b, _)
             | Stmt::DoWhile(b, _) => visible_locals(b, at, out),
             Stmt::Loop(_, b, u, _) => inner(&[b, u], out),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) => inner(&[a, b], out),

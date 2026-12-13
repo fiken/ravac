@@ -113,6 +113,13 @@ pub fn release(print: bool) {
     }
 }
 
+static REPEATED: AtomicUsize = AtomicUsize::new(0);
+
+/// Drops the next `count` diagnostics, which an earlier round printed.
+pub fn skip(count: usize) {
+    REPEATED.store(count, Ordering::Relaxed);
+}
+
 static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Keeps diagnostics back until the next one is printed or `deferred` takes them.
@@ -139,6 +146,10 @@ pub fn diagnostic(args: fmt::Arguments<'_>) {
 
 fn print(args: fmt::Arguments<'_>) {
     PRINTED.fetch_add(1, Ordering::Relaxed);
+    if REPEATED.load(Ordering::Relaxed) > 0 {
+        REPEATED.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
     if let Some(held) = &mut *HELD.lock().unwrap() {
         held.push(args.to_string());
         return;

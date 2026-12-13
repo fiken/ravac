@@ -2825,7 +2825,7 @@ impl<'a> Context<'a, '_> {
                 },
             );
             code.push(ArgumentCode {
-                code: std::mem::take(&mut self.code),
+                code: self.code.take(),
                 erased_read: self.take_erased_read(arg),
             });
         }
@@ -2993,7 +2993,7 @@ impl<'a> Context<'a, '_> {
                 });
             actual.push(targets[0].clone());
             code.push(ArgumentCode {
-                code: std::mem::take(&mut self.code),
+                code: self.code.take(),
                 erased_read: self.take_erased_read(arg),
             });
             return Ok(TypedArgument::Recorded);
@@ -3968,7 +3968,7 @@ impl<'a> Context<'a, '_> {
                 return Ok(selected);
             }
         }
-        let outer = std::mem::take(&mut self.code);
+        let outer = self.code.take();
         let first = self.diagnostic_count();
         let (evaluated, functional_unchecked) = self.track_unchecked(|ctx| {
             ctx.argument_code(owner, receiver, methods, args, context, offset, check)

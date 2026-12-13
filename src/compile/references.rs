@@ -1724,6 +1724,10 @@ impl<'a> Context<'a, '_> {
         });
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
+        inner.code.lambda_site = Some(lambda.offset);
+        inner
+            .code
+            .use_wide_jumps(wide::contains_lambda(self.class, lambda.offset));
         inner.method_owners = self.method_owners.clone();
         inner.uncaught = Some(&mut uncaught);
         inner.lambda_throws = lambda_throws.as_deref();

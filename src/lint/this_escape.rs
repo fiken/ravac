@@ -894,7 +894,7 @@ impl<'a> Analyzer<'a> {
                 }
                 Stmt::Block(b) | Stmt::For(b) | Stmt::Labeled(_, _, b) => self.block(b),
                 Stmt::Locals(b) => self.statements(b),
-                Stmt::Synchronized(e, b) => {
+                Stmt::Synchronized(e, b, _) => {
                     self.expr(e);
                     self.block(b);
                 }
