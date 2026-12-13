@@ -367,21 +367,19 @@ impl Class {
             .map_or(&[], |(_, indices)| indices)
     }
 
-    pub fn local_crosses_static(&self, target: &Class, static_method: bool) -> bool {
-        if target.local.is_none() || target.flags & STATIC != 0 {
-            return false;
-        }
-        let boundary = if static_method {
-            self.imports.lexical_owners.len()
-        } else {
-            self.hierarchy_sites
-                .as_ref()
-                .map_or(0, |s| s.static_boundary)
-        };
-        self.imports
-            .local_types
-            .iter()
-            .any(|t| t.binary == target.name && t.owner_depth < boundary)
+    /// Whether a static member of the enclosing class declares this local or anonymous class.
+    pub fn in_static_member(&self) -> bool {
+        self.anonymous.is_some() && self.flags & ENUM != 0
+            || (self.local.is_some() || self.anonymous.is_some())
+                && self.hierarchy_sites.as_ref().is_some_and(|s| {
+                s.static_boundary > 0 && s.static_boundary + 1 == self.imports.lexical_owners.len()
+            })
+    }
+
+    /// Whether the class is enclosed by the one declaring the local class `target`.
+    pub fn within_declarer(&self, target: &Class) -> bool {
+        let declared = self.imports.local_types.iter().find(|t| t.binary == target.name);
+        declared.is_some_and(|t| t.owner_depth < self.imports.lexical_owners.len())
     }
 
     pub fn lexically_within(&self, owner: &Class) -> bool {

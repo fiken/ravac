@@ -1303,9 +1303,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         }
                         return Ok(None);
                     }
-                    if self.classes.compiler_level >= 24
-                        && self.class.local_crosses_static(owner, false)
-                    {
+                    if self.crosses_static_member(owner, false)? {
                         self.case_error(
                             if explicit_super {
                                 constructor_site
@@ -6777,11 +6775,7 @@ impl<'a, 'p> Context<'a, 'p> {
         constructor: Option<infer::DiamondConstructor>,
     ) -> Result<Type> {
         let owner = self.named_class(name)?;
-        if self.classes.compiler_level >= 24
-            && self
-                .class
-                .local_crosses_static(owner, self.lexical_method.flags & STATIC != 0)
-        {
+        if self.crosses_static_member(owner, self.lexical_method.flags & STATIC != 0)? {
             self.case_error(
                 args.offset,
                 BodyError::LocalInStatic(owner.local.as_ref().unwrap().name.clone()),

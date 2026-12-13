@@ -2,7 +2,7 @@
 //! with non-enclosing classes and when a user field clashes with `this$0`.
 mod common;
 
-use common::{Workspace, compare_diagnostics, execute, jdk, ravac, success};
+use common::{Workspace, compare_diagnostics, compare_program, execute, javac_major, jdk, ravac, success};
 
 #[test]
 fn local_classes_in_constructor_arguments_capture_the_initialized_outer() {
@@ -659,4 +659,62 @@ fn inner_classes_cannot_be_created_from_static_contexts() {
         )],
         &[],
     );
+}
+
+#[test]
+fn static_classes_within_a_local_class_can_create_it() {
+    let output = compare_program(
+        "local-class-from-static-class",
+        "package demo; import java.util.function.Supplier; class Main {
+            interface Value { default int v() { return 1; } }
+            public static void main(String[] args) {
+                class A implements Value {
+                    static class B extends A { public int v() { return 2; } }
+                    static class C {
+                        A a() { return new A(); }
+                        A b() { return new A() { public int v() { return 3; } }; }
+                        Supplier<A> c() { return A::new; }
+                        class D extends A { }
+                    }
+                    record R(int r) { A a() { return new A(); } }
+                    enum E { X; A a() { return new A(); } }
+                    interface I { A FIELD = new A(); default A a() { return new A(); } }
+                }
+                class I implements A.I { }
+                var c = new A.C();
+                Value object = new Value() {
+                    static class F implements Value { class G extends F { } F f() { return new F(); } }
+                    public int v() { return new F().f().v() + new F().new G().v(); }
+                };
+                for (Value value : new Value[] { new A.B(), c.a(), c.b(), c.c().get(), c.new D(),
+                        new A.R(0).a(), A.E.X.a(), A.I.FIELD, new I().a(), object })
+                    System.out.print(value.v());
+            }
+        }",
+    );
+    assert_eq!(output, b"2131111112");
+}
+
+#[test]
+fn static_members_within_a_local_class_cannot_create_it() {
+    let errors = compare_diagnostics(
+        "local-class-from-static-member",
+        &[(
+            "T.java",
+            "class T { static void m() {
+    class A {
+        static A field = new A();
+        static A method() { return new A() { }; }
+        static { class L extends A { } Object o = (java.util.function.Supplier<A>) A::new; }
+        static class B { static A a() { return new A(); } A b() { return new A(); } }
+        enum E { X { A a() { return new A(); } }; A a = new A(); }
+        record R(A a) { R() { this(new A()); } }
+    }
+} }",
+        )],
+        &[],
+    );
+    let expected = if javac_major() >= 24 { 6 } else { 0 };
+    let count = errors.matches("compiler.err.local.cant.be.inst.static").count();
+    assert_eq!(count, expected, "{errors}");
 }

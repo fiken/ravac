@@ -2703,10 +2703,9 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         // Like `new`, javac's resolveImplicitThis rejects a local class across a static context.
-        if self.classes.compiler_level >= 24
-            && self
-                .class
-                .local_crosses_static(owner, self.lexical_method.flags & STATIC != 0)
+        if self
+            .crosses_static_member(owner, self.lexical_method.flags & STATIC != 0)
+            .ok()?
         {
             let name = &owner.local.as_ref()?.name;
             return Some(format!(

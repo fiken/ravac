@@ -289,11 +289,8 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(Type::Object(binary.into()));
         }
-        if self.classes.compiler_level >= 24
-            && qualifier.is_none()
-            && self
-                .class
-                .local_crosses_static(parent, self.lexical_method.flags & STATIC != 0)
+        if qualifier.is_none()
+            && self.crosses_static_member(parent, self.lexical_method.flags & STATIC != 0)?
         {
             self.case_error(
                 args.offset,
@@ -1333,6 +1330,53 @@ impl<'a> Context<'a, '_> {
             scope = self.classes.get(enclosing)?;
         }
         Ok(false)
+    }
+
+    /// javac 25's `findLocalClassOwner`: whether a static member, unlike a mere static class, lies
+    /// between here and the method declaring the local class `target`.
+    pub(super) fn crosses_static_member(
+        &self,
+        target: &Class,
+        static_method: bool,
+    ) -> Result<bool> {
+        if self.classes.compiler_level < 24 || target.local.is_none() || target.flags & STATIC != 0
+        {
+            return Ok(false);
+        }
+        let mut class = self.class;
+        let mut in_static = static_method
+            && !(self.lexical_method.name == "<clinit>" && self.instance_like_fields(class)?);
+        while class.within_declarer(target) {
+            if in_static {
+                return Ok(true);
+            }
+            let Some(enclosing) = &class.enclosing else {
+                break;
+            };
+            let enclosing = self.classes.get(enclosing)?;
+            in_static = class.in_static_member()
+                && !(class.declaring_method().is_none() && self.instance_like_fields(enclosing)?);
+            class = enclosing;
+        }
+        Ok(false)
+    }
+
+    /// javac's `MemberEnter.initEnv` does not count the initializers of an interface within a
+    /// method as static.
+    fn instance_like_fields(&self, class: &Class) -> Result<bool> {
+        if class.flags & INTERFACE == 0 {
+            return Ok(false);
+        }
+        let mut class = class;
+        loop {
+            if class.declaring_method().is_some() {
+                return Ok(true);
+            }
+            let Some(enclosing) = &class.enclosing else {
+                return Ok(false);
+            };
+            class = self.classes.get(enclosing)?;
+        }
     }
 
     /// javac 22 and earlier reject a local class of a lambda in an explicit constructor call:
