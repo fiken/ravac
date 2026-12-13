@@ -688,6 +688,32 @@ fn joins_align_assigned_and_blank_wide_bindings() {
 }
 
 #[test]
+fn merged_record_cases_compile_under_held_operands() {
+    let src = r#"package demo;
+        public class Main {
+            record A(int x) {}
+            record B(A a, String s) {}
+            static int operand(int k, Object o) {
+                int h = k + switch (o) {
+                    case B(A(int x), String s) when s.length() > 1 -> x * 2;
+                    case B(A(int x), String s) -> x - 1;
+                    default -> 7;
+                };
+                return Math.max(h, switch (o) {
+                    case B(A(int x), String s) when s.isEmpty() -> 100;
+                    case B(A(int x), String s) -> x;
+                    default -> 0;
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(operand(1, new B(new A(4), "xy")) + " " + operand(1, new B(new A(4), "")) + " "
+                    + operand(1, new B(new A(4), "x")) + " " + operand(1, "s"));
+            }
+        }"#;
+    compare_program("merged-cases-held-operand", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
