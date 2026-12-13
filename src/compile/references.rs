@@ -1546,16 +1546,23 @@ impl<'a> Context<'a, '_> {
         }
         let mut seen = HashSet::default();
         let mut field_captures = HashMap::default();
-        for name in used {
+        for &name in &used {
             if name == "this" || lambda.params.iter().any(|p| p == name) || !seen.insert(name) {
                 continue;
             }
+            // A name in the body can be a variable the body declares, as in a class body.
+            let captured = |ctx: &Self| -> Result<bool> {
+                Ok(!lambda.names.contains(name)
+                    || used.iter().filter(|n| **n == name).count() > 1
+                    || local_classes::lambda_reads(ctx.classes, ctx.class, lambda, name)?)
+            };
             let Some((slot, ty)) = self.slot(name) else {
                 // javac captures a local from an enclosing local class as a lambda parameter, read
                 // here from `val$x`.
                 if self.lexical_method.flags & STATIC == 0
                     && let Some(field) = self.lexical_field(name)?
                     && let Some(capture) = field.capture
+                    && captured(self)?
                 {
                     let ty = capture.field.ty.clone();
                     match self.slot(&format!("<capture:{name}>")) {
@@ -1572,6 +1579,9 @@ impl<'a> Context<'a, '_> {
             };
             if let Some(value) = self.local_constants.get(name) {
                 constants.push((name.to_owned(), ty, value.clone()));
+                continue;
+            }
+            if !captured(self)? {
                 continue;
             }
             self.code.load(slot, &ty)?;

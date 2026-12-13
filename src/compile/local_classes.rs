@@ -314,6 +314,24 @@ pub(super) fn free_variables<'a>(
     Ok((inherited, free.used.into_iter().collect()))
 }
 
+/// Whether a lambda in `class` reads the enclosing variable `name`, not one of its own.
+pub(super) fn lambda_reads<'a>(
+    classes: &'a Classes<'a>,
+    class: &'a Class,
+    lambda: &Lambda,
+    name: &str,
+) -> Result<bool> {
+    let mut free = FreeNames {
+        classes,
+        root: class,
+        visible: HashSet::from_iter([name]),
+        hidden: vec![],
+        used: indexmap::IndexSet::new(),
+    };
+    free.lambda(lambda)?;
+    Ok(!free.used.is_empty())
+}
+
 struct FreeNames<'a, 'b> {
     classes: &'a Classes<'a>,
     root: &'a Class,
@@ -442,21 +460,41 @@ impl FreeNames<'_, '_> {
                     self.expr(e)?;
                     self.expr(&v.expr)?;
                 }
-                Stmt::Block(b)
-                | Stmt::For(b)
-                | Stmt::StaticBlock(_, _, b)
-                | Stmt::Labeled(_, _, b) => self.block(b)?,
-                Stmt::Locals(b) => self.statements(b)?,
-                Stmt::Loop(e, b, u, _) => {
-                    if let Some(e) = e {
-                        self.expr(e)?;
+                Stmt::Block(b) | Stmt::StaticBlock(_, _, b) => self.block(b)?,
+                Stmt::Labeled(label, _, b) => {
+                    let scope = self.hidden.len();
+                    self.statements(b)?;
+                    // javac's `addBindings2Scope`: not past a break to the label.
+                    if self.hidden.len() > scope && Liveness::breaks_to(b, Some(label)) {
+                        self.hidden.truncate(scope);
                     }
-                    self.block(b)?;
-                    self.block(u)?;
+                }
+                Stmt::Locals(b) => self.statements(b)?,
+                Stmt::For(b) => {
+                    let scope = self.hidden.len();
+                    let mut exit = None;
+                    for s in b {
+                        match &s.kind {
+                            Stmt::Loop(e, b, u, _) => exit = self.looping(e.as_ref(), b, u)?,
+                            _ => self.statements(std::slice::from_ref(s))?,
+                        }
+                    }
+                    self.hidden.truncate(scope);
+                    if let Some(test) = exit {
+                        self.hide_patterns(test, false);
+                    }
+                }
+                Stmt::Loop(e, b, u, _) => {
+                    if let Some(test) = self.looping(e.as_ref(), b, u)? {
+                        self.hide_patterns(test, false);
+                    }
                 }
                 Stmt::DoWhile(b, e) => {
                     self.block(b)?;
                     self.expr(e)?;
+                    if self.binds(e, false) && !Liveness::breaks_to(b, None) {
+                        self.hide_patterns(e, false);
+                    }
                 }
                 Stmt::If(e, a, b, _) => {
                     self.expr(e)?;
@@ -467,6 +505,13 @@ impl FreeNames<'_, '_> {
                     self.hide_patterns(e, false);
                     self.block(b)?;
                     self.hidden.truncate(scope);
+                    // javac's `visitIf`: the bindings of the only outcome that continues.
+                    if self.binds(e, true) || self.binds(e, false) {
+                        let then = Liveness::completes(a);
+                        if then != Liveness::completes(b) {
+                            self.hide_patterns(e, then);
+                        }
+                    }
                 }
                 Stmt::Try(b, cs) => {
                     self.block(b)?;
@@ -513,6 +558,27 @@ impl FreeNames<'_, '_> {
                 .map(|n| (*n).to_owned()),
         );
     }
+    fn binds(&self, expr: &Expr, outcome: bool) -> bool {
+        expr.any_binding(outcome, &|bound| self.visible.contains(bound))
+    }
+    /// Scans a loop. Returns the condition whose bindings when false follow the loop, as in
+    /// javac's `handleLoopConditionBindings`.
+    fn looping<'e>(
+        &mut self,
+        test: Option<&'e Expr>,
+        body: &[Statement],
+        updates: &[Statement],
+    ) -> Result<Option<&'e Expr>> {
+        let scope = self.hidden.len();
+        if let Some(test) = test {
+            self.expr(test)?;
+            self.hide_patterns(test, true);
+        }
+        self.block(updates)?;
+        self.block(body)?;
+        self.hidden.truncate(scope);
+        Ok(test.filter(|t| self.binds(t, false) && !Liveness::breaks_to(body, None)))
+    }
     fn pattern(&mut self, p: &Pattern) {
         match p {
             Pattern::Bind(l, _) => self.hidden.push(l.name.clone()),
@@ -525,8 +591,9 @@ impl FreeNames<'_, '_> {
     }
     fn switch(&mut self, s: &Switch) -> Result<()> {
         self.expr(&s.selector)?;
+        let scope = self.hidden.len();
         for g in &s.groups {
-            let scope = self.hidden.len();
+            let case = self.hidden.len();
             for l in &g.labels {
                 match l {
                     CaseLabel::Value { expr, .. } => self.expr(expr)?,
@@ -536,16 +603,42 @@ impl FreeNames<'_, '_> {
             }
             if let Some((guard, _)) = &g.guard {
                 self.expr(guard)?;
+                self.hide_patterns(guard, true);
             }
-            self.block(&g.body)?;
-            self.hidden.truncate(scope);
+            self.statements(&g.body)?;
+            self.hidden.truncate(case);
+            // javac's `addVars`: a statement group's locals stay in scope for later groups.
+            if !g.arrow {
+                for s in &g.body {
+                    let locals = match &s.kind {
+                        Stmt::Locals(locals) => locals.as_slice(),
+                        _ => std::slice::from_ref(s),
+                    };
+                    for local in locals {
+                        if let Stmt::Local(l, _) = &local.kind {
+                            self.hidden.push(l.name.clone());
+                        }
+                    }
+                }
+            }
         }
+        self.hidden.truncate(scope);
         Ok(())
     }
     fn exprs(&mut self, es: &[Expr]) -> Result<()> {
         for e in es {
             self.expr(e)?;
         }
+        Ok(())
+    }
+    fn lambda(&mut self, l: &Lambda) -> Result<()> {
+        let n = self.hidden.len();
+        self.hidden.extend(l.params.iter().cloned());
+        match &l.body {
+            LambdaBody::Value(v) => self.expr(&v.expr)?,
+            LambdaBody::Block(b) => self.block(b)?,
+        };
+        self.hidden.truncate(n);
         Ok(())
     }
     fn expr(&mut self, e: &Expr) -> Result<()> {
@@ -564,15 +657,7 @@ impl FreeNames<'_, '_> {
                 }
                 self.exprs(&args.values)?;
             }
-            Expr::Lambda(l) => {
-                let n = self.hidden.len();
-                self.hidden.extend(l.params.iter().cloned());
-                match &l.body {
-                    LambdaBody::Value(v) => self.expr(&v.expr)?,
-                    LambdaBody::Block(b) => self.block(b)?,
-                };
-                self.hidden.truncate(n);
-            }
+            Expr::Lambda(l) => self.lambda(l)?,
             Expr::Call(r, _, args, ..) => {
                 if let Some(r) = r {
                     self.expr(r)?;
@@ -627,8 +712,13 @@ impl FreeNames<'_, '_> {
             }
             Expr::Conditional(a, b, c, _) => {
                 self.expr(a)?;
+                let scope = self.hidden.len();
+                self.hide_patterns(a, true);
                 self.expr(b)?;
+                self.hidden.truncate(scope);
+                self.hide_patterns(a, false);
                 self.expr(c)?;
+                self.hidden.truncate(scope);
             }
             Expr::MethodReference(receiver, member, _, _) => {
                 if member == "<init>"
@@ -648,6 +738,155 @@ impl FreeNames<'_, '_> {
             _ => (),
         }
         Ok(())
+    }
+}
+
+/// javac's `Flow.AliveAnalyzer` over syntax, for the bindings a statement introduces after
+/// itself (JLS 6.3.2). A loop condition naming a constant variable does not count as constant.
+#[derive(Default)]
+struct Liveness<'s> {
+    /// Pending jumps: whether it is a `break`, and its label.
+    jumps: Vec<(bool, Option<&'s str>)>,
+    /// Labels directly on the next loop.
+    labels: Vec<&'s str>,
+    /// `SnippetBreakToAnalyzer` also counts the breaks a `finally` discards.
+    discarded: bool,
+}
+
+impl<'s> Liveness<'s> {
+    fn completes(body: &[Statement]) -> bool {
+        Liveness::default().sequence(body)
+    }
+
+    /// Whether `body` breaks to `label`, or without one to the loop it is the body of.
+    fn breaks_to(body: &[Statement], label: Option<&str>) -> bool {
+        let mut flow = Liveness {
+            discarded: true,
+            ..Liveness::default()
+        };
+        flow.sequence(body);
+        flow.jumps.contains(&(true, label))
+    }
+
+    fn always(test: &Expr) -> bool {
+        let value = crate::constant::evaluate(test, &|_| Ok(None));
+        matches!(value, Ok(Some(crate::constant::Constant::Bool(true))))
+    }
+
+    fn sequence(&mut self, body: &'s [Statement]) -> bool {
+        let mut alive = true;
+        for s in body {
+            alive = self.statement(s);
+        }
+        alive
+    }
+
+    /// Takes the jumps since `start` to a loop with `labels`, or the breaks to a switch.
+    /// Returns whether one continues and whether one breaks.
+    fn resolve(&mut self, start: usize, labels: Option<&[&str]>) -> [bool; 2] {
+        let mut found = [false; 2];
+        let pending = self.jumps.split_off(start);
+        for (exits, label) in pending {
+            let own = match (label, labels) {
+                (None, labels) => exits || labels.is_some(),
+                (Some(label), Some(labels)) => !exits && labels.contains(&label),
+                (Some(_), None) => false,
+            };
+            if own {
+                found[exits as usize] = true;
+            } else {
+                self.jumps.push((exits, label));
+            }
+        }
+        found
+    }
+
+    fn statement(&mut self, s: &'s Statement) -> bool {
+        match &s.kind {
+            Stmt::Return { .. } | Stmt::Throw(_) | Stmt::Yield { .. } => false,
+            Stmt::Break(label) | Stmt::Continue(label) => {
+                let exits = matches!(s.kind, Stmt::Break(_));
+                self.jumps.push((exits, label.as_deref()));
+                false
+            }
+            Stmt::Block(b)
+            | Stmt::For(b)
+            | Stmt::Synchronized(_, b)
+            | Stmt::Resource(_, _, b, _) => self.sequence(b),
+            Stmt::Labeled(label, _, b) => {
+                let start = self.jumps.len();
+                self.labels.push(label);
+                let alive = self.sequence(b);
+                self.labels.clear();
+                let pending = self.jumps.len();
+                let inner = self.jumps.split_off(start);
+                self.jumps
+                    .extend(inner.into_iter().filter(|jump| *jump != (true, Some(label.as_str()))));
+                alive || self.jumps.len() < pending
+            }
+            Stmt::If(_, yes, no, _) => {
+                let yes = self.sequence(yes);
+                self.sequence(no) || yes
+            }
+            Stmt::Loop(test, b, _, _) => {
+                let labels = std::mem::take(&mut self.labels);
+                let start = self.jumps.len();
+                self.sequence(b);
+                let [_, breaks] = self.resolve(start, Some(labels.as_slice()));
+                breaks || test.as_ref().is_some_and(|t| !Self::always(t))
+            }
+            Stmt::DoWhile(b, test) => {
+                let labels = std::mem::take(&mut self.labels);
+                let start = self.jumps.len();
+                let alive = self.sequence(b);
+                let [continues, breaks] = self.resolve(start, Some(labels.as_slice()));
+                breaks || (alive || continues) && !Self::always(test)
+            }
+            Stmt::ForEach(_, _, b) => {
+                let labels = std::mem::take(&mut self.labels);
+                let start = self.jumps.len();
+                self.sequence(b);
+                self.resolve(start, Some(labels.as_slice()));
+                true
+            }
+            Stmt::Switch(switch) => {
+                let start = self.jumps.len();
+                let mut alive = true;
+                // javac's `hasUnconditionalPattern` or `expectedExhaustive`, as far as syntax shows.
+                let mut exhaustive = false;
+                let mut falls = false;
+                for g in &switch.groups {
+                    exhaustive |= g.labels.iter().any(|l| {
+                        !matches!(l, CaseLabel::Value { expr, .. } if !matches!(expr, Expr::Null))
+                    });
+                    alive = self.sequence(&g.body);
+                    if g.arrow {
+                        falls |= alive;
+                        alive = false;
+                    }
+                }
+                let [_, breaks] = self.resolve(start, None);
+                alive || falls || breaks || !exhaustive
+            }
+            Stmt::Try(b, catches) => {
+                let mut alive = self.sequence(b);
+                for c in catches {
+                    alive |= self.sequence(&c.body);
+                }
+                alive
+            }
+            Stmt::Finally(b, cleanup, _) => {
+                let start = self.jumps.len();
+                let alive = self.sequence(b);
+                let exits = self.jumps.split_off(start);
+                let completes = self.sequence(cleanup);
+                if completes || self.discarded {
+                    self.jumps.extend(exits);
+                }
+                alive && completes
+            }
+            _ => true,
+        }
     }
 }
 

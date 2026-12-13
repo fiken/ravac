@@ -3404,6 +3404,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 if loaded? {
                     if let Some(c) = capture
                         && !constant
+                        && !self.probing_types
                     {
                         c.used.set(true);
                     }

@@ -401,6 +401,135 @@ public class Main {
 }
 
 #[test]
+fn pattern_bindings_in_class_bodies_hide_the_enclosing_locals_they_shadow() {
+    let workspace = Workspace::new("inner-binding-shadows-capture");
+    let file = workspace.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"
+package demo;
+
+import java.util.function.Supplier;
+
+public class Main {
+    record R(Object v) {}
+    static String anonymous(Object o) {
+        String k; int j = 0; j++;
+        Object a = new Object() { public String toString() { return o instanceof String k ? k : "n"; } };
+        Object b = new Object() { public String toString() { return o instanceof R(String k) ? k : "r"; } };
+        Object c = new Object() {
+            public String toString() { if (!(o instanceof Integer j)) return "i"; return "" + j; }
+        };
+        return a + " " + b + " " + c;
+    }
+    static String scopes(Object o, int n) {
+        String k = "outer";
+        class After {
+            String branch(Object q) { if (!(q instanceof String k)) return "n"; return k; }
+            String loop(Object q) { while (!(q instanceof String k)) q = "w"; return k; }
+            String counted(Object q) { for (int i = 0; !(q instanceof String k); i++) q = "f" + i; return k; }
+            String repeated(Object q) {
+                do { if (q instanceof R) q = "d"; else q = "" + q; } while (!(q instanceof String k));
+                return k;
+            }
+            String labeled(Object q) { l: while (!(q instanceof String k)) { q = "l"; continue l; } return k; }
+            String cases(Object q) {
+                switch (q) {
+                    case String k when k.isEmpty(): return "e";
+                    case CharSequence s when s instanceof String k: return k;
+                    default: return "d";
+                }
+            }
+            String group(Object q) {
+                switch (n) { case 1: String k = "one"; return k; default: k = "two"; return k; }
+            }
+        }
+        class Ended {
+            String branch(Object q) { if (q instanceof String k) return k + "!"; return k; }
+        }
+        class Left {
+            String loop(Object q) { while (!(q instanceof String k)) { if (q != null) break; } return k; }
+            String labeled(Object q) { l: if (!(q instanceof String k)) break l; return k; }
+        }
+        After a = new After();
+        return a.branch(o) + a.loop(o) + a.counted(o) + a.repeated(o) + a.labeled(o) + a.cases(o)
+            + a.group(o) + new Ended().branch(o) + new Left().loop(o) + new Left().labeled(o);
+    }
+    static String lambdas(Object o) {
+        int k = 7;
+        class Bound { Supplier<String> m(Object q) { return () -> q instanceof String k ? k : "n"; } }
+        class Both {
+            int g() { return k; }
+            Supplier<String> m(Object q) { return () -> { if (!(q instanceof String k)) return "n"; return k; }; }
+            Supplier<String> own(Object q) { return () -> { String k = "own"; return k + q; }; }
+        }
+        Supplier<Supplier<String>> s = new Supplier<>() {
+            public Supplier<String> get() { return () -> o instanceof String k ? k : "n"; }
+        };
+        Both both = new Both();
+        return new Bound().m(o).get() + both.m(o).get() + both.own(o).get() + both.g() + s.get().get();
+    }
+    static String shadowed(Object o) {
+        String k;
+        Supplier<String> s = () -> {
+            class Inner { String m(Object q) { return q instanceof String k ? k : "n"; } }
+            return new Inner().m(o);
+        };
+        Supplier<String> t = () -> new Object() { String m(String k) { return k; } }.m("p");
+        return s.get() + t.get();
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] { "s", 1, new R("r") }) {
+            System.out.println(anonymous(o) + " " + scopes(o, 1) + " " + lambdas(o) + shadowed(o));
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (ours, reference) = (workspace.0.join("ours"), workspace.0.join("reference"));
+    for (mut compiler, out) in [(jdk("javac"), &reference), (ravac(), &ours)] {
+        success(compiler.args(["--release", "21", "-d"]).arg(out).arg(&file));
+    }
+    assert_eq!(execute(&ours).stdout, execute(&reference).stdout);
+    // Captured variables are the `val$` fields and constructor parameters.
+    let members = |classes: &std::path::Path, class: &str| {
+        let class = format!("demo.Main{class}");
+        success(jdk("javap").args(["-s", "-p", "-cp"]).arg(classes).arg(class)).stdout
+    };
+    for class in [
+        "", "$1", "$2", "$3", "$4", "$5", "$1After", "$1Ended", "$1Left", "$1Bound", "$1Both",
+        "$1Inner",
+    ] {
+        assert_eq!(
+            String::from_utf8(members(&ours, class)).unwrap(),
+            String::from_utf8(members(&reference, class)).unwrap(),
+            "{class}"
+        );
+    }
+    common::compare_diagnostics(
+        "inner-binding-clashes",
+        &[(
+            "Main.java",
+            r#"import java.util.function.Supplier;
+class Main {
+    static void f(Object o) {
+        String k = "a"; k += "b";
+        Supplier<String> s = () -> o instanceof String k ? k : "n";
+        class L {
+            String m(Object q, String k) { return q instanceof String k ? k : "n"; }
+            Supplier<String> n(Object q) { int k = 1; return () -> q instanceof String k ? k : "n"; }
+            String ended(Object q) { if (q instanceof String k) return k; return k; }
+            String left(Object q) { while (!(q instanceof String k)) { break; } return k; }
+        }
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn qualified_this_preserves_the_declarations_of_shadowed_variables() {
     let source = r#"class Outer<T extends Comparable<T>, U extends T> {
     T top; U lower;
