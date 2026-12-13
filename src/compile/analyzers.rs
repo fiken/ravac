@@ -142,7 +142,7 @@ fn nested_classes(statements: &[Statement], found: &mut Vec<String>) -> Option<(
     Some(())
 }
 
-fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
+pub(super) fn declared_names(statements: &[Statement], names: &mut HashSet<String>) {
     for stmt in statements {
         match &stmt.kind {
             Stmt::Local(local, _) | Stmt::ForEach(local, ..) | Stmt::Resource(Some(local), ..) => {

@@ -504,7 +504,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 lint::serial::check(class, &classes, &mut warnings[file])?;
             }
             let path = &inputs[file];
-            if class.anonymous.is_some() || classes.local_hosts.contains_key(class.name.as_str()) {
+            // An anonymous class whose creation failed has not compiled its members.
+            let host = classes.local_hosts.get(class.name.as_str());
+            let failed = !(diagnostics.is_empty() && errors.is_empty())
+                && host
+                    .and_then(|host| classes.source_class(host)?.anonymous.as_ref())
+                    .is_some_and(|host| host.bindings.get().is_none());
+            if class.anonymous.is_some() || host.is_some() && !failed {
                 settle!(file, before);
                 continue;
             }

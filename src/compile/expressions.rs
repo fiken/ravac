@@ -454,6 +454,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if (self.before_super || self.classes.compiler_level >= 24 && self.method.name == "<init>")
             && let Some(c) = self.class.local_captures().find(|c| c.local == *name)
             && let Some((slot, ty)) = self.slot(&format!("<capture:{name}>"))
+            && self.variable(name)?.as_ref() == Some(&c.variable)
         {
             self.capture_access(c, expr.member_offset(), false, true);
             self.code.load(slot, &ty)?;

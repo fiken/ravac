@@ -149,7 +149,13 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    pub(super) fn capture_binding(&self, local: &str, ty: &Type, field_name: String) -> Capture {
+    pub(super) fn capture_binding(
+        &self,
+        local: &str,
+        ty: &Type,
+        field_name: String,
+        variable: String,
+    ) -> Capture {
         Capture {
             erroneous: self.erroneous_local(local),
             resource_use: self.resource_uses.get(local).cloned(),
@@ -161,6 +167,7 @@ impl<'a> Context<'a, '_> {
             writes: Default::default(),
             uninitialized: Default::default(),
             local: local.to_owned(),
+            variable,
             field: Field {
                 offset: None,
                 binary_signature: None,
@@ -236,7 +243,7 @@ impl<'a> Context<'a, '_> {
                 let _ = anon.bindings.set(bindings);
                 let throwable = Type::Object("java/lang/Throwable".into());
                 let _ = anon.enclosing_handlers.set(vec![throwable]);
-                let _ = compile(class, self.classes, self.diagnostics.as_deref_mut());
+                let _ = self.compile_group(class);
             }
             self.failed_value_site = Some(args.offset);
             self.code.op(0x01, 1);
@@ -604,7 +611,7 @@ impl<'a> Context<'a, '_> {
                     final_params: method.final_params.clone(),
                     varargs: method.flags & VARARGS != 0,
                     outer: parent.outer_instance().map(str::to_owned),
-                    captures: parent.local_captures().map(|c| c.local.clone()).collect(),
+                    captures: parent.local_captures().map(|c| c.variable.clone()).collect(),
                     exceptions: method.throws().into_owned(),
                     thrown: generics::declared_throws(self.classes, parent, receiver, method),
                 });
@@ -794,6 +801,7 @@ impl<'a> Context<'a, '_> {
             anon.bindings
                 .set(bindings)
                 .map_err(|_| "recursive anonymous class allocation")?;
+            self.copy_captures(class)?;
             let mut handlers = match &self.class.anonymous {
                 Some(outer) if matches!(self.method.name.as_str(), "<init>" | "<clinit>") => {
                     outer.enclosing_handlers.get().cloned().unwrap_or_default()
@@ -816,7 +824,7 @@ impl<'a> Context<'a, '_> {
                     .borrow_mut()
                     .insert(class.name.clone(), scope);
             }
-            let bytes = compile(class, self.classes, self.diagnostics.as_deref_mut())?;
+            let bytes = self.compile_group(class)?;
             self.check_capture_field_names(class);
             if let Some((_, remaining)) = anon.unassigned_fields.get() {
                 let remaining = remaining.borrow();
@@ -862,11 +870,13 @@ impl<'a> Context<'a, '_> {
             }
             self.escape(event.clone())?;
         }
-        for c in class.local_captures() {
+        for c in anon.bindings.get().into_iter().flatten() {
             self.check_capture(c)?;
-            match self.capture_slot(&c.local) {
+        }
+        for c in class.local_captures() {
+            match self.capture_slot(&c.local).filter(|_| c.local == "<outer>") {
                 Some((slot, ty)) => self.code.load(slot, &ty)?,
-                None => self.load_capture_argument(parent, c)?,
+                None => self.load_captured(c)?,
             }
         }
         let init = anon
@@ -933,46 +943,44 @@ impl<'a> Context<'a, '_> {
     /// superclass captures, then names in the class body by first occurrence. In a constructor with
     /// an enclosing instance, javac also captures its `this$N` parameter.
     fn anonymous_bindings(&self, class: &Class, parent: &Class) -> Result<Vec<Capture>> {
-        let mut candidates: Vec<(String, Type, String)> = self
-            .locals
-            .iter()
-            .filter(|(name, _)| !name.starts_with('<') && name != "this")
-            .map(|(name, ty)| (name.clone(), ty.clone(), format!("val${name}")))
-            .collect();
-        if self.before_super {
-            for c in self.class.local_captures() {
-                if self.slot(&c.local).is_none()
-                    && let Some((_, ty)) = self.slot(&format!("<capture:{}>", c.local))
-                {
-                    let name = if self.classes.compiler_level >= 24 {
-                        &c.local
-                    } else {
-                        &c.field.name
-                    };
-                    candidates.push((c.local.clone(), ty, format!("val${name}")));
-                }
-            }
-        } else if self.classes.compiler_level >= 24 {
-            // javac 25's `Lower.freevars` also captures the variables the creating class captured.
-            for c in self.class.local_captures() {
-                if !candidates.iter().any(|(n, ..)| *n == c.local) {
-                    let field = format!("val${}", c.local);
-                    candidates.push((c.local.clone(), c.field.ty.clone(), field));
-                }
+        let modern = self.classes.compiler_level >= 24;
+        let mut visible = self.visible_variables()?;
+        let mut candidates = vec![];
+        for name in self.locals.iter().map(|(n, _)| n) {
+            if let Some(variable) = visible.get(name) {
+                let (_, ty) = self.slot(name).ok_or("missing local")?;
+                candidates.push((variable.clone(), ty, format!("val${name}")));
             }
         }
-        for c in parent.local_captures() {
-            if !candidates.iter().any(|(n, ..)| *n == c.local) {
-                let field = format!("val${}", c.local);
-                candidates.push((c.local.clone(), c.field.ty.clone(), field));
+        for c in self.class.local_captures().filter(|_| modern || self.before_super) {
+            if self.slot(&c.local).is_none() && self.capture_key(c)? == c.local {
+                let name = match modern {
+                    true => local_classes::variable_name(&c.local),
+                    false => &c.field.name,
+                };
+                let field = format!("val${name}");
+                candidates.push((c.variable.clone(), c.field.ty.clone(), field));
+                visible.insert(c.local.clone(), c.variable.clone());
             }
         }
         let quirk = self.classes.compiler_level < 24
             && self.method.name == "<init>"
             && self.slot("<outer>").is_some()
             && class.outer_this.early_enclosing.get().is_none();
-        let visible = candidates.iter().map(|(n, ..)| n.as_str()).collect();
-        let (inherited, mut order) = local_classes::free_variables(self.classes, class, visible)?;
+        let (inherited, used) = local_classes::free_variables(self.classes, class, visible)?;
+        let mut order = vec![];
+        let created = parent.local_captures().map(|c| (&c.variable, Some(&c.field.ty)));
+        for (variable, ty) in used.iter().map(|(v, ty)| (v, ty.as_ref())).chain(created) {
+            if !order.contains(variable) {
+                order.push(variable.clone());
+            }
+            if let Some(ty) = ty
+                && !candidates.iter().any(|(v, ..)| v == variable)
+            {
+                let field = format!("val${}", local_classes::variable_name(variable));
+                candidates.push((variable.clone(), ty.clone(), field));
+            }
+        }
         if quirk {
             let at = if parent.outer_instance().is_some() {
                 0
@@ -985,20 +993,24 @@ impl<'a> Context<'a, '_> {
             candidates.push(("<outer>".into(), ty, name));
         }
         let mut bindings = Vec::with_capacity(candidates.len());
-        for name in order.iter().map(String::as_str).chain(
-            candidates
-                .iter()
-                .map(|(n, ..)| n.as_str())
-                .filter(|n| !order.iter().any(|o| o == n)),
-        ) {
-            let Some((local, ty, field)) = candidates.iter().find(|(n, ..)| n == name) else {
+        for variable in order
+            .iter()
+            .chain(candidates.iter().map(|(v, ..)| v).filter(|v| !order.contains(v)))
+        {
+            let Some((_, ty, field)) = candidates.iter().find(|(v, ..)| v == variable) else {
                 continue;
             };
-            let binding = self.capture_binding(local, ty, field.clone());
-            let required = local == "<outer>" || parent.local_captures().any(|c| c.local == *local);
-            binding.used.set(required);
+            let mut binding = match variable.as_str() {
+                "<outer>" => self.capture_binding(variable, ty, String::new(), variable.clone()),
+                _ => self.variable_binding(variable.clone(), ty)?,
+            };
+            binding.field.name.clone_from(field);
+            binding.used.set(order.contains(variable));
             bindings.push(binding);
         }
+        // Fields of variables the class does not capture do not count.
+        let captured = bindings.iter().filter(|b| b.used.get()).count();
+        local_classes::name_capture_fields(&mut bindings[..captured]);
         Ok(bindings)
     }
 
@@ -1013,6 +1025,12 @@ impl<'a> Context<'a, '_> {
 
     pub(super) fn check_capture(&mut self, c: &Capture) -> Result<()> {
         let name = &c.local;
+        if self.slot(name).is_none()
+            && let Some((_, outer)) = self.enclosing_capture(&c.variable)?
+        {
+            outer.add_uses(c);
+            return Ok(());
+        }
         for &offset in c.uninitialized.borrow().iter() {
             self.assignment_error(AssignmentError::Uninitialized, name, Some(offset))?;
         }

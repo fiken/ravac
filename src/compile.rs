@@ -628,6 +628,8 @@ struct Context<'a, 'p> {
     attribution_site: Option<usize>,
     in_initializer_block: bool,
     before_super: bool,
+    /// The variables a lambda body's captured parameters stand for, by index in `locals`.
+    captured_variables: HashMap<usize, String>,
     early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
@@ -806,6 +808,7 @@ impl<'a, 'p> Context<'a, 'p> {
             attribution_site: method.source_span.as_deref().map(|s| s.body),
             in_initializer_block: false,
             before_super: false,
+            captured_variables: Default::default(),
             early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
@@ -1176,8 +1179,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 width += ty.width();
             }
             for local in &super_init.captures {
-                let (slot, ty) = self
-                    .slot(&format!("<capture:{local}>"))
+                let own = self.class.local_captures().find(|c| c.variable == *local);
+                let (slot, ty) = own
+                    .and_then(|c| self.slot(&format!("<capture:{}>", c.local)))
                     .ok_or("missing superclass capture")?;
                 self.code.load(slot, &ty)?;
                 width += ty.width();
@@ -1760,6 +1764,16 @@ impl<'a, 'p> Context<'a, 'p> {
         let index = self.locals.iter().rposition(|(n, _)| n == name)?;
         Some((self.slot_at(index), self.locals[index].1.clone()))
     }
+    /// The local a declaration of `name` would duplicate, not a variable that a lambda here
+    /// captures from outside the class.
+    fn own_local(&self, name: &str) -> Option<usize> {
+        let index = self.locals.iter().rposition(|(n, _)| n == name)?;
+        let captured = self.captured_variables.get(&index);
+        let outside = captured
+            .and_then(|v| v.split_once('@'))
+            .is_some_and(|(_, class)| class != self.class.name);
+        (!outside).then_some(index)
+    }
     fn local_width(&self, index: usize) -> usize {
         let (name, ty) = &self.locals[index];
         if self.virtual_locals.get(name) == Some(&index) {
@@ -1870,7 +1884,7 @@ impl<'a, 'p> Context<'a, 'p> {
         offset: Option<usize>,
         binding: bool,
     ) -> Result<()> {
-        let existing = self.locals.iter().rposition(|(n, _)| n == name);
+        let existing = self.own_local(name);
         // Like javac's `duplicateError`, an existing variable with an error type suppresses the
         // duplicate error.
         let erroneous = match existing {
@@ -6701,7 +6715,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     fn constructor_call(&mut self, owner: &Class, method: &Method) -> Result<(String, i32)> {
         for c in owner.local_captures() {
-            self.load_capture_argument(owner, c)?;
+            self.load_captured(c)?;
         }
         self.constructor_target(owner, method)
     }
@@ -9229,6 +9243,7 @@ impl<'a, 'p> Context<'a, 'p> {
         self.probes.get_or_init(Default::default);
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
+        probe.captured_variables.clone_from(&self.captured_variables);
         probe.locals.clone_from(&self.locals);
         probe.match_bindings.clone_from(&self.match_bindings);
         probe.binding_scope = self.binding_scope;

@@ -108,9 +108,53 @@ pub struct Capture {
     pub reads: std::cell::RefCell<crate::diagnostics::CaptureSites>,
     pub writes: std::cell::RefCell<crate::diagnostics::CaptureSites>,
     pub uninitialized: std::cell::RefCell<Vec<usize>>,
+    /// The variable's name, or `variable` if the name means another variable in the class.
     pub local: String,
+    /// The variable's name and the class whose method declares it, `name@Class`.
+    pub variable: String,
     pub field: Field,
     pub used: std::cell::Cell<bool>,
+}
+
+impl Capture {
+    /// A capture of the same variable in an inner class.
+    pub fn inner(&self) -> Self {
+        Self {
+            erroneous: self.erroneous,
+            resource_use: self.resource_use.clone(),
+            initially_unassigned: self.initially_unassigned,
+            readonly: self.readonly,
+            reads: Default::default(),
+            writes: Default::default(),
+            uninitialized: Default::default(),
+            local: self.local.clone(),
+            variable: self.variable.clone(),
+            field: Field {
+                offset: None,
+                binary_signature: None,
+                initializer: None,
+                annotations: Default::default(),
+                deprecated: false,
+                constant: self.field.constant.clone(),
+                name: self.field.name.clone(),
+                ty: self.field.ty.clone(),
+                flags: self.field.flags,
+            },
+            used: Default::default(),
+        }
+    }
+
+    /// Adds the uses of the variable in an inner class.
+    pub fn add_uses(&self, inner: &Capture) {
+        let mut reads = self.reads.borrow_mut();
+        reads.extend(inner.reads.borrow().iter().copied());
+        reads.sort_by_key(|(offset, _)| *offset);
+        let mut writes = self.writes.borrow_mut();
+        writes.extend(inner.writes.borrow().iter().copied());
+        writes.sort_by_key(|(offset, _)| *offset);
+        let mut uninitialized = self.uninitialized.borrow_mut();
+        uninitialized.extend(inner.uninitialized.borrow().iter().copied());
+    }
 }
 
 pub enum LocalNameConflict {
@@ -586,6 +630,14 @@ impl Class {
             }
         }
         desc
+    }
+
+    /// The variables a local or anonymous class can capture, with their uses.
+    pub fn bindings(&self) -> Option<&Vec<Capture>> {
+        match &self.anonymous {
+            Some(anonymous) => anonymous.bindings.get(),
+            None => self.local.as_ref()?.bindings.get(),
+        }
     }
 
     /// Captured variables that become `val$x` fields and extra constructor parameters.

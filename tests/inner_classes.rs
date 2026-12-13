@@ -401,6 +401,158 @@ public class Main {
 }
 
 #[test]
+fn member_classes_of_anonymous_classes_read_captured_variables() {
+    common::compare_class_files(
+        "member-capture",
+        &[(
+            "Main.java",
+            r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static <Z> String constructor(Z z) {
+        return new Object() {
+            String r = "";
+            class M { M(Object t) { r += z; } }
+            String go() { new M(5); return r; }
+        }.go();
+    }
+    static <Z> String kinds(Z z, int n, long w) {
+        return new Object() {
+            class M { String field = "f" + z; { field += n; }
+                class Deep { Supplier<String> s = () -> z + field + w; }
+                String go() {
+                    Object inner = new Object() { public String toString() { return "i" + n + z; } };
+                    return new Deep().s.get() + inner;
+                }
+            }
+            String go() { return new M().go(); }
+        }.go();
+    }
+    static <Z> String shadowed(Z z) {
+        class Local { String read() { return "l" + z; } }
+        return new Object() {
+            String go(Object z) {
+                var o = new Object() {
+                    class M extends Local { String all() { return read() + z; } }
+                    String go() { return new M().all(); }
+                };
+                return o.go();
+            }
+        }.go("inner");
+    }
+    static <Z> String lambda(Z z) {
+        class Local { String read() { return "l" + z; } }
+        class User {
+            String go() {
+                Supplier<String> s = () -> { Object z = "own"; return new Local().read() + z; };
+                return s.get();
+            }
+        }
+        return new User().go();
+    }
+    public static void main(String[] args) {
+        System.out.println(constructor("z") + kinds("z", 3, 4L) + shadowed("z") + lambda("z"));
+    }
+}
+"#,
+        )],
+        &[
+            "demo.Main$1",
+            "demo.Main$1$M",
+            "demo.Main$2",
+            "demo.Main$2$M",
+            "demo.Main$2$M$1",
+            "demo.Main$2$M$Deep",
+            "demo.Main$3",
+            "demo.Main$3$1",
+        ],
+    );
+}
+
+#[test]
+fn member_classes_of_anonymous_classes_check_captured_variables() {
+    let source = |variable: &str, member: &str| {
+        format!(
+            "package demo; class Main {{ String run(int p) {{ {variable}
+                return new Object() {{
+                    class M {{ String go() {{ {member} }} }}
+                    String go() {{ return new M().go(); }}
+                }}.go();
+            }} }}"
+        )
+    };
+    for (name, variable, member, error) in [
+        ("reassigned", "p++;", "return \"\" + p;", "cant.ref.non.effectively.final.var"),
+        ("written", "", "p = 2; return null;", "cant.ref.non.effectively.final.var"),
+        ("constant", "final int f = 1;", "f = 2; return null;", "cant.assign.val.to.var"),
+        ("unassigned", "int u;", "return \"\" + u;", "var.might.not.have.been.initialized"),
+        ("type", "", "int i = \"\"; return \"\" + p;", "prob.found.req"),
+    ] {
+        let errors = common::compare_diagnostics(
+            &format!("member-capture-{name}"),
+            &[("Main.java", &source(variable, member))],
+            &[],
+        );
+        assert!(errors.contains(error), "{errors}");
+    }
+    common::compare_diagnostics(
+        "sealed-after-anonymous",
+        &[(
+            "Main.java",
+            "package demo; class Main { Object o() { return new S() {}; } sealed static class S {} }",
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn lambdas_in_local_classes_can_declare_names_of_captured_variables() {
+    let output = common::compare_program(
+        "lambda-shadows-capture",
+        r#"package demo;
+import java.util.function.Function;
+import java.util.function.Supplier;
+public class Main {
+    static String run(Object z) {
+        class Local { String read() { return "l" + z; } }
+        class User {
+            String go() {
+                Supplier<String> s = () -> {
+                    String q = "" + z;
+                    { Object z = "own"; q += new Local().read() + z; }
+                    Function<Object, String> f = z -> "p" + z;
+                    return q + f.apply(1) + z + new Local().read();
+                };
+                return s.get();
+            }
+        }
+        return new User().go();
+    }
+    public static void main(String[] args) { System.out.println(run("z")); }
+}
+"#,
+    );
+    assert_eq!(output, b"zlzownp1zlz\n");
+    common::compare_diagnostics(
+        "lambda-duplicates-capture",
+        &[(
+            "Main.java",
+            r#"package demo;
+class Main {
+    void run(Object z) {
+        Runnable r = () -> { System.out.println(z); Object z = 1; };
+        class User {
+            Runnable r = () -> { System.out.println(z); int z = 1; int z = 2; };
+        }
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn pattern_bindings_in_class_bodies_hide_the_enclosing_locals_they_shadow() {
     let workspace = Workspace::new("inner-binding-shadows-capture");
     let file = workspace.0.join("Main.java");
