@@ -443,6 +443,7 @@ struct Platform<'a> {
     class_path: usize,
     /// The sources are in the unnamed module of a modular compilation.
     unnamed: bool,
+    legacy_roots: bool,
     hidden: &'a Layered<HashSet<String>>,
 }
 
@@ -487,7 +488,10 @@ impl SearchPath {
             let modules = SystemModules::resolve(
                 &mut self.entries[..platform.system_count],
                 vec![],
-                ModuleOptions::default(),
+                ModuleOptions {
+                    legacy_roots: platform.legacy_roots,
+                    ..Default::default()
+                },
                 false,
             )?;
             platform.modules.get_or_init(|| modules);
@@ -537,6 +541,36 @@ impl SearchPath {
                         .any(|n| n.ends_with(".class"));
         }
         Ok(held && self.modules(platform)?.hides(package))
+    }
+
+    /// Whether the class path has only `package-info` in a package that it provides, so that
+    /// javac's `PackageSymbol.members` is empty.
+    fn class_path_info(&mut self, package: &str, platform: Platform) -> Result<bool> {
+        if !self.class_path_package(package, platform)? {
+            return Ok(false);
+        }
+        let member = |name: &str| name.ends_with(".class") && name != "package-info.class";
+        let Self { index, entries, .. } = self;
+        let index = index.as_ref().unwrap();
+        for &i in index.packages.get(package).into_iter().flatten() {
+            let Some(archive) = entries[i].archive.as_ref().filter(|_| i >= platform.class_path)
+            else {
+                continue;
+            };
+            let found = archive.names().any(|name| {
+                let file = name.strip_prefix(package).and_then(|n| n.strip_prefix('/'));
+                file.is_some_and(|file| !file.contains('/') && member(file))
+            });
+            if found {
+                return Ok(false);
+            }
+        }
+        for &i in index.directories.iter().filter(|&&i| i >= platform.class_path) {
+            if entries[i].directory(package)?.iter().any(|name| member(name)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// `class_entry` for the class path alone.
@@ -761,6 +795,7 @@ impl Libraries {
             class_path: self.module_count,
             unnamed: self.source_level >= 9
                 && self.modules.get().is_none_or(|m| m.reader().is_none()),
+            legacy_roots: matches!(self.target_level, 9 | 10),
             hidden: &self.class_path_hidden,
         }
     }
@@ -769,7 +804,7 @@ impl Libraries {
     pub fn new<'r>(
         class_path: impl FnOnce() -> (ClassPath, &'r [PathBuf]),
         platform: (Option<&Path>, crate::versions::Versions),
-        options: ModuleOptions,
+        mut options: ModuleOptions,
         prefer_source: bool,
         raw: bool,
         output: (
@@ -779,6 +814,7 @@ impl Libraries {
         ),
     ) -> Result<Self> {
         let (home, versions) = platform;
+        options.legacy_roots = matches!(versions.target, 9 | 10);
         let platform_version = home.map(releases::version).transpose();
         // Without explicit levels on a JDK newer than ravac supports, read the
         // newest supported release from ct.sym, as `--release` would.
@@ -1158,6 +1194,23 @@ impl Libraries {
             return Ok(None);
         }
         Ok(hidden)
+    }
+
+    /// `invisible_package` for `import p.*`, which needs a class in the package.
+    pub fn invisible_import(&self, package: &str, raw: bool) -> Result<Option<String>> {
+        let invisible = self.invisible_package(package, raw)?;
+        let platform = self.platform();
+        if invisible.is_some() || !self.path.borrow_mut().class_path_info(package, platform)? {
+            return Ok(invisible);
+        }
+        Ok(self.system_modules()?.inaccessible_package(package, raw))
+    }
+
+    pub fn check_import(&self, package: &str) -> Result<()> {
+        match self.invisible_import(package, false)? {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
     }
 
     pub fn system_modules(&self) -> Result<&SystemModules> {
@@ -2160,12 +2213,16 @@ impl<'a> Classes<'a> {
         }
         Ok(self
             .find(name)?
-            .filter(|_| !self.class_path_hidden.contains(name))
+            .filter(|_| {
+                let invisible = || self.invisible_import(ArchiveIndex::package(name), false);
+                !self.class_path_hidden.contains(name)
+                    || mode == PackageLookup::OnDemand && matches!(invisible(), Ok(Some(_)))
+            })
             .filter(|class| {
                 if class.enclosing.is_none() {
                     !class.implicitly_declared()
                 } else {
-                    mode == PackageLookup::Simple
+                    mode != PackageLookup::Qualified
                         && !self.headers.contains_key(name)
                         && self.source_class(name).is_none()
                 }
@@ -2220,6 +2277,7 @@ impl<'a> Classes<'a> {
                 parameters: &|n| self.class_parameters(n),
                 has_package: &|p| self.has_package(p, true),
                 check_package,
+                check_import: check_package,
                 package_type: &|n, mode| self.package_type_flags(n, mode),
                 flags: &|n| Ok(self.find(n)?.map(|c| c.flags)),
                 superclass: &|n| Ok(self.find(n)?.and_then(|c| c.parent.clone())),
@@ -2408,6 +2466,13 @@ impl<'a> Classes<'a> {
             return Ok(None);
         }
         self.libraries.invisible_package(package, raw)
+    }
+
+    pub fn invisible_import(&self, package: &str, raw: bool) -> Result<Option<String>> {
+        if self.source_package(package, false) {
+            return Ok(None);
+        }
+        self.libraries.invisible_import(package, raw)
     }
 
     pub fn has_source_package(&self, package: &str) -> bool {

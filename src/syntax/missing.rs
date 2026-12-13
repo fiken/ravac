@@ -1037,7 +1037,7 @@ impl EnterIssue {
             }
             Location::Package(package) => return package_message(classes, package, absent, raw),
             Location::InvisiblePackage(package, _) => {
-                return match classes.invisible_package(package, raw)? {
+                return match classes.invisible_import(package, raw)? {
                     Some(message) => Ok(message),
                     None => package_message(classes, package, absent, raw),
                 };

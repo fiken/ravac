@@ -482,7 +482,7 @@ impl Parser<'_> {
             };
             let Some(binary) = binary else {
                 if root.is_none() && wildcard && !is_static {
-                    if (self.lookup.check_package)(path).is_err() {
+                    if (self.lookup.check_import)(path).is_err() {
                         // javac reports the hidden package and still imports its classes.
                         let location =
                             missing::Location::InvisiblePackage(path.into(), qualifier_offset);

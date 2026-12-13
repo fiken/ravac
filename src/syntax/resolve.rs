@@ -12,6 +12,7 @@ pub enum ClassParameters {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PackageLookup {
     Simple,
+    OnDemand,
     Qualified,
 }
 
@@ -38,6 +39,8 @@ pub struct Lookup<'a> {
     pub package_type: &'a dyn Fn(&str, PackageLookup) -> Result<Option<u16>>,
     pub has_package: &'a dyn Fn(&str) -> Result<bool>,
     pub check_package: &'a dyn Fn(&str) -> Result<()>,
+    /// `check_package` for `import p.*`.
+    pub check_import: &'a dyn Fn(&str) -> Result<()>,
     pub project: &'a dyn Fn(&Type, &str, Option<(&str, HeaderPart)>) -> Result<Option<Type>>,
     pub flags: &'a dyn Fn(&str) -> Result<Option<u16>>,
     pub superclass: &'a dyn Fn(&str) -> Result<Option<String>>,
@@ -407,7 +410,7 @@ impl Imports {
             match import {
                 OnDemand::Package(prefix) => {
                     let binary = [prefix, "/", name].concat();
-                    if (lookup.package_type)(&binary, PackageLookup::Simple)?
+                    if (lookup.package_type)(&binary, PackageLookup::OnDemand)?
                         .is_some_and(|flags| flags & PUBLIC != 0)
                     {
                         consider(binary)?;

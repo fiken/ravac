@@ -1004,6 +1004,7 @@ impl Reparse<'_> {
             parameters: &|n| classes.class_parameters(n),
             has_package: &|p| classes.has_package(p, true),
             check_package: &|p| classes.check_package(p),
+            check_import: &|p| classes.check_import(p),
             package_type: &|n, mode| declared.package_type(classes, n, mode),
             project: &|ty, owner, entering| types::as_super_in_header(classes, ty, owner, entering),
             flags: &|name| declared.type_flags(classes, name),

@@ -847,6 +847,36 @@ fn module_or_class_path_provides_a_package_as_in_javac() {
             Object o = sun.awt.SunHints.Value.class; }",
     );
     rejected(&w, "nested", &["Nested.java"]);
+
+    // Targets 9 and 10 leave the `java.*` modules outside `java.se` to the class path.
+    for (file, text) in [
+        ("ee/javax/annotation/Nonnull.java", "package javax.annotation; public @interface Nonnull {}"),
+        ("info/jdk/internal/misc/package-info.java", "package jdk.internal.misc;"),
+    ] {
+        write(&w.0, &format!("stubs/{file}"), text);
+        let out = file.split('/').next().unwrap();
+        let file = format!("stubs/{file}");
+        let stub = ["--release", "8", "-Xpkginfo:always", "-d", out, &file];
+        success(jdk("javac").current_dir(&w.0).args(stub));
+    }
+    write(
+        &w.0,
+        "Legacy.java",
+        "import javax.annotation.Nonnull; class Legacy { @Nonnull String a = \"\"; }",
+    );
+    for release in ["9", "10", "11"] {
+        accepted(&w, "legacy", &["--release", release, "-cp", "ee", "Legacy.java"]);
+    }
+    // A package-info alone makes the package the class path's, but gives `import p.*` no classes.
+    success(jdk("jar").current_dir(&w.0).args(["cf", "info.jar", "-C", "info", "."]));
+    write(&w.0, "Info.java", "import jdk.internal.misc.*; class Info { Unsafe a; }");
+    write(&w.0, "Named.java", "class Named { jdk.internal.misc.Unsafe a; }");
+    for cp in ["info", "info.jar"] {
+        let info = rejected(&w, "info", &["-cp", cp, "Info.java"]);
+        assert!(info.contains("compiler.err.package.not.visible"));
+        let named = rejected(&w, "named", &["-cp", cp, "Named.java"]);
+        assert!(named.contains("compiler.err.cant.resolve.location"));
+    }
 }
 
 #[test]

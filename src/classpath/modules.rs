@@ -17,6 +17,8 @@ pub(crate) struct ModuleOptions {
     pub module_path: Vec<std::path::PathBuf>,
     /// The named module the sources belong to, with the modules it requires.
     pub module: Option<(String, Vec<String>)>,
+    /// Targets 9 and 10, where `java.se` stands for the `java.*` modules among the roots.
+    pub legacy_roots: bool,
 }
 
 /// Splits the `module=path[:path...]` argument to `--patch-module`.
@@ -242,12 +244,19 @@ impl SystemModules {
         let mut pending = vec!["java.base".to_owned()];
         match &options.module {
             Some((_, requires)) => pending.extend(requires.iter().cloned()),
-            None => pending.extend(
-                system
-                    .iter()
-                    .filter(|d| !d.exports.is_empty() && d.resolution & 1 == 0)
-                    .map(|d| d.name.clone()),
-            ),
+            None => {
+                // javac's `Modules.setupAllModules`.
+                let java_se = system.iter().any(|d| d.name == "java.se");
+                let java_se = options.legacy_roots.then_some(java_se);
+                pending.extend(java_se.filter(|found| *found).map(|_| "java.se".to_owned()));
+                let root = |d: &&Descriptor| match java_se {
+                    None => !d.exports.is_empty(),
+                    Some(true) => !d.exports.is_empty() && !d.name.starts_with("java."),
+                    Some(false) => true,
+                };
+                let roots = system.iter().filter(root).filter(|d| d.resolution & 1 == 0);
+                pending.extend(roots.map(|d| d.name.clone()));
+            }
         }
         let mut missing = Vec::new();
         for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
