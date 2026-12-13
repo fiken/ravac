@@ -1136,3 +1136,42 @@ public class Main {
     );
     assert_eq!(output, b"TI3F7\nTI3F7\nTIFTI\nP\n");
 }
+
+#[test]
+fn parenthesized_heads_are_classified_like_javacs_analyze_parens() {
+    for body in [
+        "Function<Object, Object> f = (final x) -> x;",
+        "BiFunction<Object, Object, Object> f = (final x, final y) -> y;",
+        "Function<Object, Object> f = (x, final y) -> x;",
+        "Function<Object, Object> f = (final @A x) -> x;",
+        "Function<Object, Object> f = (@Deprecated x) -> x;",
+        "Function<Object, Object> f = (x...) -> x;",
+        // javac names a missing implicit parameter erroneous without reporting it.
+        "BiFunction<Object, Object, Object> f = (, y) -> y;",
+        "Function<Object, Object> f = (, y) -> y;",
+        "Object f = (x, , y) -> 1;",
+        "Object f = (int x, int) -> 1;",
+        "Object f = (int x y) -> 1;",
+        "Object f = (x,) -> x;",
+        "Object f = (x[]) -> x;",
+        "Object f = (this) -> 1;",
+        "Object f = (a, b);",
+        "Object f = (final x);",
+        "Object f = (x, y) + 1;",
+        "Object f = (@A Object) +1;",
+        "Object f = (@A Object) o;",
+        "Object f = (List<String> & Runnable) + 1;",
+        "switch (x) { case (final y) -> {} default -> {} }",
+    ] {
+        compare_diagnostics(
+            "lambda-analyze-parens",
+            &[(
+                "T.java",
+                &format!(
+                    "import java.util.*; import java.util.function.*; class T {{ @interface A {{}} void t(Object o, int x) {{ {body} }} }}"
+                ),
+            )],
+            &[],
+        );
+    }
+}

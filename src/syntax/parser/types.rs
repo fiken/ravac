@@ -141,53 +141,6 @@ impl<'a> Parser<'a> {
         Ok(false)
     }
 
-    pub(super) fn intersection_cast(&self, end: usize) -> bool {
-        let after = self.type_arguments_end(end).unwrap_or(end);
-        if self.words.get(after).map(|t| t.1) != Some("&") {
-            return false;
-        }
-        let mut depth = 0;
-        for (i, &(_, token)) in self.words.iter().enumerate().skip(after) {
-            match token {
-                "(" => depth += 1,
-                ")" if depth > 0 => depth -= 1,
-                ")" => {
-                    return self.words.get(i + 1).is_some_and(|&(_, next)| {
-                        identifier(next)
-                            || matches!(
-                                next,
-                                "(" | "!"
-                                    | "~"
-                                    | "new"
-                                    | "this"
-                                    | "super"
-                                    | "switch"
-                                    | "null"
-                                    | "true"
-                                    | "false"
-                                    | "void"
-                                    | "boolean"
-                                    | "byte"
-                                    | "short"
-                                    | "char"
-                                    | "int"
-                                    | "long"
-                                    | "float"
-                                    | "double"
-                            )
-                            || next.starts_with(['"', '\''])
-                            || numbers::is_literal(next)
-                    });
-                }
-                ";" | "{" | "}" => return false,
-                _ => {}
-            }
-        }
-        false
-    }
-    pub(super) fn after_type_arguments(&self, start: usize) -> Option<&str> {
-        self.words.get(self.type_arguments_end(start)?).map(|t| t.1)
-    }
     /// javac's position for the type starting at `start`. Use the last `.` of a qualified name or
     /// the `<` or `[` following the name.
     pub(super) fn first_type_argument_site(&self, mut start: usize) -> usize {

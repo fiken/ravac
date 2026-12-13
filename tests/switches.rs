@@ -333,6 +333,42 @@ fn erroneous_yield_and_type_arguments_continue_like_javac() {
 }
 
 #[test]
+fn yield_statements_start_where_the_javac_version_starts_them() {
+    let class = |body: &str| {
+        format!(
+            "import java.util.*; import java.util.function.*; class Y {{ void t(Object o, int x) {{ {body} }} }}"
+        )
+    };
+    let mut bodies = vec![
+        // A yield statement since javac 23.
+        "Object r = switch (x) { case 1 -> { yield (Map<String, Integer>) o; } default -> null; };",
+        "Object r = switch (x) { case 1 -> { yield (x < 1, x > 2); } default -> null; };",
+        "Object r = switch (x) { case 1 -> { yield (o, o); } default -> null; };",
+        "int[]::new;",
+    ];
+    // javac 21.0.3 starts a yield statement before a primitive type.
+    let primitives = "IntFunction<int[]> f = switch (x) { case 1: yield int[]::new; default: yield null; }; \
+        Object r = switch (x) { case 1: yield int.class; case 2: yield boolean[].class; default: yield void.class; };";
+    if javac_major() >= 22 {
+        bodies.push(primitives);
+    } else {
+        let workspace = Workspace::new("yield-primitive");
+        std::fs::write(workspace.0.join("Y.java"), class(primitives)).unwrap();
+        success(
+            ravac()
+                .current_dir(&workspace.0)
+                .args(["--release", "21", "-d", "out", "Y.java"]),
+        );
+    }
+    if javac_major() >= 24 {
+        bodies.push("Object r = switch (x) { case 1 -> { yield _; } default -> null; };");
+    }
+    for body in bodies {
+        compare_diagnostics("yield-lookahead", &[("Y.java", &class(body))], &[]);
+    }
+}
+
+#[test]
 fn switch_recovery_and_erroneous_selectors_match_javac() {
     const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
     for body in [

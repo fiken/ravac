@@ -26,6 +26,15 @@ enum LambdaParameterKind {
     Var,
 }
 
+/// javac's `ParensResult`.
+#[derive(Clone, Copy, PartialEq)]
+enum Parens {
+    Cast,
+    ExplicitLambda,
+    ImplicitLambda,
+    Parenthesized,
+}
+
 /// javac's `LambdaClassifier` requires all lambda parameters to be implicit, explicit or `var`.
 #[derive(Default)]
 struct LambdaParameterKinds {

@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// javac's `LAX_IDENTIFIER`.
+fn lax_identifier(word: &str) -> bool {
+    identifier(word) || matches!(word, "assert" | "enum")
+}
+
+/// Whether javac's `analyzeParens` takes `(name)` before `next` as a cast.
+fn cast_operand_start(next: &str) -> bool {
+    lax_identifier(next)
+        || primitive_keyword(next)
+        || matches!(
+            next,
+            "(" | "new" | "switch" | "this" | "super" | "null" | "true" | "false" | "!" | "~"
+        )
+        || next.starts_with(['"', '\''])
+        || numbers::is_literal(next)
+}
+
 impl<'a> Parser<'a> {
     pub(in crate::syntax) fn array_initializer(
         &mut self,
@@ -124,49 +141,124 @@ impl<'a> Parser<'a> {
         false
     }
 
-    fn lambda_head(&self) -> bool {
-        let tokens = &self.words[self.pos..];
-        if !self.peek().eq("(") {
-            return (self.peek() == "_" || identifier(self.peek()))
-                && tokens.get(1).is_some_and(|t| t.1 == "->");
+    fn lambda_head(&self, lambdas: bool) -> bool {
+        if self.peek() == "(" {
+            return matches!(
+                self.analyze_parens(lambdas),
+                Parens::ExplicitLambda | Parens::ImplicitLambda
+            );
         }
-        // javac's analyzeParens reads `(name this` as a parenthesized expression.
-        if tokens.get(1).is_some_and(|t| identifier(t.1))
-            && tokens.get(2).is_some_and(|t| t.1 == "this")
-        {
-            return false;
-        }
-        // javac's analyzeParens takes only `final` among the modifiers as a lambda parameter.
-        if matches!(
-            self.words[self.after_annotations(self.pos + 1)].1,
-            "public"
-                | "private"
-                | "protected"
-                | "static"
-                | "abstract"
-                | "native"
-                | "synchronized"
-                | "transient"
-                | "volatile"
-                | "strictfp"
-        ) {
-            return false;
-        }
-        let mut depth = 1;
-        for (i, (_, token)) in tokens.iter().enumerate().skip(1) {
-            match *token {
-                "(" => depth += 1,
-                ")" => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return tokens.get(i + 1).is_some_and(|t| t.1 == "->");
+        lambdas
+            && (self.peek() == "_" || identifier(self.peek()))
+            && self.words[self.pos + 1].1 == "->"
+    }
+
+    /// javac's `analyzeParens`: what the `(` at the current token starts.
+    fn analyze_parens(&self, lambdas: bool) -> Parens {
+        let word = |i: usize| self.words.get(i).map_or("", |w| w.1);
+        let adjacent = |i: usize| {
+            let (offset, token) = self.words[i];
+            self.words.get(i + 1) == Some(&(offset + 1, token))
+        };
+        let mut depth = 0;
+        let mut ty = false;
+        let mut default = Parens::Parenthesized;
+        let mut i = self.pos;
+        loop {
+            let token = word(i);
+            let next = word(i + 1);
+            match token {
+                "," => ty = true,
+                "extends" | "super" | "." | "&" => {}
+                "?" => ty |= matches!(next, "extends" | "super"),
+                "(" if i != self.pos => return Parens::Parenthesized,
+                "(" if next == ")" => return Parens::ExplicitLambda,
+                "(" => {}
+                ")" if ty || cast_operand_start(next) => return Parens::Cast,
+                ")" => return default,
+                "final" | "..." => return Parens::ExplicitLambda,
+                "@" => {
+                    ty = true;
+                    i += 1;
+                    while word(i + 1) == "." {
+                        i += 2;
+                    }
+                    if word(i + 1) == "(" {
+                        let mut nesting = 0;
+                        loop {
+                            i += 1;
+                            match word(i) {
+                                "(" => nesting += 1,
+                                ")" if nesting == 1 => break,
+                                ")" => nesting -= 1,
+                                "" => break,
+                                _ => {}
+                            }
+                        }
                     }
                 }
-                ";" | "{" | "}" => break,
-                _ => {}
+                "[" if next != "]" => return Parens::Parenthesized,
+                "[" if lax_identifier(word(i + 2)) => return Parens::ExplicitLambda,
+                "[" if matches!(word(i + 2), ")" | "&") => return Parens::Cast,
+                "[" => {
+                    ty = true;
+                    i += 1;
+                }
+                "<" if !adjacent(i) => depth += 1,
+                ">" => {
+                    // javac's lexer joins up to three adjacent `>`.
+                    depth -= 1;
+                    for _ in 0..2 {
+                        if adjacent(i) {
+                            depth -= 1;
+                            i += 1;
+                        }
+                    }
+                    if depth < 0 {
+                        return Parens::Parenthesized;
+                    }
+                    if depth == 0 {
+                        let (after, third) = (word(i + 1), word(i + 2));
+                        if matches!(after, ")" | "&") {
+                            return Parens::Cast;
+                        }
+                        if after == "..."
+                            || lax_identifier(after)
+                                && (third == "," || third == ")" && word(i + 3) == "->")
+                        {
+                            return Parens::ExplicitLambda;
+                        }
+                        ty = true;
+                    }
+                }
+                _ if primitive_keyword(token) => {
+                    if next == ")" {
+                        return Parens::Cast;
+                    }
+                    if lax_identifier(next) {
+                        return Parens::ExplicitLambda;
+                    }
+                }
+                _ if lax_identifier(token) => {
+                    if lax_identifier(next) {
+                        return Parens::ExplicitLambda;
+                    }
+                    if next == ")" && word(i + 2) == "->" {
+                        return if lambdas {
+                            Parens::ImplicitLambda
+                        } else {
+                            Parens::Parenthesized
+                        };
+                    }
+                    if depth == 0 && next == "," {
+                        default = Parens::ImplicitLambda;
+                    }
+                    ty = false;
+                }
+                _ => return default,
             }
+            i += 1;
         }
-        false
     }
 
     fn lambda_name_end(&self, mut name: usize) -> usize {
@@ -217,21 +309,10 @@ impl<'a> Parser<'a> {
         let mut explicit_types = vec![];
         let mut erroneous_parameters = vec![];
         let mut parameter_annotations = vec![];
+        let explicit = self.peek() == "(" && self.analyze_parens(true) != Parens::ImplicitLambda;
         if self.take("(") {
             if !self.take(")") {
-                let mut next = self.pos;
-                let explicit = loop {
-                    let name = self.words[next].1;
-                    let end = self.lambda_name_end(next);
-                    match self.words[end].1 {
-                        _ if name != "_" && !identifier(name) => break true,
-                        "," => next = end + 1,
-                        ")" => break false,
-                        _ => break true,
-                    }
-                };
                 let mut kinds = LambdaParameterKinds::default();
-                let mut stray_this = false;
                 let first = self.pos;
                 let enter = self.checks.enter_issues.len();
                 loop {
@@ -244,7 +325,10 @@ impl<'a> Parser<'a> {
                     if explicit {
                         let (mut annotations, is_final) = self.optional_final()?;
                         let plain = annotations.is_empty() && !is_final;
-                        if matches!(self.words[self.pos + 1].1, "," | ")") {
+                        if plain
+                            && lax_identifier(self.peek())
+                            && matches!(self.words[self.pos + 1].1, "," | ")")
+                        {
                         } else if self.release >= 10
                             && self.peek() == "var"
                             && !matches!(self.words[self.pos + 1].1, "." | "<")
@@ -276,15 +360,14 @@ impl<'a> Parser<'a> {
                             };
                             annotations.extend(positioned);
                             varargs = spread;
-                            missing_name = start == type_start
-                                && self.pos > start + 1
-                                && self.lambda_name_end(start) == self.pos
-                                && matches!(self.peek(), "," | ")");
                             // javac's `variableDeclaratorId` names a plain lambda parameter
-                            // before `this` erroneous without reporting it.
-                            if !missing_name && plain && self.peek() == "this" {
-                                missing_name = true;
-                                stray_this = true;
+                            // without an identifier erroneous and reports only a missing name
+                            // after modifiers or `...`.
+                            let plain = plain && !varargs;
+                            missing_name =
+                                !lax_identifier(self.peek()) && (plain || self.peek() != "this");
+                            if missing_name && !plain {
+                                self.missing(&["<identifier>"]);
                             }
                             if missing_name {
                                 kind = LambdaParameterKind::Implicit;
@@ -302,6 +385,21 @@ impl<'a> Parser<'a> {
                             }
                         }
                         parameter_annotations.push(annotations);
+                    } else if !lax_identifier(self.peek()) {
+                        // javac's `implicitParameter` names anything but an identifier erroneous,
+                        // and its `bracketsOpt` rejects annotations there.
+                        missing_name = true;
+                        if self.peek() == "@" {
+                            let annotation = self.words[self.pos].0;
+                            self.pos = self.after_annotations(self.pos);
+                            if self.peek() != "[" {
+                                self.set_error_end(annotation);
+                                self.report_syntax_error(
+                                    annotation,
+                                    DeclarationError::MissingExpression,
+                                );
+                            }
+                        }
                     }
                     let name = self.pos;
                     let parameter = if missing_name {
@@ -377,17 +475,12 @@ impl<'a> Parser<'a> {
                     if self.take(")") {
                         break;
                     }
-                    if stray_this {
-                        let here = self.words[self.pos].0;
-                        self.set_error_end(here);
-                        self.report_syntax_error_at(
-                            self.previous_end(),
-                            here,
-                            DeclarationError::Expected(vec![",".into(), ")".into(), "[".into()]),
-                        );
-                        break;
+                    if self.take(",") {
+                        continue;
                     }
-                    self.need(",")?;
+                    // javac's `formalParameters` and `implicitParameters` go on to the body.
+                    self.missing(if explicit { &[",", ")", "["] } else { &[")"] });
+                    break;
                 }
                 if let Some(fragment) = kinds.fragment {
                     self.declaration_errors
@@ -596,10 +689,11 @@ impl<'a> Parser<'a> {
         let primary_issues = self.checks.enter_issues.len();
         // javac's `term3` returns `illegal()` without parsing selectors or suffixes.
         let mut illegal = false;
+        let lambdas = mode != ExpressionMode::SwitchLabel;
         let mut expr = if self.resume_expression.take() == Some(self.pos) {
             illegal = true;
             Expr::erroneous(start)
-        } else if mode != ExpressionMode::SwitchLabel && self.lambda_head() {
+        } else if self.lambda_head(lambdas) {
             self.lambda()?
         } else if self.take("switch") {
             illegal = true;
@@ -641,63 +735,10 @@ impl<'a> Parser<'a> {
             self.report_syntax_error(here, DeclarationError::MissingExpression);
             illegal = true;
             Expr::erroneous(start)
-        } else if self.take("(") {
-            let end = self.end_of_name();
-            let tail = self.words.get(end..).unwrap_or_default();
-            let primitive = matches!(
-                self.peek(),
-                "long" | "int" | "byte" | "short" | "char" | "float" | "double" | "boolean"
-            );
-            let cast_follows = |next: &str| {
-                identifier(next)
-                    || matches!(
-                        next,
-                        "(" | "new"
-                            | "switch"
-                            | "this"
-                            | "super"
-                            | "null"
-                            | "true"
-                            | "false"
-                            | "!"
-                            | "~"
-                    )
-                    || next.starts_with(['"', char::from(39)])
-                    || numbers::is_literal(next)
-            };
-            // javac's `analyzeParens` forgets a type after a plain identifier, so `(a.@A b)` is a
-            // cast only by the token after `)`.
-            let annotated_name_cast = || {
-                let mut j = self.after_annotations(end + 1);
-                if !identifier(self.words[j].1) {
-                    return true;
-                }
-                j = self.end_of_name_at(j);
-                match self.words[j].1 {
-                    ")" => cast_follows(self.words[j + 1].1),
-                    "<" => self.type_arguments_end(j).is_some(),
-                    "[" => self.words[j + 1].1 == "]",
-                    "&" => identifier(self.words[j + 1].1),
-                    "@" => true,
-                    _ => false,
-                }
-            };
-            let is_cast = primitive
-                || self.peek() == "@"
-                || identifier(self.peek()) && self.intersection_cast(end)
-                || identifier(self.peek())
-                    && (matches!(self.after_type_arguments(end), Some(")" | "[" | "@"))
-                        || self.after_type_arguments(end) == Some(".")
-                            && !matches!(tail, [(_, "."), (_, "@"), ..])
-                        || matches!(tail, [(_, "."), (_, "@"), ..]) && annotated_name_cast()
-                        || matches!(tail, [(_, "@"), ..] | [(_, "["), (_, "]"), ..])
-                        || matches!(tail, [(_, ")"), (_, next), ..] if cast_follows(next)));
-            if is_cast
-                && !self.class_literal_suffix(end)
-                && !self
-                    .skip_type(self.pos)
-                    .is_some_and(|end| self.words[end].1 == "::")
-            {
+        } else if self.peek() == "(" {
+            let cast = self.analyze_parens(lambdas) == Parens::Cast;
+            self.pos += 1;
+            if cast {
                 let mut annotations = vec![];
                 let cast_type_start = self.pos;
                 let declaration_errors = self.declaration_errors.len();
@@ -756,7 +797,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 self.record_identity_type(&ty, cast_type_start);
-                self.need(")")?;
+                self.accept(")");
                 self.expression_annotations(&annotations, start, 0);
                 let mut invalid_target = false;
                 for issue in &mut self.checks.enter_issues[primary_issues..] {
@@ -766,10 +807,7 @@ impl<'a> Parser<'a> {
                 }
                 let mut operand_offset = self.words[self.pos].0;
                 let operand_start = operand_offset;
-                let value = if ty.reference()
-                    && mode != ExpressionMode::SwitchLabel
-                    && self.lambda_head()
-                {
+                let value = if ty.reference() && lambdas && self.lambda_head(true) {
                     self.lambda()?
                 } else {
                     self.expression(11, &mut operand_offset, mode)?
@@ -1184,6 +1222,8 @@ impl<'a> Parser<'a> {
                     names.insert(format!("<call>{name}"));
                 }
                 let selector = self.words[self.pos - 1].0;
+                let args = self.args(*offset);
+                // javac reports the restricted identifier after the arguments.
                 if name == "yield" {
                     if self.allow_yield_statement {
                         self.declaration_errors
@@ -1194,7 +1234,7 @@ impl<'a> Parser<'a> {
                             .push((selector, crate::lint::ParseWarning::YieldInvocation));
                     }
                 }
-                let args = self.args(*offset)?;
+                let args = args?;
                 let site = CallSite {
                     selector,
                     end: args.end,

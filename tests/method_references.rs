@@ -722,6 +722,33 @@ fn parenthesized_type_references_keep_their_target_type() {
 }
 
 #[test]
+fn casts_apply_to_primitive_class_literals_and_array_constructor_references() {
+    let output = compare_program(
+        "cast-primitive-primary",
+        r#"package demo;
+        import java.util.function.*;
+        public class Main {
+            static String name(Object o) { return o.toString(); }
+            public static void main(String[] args) {
+                Object a = (Object) int.class;
+                Object b = (Object) boolean[].class;
+                Object c = (Object) void.class;
+                Object d = (java.util.function.IntFunction) int[]::new;
+                IntFunction<long[][]> e = (IntFunction<long[][]>) long[][]::new;
+                Object f = (IntFunction<?> & java.io.Serializable) char[]::new;
+                System.out.println(a + " " + b + " " + c + " " + name((Object) double.class));
+                System.out.println(((IntFunction<?>) d).apply(3).getClass().getSimpleName()
+                    + e.apply(2).length + (f instanceof java.io.Serializable));
+            }
+        }"#,
+    );
+    assert_eq!(
+        output,
+        b"int class [Z void double\nint[]2true\n"
+    );
+}
+
+#[test]
 fn constructor_references_require_a_type_and_reifiable_arrays() {
     compare_diagnostics(
         "mref-constructor-qualifiers",

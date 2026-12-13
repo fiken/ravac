@@ -140,15 +140,19 @@ impl<'a> Parser<'a> {
         if self.take(token) {
             return true;
         }
+        self.missing(&[token]);
+        false
+    }
+    /// Reports that none of `tokens` follows the previous token.
+    pub(super) fn missing(&mut self, tokens: &[&str]) {
         let here = self.words[self.pos].0;
         self.set_error_end(here);
         let error = if self.peek().is_empty() {
             DeclarationError::PrematureEof
         } else {
-            DeclarationError::Expected(vec![token.into()])
+            DeclarationError::Expected(tokens.iter().map(|t| t.to_string()).collect())
         };
         self.report_syntax_error_at(self.previous_end(), here, error);
-        false
     }
     /// javac's `illegal()` in an expression: reports the token and yields an erroneous tree
     /// without consuming it.
@@ -1197,20 +1201,24 @@ impl<'a> Parser<'a> {
         if !self.allow_yield_statement {
             return false;
         }
+        // javac 21.0.3 added the primitive types, 23 the type arguments and 24 `_`.
+        let javac = self.source.compiler_release;
         let tail = &self.words[self.pos + 1..];
         let next = tail[0].1;
         match next {
             "(" => {
-                if self
-                    .skip_type(self.pos + 2)
-                    .is_some_and(|end| self.words[end].1 == ")")
-                {
-                    return true;
-                }
+                // `<` and `>` that are tokens of their own in javac.
+                let single = |i: usize| {
+                    let (offset, token) = tail[i];
+                    tail[i - 1] != (offset - 1, token)
+                        && tail.get(i + 1) != Some(&(offset + 1, token))
+                };
                 let mut depth = 0;
                 let mut comma = false;
+                let mut type_arguments = false;
                 for (i, (_, token)) in tail.iter().enumerate() {
                     match *token {
+                        "" => break,
                         "(" => depth += 1,
                         ")" => {
                             depth -= 1;
@@ -1219,18 +1227,21 @@ impl<'a> Parser<'a> {
                                     || tail.get(i + 1).is_some_and(|t| t.1 == "->");
                             }
                         }
-                        "," if depth == 1 => comma = true,
+                        "," if depth == 1 && !type_arguments => comma = true,
+                        "<" if javac >= 23 && single(i) => type_arguments = true,
+                        ">" if single(i) => type_arguments = false,
                         _ => {}
                     }
                 }
-                true
+                !comma
             }
             "++" | "--" => tail.get(1).is_none_or(|t| t.1 != ";"),
             ";" | "+" | "-" | "!" | "~" | "new" | "switch" | "this" | "super" | "true"
             | "false" | "null" => true,
+            "_" => javac >= 24,
             _ => {
                 identifier(next)
-                    || primitive_keyword(next) && self.class_literal_suffix(self.pos + 2)
+                    || primitive_keyword(next)
                     || numbers::is_literal(next)
                     || next.starts_with(['"', char::from(39)])
             }
@@ -1250,6 +1261,14 @@ impl<'a> Parser<'a> {
             return false;
         }
         let after = &self.words[end..];
+        // javac's `term(EXPR | TYPE)` reads `int[]::new` as an expression.
+        let mut brackets = after;
+        while let [(_, "["), (_, "]"), rest @ ..] = brackets {
+            brackets = rest;
+        }
+        if matches!(brackets, [(_, "::"), ..]) {
+            return false;
+        }
         if after[0].1 == "@" && self.annotated_index(end) {
             return false;
         }
