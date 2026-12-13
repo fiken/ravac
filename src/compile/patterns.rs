@@ -886,6 +886,10 @@ impl<'a> Context<'a, '_> {
             );
             self.record_pattern_error(record.span.start, record.span.end, error)?;
         }
+        if let RecordPatternType::Named(declared) = &record.ty {
+            let site = TypeUseSite::At(record.open);
+            self.check_declared_type(declared, Some(site))?;
+        }
         if let Some(error) = input.mismatch {
             self.record_pattern_error(outer, record.span.end, error)?;
         }

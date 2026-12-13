@@ -1649,3 +1649,29 @@ fn bindings_named_like_the_declared_variable_match_javac() {
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
 }
+
+#[test]
+fn record_patterns_check_the_bounds_of_their_type_arguments() {
+    let errors = compare_diagnostics(
+        "record-pattern-argument-bounds",
+        &[(
+            "T.java",
+            "class T {
+    record R<T extends Number>(T t) {}
+    record S<T extends Comparable<? super T>, U>(T t, R<? extends Number> u) {}
+    record B(Object o) {}
+    int test(R<Integer> r, S<Integer, ?> s, R<? extends Number> n, Object o) {
+        if (r instanceof R<String>(var x)) return 0;
+        if (s instanceof S<? super Integer, ?>(var x, R<? super Object>(var y))) return 1;
+        if (s instanceof S<Integer, ?>(var x, R<? extends Number>(var y))) return 2;
+        return switch (n) { case R<? extends Number>(var x) -> 3; };
+    }
+    int nested(S<Integer, ?> s) {
+        return switch (s) { case S<Integer, ?>(var x, R<Object>(var z)) -> 1; };
+    }
+}",
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.not.within.bounds").count(), 3);
+}
