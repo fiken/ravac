@@ -1649,3 +1649,28 @@ fn bindings_named_like_the_declared_variable_match_javac() {
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
 }
+
+#[test]
+fn primitive_instanceof_finds_the_box_below_captured_and_branching_operands() {
+    if javac_major() < 25 {
+        return;
+    }
+    let diagnostics = compare_diagnostics(
+        "primitive-instanceof-operand-bounds",
+        &[(
+            "X.java",
+            r#"class X {
+    static class Box<T> { T t; }
+    static boolean captured(Box<? extends Comparable<?>> b) { return b.t instanceof int; }
+    static boolean promoted(Box<? extends Integer> b, Integer i, boolean c) { return (c ? b.t : i) instanceof short; }
+    static boolean switched(Box<? extends Boolean> b, Comparable<?> o, int i) {
+        return (switch (i) { case 0 -> o; default -> b.t; }) instanceof boolean;
+    }
+    static boolean wrong(Comparable<?> o) { return o instanceof int; }
+}
+"#,
+        )],
+        &["--release", "25", "--enable-preview"],
+    );
+    assert_eq!(diagnostics.matches("inconvertible.types").count(), 1);
+}

@@ -8643,7 +8643,13 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<Option<Type>> {
         let source = self
             .type_test_value(value, site.value)?
-            .map(|source| types::capture_conversion(self.classes, source, value));
+            .map(|source| match value {
+                // `isCastable` finds the box below a captured operand's bound as declared, and a
+                // conditional or switch is not captured.
+                _ if !ty.reference() && matches!(source, Type::Capture(_)) => source,
+                Expr::Conditional(..) | Expr::Switch(_) if !ty.reference() => source,
+                _ => types::capture_conversion(self.classes, source, value),
+            });
         if self.type_test_source.is_none() {
             self.type_test_source.clone_from(&source);
         }
