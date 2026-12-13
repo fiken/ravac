@@ -1888,3 +1888,27 @@ class Main {
         &["boxed", "constant", "argument", "bounds"],
     );
 }
+
+#[test]
+fn reference_comparisons_leave_generic_reads_erased() {
+    compare_methods(
+        "reference-comparisons-erased",
+        r#"package demo;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static boolean branches(Box<String> a, String s, boolean c) { return a.t == (c ? s : null); }
+    static boolean switched(Box<Long> a, int i) { return a.get() != (switch (i) { case 0 -> a.t; default -> null; }); }
+    static boolean reads(Box<String> a, Box<? extends String> b) { return a.t == b.t || b.get() != a.get(); }
+    static <T extends Integer> boolean variable(Box<T> a, T t) { return t == a.t && a.t == null; }
+    static boolean numeric(Box<? extends Integer> a, int i) { return a.t == i && i != a.get(); }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        Box<String> a = (Box<String>) (Box<?>) new Box<>(7);
+        System.out.println(branches(a, "s", true) + " " + branches(a, "s", false) + " " + reads(a, a) + " " + variable(new Box<>(1), 1));
+        System.out.println(switched(new Box<>(1L), 0) + " " + switched(new Box<>(1L), 1) + " " + numeric(new Box<>(1), 1));
+    }
+}
+"#,
+        &["branches", "switched", "reads", "variable", "numeric"],
+    );
+}

@@ -9475,11 +9475,14 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             declared_left.clone()
         };
-        let (mut left, declared_right) =
-            self.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
+        let reference_left = equality && declared_left.reference();
+        let operands = |s: &mut Self| {
+            s.binary_operands(stacked_left, rhs, Some(site.right), |ctx, left, right| {
                 if let Some(read) = left_read {
-                    let object = Type::Object("java/lang/Object".into());
-                    ctx.coerce_read(&read, if right.reference() { &object } else { left })?;
+                    if right.reference() {
+                        return Ok(read.descriptor.clone());
+                    }
+                    ctx.coerce_read(&read, left)?;
                 }
                 if failed_left {
                     return Ok(left.clone());
@@ -9490,7 +9493,19 @@ impl<'a, 'p> Context<'a, 'p> {
                     ctx.unbox_operand(left)?
                 };
                 Ok(ctx.promote_left(&left, right))
-            })?;
+            })
+        };
+        // The operator for references takes `Object`, so TransTypes casts neither operand.
+        let (mut left, declared_right) = if reference_left {
+            self.deferring_read(rhs, operands)?
+        } else {
+            operands(self)?
+        };
+        if let Some(read) = self.take_erased_read(rhs)
+            && !declared_right.reference()
+        {
+            self.coerce_read(&read, &declared_right)?;
+        }
         if declared_right == Type::Void {
             self.report_body_error(site.right, BodyError::VoidNotAllowed)?;
         }
@@ -9571,8 +9586,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let inverse = if left.reference() && right.reference() {
             if equality {
-                let left = types::capture_conversion(self.classes, left, lhs);
-                let right = types::capture_conversion(self.classes, right, rhs);
+                let left = types::capture_conversion(self.classes, declared_left, lhs);
+                let right = types::capture_conversion(self.classes, declared_right, rhs);
                 if !types::reference_cast(self.classes, &left, &right)?
                     && !types::reference_cast(self.classes, &right, &left)?
                 {
