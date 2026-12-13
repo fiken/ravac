@@ -1781,3 +1781,36 @@ class T{index} {{
         assert_eq!(lines.last(), Some("1 error"), "{errors}");
     }
 }
+
+#[test]
+fn uninferred_variables_are_checked_against_their_bounds() {
+    let workspace = common::Workspace::new("uninferred-variable-bounds");
+    for (name, statement) in [
+        ("A", "var x = Collections.max(Arrays.asList(any(), any()));"),
+        ("B", "var x = c2s(() -> c1s(() -> null));"),
+        ("C", "var x = by(Function.identity()); Comparator<String> c = x;"),
+        ("D", "new ArrayList<String>().sort(Comparator.comparing(x -> c1s(() -> null)));"),
+    ] {
+        let source = format!(
+            r#"import java.util.*;
+import java.util.function.*;
+class {name} {{
+    static <T> T any() {{ return null; }}
+    static <T extends Comparable<? super T>> T c2s(Supplier<? extends T> s) {{ return null; }}
+    static <T extends Comparable<T>> T c1s(Supplier<? extends T> s) {{ return null; }}
+    static <T, U extends Comparable<? super U>> Comparator<T> by(Function<? super T, ? extends U> f) {{ return null; }}
+    static void m() {{ {statement} }}
+}}"#
+        );
+        let file = format!("{name}.java");
+        std::fs::write(workspace.0.join(&file), source).unwrap();
+        for mut compiler in [common::jdk("javac"), common::ravac()] {
+            let output = compiler
+                .current_dir(&workspace.0)
+                .args(["--release", "21", "-XDrawDiagnostics", &file])
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{statement}");
+        }
+    }
+}

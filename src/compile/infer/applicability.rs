@@ -919,6 +919,7 @@ pub(super) fn argument_target_uncached(
     let branch_lambda = has_branch_lambda(arg);
     let mut solver = Solver::new(ctx.classes);
     solver.jls = true;
+    solver.uninferred_nodes = true;
     let MethodType {
         params,
         result: result_type,

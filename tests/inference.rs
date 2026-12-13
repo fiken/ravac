@@ -3284,3 +3284,56 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn uninferred_variables_keep_their_lower_bounds() {
+    compare_class_files(
+        "inference-uninferred-lower-bounds",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    @SuppressWarnings("unchecked")
+    static <V> V attr(Object o, String k) { return (V) (o + k); }
+    static <T> T any() { return null; }
+    static <T> void o(Supplier<T> s) { System.out.println(s.get()); }
+    static <T extends Comparable<? super T>> T c2s(Supplier<? extends T> s) { return s.get(); }
+    static <E extends Enum<E>> E en(Supplier<? extends E> s) { return s.get(); }
+    interface Foo<X> {} interface Bar<X> {}
+    static <A extends Foo<B>, B extends Bar<A>> A mut(Supplier<? extends A> s) { return s.get(); }
+    static <A extends Foo<B>, B extends Bar<A>> B mut2(Supplier<? extends A> a, Supplier<? extends B> b) { return b.get(); }
+    static <T extends Comparable<T>> T c1n() { return null; }
+    static <T, U extends Comparable<? super U>> Comparator<T> by(Function<? super T, ? extends U> f) { return (a, b) -> 0; }
+    static void sort(List<String> l) { l.sort(Comparator.comparing(x -> attr(x, "k"))); }
+    static Comparator<String> nulls() { Comparator<String> c = Comparator.comparing(x -> null); return c; }
+    static Object max() { Object m = Collections.max(new ArrayList<>()); return m; }
+    static Object grouping() {
+        var c = Collectors.groupingBy(Object::toString, Collectors.maxBy(Comparator.naturalOrder()));
+        return c;
+    }
+    static Object nested() {
+        Object x = c2s(() -> any());
+        String s = c2s(() -> any());
+        var m = mut(() -> any());
+        var n = mut2(() -> any(), () -> c1n());
+        var c = by(Function.identity());
+        Comparator<String> d = by(Function.identity());
+        System.out.println(c.compare(null, null) + d.compare("a", "b"));
+        return en(() -> null);
+    }
+    public static void main(String[] args) {
+        List<String> l = new ArrayList<>(List.of("b", "a"));
+        sort(l);
+        System.out.println(l);
+        o(() -> Comparator.naturalOrder());
+        System.out.println(nested());
+    }
+}
+"#,
+        )],
+        &["demo.Main"],
+    );
+}
