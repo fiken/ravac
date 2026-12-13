@@ -662,3 +662,35 @@ public class Main {
 }"#,
     );
 }
+
+#[test]
+fn nested_constants_in_probed_initializers_report_forward_references() {
+    for (name, source) in [
+        (
+            "nested-forward-field",
+            "class M {
+    static int n;
+    static int a = n + switch (n) { case 1 + (B + 1) -> 1; default -> 3; };
+    static final int B = 1;
+}",
+        ),
+        (
+            "nested-forward-block",
+            "class M {
+    int n;
+    { n = n + switch (n) { case 1 + (B + (1 + B)) -> 1; default -> 3; }; }
+    final int B = 1;
+}",
+        ),
+        (
+            "nested-forward-loop",
+            "class M {
+    static { while (1 + (B + (1 + B)) > 1) { } }
+    static final int B = 1;
+}",
+        ),
+    ] {
+        let errors = compare_diagnostics(name, &[("M.java", source)], &[]);
+        assert!(errors.contains("illegal.forward.ref"), "{errors}");
+    }
+}

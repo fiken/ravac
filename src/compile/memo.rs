@@ -227,6 +227,9 @@ impl Context<'_, '_> {
             self.locals.len(),
             self.constants_in_scope(),
             self.initializing.is_some(),
+            self.initializing_field.map(|f| std::ptr::from_ref(f) as usize),
+            self.in_initializer_block,
+            self.initializer_static,
             self.before_super,
             self.method.flags & STATIC,
         )
