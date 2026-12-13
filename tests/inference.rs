@@ -3547,3 +3547,34 @@ public class Main {
     );
     assert_eq!(output, b"21null\nobjects\n");
 }
+
+#[test]
+fn poly_conditional_results_in_lambdas_prefer_reference_returns() {
+    let output = compare_program(
+        "poly-conditional-specificity",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static String f(Supplier<Integer> s) { return "Supplier " + s.get(); }
+    static String f(IntSupplier s) { return "IntSupplier " + s.getAsInt(); }
+    static String g(Function<String, Object> s) { return "Function " + s.apply("k"); }
+    static String g(ToIntFunction<String> s) { return "ToIntFunction " + s.applyAsInt("k"); }
+    static <T> String h(Supplier<T> s) { return "Supplier " + s.get(); }
+    static String h(BooleanSupplier s) { return "BooleanSupplier " + s.getAsBoolean(); }
+    static <T> T id(T t) { return t; }
+    static <T extends Integer> String block(boolean c, T t, Integer i) { return f(() -> { return c ? t : i; }); }
+    static String wild(boolean c, Map<String, ? extends Integer> m, List<? extends Integer> l) {
+        return f(() -> c ? m.get("k") : l.get(0)) + g((String k) -> c ? m.get(k) : l.get(0)) + f(() -> (c ? (c ? l.get(0) : null) : 1));
+    }
+    static String bool(boolean c, List<? extends Boolean> l) { return h(() -> c ? l.get(0) : l.get(0)); }
+    static String generic(boolean c, Integer i) { return h(() -> c ? id(i) : (byte) 1) + f(() -> c ? 1 : i); }
+    public static void main(String[] args) {
+        System.out.println(block(true, null, 1) + wild(true, new HashMap<>(), Arrays.asList((Integer) null)));
+        System.out.println(bool(true, Arrays.asList((Boolean) null)) + generic(true, 2));
+    }
+}"#,
+    );
+    let output = String::from_utf8(output).unwrap();
+    assert_eq!(output.matches("IntSupplier").count(), 1, "{output}");
+}

@@ -213,9 +213,16 @@ impl Context<'_, '_> {
                     }
                 }
                 if captured.result.reference() != r.result.reference() {
-                    // javac: a switch result is a poly expression, never a standalone primitive.
+                    // javac: a poly expression is never a standalone primitive.
                     return Some(returns.iter().all(|e| {
-                        if matches!(e, Expr::Switch(_)) {
+                        let poly = match e {
+                            Expr::Switch(_) => true,
+                            Expr::Conditional(_, yes, no, _) => {
+                                !infer::standalone_conditional(&probe, yes, no)
+                            }
+                            _ => false,
+                        };
+                        if poly {
                             return captured.result.reference();
                         }
                         probe
