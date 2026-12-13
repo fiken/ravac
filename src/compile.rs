@@ -654,6 +654,8 @@ struct Context<'a, 'p> {
     string_switch_result: Option<(usize, Type)>,
     string_switch_declared: Option<(Vec<(usize, Type)>, usize)>,
     type_test_read: Option<usize>,
+    /// Site and erased declared type of the last read left uncast for a type test.
+    type_test_declared: Option<(usize, Type)>,
     /// The type test operand's read skipped a cast to its generic type.
     type_test_erased: bool,
     /// javac's binding of an erased operand, `expr instanceof T $temp && $temp instanceof p`: its
@@ -740,7 +742,8 @@ struct Context<'a, 'p> {
     match_bindings: HashSet<usize>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
-    /// Static type of the last type test's operand.
+    /// Erased static type of the last type test's operand after TransTypes, where a read has its
+    /// declared type.
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
@@ -824,6 +827,7 @@ impl<'a, 'p> Context<'a, 'p> {
             string_switch_result: None,
             string_switch_declared: None,
             type_test_read: None,
+            type_test_declared: None,
             type_test_erased: false,
             erased_test: None,
             deferred_read: None,
@@ -6955,7 +6959,12 @@ impl<'a, 'p> Context<'a, 'p> {
         annotations: &[Annotation],
     ) -> Result<(Type, Option<Type>)> {
         let operand = CastOperand::default();
-        let source = self.invocation_expr(expr, CallContext::Cast(target, &operand))?;
+        let context = CallContext::Cast(target, &operand);
+        let source = if target.reference() {
+            self.deferring_read(expr, |s| s.invocation_expr(expr, context))?
+        } else {
+            self.invocation_expr(expr, context)?
+        };
         if self.pool.emitting
             && self.classes.lint_cast
             && annotations.is_empty()
@@ -8617,15 +8626,20 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn type_test_value(&mut self, value: &Expr, site: usize) -> Result<Option<Type>> {
-        let read = match value {
-            Expr::Call(_, _, _, _, call) => call.map(|s| s.arguments),
-            _ => value.member_offset(),
-        };
+        let read = erasure::read_site(value);
         let saved = std::mem::replace(&mut self.type_test_read, read);
-        self.type_test_erased = false;
+        self.type_test_declared = None;
         let source = self.expr(value);
         self.type_test_read = saved;
         let source = source?;
+        // A test nested in the operand may have left its own read.
+        self.type_test_source = (self.type_test_declared.take())
+            .filter(|(site, _)| Some(*site) == read)
+            .map(|(_, declared)| declared);
+        self.type_test_erased = match &self.type_test_source {
+            Some(declared) => !self.needless_checkcast(declared, &source)?,
+            None => false,
+        };
         if source.reference() {
             return Ok(Some(source));
         }
@@ -8668,7 +8682,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let source = self
             .type_test_value(value, site.value)?
             .map(|source| types::capture_conversion(self.classes, source, value));
-        self.type_test_source.clone_from(&source);
+        if self.type_test_source.is_none() {
+            self.type_test_source.clone_from(&source);
+        }
         if self.classes.erroneous_type(ty)? {
             return Ok(None);
         }
@@ -8835,6 +8851,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
+        // javac 21 compares a local variable's type before erasure, with all its bounds.
+        let unerased = self.classes.compiler_level < 22 && (source.is_some() || captured);
         let tested = match source {
             Some((slot, source)) => {
                 self.code.load(slot, &source)?;
@@ -8846,10 +8864,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.type_test_source.take()
             }
         };
-        // Gen drops TransPatterns' cast where the tested type is already a subtype.
-        if !tested.is_some_and(|from| {
-            from.class_name().is_some() && self.needless_checkcast(&from, ty).unwrap_or(false)
-        }) {
+        // TransPatterns tests null as an Object and casts only where the type is not a subtype.
+        let from = match tested {
+            Some(Type::Null) | None => Type::Object("java/lang/Object".into()),
+            Some(from) if unerased => from,
+            Some(from) => from.erased(),
+        };
+        if !types::assignable(self.classes, &from, &ty.erased()).unwrap_or(false) {
             self.checkcast(ty)?;
         }
         self.store_binding(local, ty)?;
