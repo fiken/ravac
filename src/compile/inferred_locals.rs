@@ -1,4 +1,5 @@
 use super::*;
+use crate::annotation::Value;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -30,7 +31,7 @@ impl Context<'_, '_> {
             Some(Expr::Lambda(_)) => "local.lambda.missing.target",
             Some(Expr::MethodReference(..)) => "local.mref.missing.target",
             Some(Expr::ArrayInit(_, _, _, _, false, _)) => "local.array.missing.target",
-            Some(expr) if let Some(reason) = missing_target(expr) => reason,
+            Some(expr) if let Some(reason) = missing_target(self.classes, expr) => reason,
             Some(expr) => {
                 self.check_local_annotations(local, init)?;
                 let reported = Rc::new(Cell::new(false));
@@ -72,17 +73,25 @@ impl Context<'_, '_> {
                 reason
             }
         };
-        if !self.probing_types {
-            self.case_error(
-                local.name_offset,
-                BodyError::MethodDeclaration(format!(
-                    "compiler.err.cant.infer.local.var.type: {}, (compiler.misc.{reason})",
-                    local.name
-                )),
-            )?;
-        }
+        self.cant_infer(local.name_offset, &local.name, reason)?;
         self.code.op(0x01, 1);
         Ok((erroneous_local(), true))
+    }
+
+    pub(super) fn cant_infer(&mut self, offset: usize, name: &str, reason: &str) -> Result<()> {
+        let message = |raw| {
+            let reason = frag!(raw, &format!("compiler.misc.{reason}"));
+            diag!(raw, "compiler.err.cant.infer.local.var.type", name, reason)
+        };
+        if self.probing_types {
+            Ok(())
+        } else if self.diagnostics.is_none() && self.pool.emitting {
+            self.classes
+                .plain_attr_error(offset, message(false), || message(true));
+            Ok(())
+        } else {
+            self.case_error(offset, BodyError::MethodDeclaration(message(true)))
+        }
     }
 
     /// Whether `name` is a `var` local with an error type, suppressing cascading errors.
@@ -100,12 +109,7 @@ impl Context<'_, '_> {
             return Ok(false);
         };
         if !self.probing_types && !local.reported.replace(true) {
-            self.case_error(
-                local.offset,
-                BodyError::MethodDeclaration(format!(
-                    "compiler.err.cant.infer.local.var.type: {name}, (compiler.misc.local.self.ref)"
-                )),
-            )?;
+            self.cant_infer(local.offset, name, "local.self.ref")?;
         }
         Ok(true)
     }
@@ -117,9 +121,10 @@ fn erroneous_local() -> Type {
 }
 
 /// javac's `LocalInitScanner`: the last lambda, method reference or array initializer in an
-/// initializer that needs a target outside casts, instance creations and calls.
-fn missing_target(expr: &Expr) -> Option<&'static str> {
+/// initializer that needs a target outside casts, creations and calls.
+pub(super) fn missing_target(classes: &Classes<'_>, expr: &Expr) -> Option<&'static str> {
     let mut scan = TargetScan {
+        classes,
         needs_target: true,
         reason: None,
     };
@@ -127,12 +132,13 @@ fn missing_target(expr: &Expr) -> Option<&'static str> {
     scan.reason
 }
 
-struct TargetScan {
+struct TargetScan<'a, 'c> {
+    classes: &'a Classes<'c>,
     needs_target: bool,
     reason: Option<&'static str>,
 }
 
-impl TargetScan {
+impl TargetScan<'_, '_> {
     fn without_target(&mut self, f: impl FnOnce(&mut Self)) {
         let outer = std::mem::replace(&mut self.needs_target, false);
         f(self);
@@ -158,7 +164,9 @@ impl TargetScan {
                 self.found("local.mref.missing.target")
             }
             Expr::ArrayInit(_, _, _, _, false, _) => self.found("local.array.missing.target"),
-            Expr::ArrayInit(_, values, ..) => self.exprs(values.iter()),
+            // `visitNewArray` scans neither the dimensions nor the elements, whose target is the
+            // element type.
+            Expr::ArrayInit(..) | Expr::NewArray(..) => {}
             Expr::ReferenceCast(_, value, ..) => self.without_target(|s| s.expr(value)),
             // A cast to a missing type, or javac's unscanned erroneous tree.
             Expr::Erroneous(..) => {}
@@ -182,10 +190,15 @@ impl TargetScan {
             Expr::TemplateProcessor { receiver, .. } => self.expr(receiver),
             Expr::Field(value, ..)
             | Expr::Unary(_, value, _)
-            | Expr::Increment(value, ..)
-            | Expr::InstanceOf(value, ..)
-            | Expr::Matches(value, ..) => self.expr(value),
-            Expr::NewArray(_, lengths, _) => self.exprs(lengths.iter().map(|n| &n.expr)),
+            | Expr::Increment(value, ..) => self.expr(value),
+            Expr::Matches(value, pattern, _) => {
+                self.expr(value);
+                self.pattern(pattern);
+            }
+            Expr::InstanceOf(value, _, annotations, _) => {
+                self.expr(value);
+                self.annotations(annotations);
+            }
             Expr::InvalidWrite(lhs, rhs, _) => {
                 self.expr(lhs);
                 self.exprs(rhs.as_deref());
@@ -201,9 +214,37 @@ impl TargetScan {
         }
     }
 
+    /// An array-valued element is a `JCNewArray` without an element type.
+    fn annotations(&mut self, annotations: &[Annotation]) {
+        fn array(value: &Value) -> bool {
+            match value {
+                Value::Array(_) => true,
+                Value::Annotation(nested) => nested.values.iter().any(|(_, v)| array(v)),
+                _ => false,
+            }
+        }
+        if annotations.iter().any(|a| a.values.iter().any(|(_, v)| array(v))) {
+            self.found("local.array.missing.target");
+        }
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) {
+        match pattern {
+            Pattern::Bind(local, _) => self.annotations(&local.annotations),
+            Pattern::Record(record) => record.components.iter().for_each(|p| self.pattern(p)),
+        }
+    }
+
     fn switch(&mut self, switch: &Switch) {
         self.expr(&switch.selector);
         for group in &switch.groups {
+            for label in &group.labels {
+                match label {
+                    CaseLabel::Value { expr, .. } => self.expr(expr),
+                    CaseLabel::Pattern(pattern, _) => self.pattern(pattern),
+                    CaseLabel::Default(_) => {}
+                }
+            }
             if let Some((guard, _)) = &group.guard {
                 self.expr(guard);
             }
@@ -211,14 +252,90 @@ impl TargetScan {
         }
     }
 
+    /// A local class of a switch expression's block, with its member classes.
+    fn class(&mut self, class: &Class) {
+        self.annotations(&class.annotations);
+        for field in &class.fields {
+            self.annotations(&field.annotations);
+            self.exprs(field.initializer.as_ref().map(|value| &value.expr));
+        }
+        for block in &class.initializer_blocks {
+            self.statements(&block.body);
+        }
+        for method in &class.methods {
+            self.annotations(&method.annotations);
+            for parameter in method.parameter_annotations.iter() {
+                self.annotations(parameter);
+            }
+            self.statements(&method.body);
+        }
+        let classes = self.classes;
+        let members = classes.local_hosts.get(class.name.as_str());
+        for member in members.into_iter().flat_map(|host| &classes.local_groups[host]) {
+            if member.member_name.is_some() && member.enclosing.as_deref() == Some(&class.name) {
+                self.class(member);
+            }
+        }
+    }
+
     fn statements(&mut self, statements: &[Statement]) {
         for statement in statements {
             match &statement.kind {
-                Stmt::Local(_, value) => self.exprs(value.as_ref().map(|v| &v.expr)),
-                Stmt::Locals(locals) | Stmt::Block(locals) | Stmt::Labeled(_, _, locals) => {
-                    self.statements(locals)
+                Stmt::LocalClass(name) => {
+                    if let Ok(class) = self.classes.get(name) {
+                        self.class(class);
+                    }
                 }
+                Stmt::Local(local, value) => {
+                    self.annotations(&local.annotations);
+                    self.exprs(value.as_ref().map(|v| &v.expr));
+                }
+                Stmt::Locals(body)
+                | Stmt::Block(body)
+                | Stmt::Labeled(_, _, body)
+                | Stmt::StaticBlock(_, _, body)
+                | Stmt::For(body) => self.statements(body),
+                Stmt::InitStatic(_, value) => self.expr(&value.expr),
                 Stmt::Eval(value) | Stmt::Throw(value) => self.expr(value),
+                Stmt::Assert(condition, detail) => {
+                    self.expr(condition);
+                    self.exprs(detail);
+                }
+                Stmt::Synchronized(lock, body) => {
+                    self.expr(lock);
+                    self.statements(body);
+                }
+                Stmt::Try(body, catches) => {
+                    self.statements(body);
+                    for catch in catches {
+                        self.statements(&catch.body);
+                    }
+                }
+                Stmt::Finally(body, cleanup, _) => {
+                    self.statements(body);
+                    self.statements(cleanup);
+                }
+                Stmt::Resource(local, value, body, _) => {
+                    if let Some(local) = local {
+                        self.annotations(&local.annotations);
+                    }
+                    self.expr(value);
+                    self.statements(body);
+                }
+                Stmt::ForEach(local, iterable, body) => {
+                    self.annotations(&local.annotations);
+                    self.expr(&iterable.expr);
+                    self.statements(body);
+                }
+                Stmt::Loop(condition, body, update, _) => {
+                    self.exprs(condition);
+                    self.statements(update);
+                    self.statements(body);
+                }
+                Stmt::DoWhile(body, condition) => {
+                    self.statements(body);
+                    self.expr(condition);
+                }
                 Stmt::Yield { value, .. } => self.expr(&value.expr),
                 Stmt::Return { value, .. } => self.exprs(value.as_ref().map(|v| &v.expr)),
                 Stmt::Assign(target, value) => self.exprs([target, &value.expr]),

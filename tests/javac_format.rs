@@ -30,6 +30,7 @@ class D { void m() { foo(); } }
         "class A { final int f; A() { f = 1; f = 2; } }\n",
         "class A { void m() { final int g; for (;;) { g = 1; } } }\n",
         "class A implements AutoCloseable { public void close() throws Exception {} void m() { try (A a = new A()) {} } }\n",
+        "class A { void m() { var a = {1}; var f = () -> {};\nvar n = null; var x = new int[][] {{x}}; try (var r = A::m) {} } }\n",
     ] {
         std::fs::write(w.0.join("A.java"), source).unwrap();
         let stderr = |mut command: std::process::Command| {

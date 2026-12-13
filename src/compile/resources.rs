@@ -798,13 +798,20 @@ impl Context<'_, '_> {
                 }
                 ty.clone()
             }
-            Some(_) => {
+            Some(decl) => {
                 let failed = self.failed_value_site;
-                let ty = self.expr(init)?;
+                let ty = match inferred_locals::missing_target(self.classes, init) {
+                    Some(reason) => {
+                        self.cant_infer(decl.name_offset, &decl.name, reason)?;
+                        self.code.op(0x01, 1);
+                        Type::Error(None)
+                    }
+                    None => self.expr(init)?,
+                };
                 if ty == Type::Null || matches!(ty, Type::Error(_)) {
                     // An erroneous initializer gives the variable javac's error type.
                     if self.failed_value_site == failed && !erroneous_value(init, &ty) {
-                        return Err("cannot infer resource type from null".into());
+                        self.cant_infer(decl.name_offset, &decl.name, "local.cant.infer.null")?;
                     }
                     erroneous = true;
                     Type::Object("java/lang/Object".into())

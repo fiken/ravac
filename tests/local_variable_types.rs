@@ -303,3 +303,83 @@ fn var_of_capture_with_class_and_interface_bounds_erases_to_the_class() {
     );
     assert_eq!(out, b"CC\n");
 }
+
+#[test]
+fn var_array_creations_take_no_target_for_their_elements() {
+    let out = compare_program(
+        "var-array-creation",
+        r#"package demo;
+        import java.util.function.*;
+        public class Main {
+            static int take(Runnable r) { r.run(); return 1; }
+            static void show(int[][] v) { System.out.println("int[][] " + v[0][0]); }
+            static void show(Object[] v) { System.out.println(v.getClass().getSimpleName() + " " + v.length); }
+            static void show(Object v) { System.out.println("Object " + v); }
+            public static void main(String[] args) throws Exception {
+                var a = new int[][] {{1}};
+                var b = new String[][] {{"a"}, {}};
+                var c = new Object[] {new int[][] {{2}}, new String[][][] {{{"q"}}, {}}};
+                var d = new Runnable[][] {{() -> System.out.println("lambda")}, {Main::hello}};
+                var e = new Supplier[] {String::new, () -> "s"};
+                var f = args.length > 0 ? null : new int[][] {{3}, {4}};
+                var g = switch (args.length) {
+                    case 1 -> new int[0][];
+                    default -> { int[] q = new int[] {5}; yield new int[][] {q}; }
+                };
+                var h = new int[take(() -> System.out.println("dimension"))][];
+                var i = new Runnable[] {() -> System.out.println("indexed")}[0];
+                show(a); show(b); show(c); show(d); show(e); show(f); show(g); show(h.length);
+                show((int[][]) c[0]);
+                d[0][0].run(); d[1][0].run(); i.run();
+                for (var row : new int[][] {{6}, {7}}) System.out.println(row[0]);
+                for (var j = new int[][] {{8}}; j != null; j = null) show(j);
+                try (var r = (AutoCloseable) () -> System.out.println("closed")) { show(a); }
+            }
+            static void hello() { System.out.println("hello"); }
+        }"#,
+    );
+    assert!(out.starts_with(b"dimension\nint[][] 1\nString[][] 2\nObject[] 2\n"));
+}
+
+#[test]
+fn var_initializers_needing_a_target_match_javac() {
+    let src = r#"import java.lang.annotation.*;
+        @Target(ElementType.TYPE_USE) @interface TA { String[] value(); }
+        class Main {
+            static int take(Runnable r) { return 0; }
+            void m(int k, boolean c, Object o) throws Exception {
+                var a = {{1}, {2}};
+                var b = (() -> {});
+                var d = c ? new int[] {1} : () -> 1;
+                var e = c ? () -> 1 : String::length;
+                var f = "a" + (() -> 1);
+                var g = new int[][] {{g}};
+                var h = switch (k) { default -> { int[] q = {1}; yield q; } };
+                var i = switch (k) { default -> { for (Runnable r = () -> {}; c; ) { } yield 1; } };
+                var j = switch (k) { default -> { while (c) { Runnable r = () -> {}; } yield 1; } };
+                var l = switch (k) { default -> { do { Runnable r = () -> {}; } while (c); yield 1; } };
+                var n = switch (k) { default -> { try { } catch (RuntimeException x) { Runnable r = () -> {}; } yield 1; } };
+                var p = switch (k) { default -> { try { } finally { Runnable r = () -> {}; } yield 1; } };
+                var q = switch (k) { default -> { synchronized (this) { Runnable r = () -> {}; } yield 1; } };
+                var s = switch (k) { default -> { for (int v : new int[0]) { Runnable r = () -> {}; } yield 1; } };
+                var t = switch (k) { default -> { try (AutoCloseable r = () -> {}) { } yield 1; } };
+                var u = switch (k) { default -> { class L { class M { Runnable r = () -> {}; } } yield 1; } };
+                var v = switch (k) { default -> { @SuppressWarnings({"unused"}) int y = 1; yield y; } };
+                var w = o instanceof @TA({"q"}) String;
+                var w2 = o instanceof @TA({"q"}) String s2 ? s2 : "";
+                var u2 = switch (k) { default -> { class L { @SuppressWarnings({"x"}) void f() { } } yield 1; } };
+                var u3 = switch (k) { default -> { class L { static Runnable r = () -> {}; } yield 1; } };
+                for (var x = {1}; ; ) { break; }
+                try (var y = () -> {}) { }
+                try (var z = null) { }
+                var ok1 = new Runnable[] { () -> {} };
+                var ok2 = switch (k) { default -> { take(() -> {}); yield new int[][] {{1}}; } };
+                var ok3 = (Object) switch (k) { default -> { Runnable r = () -> {}; yield r; } };
+                var ok4 = new Object() { Runnable r = () -> {}; int[] q = {1}; };
+                var ok5 = switch (k) { default -> { @SuppressWarnings("unused") int y = 1; yield y; } };
+            }
+        }
+    "#;
+    let out = compare_diagnostics("lvti-targets", &[("Main.java", src)], &[]);
+    assert_eq!(out.matches("cant.infer.local.var.type").count(), 24);
+}
