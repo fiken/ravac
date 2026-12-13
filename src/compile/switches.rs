@@ -3029,7 +3029,9 @@ impl Context<'_, '_> {
         if (expression || dispatch.enhanced)
             && let Some(name) = dispatch.bad_supertype.take()
         {
-            self.case_error(switch.selector_offset, BodyError::BadClass(name))?;
+            let message = self.classes.bad_class_message(&name, false);
+            let kind = BodyError::FlowBadClass(name);
+            self.flow_issue(Some(switch.selector_offset), kind, || message)?;
         } else if (expression || dispatch.enhanced) && !dispatch.exhaustive {
             self.case_error(
                 switch.offset,

@@ -880,7 +880,7 @@ impl Context<'_, '_> {
                 self.classes
                     .plain_flow
                     .borrow_mut()
-                    .push((site.statement, plain));
+                    .push((site.statement, plain.into()));
             }
             (None, thrown)
         } else {

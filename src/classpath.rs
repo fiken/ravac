@@ -1614,7 +1614,7 @@ pub struct Classes<'a> {
     pub lambda_notes: RefCell<Vec<(usize, usize, String, Vec<Type>)>>,
     pub lower_errors: RefCell<Vec<crate::diagnostics::BodyDiagnostic>>,
     pub erasure_errors: RefCell<Vec<(usize, String)>>,
-    pub plain_flow: RefCell<Vec<(usize, String)>>,
+    pub plain_flow: RefCell<Vec<(usize, crate::diagnostics::keys::Message)>>,
     pub rawtypes: bool,
     pub overrides: bool,
     pub lint_cast: bool,

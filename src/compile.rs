@@ -1690,7 +1690,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 || self.locals.iter().any(|(_, ty)| ty.is_error())
                 || self.classes.stop.defer_flow()
             {
-                self.classes.plain_flow.borrow_mut().push((offset, plain()));
+                let mut message = crate::diagnostics::keys::Message::from(plain());
+                if let BodyError::FlowBadClass(name) = kind {
+                    message.bad_class = Some(name.into());
+                }
+                self.classes.plain_flow.borrow_mut().push((offset, message));
                 return Ok(());
             }
         }
