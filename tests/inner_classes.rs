@@ -641,11 +641,50 @@ public class Main {
         }
         return new Sub("own").text;
     }
-    public static void main(String[] args) { System.out.println(run("w") + nested("n")); }
+    static String after(String w) {
+        class Local { String read() { return w; } }
+        class User {
+            String go() {
+                Supplier<String> s = () -> {
+                    String own;
+                    { long w = 1; w++; own = "" + w; }
+                    return own + w + new Local().read();
+                };
+                return s.get();
+            }
+        }
+        return new User().go();
+    }
+    public static void main(String[] args) { System.out.println(run("w") + nested("n") + after("a")); }
 }
 "#,
     );
-    assert_eq!(output, b"w5nown\n");
+    assert_eq!(output, b"w5nown2aa\n");
+}
+
+#[test]
+fn fields_hide_a_parameter_that_a_created_class_captures() {
+    let output = common::compare_program(
+        "field-hides-captured-parameter",
+        r#"package demo;
+public class Main {
+    static int run(int d) {
+        class L { int h() { return d; } }
+        return new Object() { int d = 77; int g() { return new L().h(); } }.g();
+    }
+    static int recursive(int d) {
+        class L {
+            int n;
+            L(int n) { this.n = n; }
+            int h() { return n == 0 ? d : new Object() { int d = 77; int g() { return new L(n - 1).h(); } }.g(); }
+        }
+        return new L(3).h();
+    }
+    public static void main(String[] args) { System.out.println(run(2) + " " + recursive(3)); }
+}
+"#,
+    );
+    assert_eq!(output, b"2 3\n");
 }
 
 #[test]
