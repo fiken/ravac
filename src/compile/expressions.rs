@@ -386,8 +386,16 @@ impl<'a, 'p> Context<'a, 'p> {
         self.instruction_annotations(annotations)?;
         let mut stack = erased.unwrap_or_else(|| actual.clone());
         if let Type::Intersection(bounds) = ty {
-            // TransTypes keeps its cast to the erasure inside a parenthesized operand.
-            if site.grouped && stack != Type::Null && !self.needless_checkcast(&stack, ty)? {
+            // TransTypes keeps its cast to the erasure inside a parenthesized operand, but casts no
+            // compound assignment.
+            if site.grouped
+                && stack != Type::Null
+                && !matches!(
+                    value,
+                    Expr::Compound(..) | Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+                )
+                && !self.needless_checkcast(&stack, ty)?
+            {
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
                 stack = ty.erased();
             }
