@@ -2,11 +2,21 @@ use super::*;
 use crate::hash::HashMap;
 use std::cell::RefCell;
 
-#[derive(Default)]
 pub(crate) struct FormatterOptions {
     pub simple_names: bool,
     pub where_clauses: bool,
     pub disambiguate_tvars: bool,
+}
+
+impl FormatterOptions {
+    /// javac's rich formatter starts with every feature on, or off in raw diagnostics.
+    pub fn new(raw: bool) -> Self {
+        Self {
+            simple_names: !raw,
+            where_clauses: !raw,
+            disambiguate_tvars: !raw,
+        }
+    }
 }
 
 #[derive(Clone, Default)]

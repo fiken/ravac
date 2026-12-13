@@ -1511,15 +1511,26 @@ fn plain_warnings_follow_the_formatter_options() {
         "A.java",
         r#"class A {
     sun.misc.Unsafe u;
-    void f() { new java.util.Date(1, 2, 3); Object o = (String) ""; }
+    void f() { new java.util.Date(1, 2, 3); Object o = (String) ""; System.load("x"); }
+    void g(java.util.function.IntConsumer c) {}
+    void g(java.util.function.Consumer<String> c) {}
 }"#,
     )];
+    let simple = "Date(int,int,int) in Date";
     for (option, date) in [
         ("--diags=formatterOptions=-simpleNames", "java.util.Date(int,int,int) in java.util.Date"),
         ("-XDdiags.formatterOptions=-simpleNames", "java.util.Date(int,int,int) in java.util.Date"),
-        ("--diags=formatterOptions=simpleNames", "Date(int,int,int) in Date"),
+        ("--diags=formatterOptions=simpleNames", simple),
+        ("--diags=formatterOptions=-where", simple),
+        ("--diags=formatterOptions=where,-disambiguateTvars", simple),
+        ("--diags=formatterOptions=source,unknown", simple),
+        ("--diags=formatterOptions=", simple),
+        ("-XDdiags.formatterOptions=-where", simple),
+        ("-XDdiags.formatterOptions=source", simple),
+        ("-XDdiags.formatterOptions=unknown;-simpleNames", simple),
+        ("-XDdiags.formatterOptions=", simple),
     ] {
-        let flags = ["-Xlint:deprecation,cast", option];
+        let flags = ["-Xlint:all", option];
         let diagnostics = compare_plain("plain_formatter_options", &source, &flags);
         assert!(diagnostics.contains(&format!("] {date} has")), "{option}\n{diagnostics}");
     }

@@ -246,18 +246,20 @@ impl<'a> Options<'a> {
                     s.starts_with("--diags=") || s.starts_with("-XDdiags.formatterOptions=")
                 })
             {
-                let options = arg
-                    .to_str()
-                    .and_then(|s| s.strip_prefix("--diags=").or(s.strip_prefix("-XDdiags.")))
+                let hidden = arg.to_str().and_then(|s| s.strip_prefix("-XDdiags."));
+                let options = hidden
+                    .or_else(|| arg.to_str().and_then(|s| s.strip_prefix("--diags=")))
                     .or_else(|| args.next().and_then(|a| a.to_str()))
                     .ok_or(USAGE)?;
-                for option in options.split(';') {
+                // Only `--diags` takes several options.
+                for option in options.split(|c| c == ';' && hidden.is_none()) {
                     if let Some(value) = option.strip_prefix("layout=") {
                         lint.layout = Some(diagnostics::layout::Layout::parse(value)?);
                     } else if let Some(value) = option.strip_prefix("formatterOptions=") {
+                        // Like javac's `RichConfiguration`, which ignores other flags.
                         let formatter = lint
                             .formatter
-                            .insert(diagnostics::names::FormatterOptions::default());
+                            .insert(diagnostics::names::FormatterOptions::new(draw_diagnostics));
                         for flag in value.split(',') {
                             match flag {
                                 "disambiguateTvars" => formatter.disambiguate_tvars = true,
@@ -266,7 +268,7 @@ impl<'a> Options<'a> {
                                 "-where" => formatter.where_clauses = false,
                                 "simpleNames" => formatter.simple_names = true,
                                 "-simpleNames" => formatter.simple_names = false,
-                                _ => return Err(format!("unsupported option '--diags={option}'")),
+                                _ => {}
                             }
                         }
                     } else {

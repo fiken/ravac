@@ -286,7 +286,7 @@ impl<'a> Session<'a> {
         libraries.analyzers = lint.analyzers;
         // Like javac's `compactMethodDiags`, enabled by default outside raw diagnostics.
         if draw_diagnostics || lint.formatter.is_some() {
-            let default = diagnostics::names::FormatterOptions::default();
+            let default = diagnostics::names::FormatterOptions::new(draw_diagnostics);
             let formatter = lint.formatter.as_ref().unwrap_or(&default);
             libraries.where_clauses = formatter.where_clauses && draw_diagnostics;
             libraries.disambiguate_tvars = formatter.disambiguate_tvars && draw_diagnostics;
