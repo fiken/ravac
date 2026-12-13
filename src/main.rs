@@ -1027,8 +1027,20 @@ fn run() -> Result<ExitCode> {
 #[global_allocator]
 static GLOBAL: alloc::Allocator = alloc::Allocator;
 
+/// Long call chains and deeply nested code recurse further than the main thread's 1 to 8 MiB
+/// allow. Only the pages a build reaches take memory.
+const STACK: usize = 256 << 20;
+
 fn main() -> ExitCode {
     console::phase("start");
+    let compiler = thread::Builder::new().name("main".into()).stack_size(STACK);
+    match compiler.spawn(compile_and_exit) {
+        Ok(compiler) => compiler.join().unwrap_or(ExitCode::from(101)),
+        Err(_) => compile_and_exit(),
+    }
+}
+
+fn compile_and_exit() -> ExitCode {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !info.payload().is::<syntax::UnfilledBody>() || !restart::deferring() {

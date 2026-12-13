@@ -4650,6 +4650,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn argument_position(&self, index: usize) -> Option<usize> {
         self.call_positions().get(index).copied()
     }
+    // The receiver compiles in this small frame, so that a long chain of calls fits on the stack.
     fn resolve_target_call(
         &mut self,
         receiver: Option<&Expr>,
@@ -4669,39 +4670,77 @@ impl<'a, 'p> Context<'a, 'p> {
             && self.classes.find("java/lang/System")?.is_none()
             && self.type_name("System")? == "java/lang/System"
         {
-            let [arg] = args else {
-                return Err("println expects one argument".into());
-            };
-            let out = self
-                .pool
-                .field("java/lang/System", "out", "Ljava/io/PrintStream;");
-            self.code.indexed(0xb2, out, 1);
-            let ty = if arg.branches_on_stack() {
-                self.code.hold_below(vec![Held::Value(Type::Object(
-                    "java/io/PrintStream".into(),
-                ))])?;
-                let result = self.expr(arg);
-                self.code.release(1);
-                result?
-            } else {
-                self.expr(arg)?
-            };
-            let descriptor = match &ty {
-                Type::Char => "(C)V",
-                Type::Byte | Type::Short | Type::Int => "(I)V",
-                Type::Float => "(F)V",
-                Type::Double => "(D)V",
-                Type::Long => "(J)V",
-                Type::Boolean => "(Z)V",
-                Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
-                _ => return Err("unsupported println argument type".into()),
-            };
-            let println = self
-                .pool
-                .method("java/io/PrintStream", "println", descriptor);
-            self.code.indexed(0xb6, println, -1 - ty.width());
-            return Ok(Type::Void);
+            return self.bootstrap_println(args);
         }
+        let qualifier = match receiver {
+            None | Some(Expr::Super(..)) => None,
+            Some(expr) => {
+                // javac attributes the arguments first: a `T.super.f` among them reaches the
+                // receiver.
+                let outer = self.super_leak;
+                self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
+                let qualifier = self.receiver_qualifier(expr);
+                self.super_leak = outer;
+                Some(qualifier?)
+            }
+        };
+        self.received_call(
+            (receiver, qualifier),
+            name,
+            args,
+            types,
+            site,
+            context,
+            (access_frames, own_result),
+        )
+    }
+    #[inline(never)]
+    fn bootstrap_println(&mut self, args: &[Expr]) -> Result<Type> {
+        let [arg] = args else {
+            return Err("println expects one argument".into());
+        };
+        let out = self
+            .pool
+            .field("java/lang/System", "out", "Ljava/io/PrintStream;");
+        self.code.indexed(0xb2, out, 1);
+        let ty = if arg.branches_on_stack() {
+            self.code.hold_below(vec![Held::Value(Type::Object(
+                "java/io/PrintStream".into(),
+            ))])?;
+            let result = self.expr(arg);
+            self.code.release(1);
+            result?
+        } else {
+            self.expr(arg)?
+        };
+        let descriptor = match &ty {
+            Type::Char => "(C)V",
+            Type::Byte | Type::Short | Type::Int => "(I)V",
+            Type::Float => "(F)V",
+            Type::Double => "(D)V",
+            Type::Long => "(J)V",
+            Type::Boolean => "(Z)V",
+            Type::Object(s) if s == "java/lang/String" => "(Ljava/lang/String;)V",
+            _ => return Err("unsupported println argument type".into()),
+        };
+        let println = self
+            .pool
+            .method("java/io/PrintStream", "println", descriptor);
+        self.code.indexed(0xb6, println, -1 - ty.width());
+        Ok(Type::Void)
+    }
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn received_call(
+        &mut self,
+        (receiver, qualifier): (Option<&Expr>, Option<Qualifier<'a, Type>>),
+        name: &str,
+        args: &[Expr],
+        types: Option<&InvocationTypes>,
+        site: Option<CallSite>,
+        context: CallContext,
+        (access_frames, own_result): (usize, bool),
+    ) -> Result<Type> {
         let super_target = match receiver {
             Some(Expr::Super(qualifier, offset)) => {
                 Some(self.super_receiver(qualifier.as_deref(), *offset, args)?)
@@ -4736,15 +4775,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     (owner, Some(false))
                 }
             }
-            Some(expr) => match {
-                // javac attributes the arguments first: a `T.super.f` among them reaches the
-                // receiver.
-                let outer = self.super_leak;
-                self.super_leak = outer || args.iter().any(|arg| self.selects_default_super(arg));
-                let qualifier = self.receiver_qualifier(expr);
-                self.super_leak = outer;
-                qualifier?
-            } {
+            Some(expr) => match qualifier.ok_or("receiver without a qualifier")? {
                 Qualifier::Class(owner) => {
                     receiver_type = expr.qualifier_variable().cloned();
                     (owner, Some(false))

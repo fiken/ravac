@@ -170,6 +170,7 @@ impl Context<'_, '_> {
         )
     }
 
+    #[inline(never)]
     pub(super) fn str_template(
         &mut self,
         fragments: &[String],
