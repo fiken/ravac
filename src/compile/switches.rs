@@ -3384,10 +3384,17 @@ impl Context<'_, '_> {
                     self.code.fix_position();
                 }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;
-                self.finals = target.state.unwrap();
+                // No `yield` reaches an outcome that their constants rule out.
+                let (state, taken) = match (target.state, target.taken_state) {
+                    (Some(state), Some(taken)) => (state, taken),
+                    (Some(state), None) => (state.clone(), self.unreachable_state(state)),
+                    (None, Some(taken)) => (self.unreachable_state(taken.clone()), taken),
+                    (None, None) => return Err("yield without an exit".into()),
+                };
+                self.finals = state;
                 return Ok(SwitchOutcome::Condition(ConditionBranch {
                     jumps: target.taken,
-                    taken: target.taken_state.unwrap(),
+                    taken,
                     primitive_boolean: true,
                 }));
             }

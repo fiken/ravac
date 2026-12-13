@@ -2467,6 +2467,13 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => self.expr(expr),
         }
     }
+    /// The state on an edge that a constant condition never takes.
+    fn unreachable_state(&mut self, state: FinalAssignments) -> FinalAssignments {
+        let finals = std::mem::replace(&mut self.finals, state);
+        let unreachable = self.enter_condition_arm(Some(true), false);
+        self.finals = finals;
+        unreachable
+    }
     fn enter_condition_arm(&mut self, value: Option<bool>, reverse: bool) -> FinalAssignments {
         let mut other = self.finals.clone();
         if let Some(value) = value {
