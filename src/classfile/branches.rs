@@ -77,11 +77,11 @@ pub struct BeforeDiscard {
 }
 
 #[derive(Clone, Copy)]
-struct Instruction {
-    pc: usize,
+pub(super) struct Instruction {
+    pub(super) pc: usize,
     end: usize,
-    op: u8,
-    target: Option<usize>,
+    pub(super) op: u8,
+    pub(super) target: Option<usize>,
     removed: bool,
 }
 
@@ -140,6 +140,18 @@ fn switch_entries(bytes: &[u8], pc: usize, end: usize) -> impl Iterator<Item = u
         (base + 12, 8)
     };
     std::iter::once(base).chain((first..end).step_by(stride))
+}
+
+pub(super) fn switch_targets<'a>(
+    bytes: &'a [u8],
+    op: &Instruction,
+) -> impl Iterator<Item = usize> + use<'a> {
+    let (pc, end) = (op.pc, op.end);
+    matches!(op.op, 0xaa | 0xab)
+        .then(|| switch_entries(bytes, pc, end))
+        .into_iter()
+        .flatten()
+        .map(move |at| pc.wrapping_add_signed(word(bytes, at) as isize))
 }
 
 impl Instruction {
@@ -465,6 +477,7 @@ impl Code {
             accessors.retain(|&(_, to)| to <= start);
         }
         self.dead_jumps.retain(|&pc| pc < start);
+        self.blanks.jumps.retain(|&pc| pc < start);
         let displaced = self.landing.0 > start;
         for landing in [&mut self.landing, &mut self.previous_landing] {
             if landing.0 > start {
@@ -514,9 +527,10 @@ impl Code {
             let op = &mut ops[index[start]];
             op.op = 0xa7;
             op.target = Some(if taken { target } else { jump + 3 });
+            op.removed = !taken;
         }
 
-        if self.labeled_goto {
+        if self.labeled_goto || self.wide {
             // Folded branches can land on fallthrough instructions without a verifier frame.
             let mut threaded = false;
             for i in 0..ops.len() {
@@ -533,11 +547,12 @@ impl Code {
                         && to != target
                         && to != ops[i].pc
                         && !self.resolved.contains(&from)
+                        // javac finds no `goto` at the target of a wide jump.
+                        && (!self.wide || target > from)
                         && !self.blanks.jumps.contains(&ops[i].pc)
                         // A `goto` in removed code is not there to join.
                         && !self.blanks.removed.iter().any(|r| r.contains(&target))
                         && self.frames.contains_key(&to)
-                        && i16::try_from(to as isize - ops[i].pc as isize).is_ok()
                     {
                         ops[i].target = Some(to);
                         threaded = true;
@@ -548,7 +563,12 @@ impl Code {
                     }
                 }
             }
-            if !threaded && !self.unreachable && self.folded.is_empty() && self.blanks.is_empty() {
+            if !threaded
+                && !self.unreachable
+                && self.folded.is_empty()
+                && self.blanks.is_empty()
+                && !self.wide
+            {
                 return Ok(len <= MAX_CODE);
             }
         }
@@ -594,7 +614,10 @@ impl Code {
         let mut size = 0;
         // Like javac's `Code.resolve`, which fixes the position after eliding a goto there.
         let mut elided_at = None;
-        for op in ops.iter().rev() {
+        for op in ops.iter().filter(|_| self.wide) {
+            live[op.pc] &= !op.removed && !blank_jumps.contains(&op.pc);
+        }
+        for op in ops.iter().rev().filter(|_| !self.wide) {
             if live[op.pc] {
                 let blank = blank_jumps.contains(&op.pc);
                 // A goto javac also emitted before a fixed position and the elided goto.
@@ -614,7 +637,7 @@ impl Code {
                     }
                     live[op.pc] = false;
                 } else {
-                    size += if op.target.is_some() && op.op != 0xc8 {
+                    size += if op.target.is_some() {
                         3
                     } else {
                         op.end - op.pc
@@ -623,7 +646,7 @@ impl Code {
             }
             offsets[op.pc] = size;
         }
-        if ops.iter().any(|op| matches!(op.op, 0xaa | 0xab)) {
+        if self.wide || ops.iter().any(|op| matches!(op.op, 0xaa | 0xab)) {
             size = 0;
             for op in &ops {
                 offsets[op.pc] = size;
@@ -632,7 +655,8 @@ impl Code {
                         0xaa | 0xab => {
                             op.end - op.pc - switch_padding(op.pc) + switch_padding(size)
                         }
-                        _ if op.target.is_some() && op.op != 0xc8 => 3,
+                        0xa7 if self.wide => 5,
+                        _ if op.target.is_some() => 3 + 5 * usize::from(self.wide),
                         _ => op.end - op.pc,
                     };
                 }
@@ -644,18 +668,31 @@ impl Code {
             }
         }
         if size > MAX_CODE {
+            // For `distant_tries`.
+            for h in &mut self.handlers {
+                h.end = offsets[h.end];
+                h.entry = offsets[h.entry];
+            }
             return Ok(false);
         }
         let mut bytes = Vec::with_capacity(size);
         for op in ops.iter().filter(|op| live[op.pc]) {
             if let Some(target) = op.target {
-                let delta = offsets[target] as isize - bytes.len() as isize;
-                bytes.push(op.op);
-                if op.op == 0xc8 {
-                    bytes.extend((delta as i32).to_be_bytes());
+                if self.wide {
+                    // javac's fat `Code.emitJump`.
+                    if op.op != 0xa7 {
+                        bytes.extend([negated(op.op), 0, 8]);
+                    }
+                    let delta = offsets[target] as i32 - bytes.len() as i32;
+                    bytes.push(0xc8);
+                    bytes.extend(delta.to_be_bytes());
                 } else {
-                    let offset =
-                        i16::try_from(delta).map_err(|_| "branch exceeds signed 16-bit offset")?;
+                    let delta = offsets[target] as isize - bytes.len() as isize;
+                    let Ok(offset) = i16::try_from(delta) else {
+                        self.far = true;
+                        return Ok(true);
+                    };
+                    bytes.push(op.op);
                     bytes.extend(offset.to_be_bytes());
                 }
             } else if matches!(op.op, 0xaa | 0xab) {
@@ -683,25 +720,36 @@ impl Code {
             .iter()
             .filter(|op| live[op.pc])
             .flat_map(|op| {
-                op.target.into_iter().chain(
-                    matches!(op.op, 0xaa | 0xab)
-                        .then(|| switch_entries(&self.bytes, op.pc, op.end))
-                        .into_iter()
-                        .flatten()
-                        .map(|at| op.pc.wrapping_add_signed(word(&self.bytes, at) as isize)),
-                )
+                let switch = switch_targets(&self.bytes, op);
+                op.target.into_iter().chain(switch)
             })
             .map(|t| offsets[t])
             .chain(self.handlers.iter().map(|h| h.entry))
             .chain(empty_entries.iter().map(|&entry| offsets[entry]))
             .collect();
         let mut frames = std::collections::BTreeMap::new();
+        let mut wide = std::collections::BTreeMap::new();
         for (pc, mut frame) in std::mem::take(&mut self.frames) {
             let new_pc = offsets[pc];
-            if reachable[pc] && targets.contains(&new_pc) {
+            let target = targets.contains(&new_pc);
+            if reachable[pc] && (target || self.wide && frame.entry) {
                 frame.relocate(|at| offsets[at]);
+                let frames = if target { &mut frames } else { &mut wide };
                 frames.insert(new_pc, frame);
             }
+        }
+        if self.wide {
+            let live: Vec<_> = ops.iter().filter(|op| live[op.pc]).collect();
+            for op in live.iter().filter(|op| op.target.is_some() && op.op != 0xa7) {
+                let after = self.wide_frames.remove(&op.end);
+                let mut after = after.ok_or("wide conditional jump without a frame")?;
+                after.relocate(|at| offsets[at]);
+                if !frames.contains_key(&offsets[op.end]) {
+                    wide.insert(offsets[op.end], after);
+                }
+            }
+            self.settle_wide_frames(&live, &offsets, &frames, &mut wide);
+            frames.append(&mut wide);
         }
         self.frames = frames;
         self.distant_jumps.clear();
@@ -727,7 +775,17 @@ impl Code {
                 .retain_mut(|a| relocate_annotation(a, &offsets, &live, &handler_indices, &ranges));
         }
         self.bytes = bytes;
+        self.wide = false;
         Ok(true)
+    }
+}
+
+/// javac's `Code.negate`.
+fn negated(op: u8) -> u8 {
+    match op {
+        0xc6 => 0xc7,
+        0xc7 => 0xc6,
+        _ => ((op + 1) ^ 1) - 1,
     }
 }
 
@@ -843,7 +901,8 @@ impl Code {
             && !self.landing.1.is_empty()
             && self.depth == 0
             && self.frames.get(&end).is_some_and(|f| f.stack.is_none());
-        if jump + 3 != end
+        if self.wide
+            || jump + 3 != end
             || self.bytes[jump] != 0xa7
             || self.frames.contains_key(&end) && !pending
             || self.fixed.last() == Some(&end)
@@ -949,6 +1008,7 @@ impl Code {
         } else if let Ok(offset) = i16::try_from(target as i64 - branch as i64) {
             self.bytes[branch + 1..branch + 3].copy_from_slice(&offset.to_be_bytes());
         } else {
+            self.bytes[branch + 1..branch + 3].fill(0);
             self.distant_jumps.push((branch, target));
         }
     }
@@ -1245,9 +1305,11 @@ impl Code {
             match op {
                 0x99..=0xa7 | 0xc6 | 0xc7 => {
                     let target = destination(&self.bytes, pc);
-                    let Ok(offset) = i16::try_from(map(target) as isize - at as isize) else {
-                        return false;
-                    };
+                    let offset = i16::try_from(map(target) as isize - at as isize);
+                    let offset = offset.unwrap_or_else(|_| {
+                        self.distant_jumps.push((pc, target));
+                        0
+                    });
                     bytes.push(op);
                     bytes.extend(offset.to_be_bytes());
                 }
@@ -1312,12 +1374,18 @@ impl Code {
             handler.end = map(handler.end);
             handler.entry = map(handler.entry);
         }
-        self.frames = std::mem::take(&mut self.frames)
+        for frames in [&mut self.frames, &mut self.wide_frames] {
+            *frames = std::mem::take(frames)
+                .into_iter()
+                .map(|(pc, mut frame)| {
+                    frame.relocate(map);
+                    (map(pc), frame)
+                })
+                .collect();
+        }
+        self.wide_stores = std::mem::take(&mut self.wide_stores)
             .into_iter()
-            .map(|(pc, mut frame)| {
-                frame.relocate(map);
-                (map(pc), frame)
-            })
+            .map(|(pc, ty)| (map(pc), ty))
             .collect();
         if let Some(ranges) = &mut self.record_accessors {
             for (start, end) in ranges {

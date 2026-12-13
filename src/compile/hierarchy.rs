@@ -1596,6 +1596,7 @@ fn earlier_local_subclass(class: &Class, classes: &Classes<'_>) -> Result<bool> 
             continue;
         }
         if let Some(child) = classes.find(local)?
+            && child.anonymous.is_none()
             && child.directly_extends(&class.name)
             && child
                 .hierarchy_sites

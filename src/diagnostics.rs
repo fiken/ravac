@@ -1035,7 +1035,7 @@ fn visible_locals<'a>(body: &'a [Statement], at: usize, out: &mut Vec<&'a str>) 
             Stmt::Block(b)
             | Stmt::For(b)
             | Stmt::Labeled(_, _, b)
-            | Stmt::Synchronized(_, b)
+            | Stmt::Synchronized(_, b, _)
             | Stmt::DoWhile(b, _) => visible_locals(b, at, out),
             Stmt::Loop(_, b, u, _) => inner(&[b, u], out),
             Stmt::If(_, a, b, _) | Stmt::Finally(a, b, _) => inner(&[a, b], out),
@@ -1540,10 +1540,7 @@ impl BodyError {
                     classes.qualified_name(class)
                 )
             }
-            Self::NoEnclosingInstance(class) => msg!(
-                "compiler.err.no.encl.instance.of.type.in.scope",
-                classes.qualified_name(class)
-            ),
+            Self::NoEnclosingInstance(class) => no_enclosing_instance(classes, class, false),
             Self::LocalInStatic(name) => {
                 msg!(
                     "compiler.err.local.cant.be.inst.static",
@@ -1767,7 +1764,7 @@ impl BodyError {
                     classes.qualified_name(class)
                 );
             }
-            BodyError::NoEnclosingInstance(class) => return format!("compiler.err.no.encl.instance.of.type.in.scope: {}", classes.qualified_name(class)),
+            BodyError::NoEnclosingInstance(class) => return no_enclosing_instance(classes, class, true),
             BodyError::EnclosingInstanceRequired(class) => {
                 return format!(
                     "compiler.err.encl.class.required: {}",
@@ -1868,6 +1865,14 @@ pub(crate) fn variable_owner(
         classes.display_name(&class.name, raw)
     };
     (kind, name)
+}
+
+fn no_enclosing_instance(classes: &Classes<'_>, name: &str, raw: bool) -> String {
+    let name = match classes.source_class(name) {
+        Some(class) if class.anonymous.is_some() => anonymous_class_name(name, raw),
+        _ => classes.qualified_name(name),
+    };
+    diag!(raw, "compiler.err.no.encl.instance.of.type.in.scope", name)
 }
 
 pub(crate) fn duplicate_variable(

@@ -335,7 +335,7 @@ fn access_number(classes: &Classes<'_>, host: &Class, key: String) -> usize {
     number
 }
 
-fn top_level<'c>(classes: &'c Classes<'_>, class: &'c Class) -> &'c Class {
+pub(super) fn top_level<'c>(classes: &'c Classes<'_>, class: &'c Class) -> &'c Class {
     let mut top = class;
     while let Some(outer) = top.enclosing.as_deref()
         && let Ok(class) = classes.get(outer)

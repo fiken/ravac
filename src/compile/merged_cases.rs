@@ -505,7 +505,14 @@ impl Context<'_, '_> {
         state: &mut MergeState,
         (slot, selector): (usize, &Type),
     ) -> Result<()> {
+        let mut bound = false;
         for event in events {
+            if bound && self.code.wide() && matches!(event, MergeEvent::Open(..)) {
+                // javac jumps on a match also without a test.
+                let matched = self.code.jump(0xa7, 0);
+                self.land_all(vec![matched])?;
+            }
+            bound = false;
             match event {
                 MergeEvent::Top => {
                     let ty = record
@@ -521,6 +528,7 @@ impl Context<'_, '_> {
                         self.checkcast(&ty)?;
                     }
                     self.bind_merged(target, &ty)?;
+                    bound = true;
                 }
                 MergeEvent::Open(level, labels, nullable, throws) => {
                     let check = &checks[level - 1];
@@ -559,6 +567,7 @@ impl Context<'_, '_> {
                         self.checkcast(&check.label)?;
                     }
                     self.bind_merged(target, &check.label)?;
+                    bound = true;
                 }
                 MergeEvent::Close(_) => unreachable!("close before a case"),
             }
