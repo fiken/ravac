@@ -1604,6 +1604,53 @@ fn record_components_are_tested_against_a_second_bound() {
 }
 
 #[test]
+fn record_components_take_null_by_their_uncaptured_types() {
+    let source = r#"package demo;
+        class Main {
+            interface M {}
+            interface N {}
+            static class A {}
+            static class B extends A implements M {}
+            static class C extends B implements N {}
+            record G<T extends A>(T a) {}
+            record I<T extends N>(T a) {}
+            record O<T>(T a) {}
+            static boolean bound(G<? extends M> o) { return o instanceof G<? extends M>(A x); }
+            static boolean wildcard(G<? extends M> o) { return o instanceof G<? extends M>(M x); }
+            static boolean interfaces(I<? extends M> o) { return o instanceof I<? extends M>(N x); }
+            static boolean other(I<? extends M> o) { return o instanceof I<? extends M>(M x); }
+            static boolean lower(G<? super C> o) { return o instanceof G<? super C>(A x); }
+            static boolean open(G<?> o) { return o instanceof G<?>(A x); }
+            static boolean object(G<? extends Object> o) { return o instanceof G<? extends Object>(var x); }
+            static String merged(G<? extends M> o) {
+                return switch (o) {
+                    case G<? extends M>(B x) -> "B";
+                    case G<? extends M>(A x) -> "A";
+                    case G<? extends M> x -> "z";
+                };
+            }
+            static <X extends Object & M> String uncast(O<X> o) {
+                return switch (o) {
+                    case O<X>(C x) -> "C";
+                    case O<X>(M x) -> "M" + x;
+                    case O<X> x -> "z";
+                };
+            }
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            public static void main(String[] args) {
+                for (C v : new C[] {null, new C()}) {
+                    G g = new G(v);
+                    I i = new I(v);
+                    System.out.println(bound(g) + " " + wildcard(g) + " " + interfaces(i) + " " + other(i)
+                        + " " + lower(g) + " " + open(g) + " " + object(g)
+                        + " " + merged(g) + " " + uncast(new O(v)));
+                }
+            }
+        }"#;
+    compare_program("uncaptured-component", source);
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;

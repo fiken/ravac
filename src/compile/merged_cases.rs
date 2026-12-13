@@ -3,6 +3,7 @@
 //! selects among them. A failed nested case restarts the nested switch; its default restarts the
 //! enclosing one after the shared label.
 
+use super::patterns::ComponentType;
 use super::*;
 use crate::classfile::SwitchEdge;
 
@@ -12,7 +13,7 @@ pub(super) struct MergeCheck {
     /// Path of the record whose accessor reads the component.
     source: Vec<usize>,
     component: usize,
-    /// The accessor's erased read type.
+    /// The accessor's value, after javac's cast to the erased component type.
     cast: Type,
     /// The erased pattern type.
     label: Type,
@@ -248,7 +249,7 @@ impl Context<'_, '_> {
         &mut self,
         record: &RecordPattern,
         path: &[usize],
-        types: &HashMap<Vec<usize>, Type>,
+        types: &HashMap<Vec<usize>, ComponentType>,
         out: &mut Vec<MergeCheck>,
     ) -> Result<bool> {
         let Some(declared) = record.ty.declared() else {
@@ -265,9 +266,10 @@ impl Context<'_, '_> {
         for (i, child) in record.components.iter().enumerate() {
             let mut component = path.to_vec();
             component.push(i);
-            let Some(ty) = types.get(&component).cloned() else {
+            let Some(types) = types.get(&component) else {
                 return Ok(false);
             };
+            let ty = types.erased.clone();
             let (label, nullable, key, is_record, unnamed) = match child {
                 Pattern::Record(inner) => {
                     let Some(inner_ty) = inner.ty.declared() else {
@@ -289,7 +291,7 @@ impl Context<'_, '_> {
                         let label = local
                             .binding_type()
                             .map(|t| t.erased())
-                            .unwrap_or_else(|| ty.clone());
+                            .unwrap_or_else(|| types.inferred.clone());
                         let boxed = match types::wrapper(&label) {
                             Some((name, _)) => Type::Object(name.into()),
                             None => label.clone(),
@@ -311,7 +313,7 @@ impl Context<'_, '_> {
                 source: path.to_vec(),
                 component: i,
                 primitive: !ty.reference() || !label.reference(),
-                cast: ty,
+                cast: types.value.clone(),
                 label,
                 nullable,
                 key,
