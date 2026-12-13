@@ -1,33 +1,49 @@
 use super::Result;
 use crate::hash::HashSet;
 use std::sync::OnceLock;
-use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, io::Read, path::Path};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, path::Path};
 
-// Matches the zip crate (4.6) in accepted input, name decoding and error text. The compact
-// directory stores names in one string and uses an open-addressed hash table. Positioned reads
-// allow sharing across threads and forked children.
+// Accepts the archives javac accepts and words errors like the JDK. javac opens every class path
+// JAR with `java.util.zip.ZipFile` for its manifest and reads classes through zipfs
+// (`jdk.nio.zipfs.ZipFileSystem`). Both walk the central directory by its size, ignore unknown extra
+// fields and CRC-32 values, and reject the archive for one encrypted or oddly compressed entry.
+// Where JDK 21 updates differ, the more tolerant one applies. The compact directory stores names in
+// one string and uses an open-addressed hash table. Positioned reads allow sharing across threads
+// and forked children.
 //
 // Opening an archive scans the directory and retains only class packages. The first lookup builds
 // names and entries. Most archives on a long classpath never receive a lookup.
 
-const ENCRYPTED: u8 = 1;
-const AES: u8 = 2;
 const CENTRAL: usize = 46;
 const LOCAL: usize = 30;
+const END: usize = 22;
 const CHUNK: usize = 1 << 16;
 const IO: &str = "i/o error";
+/// Marks a value stored in the zip64 extra field.
+const MAGIC: u64 = 0xffff_ffff;
+
+/// Feature version of the JDK whose zip readers apply.
+static JDK: AtomicU8 = AtomicU8::new(u8::MAX);
+
+pub(crate) fn mimic(jdk: u8) {
+    JDK.store(jdk, Ordering::Relaxed);
+}
+
+/// Whether the checks added after JDK 21 apply.
+fn strict() -> bool {
+    JDK.load(Ordering::Relaxed) >= 22
+}
 
 struct Member {
     /// Offset in `names`. The name ends at the next member's offset.
     name: u32,
-    crc: u32,
+    /// Uncompressed size, used only for capacity.
+    size: u32,
     header: u64,
     compressed: u64,
     central: u64,
-    /// Uncompressed size, used only for capacity.
-    size: u32,
-    method: u16,
-    flags: u8,
+    deflated: bool,
 }
 
 pub(super) struct Archive {
@@ -47,11 +63,37 @@ pub(super) struct Archive {
 }
 
 fn invalid(detail: &str) -> String {
-    format!("invalid Zip archive: {detail}")
+    format!("invalid CEN header ({detail})")
 }
 
-fn unsupported(detail: &str) -> String {
-    format!("unsupported Zip archive: {detail}")
+/// What javac prints for an exception from `JarFile`: the message without the class.
+fn message(exception: String) -> String {
+    match exception.split_once(": ") {
+        Some((class, message)) if class.starts_with("java.") => message.to_owned(),
+        _ => exception,
+    }
+}
+
+/// Inflates like zipfs: the stream decides where the data ends, and bytes after it are ignored.
+fn inflate(raw: &[u8], hint: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(hint);
+    let mut inflater = flate2::Decompress::new(false);
+    loop {
+        let consumed = inflater.total_in() as usize;
+        let status = inflater
+            .decompress_vec(&raw[consumed..], &mut out, flate2::FlushDecompress::Finish)
+            .map_err(|e| {
+                let detail = e.message().unwrap_or("invalid data");
+                format!("java.util.zip.ZipException: {detail}")
+            })?;
+        if status == flate2::Status::StreamEnd {
+            return Ok(out);
+        }
+        if out.len() < out.capacity() && inflater.total_in() as usize == raw.len() {
+            return Err("java.io.EOFException: Unexpected end of ZLIB input stream".into());
+        }
+        out.reserve(out.len().max(1 << 10));
+    }
 }
 
 /// Reads until `bytes` is full or the file ends.
@@ -100,53 +142,26 @@ fn slot(name: &str, mask: usize) -> usize {
     (hasher.finish() >> 20) as usize & mask
 }
 
-const CP437: &str = concat!(
-    "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒ",
-    "áíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐",
-    "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀",
-    "αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}",
-);
-
-/// Flag 11 marks UTF-8 names and comments. Otherwise use code page 437.
-fn decode(raw: &[u8], utf8: bool) -> Cow<'_, str> {
-    if utf8 {
-        match std::str::from_utf8(raw) {
-            Ok(text) => Cow::Borrowed(text),
-            Err(_) => String::from_utf8_lossy(raw),
-        }
-    } else if let Ok(ascii) = std::str::from_utf8(raw)
-        && ascii.is_ascii()
-    {
-        Cow::Borrowed(ascii)
-    } else {
-        raw.iter()
-            .map(|&b| match b.checked_sub(0x80) {
-                Some(high) => CP437.chars().nth(usize::from(high)).unwrap(),
-                None => char::from(b),
-            })
-            .collect::<String>()
-            .into()
-    }
-}
-
-/// Searches backwards for a signature before `start`. Start with a small window because the end
-/// record is usually at EOF.
+/// Searches backwards for a signature between `floor` and `start`. Start with a small window
+/// because the end record is usually at EOF.
 struct Backward<'a> {
     file: &'a File,
     buffer: Vec<u8>,
     start: u64,
     len: usize,
     window: usize,
+    floor: u64,
 }
 
 impl<'a> Backward<'a> {
-    fn new(file: &'a File, end: u64) -> Self {
+    fn new(file: &'a File, end: u64, floor: u64) -> Self {
         Self {
             file,
             buffer: vec![],
             start: end,
             len: 0,
             window: 1 << 10,
+            floor,
         }
     }
 
@@ -156,11 +171,11 @@ impl<'a> Backward<'a> {
                 self.len = i;
                 return Ok(Some(self.start + i as u64));
             }
-            if self.start == 0 {
+            if self.start <= self.floor {
                 return Ok(None);
             }
             let end = self.start + self.len.min(3) as u64;
-            let start = end.saturating_sub(self.window as u64);
+            let start = end.saturating_sub(self.window as u64).max(self.floor);
             self.window = CHUNK;
             self.buffer.resize((end - start) as usize, 0);
             read_exact_at(self.file, &mut self.buffer, start)?;
@@ -168,158 +183,89 @@ impl<'a> Backward<'a> {
             self.len = self.buffer.len();
         }
     }
-}
 
-/// First signature in `[from, to)`.
-fn forward(file: &File, mut from: u64, to: u64, magic: &[u8; 4]) -> io::Result<Option<u64>> {
-    let mut buffer = vec![];
-    while from < to {
-        let end = (from + CHUNK as u64).min(to);
-        buffer.resize((end - from) as usize, 0);
-        read_exact_at(file, &mut buffer, from)?;
-        if let Some(i) = buffer.windows(4).position(|w| w == magic) {
-            return Ok(Some(from + i as u64));
+    /// Fills `bytes` from `position`, using the buffer when it holds them. Returns false if the
+    /// file is too short.
+    fn peek(&self, position: u64, bytes: &mut [u8]) -> bool {
+        let buffered = position
+            .checked_sub(self.start)
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| self.buffer.get(i..i.checked_add(bytes.len())?));
+        match buffered {
+            Some(buffered) => bytes.copy_from_slice(buffered),
+            None => return read_exact_at(self.file, bytes, position).is_ok(),
         }
-        if end == to {
-            break;
-        }
-        from = end - 3;
+        true
     }
-    Ok(None)
 }
 
-fn magic_at(file: &File, at: u64, end: u64, magic: &[u8; 4]) -> io::Result<bool> {
-    let mut bytes = [0; 4];
-    Ok(at.saturating_add(4) <= end && {
-        read_exact_at(file, &mut bytes, at)?;
-        bytes == *magic
-    })
-}
-
-/// End record and its central directory information.
+/// Central directory named by the end record.
+#[derive(Default)]
 struct End {
-    position: u64,
-    /// Returns `None` for an inconsistent record.
-    directory: Option<u64>,
+    directory: u64,
+    length: u64,
+    /// Position of the first local header, nonzero after a prefix.
     shift: u64,
-    count: u64,
-    disks: (u32, u32),
 }
 
-/// First usable end record searching backwards from `end`, like `spec::find_central_directory`.
-fn find_end(file: &File, length: u64, end: u64) -> Result<End> {
-    let mut candidates = Backward::new(file, end);
-    let mut error: Option<String> = None;
-    while let Some(position) = candidates.next(b"PK\x05\x06").map_err(|_| IO)? {
-        let mut eocd = [0; 22];
-        if read_exact_at(file, &mut eocd, position).is_err() {
-            error.get_or_insert_with(|| IO.into());
-            continue;
-        }
-        if position + 22 + u64::from(u16_at(&eocd, 20)) > length {
-            error.get_or_insert_with(|| invalid("EOCD comment exceeds file boundary"));
-            continue;
-        }
-        let files = u16_at(&eocd, 10);
-        let offset = u64::from(u32_at(&eocd, 16));
-        let mut locator = [0; 20];
-        let zip64 = (files == u16::MAX || offset == u64::from(u32::MAX))
-            && position >= 20
-            && read_exact_at(file, &mut locator, position - 20).is_ok()
-            && locator[..4] == *b"PK\x06\x07";
-        if !zip64 {
-            let shift = if files == 0 {
-                position.saturating_sub(offset)
-            } else if offset >= position {
-                error = Some(invalid("Invalid CDFH offset in EOCD"));
-                continue;
-            } else if magic_at(file, offset, position, b"PK\x01\x02").map_err(|_| IO)? {
-                0
-            } else if let Some(found) =
-                forward(file, offset, position, b"PK\x01\x02").map_err(|_| IO)?
-            {
-                found - offset
-            } else {
-                error = Some(invalid("No CDFH found"));
-                continue;
-            };
-            return Ok(End {
-                position,
-                directory: offset.checked_add(shift),
-                shift,
-                count: u64::from(u16_at(&eocd, 8)),
-                disks: (u32::from(u16_at(&eocd, 4)), u32::from(u16_at(&eocd, 6))),
-            });
-        }
-        let locator_position = position - 20;
-        let relative = u64_at(&locator, 8);
-        if relative >= locator_position {
-            error = Some(invalid("Invalid EOCD64 Locator CD offset"));
-            continue;
-        }
-        if u32_at(&locator, 16) > 1 {
-            error = Some(invalid("Multi-disk ZIP files are not supported"));
-            continue;
-        }
-        let magic = b"PK\x06\x06";
-        let mut found = if magic_at(file, relative, locator_position, magic).map_err(|_| IO)? {
-            Some(relative)
-        } else {
-            forward(file, relative, locator_position, magic).map_err(|_| IO)?
+/// End record as `ZipFile.Source.findEND` and `initCEN` accept it. Like zipfs, requires its comment
+/// to end the file.
+fn find_end(file: &File, length: u64) -> Result<End> {
+    if length == 0 {
+        return Err("zip file is empty".into());
+    }
+    // A comment has at most 65535 bytes.
+    let floor = length.saturating_sub(END as u64 + 0xffff);
+    let mut candidates = Backward::new(file, length, floor);
+    let mut eocd = [0; END];
+    let mut position = loop {
+        let Some(position) = candidates.next(b"PK\x05\x06").map_err(|_| IO)? else {
+            return Err("zip END header not found".into());
         };
-        let mut local_error = None;
-        while let Some(record) = found {
-            match zip64_end(file, position, record, relative, &locator) {
-                Ok(end) => return Ok(end),
-                Err(e) => local_error = Some(e),
-            }
-            found = forward(file, record + 1, locator_position, magic).map_err(|_| IO)?;
+        if candidates.peek(position, &mut eocd)
+            && position + END as u64 + u64::from(u16_at(&eocd, 20)) == length
+        {
+            break position;
         }
-        error = Some(local_error.unwrap_or_else(|| invalid("Could not find EOCD64")));
+    };
+    // Entry count, directory size and directory offset.
+    let mut fields = [
+        u64::from(u16_at(&eocd, 10)),
+        u64::from(u32_at(&eocd, 12)),
+        u64::from(u32_at(&eocd, 16)),
+    ];
+    let (mut locator, mut record) = ([0; 20], [0; 56]);
+    if position >= 20
+        && candidates.peek(position - 20, &mut locator)
+        && locator[..4] == *b"PK\x06\x07"
+        && candidates.peek(u64_at(&locator, 8), &mut record)
+        && record[..4] == *b"PK\x06\x06"
+    {
+        let wide = [32, 40, 48].map(|i| u64_at(&record, i));
+        let magic = [0xffff, MAGIC, MAGIC];
+        if (0..3).all(|i| wide[i] == fields[i] || fields[i] == magic[i]) {
+            fields = wide;
+            position = u64_at(&locator, 8);
+        }
     }
-    Err(error.unwrap_or_else(|| invalid("Could not find EOCD")))
-}
-
-fn zip64_end(
-    file: &File,
-    position: u64,
-    record: u64,
-    relative: u64,
-    locator: &[u8],
-) -> Result<End> {
-    let expected = (position - 20).saturating_sub(record);
-    let mut eocd64 = [0; 56];
-    read_exact_at(file, &mut eocd64, record).map_err(|_| IO)?;
-    let size = u64_at(&eocd64, 4);
-    if size < 44 {
-        return Err(invalid("Low EOCD64 record size"));
+    let [count, size, offset] = fields;
+    if position == 0 {
+        return Ok(End::default());
     }
-    if size.saturating_add(12) > expected {
-        return Err(invalid("EOCD64 extends beyond EOCD64 locator"));
+    if size > position {
+        return Err("invalid END header (bad central directory size)".into());
     }
-    if u32_at(&eocd64, 20) != u32_at(locator, 4) {
-        return Err(invalid("Invalid EOCD64: inconsistency with Locator data"));
+    let directory = position - size;
+    if offset > directory {
+        return Err("invalid END header (bad central directory offset)".into());
     }
-    if size + 12 != expected {
-        return Err(invalid("Invalid EOCD64: inconsistent length"));
+    if strict() && count > size / CENTRAL as u64 {
+        return Err("invalid END header (total entries count too large)".into());
     }
-    let (on_disk, count, offset) = (
-        u64_at(&eocd64, 24),
-        u64_at(&eocd64, 32),
-        u64_at(&eocd64, 48),
-    );
-    if record < count.saturating_mul(CENTRAL as u64).saturating_add(offset) {
-        return Err(invalid("Invalid EOCD64: inconsistent number of files"));
-    }
-    let shift = record - relative;
     Ok(End {
-        position,
-        directory: (on_disk <= count)
-            .then(|| offset.checked_add(shift))
-            .flatten(),
-        shift,
-        count,
-        disks: (u32_at(&eocd64, 16), u32_at(&eocd64, 20)),
+        directory,
+        length: size,
+        shift: directory - offset,
     })
 }
 
@@ -329,164 +275,187 @@ fn take<'a>(bytes: &'a [u8], at: &mut usize, n: usize) -> Option<&'a [u8]> {
     Some(taken)
 }
 
-/// Central directory entry interpreted like `central_header_to_zip_file_inner`.
+/// Whether a name is ASCII, and whether a path element starts with `/` or `.`: a leading or
+/// repeated slash, or possibly a `.` or `..` element. Eight bytes at a time, since every name
+/// passes through here.
+fn inspect(name: &[u8]) -> (bool, bool) {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES * 0x80;
+    let (mut all, mut irregular) = (0, false);
+    // The previous byte xored with `/`. A name starts as if after a slash.
+    let mut before = 0;
+    let mut check = |word: u64| {
+        all |= word;
+        let slash = word ^ (ONES * 0x2f);
+        // A zero byte for `/` or `.` (0x2e) after `/`.
+        let start = (slash & !ONES) | (slash << 8) | before;
+        irregular |= start.wrapping_sub(ONES) & !start & HIGH != 0;
+        before = slash >> 56;
+    };
+    let mut words = name.chunks_exact(8);
+    words.by_ref().for_each(|word| check(u64_at(word, 0)));
+    let rest = words.remainder();
+    if !rest.is_empty() {
+        let mut last = [b' '; 8];
+        last[..rest.len()].copy_from_slice(rest);
+        check(u64::from_le_bytes(last));
+    }
+    (all & HIGH == 0, irregular)
+}
+
+fn elements(name: &str) -> impl Iterator<Item = &str> + Clone {
+    name.split('/').filter(|element| !element.is_empty())
+}
+
+/// Name without the leading and repeated slashes zipfs ignores. Returns `None` for a `.` or `..`
+/// element.
+fn normalized(name: &str) -> Option<Cow<'_, str>> {
+    if elements(name).any(|element| matches!(element, "." | "..")) {
+        return None;
+    }
+    if !name.starts_with('/') && !name.contains("//") {
+        return Some(name.into());
+    }
+    let mut joined = elements(name).collect::<Vec<_>>().join("/");
+    if name.ends_with('/') && !joined.is_empty() {
+        joined.push('/');
+    }
+    Some(joined.into())
+}
+
+/// Central directory entry checked like `ZipFile.Source.checkAndAddEntry` and read like zipfs.
 struct Entry<'a> {
     name: Cow<'a, str>,
-    encrypted: bool,
-    method: u16,
-    crc: u32,
+    /// Whether the name has a `.` or `..` element.
+    dots: bool,
+    deflated: bool,
     compressed: u64,
     size: u64,
     header: u64,
     stamp: Option<u32>,
-    aes: bool,
     end: usize,
 }
 
 impl<'a> Entry<'a> {
-    /// Returns `None` when the zip crate rejects the entry.
-    fn parse(bytes: &'a [u8], at: usize) -> Option<Self> {
-        let fixed = bytes.get(at..at + CENTRAL)?;
+    /// `position` is the entry's offset in the directory.
+    fn parse(bytes: &'a [u8], at: usize, position: u64) -> Result<Self> {
+        let size = || invalid("bad header size");
+        let fixed = bytes.get(at..at + CENTRAL).ok_or_else(size)?;
         if fixed[..4] != *b"PK\x01\x02" {
-            return None;
+            return Err(invalid("bad signature"));
         }
-        let flags = u16_at(fixed, 8);
+        if u16_at(fixed, 8) & 1 != 0 {
+            return Err(invalid("encrypted entry"));
+        }
+        let method = u16_at(fixed, 10);
+        if !matches!(method, 0 | 8) {
+            return Err(invalid(&format!("bad compression method: {method}")));
+        }
         let mut end = at + CENTRAL;
-        let [raw_name, extra, comment] =
+        let [name, extra, comment] =
             [28, 30, 32].map(|i| take(bytes, &mut end, usize::from(u16_at(fixed, i))));
-        let (mut raw_name, extra, comment) = (raw_name?, extra?, comment?);
-        let utf8 = flags & 1 << 11 != 0;
-        let mut comment = decode(comment, utf8);
+        let (name, extra, comment) = (
+            name.ok_or_else(size)?,
+            extra.ok_or_else(size)?,
+            comment.ok_or_else(size)?,
+        );
+        if strict() && end - at > 0xffff {
+            return Err(size());
+        }
         let mut entry = Entry {
-            name: decode(raw_name, utf8),
-            encrypted: flags & 1 != 0,
-            method: u16_at(fixed, 10),
-            crc: u32_at(fixed, 16),
+            name: Cow::Borrowed(""),
+            dots: false,
+            deflated: method == 8,
             compressed: u64::from(u32_at(fixed, 20)),
             size: u64::from(u32_at(fixed, 24)),
             header: u64::from(u32_at(fixed, 42)),
             stamp: None,
-            aes: false,
             end,
         };
-        // Like `parse_extra_field`, use a cursor over the entire extra field. Reading past its end
-        // stops parsing without an error.
-        let mut at = 0;
-        'fields: while at < extra.len() {
-            let Some(head) = take(extra, &mut at, 4) else {
-                break;
-            };
-            let (kind, len) = (u16_at(head, 0), usize::from(u16_at(head, 2)));
-            let skipped = match kind {
-                0x0001 => {
-                    let mut consumed = 0;
-                    for value in [&mut entry.size, &mut entry.compressed, &mut entry.header] {
-                        if len >= 24 || *value == u64::from(u32::MAX) {
-                            let Some(bytes) = take(extra, &mut at, 8) else {
-                                break 'fields;
-                            };
-                            *value = u64_at(bytes, 0);
-                            consumed += 8;
-                        }
-                    }
-                    take(extra, &mut at, len.checked_sub(consumed)?)
-                }
-                0x000a => {
-                    if len != 32 {
-                        return None;
-                    }
-                    for (skip, value) in [(4, None), (2, Some(1)), (2, Some(24)), (24, None)] {
-                        let Some(field) = take(extra, &mut at, skip) else {
-                            break 'fields;
-                        };
-                        if value.is_some_and(|v| u16_at(field, 0) != v) {
-                            return None;
-                        }
-                    }
-                    Some(&[][..])
-                }
-                0x9901 => {
-                    if len != 7 {
-                        return None;
-                    }
-                    let field = take(extra, &mut at, 7);
-                    if let Some(field) = field {
-                        if u16_at(field, 2) != 0x4541
-                            || !matches!(u16_at(field, 0), 1 | 2)
-                            || !matches!(field[4], 1..=3)
-                        {
-                            return None;
-                        }
-                        entry.aes = true;
-                        entry.method = u16_at(field, 5);
-                    }
-                    field
-                }
-                0x5455 => {
-                    let Some(&[flags]) = take(extra, &mut at, 1) else {
-                        break;
-                    };
-                    if len != 5 && len != 1 + 4 * flags.count_ones() as usize {
-                        return None;
-                    }
-                    let mut rest = len - 1;
-                    let mut modified = None;
-                    let present = [flags & 1 != 0 || len == 5, flags & 2 != 0, flags & 4 != 0];
-                    for (i, present) in present.into_iter().enumerate() {
-                        if present && (i == 0 || len > 5) {
-                            let Some(time) = take(extra, &mut at, 4) else {
-                                break 'fields;
-                            };
-                            if i == 0 {
-                                modified = Some(u32_at(time, 0));
-                            }
-                            rest -= 4;
-                        }
-                    }
-                    let skipped = take(extra, &mut at, rest);
-                    if skipped.is_some() && entry.stamp.is_none() {
-                        entry.stamp = modified;
-                    }
-                    skipped
-                }
-                0x6375 | 0x7075 => {
-                    let Some(head) = take(extra, &mut at, 5) else {
-                        break;
-                    };
-                    let len = len.checked_sub(5)?;
-                    let Some(content) = take(extra, &mut at, len) else {
-                        break;
-                    };
-                    let mut crc = flate2::Crc::new();
-                    crc.update(if kind == 0x7075 {
-                        raw_name
-                    } else {
-                        comment.as_bytes()
-                    });
-                    if crc.sum() != u32_at(head, 1) {
-                        return None;
-                    }
-                    let text = std::str::from_utf8(content).ok()?;
-                    if kind == 0x7075 {
-                        raw_name = content;
-                        entry.name = Cow::Borrowed(text);
-                    } else {
-                        comment = Cow::Borrowed(text);
-                    }
-                    Some(content)
-                }
-                _ => take(extra, &mut at, len),
-            };
-            if skipped.is_none() {
-                break;
+        let disk = u16_at(fixed, 34);
+        if !extra.is_empty() {
+            entry.extra(extra, disk, position)?;
+        } else if strict()
+            && (disk == u16::MAX || [entry.size, entry.compressed, entry.header].contains(&MAGIC))
+        {
+            return Err("Invalid CEN header (invalid zip64 extra len size)".into());
+        }
+        // Both readers decode names and comments as UTF-8, whatever flag 11 says.
+        let (ascii, irregular) = inspect(name);
+        let text = if ascii {
+            // SAFETY: ASCII is UTF-8.
+            Ok(unsafe { std::str::from_utf8_unchecked(name) })
+        } else {
+            std::str::from_utf8(name)
+        };
+        let (Ok(text), Ok(_)) = (text, std::str::from_utf8(comment)) else {
+            return Err(invalid("bad entry name or comment"));
+        };
+        entry.name = Cow::Borrowed(text);
+        if irregular {
+            match normalized(text) {
+                Some(name) => entry.name = name,
+                None => entry.dots = true,
             }
         }
-        // Method 99 denotes AES. The zip crate rejects the whole directory if the AES field is
-        // missing.
-        if entry.method == 99 && !entry.aes {
-            return None;
+        Ok(entry)
+    }
+
+    /// Extra fields checked like `ZipFile.Source.checkExtraFields` and read like zipfs. Unknown
+    /// fields are skipped.
+    fn extra(&mut self, extra: &[u8], disk: u16, position: u64) -> Result<()> {
+        let strict = strict();
+        let size = || String::from("Invalid CEN header (invalid zip64 extra data field size)");
+        let mut at = 0;
+        while at + 4 <= extra.len() {
+            let (tag, len) = (u16_at(extra, at), usize::from(u16_at(extra, at + 2)));
+            at += 4;
+            let Some(data) = take(extra, &mut at, len) else {
+                if strict {
+                    return Err(format!(
+                        "Invalid CEN header (invalid extra data field size for tag: 0x{tag:04x} at {position})"
+                    ));
+                }
+                // JDK 21 lets a field end two bytes late.
+                if at + len > extra.len() + 2 {
+                    return Err(size());
+                }
+                break;
+            };
+            match tag {
+                0x0001 => {
+                    let stored = [&mut self.size, &mut self.compressed, &mut self.header];
+                    let wide = stored.iter().filter(|value| ***value == MAGIC).count();
+                    let valid = if strict {
+                        len == 8 * wide + if disk == u16::MAX { 4 } else { 0 }
+                    } else {
+                        matches!(len, 8 | 16 | 24 | 28) || len == 0 && wide == 0
+                    };
+                    if !valid {
+                        return Err(size());
+                    }
+                    let mut values = data.chunks_exact(8).map(|value| u64_at(value, 0));
+                    let offset = if strict { "LOC OFFSET" } else { "LOC offset" };
+                    for (value, what) in stored.into_iter().zip(["size", "compressed size", offset])
+                    {
+                        if *value == MAGIC
+                            && let Some(wide) = values.next()
+                        {
+                            if wide > i64::MAX as u64 {
+                                return Err(format!("Invalid zip64 extra block {what} value"));
+                            }
+                            *value = wide;
+                        }
+                    }
+                }
+                // Extended timestamp: flags, then the modification time if bit 0 is set.
+                0x5455 if len >= 5 && (data[0] & 1 != 0 || len == 5) => {
+                    self.stamp.get_or_insert(u32_at(data, 1));
+                }
+                _ => {}
+            }
         }
-        Some(entry)
+        Ok(())
     }
 }
 
@@ -554,31 +523,33 @@ impl Summary {
 struct Central<'a> {
     file: &'a File,
     buffer: Vec<u8>,
-    /// File offsets of the start of `buffer` and the next read.
+    /// File offsets of the start of `buffer`, the next read and the directory's end.
     base: u64,
     next: u64,
-    length: u64,
+    end: u64,
 }
 
 impl<'a> Central<'a> {
-    fn new(file: &'a File, start: u64, length: u64, whole: bool) -> Option<Self> {
+    fn new(file: &'a File, end: &End, whole: bool) -> io::Result<Self> {
         let mut central = Self {
             file,
             buffer: vec![],
-            base: start,
-            next: start,
-            length,
+            base: end.directory,
+            next: end.directory,
+            end: end.directory + end.length,
         };
         if whole {
-            central.buffer = vec![0; usize::try_from(length.saturating_sub(start)).ok()?];
-            read_exact_at(file, &mut central.buffer, start).ok()?;
-            central.next = length.max(start);
+            let length = usize::try_from(end.length).map_err(|_| io::ErrorKind::OutOfMemory)?;
+            central.buffer = vec![0; length];
+            read_exact_at(file, &mut central.buffer, end.directory)?;
+            central.next = central.end;
         }
-        Some(central)
+        Ok(central)
     }
 
-    /// Buffers the entire record at `at` if the file is long enough. Returns its new position.
-    fn fill(&mut self, mut at: usize) -> Option<usize> {
+    /// Buffers the entire record at `at` if the directory is long enough. Returns its new
+    /// position.
+    fn fill(&mut self, mut at: usize) -> io::Result<usize> {
         loop {
             let have = self.buffer.len() - at;
             let need = match self.buffer.get(at..at + CENTRAL) {
@@ -591,16 +562,16 @@ impl<'a> Central<'a> {
                 }
                 None => CENTRAL,
             };
-            let left = self.length.saturating_sub(self.next);
+            let left = self.end - self.next;
             if have >= need || left == 0 {
-                return Some(at);
+                return Ok(at);
             }
             self.buffer.drain(..at);
             self.base += at as u64;
             at = 0;
-            let more = usize::try_from(left.min(need.max(CHUNK) as u64)).ok()?;
+            let more = left.min(need.max(CHUNK) as u64) as usize;
             self.buffer.resize(have + more, 0);
-            read_exact_at(self.file, &mut self.buffer[have..], self.next).ok()?;
+            read_exact_at(self.file, &mut self.buffer[have..], self.next)?;
             self.next += more as u64;
         }
     }
@@ -619,16 +590,8 @@ impl Archive {
     fn open_with(path: &Path, target: u8, class_path: bool) -> Result<Self> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|_| IO)?.len();
-        // Like `ZipArchive::get_metadata`, resume searching before an end record if its directory
-        // is invalid.
-        let mut end = length;
-        let (found, summary) = loop {
-            let found = find_end(&file, length, end)?;
-            if let Some((summary, _)) = Self::scan(&file, length, &found, target, false) {
-                break (found, summary);
-            }
-            end = found.position;
-        };
+        let found = find_end(&file, length)?;
+        let (summary, _) = Self::scan(&file, &found, target, false)?;
         let Summary {
             mut packages,
             versioned,
@@ -655,9 +618,16 @@ impl Archive {
         if (class_path || versions)
             && let Some((member, name)) = manifest
         {
-            let bytes = archive.read_member(&member, name)?;
+            let bytes = archive
+                .read_member(&member, name, class_path)
+                .map_err(message)?;
             if class_path {
-                archive.class_path = manifest_attribute(&bytes, b"Class-Path: ");
+                // `JarFile` reads as many bytes as the directory says.
+                let size = member.size as usize;
+                let bytes = bytes
+                    .get(..size)
+                    .ok_or_else(|| format!("Expected:{size}, read:{}", bytes.len()))?;
+                archive.class_path = manifest_attribute(bytes, b"Class-Path: ");
             }
             if versions
                 && manifest_attribute(&bytes, b"Multi-Release: ")
@@ -694,8 +664,8 @@ impl Archive {
     /// changed appears empty.
     fn directory(&self) -> &Directory {
         self.directory.get_or_init(|| {
-            let scanned = Self::scan(&self.file, self.length, &self.end, 0, true);
-            let mut directory = scanned.and_then(|s| s.1).unwrap_or_default();
+            let scanned = Self::scan(&self.file, &self.end, 0, true);
+            let mut directory = scanned.ok().and_then(|s| s.1).unwrap_or_default();
             if directory.table.is_empty() {
                 directory.table = vec![0; 8].into_boxed_slice();
             }
@@ -704,27 +674,20 @@ impl Archive {
         })
     }
 
-    /// Scans the central directory. Returns `None` if the zip crate would reject it.
+    /// Scans the central directory by its size, as the JDK does. The end record's entry count
+    /// wraps at 65536.
     fn scan(
         file: &File,
-        length: u64,
         end: &End,
         target: u8,
         keep: bool,
-    ) -> Option<(Summary, Option<Directory>)> {
-        let start = end.directory?;
-        if end.disks.0 != end.disks.1 {
-            return None;
-        }
-        usize::try_from(length.saturating_sub(start)).ok()?;
-        let mut central = Central::new(file, start, length, keep)?;
+    ) -> Result<(Summary, Option<Directory>)> {
+        let mut central = Central::new(file, end, keep).map_err(|_| IO)?;
         let mut summary = Summary::default();
         let mut directory = keep.then(|| {
-            let count = usize::try_from(end.count)
-                .unwrap_or(usize::MAX)
-                .min(central.buffer.len() / CENTRAL);
+            let (count, name_bytes) = Self::measure(&central.buffer);
             Directory {
-                names: String::with_capacity(Self::name_bytes(&central.buffer, count)),
+                names: String::with_capacity(name_bytes),
                 members: Vec::with_capacity(count),
                 table: vec![0u32; (count * 2).next_power_of_two().max(8)].into_boxed_slice(),
                 versions: HashMap::default(),
@@ -732,21 +695,31 @@ impl Archive {
         });
         let mut at = 0;
         let mut name_bytes = 0usize;
-        for _ in 0..end.count {
-            at = central.fill(at)?;
-            let entry = Entry::parse(&central.buffer, at)?;
+        let mut dots = None;
+        loop {
+            at = central.fill(at).map_err(|_| IO)?;
+            if at == central.buffer.len() {
+                break;
+            }
+            let position = central.base - end.directory + at as u64;
+            let entry = Entry::parse(&central.buffer, at, position)?;
             let member = Member {
                 name: 0,
-                crc: entry.crc,
-                header: entry.header.checked_add(end.shift)?,
+                size: u32::try_from(entry.size).unwrap_or(u32::MAX),
+                header: entry.header + end.shift,
                 compressed: entry.compressed,
                 central: central.base + at as u64,
-                size: u32::try_from(entry.size).unwrap_or(u32::MAX),
-                method: entry.method,
-                flags: u8::from(entry.encrypted) * ENCRYPTED + u8::from(entry.aes) * AES,
+                deflated: entry.deflated,
             };
             at = entry.end;
             let name = &*entry.name;
+            // zipfs reports this once `ZipFile` has accepted every entry.
+            if entry.dots && dots.is_none() {
+                let name = elements(name).collect::<Vec<_>>().join("/");
+                dots = Some(format!(
+                    "ZIP file can't be opened as a file system because entry \"/{name}\" has a '.' or '..' element in its name"
+                ));
+            }
             summary.add(name, &member, target);
             name_bytes += name.len();
             let Some(Directory {
@@ -759,13 +732,12 @@ impl Archive {
                 continue;
             };
             let member = Member {
-                name: u32::try_from(names.len()).ok()?,
+                name: u32::try_from(names.len()).map_err(|_| IO)?,
                 ..member
             };
             let mask = table.len() - 1;
             let mut i = slot(name, mask);
-            // Like `IndexMap::insert`, a duplicate name keeps its position and takes the latest
-            // data.
+            // A duplicate name keeps its position and takes the latest data, as in zipfs.
             loop {
                 match table[i] {
                     0 => {
@@ -786,29 +758,30 @@ impl Archive {
                 }
             }
         }
+        if let Some(error) = dots {
+            return Err(error);
+        }
         match &directory {
-            Some(directory) => drop(u32::try_from(directory.names.len()).ok()?),
+            Some(directory) => drop(u32::try_from(directory.names.len()).map_err(|_| IO)?),
             // Names must fit in `u32`. Let the table count only distinct names.
             None if u32::try_from(name_bytes).is_err() => {
-                return Self::scan(file, length, end, target, true);
+                return Self::scan(file, end, target, true);
             }
             None => {}
         }
-        Some((summary, directory))
+        Ok((summary, directory))
     }
 
-    /// Name lengths from the directory, used to allocate space up front.
-    fn name_bytes(central: &[u8], count: usize) -> usize {
-        let (mut at, mut total) = (0, 0);
-        for _ in 0..count {
-            let Some(fixed) = central.get(at..at + CENTRAL) else {
-                break;
-            };
+    /// Entry count and name lengths from the directory, used to allocate space up front.
+    fn measure(central: &[u8]) -> (usize, usize) {
+        let (mut at, mut count, mut total) = (0, 0, 0);
+        while let Some(fixed) = central.get(at..at + CENTRAL) {
             let [name, extra, comment] = [28, 30, 32].map(|i| usize::from(u16_at(fixed, i)));
+            count += 1;
             total += name;
             at += CENTRAL + name + extra + comment;
         }
-        total
+        (count, total)
     }
 
     fn name_in<'a>(names: &'a str, members: &[Member], index: usize) -> &'a str {
@@ -877,35 +850,38 @@ impl Archive {
         self.sources
     }
 
-    /// Checks performed by `by_index` before reading content. Fills `bytes` from the local header
-    /// up to EOF and returns the member and its data offset in `bytes`.
+    /// Fills `bytes` from the local header up to EOF and returns the member and its data offset in
+    /// `bytes`.
     fn locate(&self, index: usize, bytes: &mut Vec<u8>) -> Result<(&Member, usize)> {
         let member = self
             .directory()
             .members
             .get(index)
             .ok_or("specified file not found in archive")?;
-        let start = self.locate_member(member, bytes)?;
+        let start = self.locate_member(member, bytes, false)?;
         Ok((member, start))
     }
 
-    fn locate_member(&self, member: &Member, bytes: &mut Vec<u8>) -> Result<usize> {
-        if member.flags & ENCRYPTED != 0 {
-            return Err(unsupported("Password required to decrypt file"));
-        }
+    /// Trusts the local header's lengths. zipfs checks its signature since JDK 22, `JarFile`
+    /// (`jar_file`) always. Errors are worded as javac prints the exception.
+    fn locate_member(&self, member: &Member, bytes: &mut Vec<u8>, jar_file: bool) -> Result<usize> {
         let n = read_at(&self.file, bytes, member.header).map_err(|_| IO)?;
         if n < LOCAL {
-            return Err(IO.into());
+            if jar_file {
+                return Err("java.io.EOFException".into());
+            }
+            let loc = if strict() { "LOC" } else { "loc" };
+            let position = member.header;
+            return Err(format!(
+                "java.util.zip.ZipException: invalid {loc} {position} for entry reading"
+            ));
         }
         bytes.truncate(n);
-        if bytes[..4] != *b"PK\x03\x04" {
-            return Err(invalid("Invalid local file header"));
-        }
-        if !matches!(member.method, 0 | 8) {
-            return Err(unsupported("Compression method not supported"));
-        }
-        if member.flags & AES != 0 {
-            return Err("provided password is incorrect".into());
+        if (jar_file || strict()) && bytes[..4] != *b"PK\x03\x04" {
+            let reader = if jar_file { "ZipFile " } else { "" };
+            return Err(format!(
+                "java.util.zip.ZipException: {reader}invalid LOC header (bad signature)"
+            ));
         }
         Ok(LOCAL + usize::from(u16_at(bytes, 26)) + usize::from(u16_at(bytes, 28)))
     }
@@ -914,17 +890,19 @@ impl Archive {
         self.locate(index, &mut vec![0; LOCAL]).is_ok()
     }
 
-    /// Entry contents verified against the central directory CRC-32.
+    /// Entry contents as zipfs reads them: the compressed size comes from the central directory
+    /// and the CRC-32 is not checked.
     pub(super) fn read(&self, index: usize) -> Result<Vec<u8>> {
         let member = self
             .directory()
             .members
             .get(index)
             .ok_or("specified file not found in archive")?;
-        self.read_member(member, self.name_for_index(index).unwrap_or_default().len())
+        let name = self.name_for_index(index).unwrap_or_default().len();
+        self.read_member(member, name, false)
     }
 
-    fn read_member(&self, member: &Member, name: usize) -> Result<Vec<u8>> {
+    fn read_member(&self, member: &Member, name: usize, jar_file: bool) -> Result<Vec<u8>> {
         // Read the local header and data together when the local extra field is small.
         let local = LOCAL + name + 64;
         let available = self.length.saturating_sub(member.header);
@@ -936,7 +914,7 @@ impl Archive {
         )
         .map_err(|_| IO)?;
         let mut raw = vec![0; guess.max(LOCAL)];
-        let start = self.locate_member(member, &mut raw)?;
+        let start = self.locate_member(member, &mut raw, jar_file)?;
         let compressed = member
             .compressed
             .min(available.saturating_sub(start as u64));
@@ -949,24 +927,13 @@ impl Archive {
             raw.truncate(have + n);
         }
         let raw = raw.get(start..end).unwrap_or_default();
-        let bytes = if member.method == 0 {
-            raw.to_vec()
-        } else {
-            let hint = usize::try_from(member.size)
-                .unwrap_or(usize::MAX)
-                .min(raw.len().saturating_mul(1032).saturating_add(64));
-            let mut out = Vec::with_capacity(hint);
-            flate2::bufread::DeflateDecoder::new(raw)
-                .read_to_end(&mut out)
-                .map_err(|e| e.to_string())?;
-            out
-        };
-        let mut crc = flate2::Crc::new();
-        crc.update(&bytes);
-        if crc.sum() != member.crc {
-            return Err("Invalid checksum".into());
+        if !member.deflated {
+            return Ok(raw.to_vec());
         }
-        Ok(bytes)
+        let hint = usize::try_from(member.size)
+            .unwrap_or(usize::MAX)
+            .min(raw.len().saturating_mul(1032).saturating_add(64));
+        inflate(raw, hint)
     }
 
     /// Directory modification time in Unix seconds from the extended timestamp, plus DOS date and
@@ -981,7 +948,7 @@ impl Archive {
             .sum();
         header.resize(CENTRAL + variable, 0);
         read_exact_at(&self.file, &mut header, member.central).map_err(|_| IO)?;
-        let entry = Entry::parse(&header, 0).ok_or(IO)?;
+        let entry = Entry::parse(&header, 0, 0)?;
         Ok((entry.stamp, u16_at(&header, 14), u16_at(&header, 12)))
     }
 }
@@ -1013,7 +980,7 @@ fn manifest_attribute(mut input: &[u8], key: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Archive, manifest_attribute};
+    use super::{Archive, inspect, manifest_attribute, normalized};
     use std::collections::BTreeSet;
     use std::io::{Cursor, Read, Write};
     use std::path::{Path, PathBuf};
@@ -1029,21 +996,12 @@ mod tests {
         assert_eq!(manifest_attribute(manifest, b"Multi-Release: "), None);
     }
 
-    /// Compares opening, names, packages, lookup, contents and modification times with the zip
-    /// crate.
+    /// Compares names, packages, lookup, contents and modification times with the zip crate for an
+    /// archive both accept.
     fn compare(path: &Path) -> usize {
         let at = path.display();
-        let theirs = std::fs::File::open(path)
-            .map_err(|e| e.to_string())
-            .and_then(|file| zip::ZipArchive::new(file).map_err(|e| e.to_string()));
-        let ours = Archive::open(path, 0);
-        let (mut theirs, ours) = match (theirs, ours) {
-            (Ok(theirs), Ok(ours)) => (theirs, ours),
-            (theirs, ours) => {
-                assert_eq!(theirs.err(), ours.err(), "{at}");
-                return 0;
-            }
-        };
+        let mut theirs = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let ours = Archive::open(path, 0).unwrap();
         let names: Vec<_> = theirs
             .file_names()
             .map(|name| name.unwrap().into_owned())
@@ -1161,30 +1119,25 @@ mod tests {
                 "prefix",
                 written(b"#!/bin/sh\nexec java -jar \"$0\"\n", "", false),
             ),
-            ("empty", vec![]),
-            ("not-zip", b"not an archive\n".repeat(40)),
-            ("truncated", good[..good.len() / 2].to_vec()),
         ];
         let mut shifted = b"#!/bin/sh\n".to_vec();
         shifted.extend_from_slice(&good);
         cases.push(("shifted", shifted));
-        let a = "p/A.class";
-        cases.push(("encrypted", patched(&good, a, 8, 9)));
-        cases.push(("crc", patched(&good, a, 16, 1)));
-        cases.push(("header", patched(&good, a, 42, 3)));
         let dir = std::env::temp_dir().join(format!("ravac-archive-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, bytes) in cases {
             let path = dir.join(format!("{name}.jar"));
             std::fs::write(&path, bytes).unwrap();
-            compare(&path);
+            assert_eq!(compare(&path), 5, "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The JDK's readers reject an archive for one bad entry, ignore the CRC-32 and the
+    /// uncompressed size, and decode names as UTF-8 whatever flag 11 says.
     #[test]
-    fn preserves_zip_4_behavior_where_zip_9_differs() {
-        let dir = std::env::temp_dir().join(format!("ravac-zip-compat-{}", std::process::id()));
+    fn accepts_and_rejects_like_the_jdk() {
+        let dir = std::env::temp_dir().join(format!("ravac-zip-jdk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let open = |name: &str, bytes: &[u8]| {
             let path = dir.join(name);
@@ -1193,24 +1146,105 @@ mod tests {
         };
         let good = written(b"", "", false);
         let a = "p/A.class";
-        let tail = open("tail.jar", &good[..good.len() - 5]);
-        assert_eq!(tail.err().unwrap(), "i/o error");
-        let aes = open("aes.jar", &patched(&good, a, 10, 99));
+        let body = format!("{a} {}", "abc".repeat(300));
+        let mut trailing = good.clone();
+        trailing.push(0);
+        // The end record's entry count.
+        let counted = |count: u16| {
+            let mut bytes = good.clone();
+            let at = bytes.len() - 12;
+            bytes[at..at + 2].copy_from_slice(&count.to_le_bytes());
+            bytes
+        };
+        for (name, bytes, error) in [
+            ("empty.jar", vec![], "zip file is empty"),
+            (
+                "not-zip.jar",
+                b"not an archive\n".repeat(40),
+                "zip END header not found",
+            ),
+            (
+                "tail.jar",
+                good[..good.len() - 5].to_vec(),
+                "zip END header not found",
+            ),
+            ("trailing.jar", trailing, "zip END header not found"),
+            (
+                "encrypted.jar",
+                patched(&good, a, 8, 9),
+                "invalid CEN header (encrypted entry)",
+            ),
+            (
+                "bzip2.jar",
+                patched(&good, a, 10, 12),
+                "invalid CEN header (bad compression method: 12)",
+            ),
+            (
+                "name.jar",
+                patched(&good, a, 28, 9000),
+                "invalid CEN header (bad header size)",
+            ),
+            (
+                "count.jar",
+                counted(900),
+                "invalid END header (total entries count too large)",
+            ),
+        ] {
+            assert_eq!(open(name, &bytes).err().unwrap(), error, "{name}");
+        }
+        for (name, bytes) in [
+            ("crc.jar", patched(&good, a, 16, 1)),
+            ("size.jar", patched(&good, a, 24, 7)),
+            ("few.jar", counted(1)),
+        ] {
+            let archive = open(name, &bytes).unwrap();
+            let index = archive.index_for_name(a).unwrap();
+            assert_eq!(archive.read(index).unwrap(), body.as_bytes(), "{name}");
+        }
+        let header = open("header.jar", &patched(&good, a, 42, 3)).unwrap();
         assert_eq!(
-            aes.err().unwrap(),
-            "invalid Zip archive: Could not find EOCD"
+            header.read(header.index_for_name(a).unwrap()).unwrap_err(),
+            "java.util.zip.ZipException: invalid LOC header (bad signature)"
         );
-        let bzip2 = open("bzip2.jar", &patched(&good, a, 10, 12)).unwrap();
-        let i = bzip2.index_for_name(a).unwrap();
-        let error = "unsupported Zip archive: Compression method not supported";
-        assert_eq!(bzip2.read(i).unwrap_err(), error);
-        assert_eq!(bzip2.modified(i).unwrap_err(), error);
-        let size = open("size.jar", &patched(&good, a, 24, 7)).unwrap();
-        let body = size.read(size.index_for_name(a).unwrap()).unwrap();
-        assert_eq!(body, format!("{a} {}", "abc".repeat(300)).as_bytes());
-        let cp437 = open("cp437.jar", &patched(&good, "p/Café.class", 8, 0)).unwrap();
-        assert_eq!(cp437.index_for_name("p/Caf├⌐.class"), Some(4));
+        let unflagged = open("unflagged.jar", &patched(&good, "p/Café.class", 8, 0)).unwrap();
+        assert_eq!(unflagged.index_for_name("p/Café.class"), Some(4));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_are_keyed_like_zipfs() {
+        for name in ["p/A.class", "META-INF/MANIFEST.MF", "a", "", "a.b/c..d/e.", "p/"] {
+            assert_eq!(inspect(name.as_bytes()), (true, false), "{name}");
+        }
+        // Every position of a name, across word boundaries.
+        let plain = "abcdefg/ijklmnopq/s.uvw";
+        for at in 0..plain.len() {
+            for byte in *b"/.\xe9 " {
+                let mut name = plain.as_bytes().to_vec();
+                name[at] = byte;
+                let starts = at == 0 || name[at - 1] == b'/';
+                let next = name.get(at + 1).is_some_and(|b| matches!(b, b'/' | b'.'));
+                let irregular = match byte {
+                    b'/' => starts || next,
+                    b'.' => starts,
+                    _ => false,
+                };
+                assert_eq!(inspect(&name), (byte.is_ascii(), irregular), "{name:?}");
+            }
+        }
+        for (name, key) in [
+            ("/p/A.class", Some("p/A.class")),
+            ("p//A.class", Some("p/A.class")),
+            ("a/long/enough/path//A.class", Some("a/long/enough/path/A.class")),
+            ("//p///q//", Some("p/q/")),
+            ("p/.hidden/...", Some("p/.hidden/...")),
+            ("./p/A.class", None),
+            ("a/long/enough/path/../A.class", None),
+            ("p/.", None),
+        ] {
+            assert_eq!(inspect(name.as_bytes()), (true, true), "{name}");
+            assert_eq!(normalized(name).as_deref(), key, "{name}");
+        }
     }
 
     fn archive(dir: &Path, name: &str, members: &[(&str, &str)]) -> PathBuf {

@@ -16,6 +16,7 @@ mod unknown_targets;
 use crate::classformat::{Reader, Slot, pool, text};
 use crate::hash::{HashMap, HashSet};
 use archive::Archive;
+pub(crate) use archive::mimic as mimic_jdk;
 pub use modules::ModuleImport;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
@@ -59,6 +60,8 @@ impl From<HierarchyError> for String {
     }
 }
 
+/// Returns whether an archive failed to open. Its error is among `warnings`, in path order as in
+/// javac.
 pub(crate) fn check_search_path(
     paths: &mut Vec<PathBuf>,
     warn: bool,
@@ -66,9 +69,10 @@ pub(crate) fn check_search_path(
     expected: &crate::diagnostics::keys::ExpectedKeys,
     warnings: &mut Vec<String>,
     probe: &dyn PathProbe,
-) {
+) -> bool {
     let mut missing = HashSet::default();
     let mut archives = HashSet::default();
+    let mut broken = false;
     paths.retain(|path| {
         if path.as_os_str().is_empty() {
             return false;
@@ -98,6 +102,15 @@ pub(crate) fn check_search_path(
             s.eq_ignore_ascii_case("jar") || s.eq_ignore_ascii_case("zip") || s == "jmod"
         }) || path.ends_with("modules")
         {
+            if let Some(error) = probe.error(path) {
+                let key = "compiler.err.error.reading.file";
+                if expected.active() {
+                    expected.report(Some(key));
+                }
+                let args: [&dyn std::fmt::Display; 2] = [&path.display(), &error];
+                warnings.push(crate::messages::error_line(raw, key, &args));
+                broken = true;
+            }
             archives.extend(canonical);
             return true;
         }
@@ -114,6 +127,7 @@ pub(crate) fn check_search_path(
         }
         valid
     });
+    broken
 }
 
 /// What `check_search_path` asks about a path.
@@ -122,6 +136,10 @@ pub(crate) trait PathProbe {
     fn file(&self, path: &Path) -> Option<bool>;
     /// Whether a file opens as an archive.
     fn archive(&self, path: &Path) -> bool;
+    /// Why javac cannot read a class path archive.
+    fn error(&self, _: &Path) -> Option<&str> {
+        None
+    }
 }
 
 /// Asks the file system.
@@ -229,8 +247,12 @@ impl Entry {
         if let Some(bytes) = self.prefetched.remove(&index) {
             return Ok(Some(bytes));
         }
-        let bytes = self.archive.as_ref().unwrap().read(index)?;
-        Ok(Some(bytes))
+        let bytes = self.archive.as_ref().unwrap().read(index);
+        let unreadable = |e: String| {
+            let file = self.classfile_path(member);
+            format!("{file}: unable to access file: {e}")
+        };
+        bytes.map(Some).map_err(unreadable)
     }
 
     fn archive(&mut self) -> Result<&mut Archive> {
@@ -239,7 +261,8 @@ impl Entry {
                 EntryKind::Jar(target) => target,
                 _ => 0,
             };
-            self.archive = Some(Archive::open(&self.path, target)?);
+            let unreadable = |e: String| format!("error reading {}; {e}", self.path.display());
+            self.archive = Some(Archive::open(&self.path, target).map_err(unreadable)?);
         }
         Ok(self.archive.as_mut().unwrap())
     }

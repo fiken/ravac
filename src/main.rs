@@ -348,6 +348,7 @@ fn run() -> Result<ExitCode> {
         lint.listener_messages.read(Path::new(&path))?;
     }
     let scratch;
+    classpath::mimic_jdk(versions.latest);
     let mut scanned = processing.discover(versions.latest)
         .then(|| classpath::ClassPath::new(paths.clone(), versions.target));
     if processing.enabled() || scanned.as_ref().is_some_and(|cp| cp.has_processor()) {
@@ -522,7 +523,7 @@ fn run() -> Result<ExitCode> {
                  probe: &dyn classpath::PathProbe,
                  warnings: &mut Vec<String>| {
         let expected = &lint.expected;
-        classpath::check_search_path(paths, warn, draw_diagnostics, expected, warnings, probe);
+        classpath::check_search_path(paths, warn, draw_diagnostics, expected, warnings, probe)
     };
     let mut module_path_warnings = Vec::new();
     check(
@@ -532,12 +533,13 @@ fn run() -> Result<ExitCode> {
     );
     console::phase("args");
     let mut path_warnings = Vec::new();
+    let mut broken_archive = false;
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
     let class_path = || {
         let mut class_path = scanned.unwrap_or_else(|| opening.unwrap().join());
         let mut check = |paths: &mut Vec<PathBuf>, probe: &dyn classpath::PathProbe| {
-            check(paths, probe, &mut path_warnings);
+            broken_archive |= check(paths, probe, &mut path_warnings);
         };
         if let Some(roots) = &mut source_roots
             && source_path_pos.unwrap_or(usize::MAX) < class_path_pos.unwrap_or(usize::MAX)
@@ -553,14 +555,22 @@ fn run() -> Result<ExitCode> {
         let roots = roots.get_or_init(|| source_roots.unwrap_or_else(|| class_path.paths.clone()));
         (class_path, roots.as_slice())
     };
-    let mut libraries = classpath::Libraries::new(
+    let libraries = classpath::Libraries::new(
         class_path,
         (platform.as_deref(), versions),
         module_options,
         prefer_source,
         draw_diagnostics,
         (emit_parameters, debug, concat_mode),
-    )?;
+    );
+    // Like javac, stop before compiling when a class path archive cannot be read.
+    if broken_archive {
+        for message in &path_warnings {
+            diagnosticln!("{}", lint.unpositioned(message, draw_diagnostics));
+        }
+        return Ok(ExitCode::from(2));
+    }
+    let mut libraries = libraries?;
     path_warnings.extend(module_path_warnings);
     let source_roots = roots.into_inner().expect("class path");
     console::phase("libraries");

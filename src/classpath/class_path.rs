@@ -16,6 +16,8 @@ pub(super) struct Found {
     /// Device and inode, which tell whether two paths name the same file.
     identity: Option<(u64, u64)>,
     archive: Option<Archive>,
+    /// Why the archive failed to open.
+    error: Option<String>,
 }
 
 impl PathProbe for HashMap<PathBuf, Found> {
@@ -26,19 +28,27 @@ impl PathProbe for HashMap<PathBuf, Found> {
     fn archive(&self, path: &Path) -> bool {
         self.get(path).is_some_and(|found| found.archive.is_some())
     }
+
+    fn error(&self, path: &Path) -> Option<&str> {
+        self.get(path)?.error.as_deref()
+    }
 }
 
 fn find(path: &Path, target: u8) -> Option<Found> {
     let metadata = path.metadata().ok()?;
     let file = metadata.is_file();
     let archive = file && !path.ends_with("modules") && path.extension() != Some("jmod".as_ref());
+    let (archive, error) = match archive.then(|| Archive::open_class_path(path, target)) {
+        Some(Ok(archive)) => (Some(archive), None),
+        Some(Err(error)) => (None, Some(error)),
+        None => (None, None),
+    };
     Some(Found {
         directory: metadata.is_dir(),
         file,
         identity: identity(&metadata),
-        archive: archive
-            .then(|| Archive::open_class_path(path, target).ok())
-            .flatten(),
+        archive,
+        error,
     })
 }
 
