@@ -344,6 +344,11 @@ impl Code {
             pool_start: pool.items.len(),
         });
     }
+    pub fn map_frame_locals(&mut self, map: impl Fn(Vec<Type>) -> Vec<Type>) {
+        for frame in self.frames.values_mut() {
+            frame.locals = map(std::mem::take(&mut frame.locals));
+        }
+    }
     pub fn append_expression(&mut self, mut expression: Code) -> Result<()> {
         let read = expression.read.take();
         let read = read.filter(|(at, _)| *at == expression.position());

@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Borrow;
 
 pub(super) fn unconditionally_exact(classes: &Classes<'_>, from: &Type, to: &Type) -> Result<bool> {
     if to.reference()
@@ -128,10 +129,12 @@ impl Context<'_, '_> {
         from: &Type,
         to: &Type,
         tmp: usize,
+        mut temps: Vec<(usize, Type)>,
     ) -> Result<Vec<usize>> {
         self.code.load(current, from)?;
         self.code.store(tmp, from)?;
-        self.exactness_value(tmp, from, to, &[(current, from), (tmp, from)])?;
+        temps.extend([(current, from.clone()), (tmp, from.clone())]);
+        self.exactness_value(tmp, from, to, &temps)?;
         Ok(vec![self.jump_if_within(0x99, -1, &[(current, from)])])
     }
 
@@ -142,7 +145,7 @@ impl Context<'_, '_> {
         tmp: usize,
         from: &Type,
         to: &Type,
-        temps: &[(usize, &Type)],
+        temps: &[(usize, Type)],
     ) -> Result<()> {
         if unconditionally_exact(self.classes, from, to)? {
             self.code.op(0x04, 1);
@@ -286,7 +289,10 @@ fn exact_name(ty: &Type) -> Result<&'static str> {
 }
 
 /// Frame locals with javac's `let` temporaries assigned.
-pub(super) fn with_temps(locals: Vec<Type>, temps: &[(usize, &Type)]) -> Vec<Type> {
+pub(super) fn with_temps(
+    locals: Vec<Type>,
+    temps: &[(usize, impl Borrow<Type>)],
+) -> Vec<Type> {
     // One entry per slot; `None` continues a two-slot type.
     let mut slots: Vec<Option<Type>> = vec![];
     let mut slotless = vec![];
@@ -301,7 +307,8 @@ pub(super) fn with_temps(locals: Vec<Type>, temps: &[(usize, &Type)]) -> Vec<Typ
             slots.push(None);
         }
     }
-    for &(at, ty) in temps {
+    for (at, ty) in temps {
+        let (at, ty) = (*at, ty.borrow());
         let end = at + ty.width() as usize;
         if slots.len() < end {
             slots.resize(end, Some(Type::Wildcard));

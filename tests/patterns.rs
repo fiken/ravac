@@ -1604,6 +1604,245 @@ fn record_components_are_tested_against_a_second_bound() {
 }
 
 #[test]
+fn record_components_take_null_by_their_uncaptured_types() {
+    let source = r#"package demo;
+        class Main {
+            interface M {}
+            interface N {}
+            static class A {}
+            static class B extends A implements M {}
+            static class C extends B implements N {}
+            record G<T extends A>(T a) {}
+            record I<T extends N>(T a) {}
+            record O<T>(T a) {}
+            static boolean bound(G<? extends M> o) { return o instanceof G<? extends M>(A x); }
+            static boolean wildcard(G<? extends M> o) { return o instanceof G<? extends M>(M x); }
+            static boolean interfaces(I<? extends M> o) { return o instanceof I<? extends M>(N x); }
+            static boolean other(I<? extends M> o) { return o instanceof I<? extends M>(M x); }
+            static boolean lower(G<? super C> o) { return o instanceof G<? super C>(A x); }
+            static boolean open(G<?> o) { return o instanceof G<?>(A x); }
+            static boolean object(G<? extends Object> o) { return o instanceof G<? extends Object>(var x); }
+            static String merged(G<? extends M> o) {
+                return switch (o) {
+                    case G<? extends M>(B x) -> "B";
+                    case G<? extends M>(A x) -> "A";
+                    case G<? extends M> x -> "z";
+                };
+            }
+            static <X extends Object & M> String uncast(O<X> o) {
+                return switch (o) {
+                    case O<X>(C x) -> "C";
+                    case O<X>(M x) -> "M" + x;
+                    case O<X> x -> "z";
+                };
+            }
+            @SuppressWarnings({"rawtypes", "unchecked"})
+            public static void main(String[] args) {
+                for (C v : new C[] {null, new C()}) {
+                    G g = new G(v);
+                    I i = new I(v);
+                    System.out.println(bound(g) + " " + wildcard(g) + " " + interfaces(i) + " " + other(i)
+                        + " " + lower(g) + " " + open(g) + " " + object(g)
+                        + " " + merged(g) + " " + uncast(new O(v)));
+                }
+            }
+        }"#;
+    compare_program("uncaptured-component", source);
+}
+
+/// Compiles and runs `Main` with javac and ravac on JDK 25 and compares the output.
+fn compare_jdk25(name: &str, source: &str, flags: &[&str]) {
+    if javac_major() < 25 {
+        return;
+    }
+    let work = Workspace::new(name);
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, out: &str| {
+        let args = ["--release", "25", "-d", out, "Main.java"];
+        success(compiler.current_dir(&work.0).args(flags).args(args));
+        let args = ["-Xverify:all", "-cp", out, "Main"];
+        success(jdk("java").current_dir(&work.0).args(flags).args(args)).stdout
+    };
+    let reference = run(jdk("javac"), "reference");
+    assert_eq!(
+        String::from_utf8_lossy(&run(ravac(), "ours")),
+        String::from_utf8_lossy(&reference)
+    );
+}
+
+#[test]
+fn merged_record_cases_call_accessors_as_often_as_javac() {
+    let source = r#"package demo;
+        class Main {
+            static int calls;
+            interface M {}
+            static class A {}
+            static class B extends A implements M {}
+            static class C extends B {}
+            record P<T, U>(T a, U b) {
+                public T a() { calls++; return a; }
+                public U b() { calls += 100; return b; }
+            }
+            record Q(int a, long b, Object c) {
+                public int a() { calls++; return a; }
+                public long b() { calls += 100; return b; }
+                public Object c() { calls += 10000; return c; }
+            }
+            record G<T extends M>(T a) { public T a() { calls++; return a; } }
+            static String primitives(Q q) {
+                return switch (q) {
+                    case Q(int x, long y, String s) when x > 2 -> "0" + s;
+                    case Q(int x, long y, String s) -> "1" + x + y;
+                    case Q(int x, long y, Integer s) when y > 4 -> "2";
+                    case Q(int x, long y, Object s) -> "4" + y;
+                };
+            }
+            static String after(P<Object, Q> p) {
+                return switch (p) {
+                    case P<Object, Q>(A x, Q(int a, long b, String c)) when a > 2 -> "0";
+                    case P<Object, Q>(A x, Q(int a, long b, String c)) -> "1" + a + b;
+                    case P<Object, Q>(A x, Q(int a, long b, var c)) -> "2" + a + b;
+                    default -> "d";
+                };
+            }
+            static String last(P<Object, P<Object, Integer>> p) {
+                return switch (p) {
+                    case P<Object, P<Object, Integer>>(A x, P(String y, Integer z)) when z > 2 -> "0";
+                    case P<Object, P<Object, Integer>>(A x, P(String y, Integer z)) -> "1";
+                    default -> "d";
+                };
+            }
+            static <X extends Object & M> String bounds(G<X> g) {
+                return switch (g) { case G<X>(C x) -> "C"; case G<?>(B x) -> "B"; case G<?> x -> "z"; };
+            }
+            static <X extends Object & M> String inferred(G<X> g) {
+                return switch (g) { case G<X>(C x) -> "C"; case G(B x) -> "B"; case G<?> x -> "z"; };
+            }
+            static void print(String result) {
+                System.out.print(result + " " + calls + " ");
+                calls = 0;
+            }
+            public static void main(String[] args) {
+                for (int a = 1; a < 4; a += 2) {
+                    for (long b = 1; b < 8; b += 4) {
+                        for (Object c : new Object[] {null, "s", 1}) {
+                            print(primitives(new Q(a, b, c)));
+                            print(after(new P<>(new A(), new Q(a, b, c))));
+                            print(last(new P<>(c, new P<>("y", a))));
+                            print(last(new P<>(new A(), new P<>(c, a))));
+                        }
+                        System.out.println();
+                    }
+                }
+                for (B v : new B[] {null, new B(), new C()}) {
+                    print(bounds(new G<>(v)));
+                    print(inferred(new G<>(v)));
+                }
+            }
+        }"#;
+    compare_program("merged-accessor-calls", source);
+    compare_jdk25(
+        "merged-unnamed-accessor-calls",
+        r#"class Main {
+    static int calls;
+    interface M {}
+    static class A {}
+    static class B extends A implements M {}
+    record P<T, U>(T a, U b) {
+        public T a() { calls++; return a; }
+        public U b() { calls += 100; return b; }
+    }
+    record Q(int a, long b, Object c) {
+        public int a() { calls++; return a; }
+        public long b() { calls += 100; return b; }
+        public Object c() { calls += 10000; return c; }
+    }
+    static String primitives(Q q) {
+        return switch (q) {
+            case Q(int _, long _, String s) when s.length() > 2 -> "0" + s;
+            case Q(int _, long _, String s) -> "1" + s;
+            case Q(int _, long y, Integer s) when y > 4 -> "2";
+            case Q(int x, _, A s) when x > 1 -> "3";
+            case Q(_, long _, A s) -> "4";
+            case Q(int x, long y, Object s) when s != null -> "5";
+            case Q(int x, long y, Object s) -> "6" + x + y;
+        };
+    }
+    static String nested(P<P<A, ?>, ?> p) {
+        return switch (p) {
+            case P<P<A, ?>, ?>(P<A, ?>(B _, String _), String _) -> "0";
+            case P<P<A, ?>, ?>(P<A, ?>(B _, String _), Integer _) -> "1";
+            case P<P<A, ?>, ?>(P<A, ?>(B _, Integer _), Integer _) -> "2";
+            case P<P<A, ?>, ?>(P<A, ?>(M _, _), Integer _) -> "3";
+            default -> "d";
+        };
+    }
+    static void print(String result) {
+        System.out.print(result + " " + calls + " ");
+        calls = 0;
+    }
+    public static void main(String[] args) {
+        for (Object c : new Object[] {null, "s", "long", 1, new A()}) {
+            for (int a = 1; a < 4; a += 2) {
+                for (long b = 1; b < 8; b += 4) print(primitives(new Q(a, b, c)));
+            }
+            for (A a : new A[] {null, new A(), new B()}) {
+                for (Object b : new Object[] {null, "t", 3}) print(nested(new P<>(new P<>(a, b), c)));
+            }
+            System.out.println();
+        }
+    }
+}"#,
+        &[],
+    );
+}
+
+#[test]
+fn primitive_component_tests_keep_the_bound_records_and_bindings() {
+    compare_jdk25(
+        "primitive-component-frames",
+        r#"class Main {
+    record Q(Integer a, Object b) {}
+    record P(int a, Object b) {}
+    record R(Q l, P r, String s) {}
+    record L(Long a, long c, Object b) {}
+    record V(Q l, int r, String s) {}
+    static String first(Object o) { return o instanceof Q(int x, Object y) ? "y" + x + y : "n"; }
+    static String nested(Object o) {
+        return o instanceof R(Q(int x, Object y), P(int z, Object w), String s) ? "y" + x + y + z + w + s : "n";
+    }
+    static String before(Object o) {
+        return o instanceof V(Q(Integer x, String y), byte z, String s) ? "y" + x + y + z + s : "n";
+    }
+    static String wide(Object o) {
+        final int k = 5;
+        if (o instanceof L(long x, int c, Object y)) return "y" + x + y + c + k;
+        return "n";
+    }
+    static String cases(Object o) {
+        return switch (o) {
+            case R(Q(int x, Object y), P(byte z, Object w), String s) when x > 1 -> "a" + x + y + z + w + s;
+            case R(Q(int x, Object y), P(int z, Object w), String s) -> "b" + x + y + z + w + s;
+            case Q(int x, Object y) -> "q" + x + y;
+            case L(long x, float f, Object y) -> "l" + x + f + y;
+            default -> "d";
+        };
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] {
+                new Q(1, "a"), new Q(null, "b"), new R(new Q(1, 2), new P(3, 4), "s"),
+                new R(new Q(2, null), new P(3, 4), null), new R(new Q(2, null), new P(3000, 4), null),
+                new R(new Q(2, 3), null, null), new L(1L, 2, 3), new L(1L << 40, 1L << 40, null),
+                new L(null, 2, null), new V(new Q(1, "t"), 2, "s"), new V(new Q(1, "t"), 200, "s")}) {
+            System.out.println(before(o) + " " + first(o) + " " + nested(o) + " " + wide(o) + " " + cases(o));
+        }
+    }
+}"#,
+        &["--enable-preview"],
+    );
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;
@@ -1720,53 +1959,6 @@ class Main {
         let ours = format!("ours{debug}").replace(':', "-");
         let reference = format!("reference{debug}").replace(':', "-");
         assert_eq!(run(ravac(), &ours), run(jdk("javac"), &reference), "{debug}");
-    }
-}
-
-#[test]
-fn prologue_locals_keep_their_frames_in_field_initializers() {
-    if javac_major() < 25 {
-        return;
-    }
-    let work = Workspace::new("pattern-prologue-initializers");
-    let source = r#"package demo;
-class Main {
-    record P(int x, Object y) {}
-    static class B { B(int i) {} }
-    static Object so = "so";
-    static class C0 extends B {
-        Object g = so == null ? 1 : 2;
-        C0(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); super(a); g = g + "" + b; }
-    }
-    static class C1 extends B {
-        Object g = so instanceof P(int a, Object b) ? a : "g" + so;
-        C1(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); long l = a; super(a); g = g + "" + b + l; }
-    }
-    static class C2 extends B {
-        Object g;
-        { for (int i = 0; i < 3; i++) if (so instanceof String s && s.length() > i) g = s + i; }
-        C2(int n, Object v) { final int q = 5; String z = "a" + n; super(q); g = g + z + q; }
-    }
-    static class C3 extends B {
-        static int q = 8;
-        Object g = so == "so" ? q : -1;
-        C3(int n, Object v) { final long q = 5; if (!(v instanceof P(var a, String b)) || b.isEmpty()) v = n; super((int) q); g = g + "" + v + q; }
-    }
-    public static void main(String[] args) {
-        for (Object o : new Object[] { "s", new P(1, 2), new P(3, "q") })
-            System.out.println(new C0(1, o).g + " " + new C1(1, o).g + " " + new C2(1, o).g + " " + new C3(1, o).g);
-    }
-}
-"#;
-    let file = work.0.join("Main.java");
-    std::fs::write(&file, source).unwrap();
-    for debug in ["-g:lines", "-g"] {
-        let run = |mut compiler: std::process::Command, name: &str| {
-            let out = work.0.join(format!("{name}{}", debug.replace(':', "-")));
-            success(compiler.arg(debug).arg("-d").arg(&out).arg(&file));
-            success(jdk("java").arg("-cp").arg(&out).arg("demo.Main")).stdout
-        };
-        assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"), "{debug}");
     }
 }
 
@@ -1995,6 +2187,53 @@ fn bindings_named_like_the_declared_variable_match_javac() {
         &[],
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
+}
+
+#[test]
+fn prologue_locals_keep_their_frames_in_field_initializers() {
+    if javac_major() < 25 {
+        return;
+    }
+    let work = Workspace::new("pattern-prologue-initializers");
+    let source = r#"package demo;
+class Main {
+    record P(int x, Object y) {}
+    static class B { B(int i) {} }
+    static Object so = "so";
+    static class C0 extends B {
+        Object g = so == null ? 1 : 2;
+        C0(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); super(a); g = g + "" + b; }
+    }
+    static class C1 extends B {
+        Object g = so instanceof P(int a, Object b) ? a : "g" + so;
+        C1(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); long l = a; super(a); g = g + "" + b + l; }
+    }
+    static class C2 extends B {
+        Object g;
+        { for (int i = 0; i < 3; i++) if (so instanceof String s && s.length() > i) g = s + i; }
+        C2(int n, Object v) { final int q = 5; String z = "a" + n; super(q); g = g + z + q; }
+    }
+    static class C3 extends B {
+        static int q = 8;
+        Object g = so == "so" ? q : -1;
+        C3(int n, Object v) { final long q = 5; if (!(v instanceof P(var a, String b)) || b.isEmpty()) v = n; super((int) q); g = g + "" + v + q; }
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] { "s", new P(1, 2), new P(3, "q") })
+            System.out.println(new C0(1, o).g + " " + new C1(1, o).g + " " + new C2(1, o).g + " " + new C3(1, o).g);
+    }
+}
+"#;
+    let file = work.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    for debug in ["-g:lines", "-g"] {
+        let run = |mut compiler: std::process::Command, name: &str| {
+            let out = work.0.join(format!("{name}{}", debug.replace(':', "-")));
+            success(compiler.arg(debug).arg("-d").arg(&out).arg(&file));
+            success(jdk("java").arg("-cp").arg(&out).arg("demo.Main")).stdout
+        };
+        assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"), "{debug}");
+    }
 }
 
 #[test]

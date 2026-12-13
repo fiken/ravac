@@ -85,8 +85,23 @@ struct RecordMatch {
     path: Vec<usize>,
     /// The next `record_input` finds its record already bound.
     bound_input: bool,
-    /// Collects the erased type of each component by path.
-    component_types: Option<HashMap<Vec<usize>, Type>>,
+    /// Collects the types of each component by path.
+    component_types: Option<HashMap<Vec<usize>, ComponentType>>,
+    /// Slots of the records and bindings stored so far, for the frames of primitive tests.
+    stored: Vec<(usize, Type)>,
+    /// Slots that nested records' tests store later, untyped.
+    pending: Vec<(usize, Type)>,
+}
+
+/// The erased types of a record pattern's component.
+#[derive(Clone)]
+pub(super) struct ComponentType {
+    /// javac's `fullComponentTypes`, which decides whether a nested pattern takes null.
+    pub erased: Type,
+    /// What the accessor call leaves on the stack, after the cast to `erased` if it needs one.
+    pub value: Type,
+    /// The type of a `var` binding.
+    pub inferred: Type,
 }
 
 #[derive(Default)]
@@ -94,6 +109,8 @@ struct RecordFragment {
     code: Code,
     misses: Vec<usize>,
     accessors: Vec<(usize, usize)>,
+    stored: Vec<(usize, Type)>,
+    pending: Vec<(usize, Type)>,
 }
 
 impl RecordFragment {
@@ -101,11 +118,17 @@ impl RecordFragment {
         std::mem::swap(&mut self.code, code);
         std::mem::swap(&mut self.misses, &mut pattern.misses);
         std::mem::swap(&mut self.accessors, &mut pattern.accessors);
+        std::mem::swap(&mut self.stored, &mut pattern.stored);
+        std::mem::swap(&mut self.pending, &mut pattern.pending);
     }
 
-    fn append(self, code: &mut Code, pattern: &mut RecordMatch) -> Result<()> {
+    fn append(mut self, code: &mut Code, pattern: &mut RecordMatch) -> Result<()> {
         let base = code.position();
+        // Frames must keep what the tests before the fragment stored.
+        self.code
+            .map_frame_locals(|locals| primitive_tests::with_temps(locals, &pattern.stored));
         code.append_expression(self.code)?;
+        pattern.stored.extend(self.stored);
         pattern
             .misses
             .extend(self.misses.into_iter().map(|pc| base + pc));
@@ -335,12 +358,12 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    /// javac's erased `fullComponentTypes` of a record pattern and its nested ones, by path.
+    /// Types of the components of a record pattern and its nested ones, by path.
     pub(super) fn record_component_types(
         &self,
         source: &Type,
         record: &RecordPattern,
-    ) -> Result<HashMap<Vec<usize>, Type>> {
+    ) -> Result<HashMap<Vec<usize>, ComponentType>> {
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         let temp = probe.local_slots();
@@ -453,7 +476,8 @@ impl<'a> Context<'a, '_> {
             let slot = temp;
             self.code.store(slot, source)?;
             let tmp = slot + source.width() as usize;
-            let misses = self.lower_type_test(slot, source, target, tmp)?;
+            let known = [&pattern.pending[..], &pattern.stored].concat();
+            let misses = self.lower_type_test(slot, source, target, tmp, known)?;
             pattern.misses.extend(misses);
             return self.primitive_binding_value(slot, source, target);
         }
@@ -496,7 +520,7 @@ impl<'a> Context<'a, '_> {
         pattern: &mut RecordMatch,
     ) -> Result<TypedPattern> {
         self.scoped(self.locals.len(), |s| {
-            let Some(input) = s.record_input(source, record, pattern)? else {
+            let Some(input) = s.record_input(source, source, record, pattern)? else {
                 return Ok(TypedPattern::binding(&Type::Null));
             };
             s.deconstruct_components(input, record, outer, pattern)
@@ -601,9 +625,11 @@ impl<'a> Context<'a, '_> {
         Ok(())
     }
 
+    /// `value` is the type on the stack, for a component the erasure of `source` or a supertype.
     fn record_input<'p>(
         &mut self,
         source: &Type,
+        value: &Type,
         record: &'p RecordPattern,
         pattern: &mut RecordMatch,
     ) -> Result<Option<RecordInput<'a>>> {
@@ -682,7 +708,7 @@ impl<'a> Context<'a, '_> {
             self.code.store(slot, target)?;
             self.bind_wide_record(slot, target);
         } else if mismatch.is_none() {
-            self.narrow_pattern(source, target, pattern, local, temp, false)?;
+            self.narrow_pattern(value, target, pattern, local, temp, false)?;
             self.code.store(slot, target)?;
             self.bind_wide_record(slot, target);
         } else {
@@ -690,6 +716,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             self.code.store(slot, target)?;
         }
+        pattern.stored.push((slot, target.clone()));
         Ok(Some(RecordInput {
             owner,
             ty: target.clone(),
@@ -724,7 +751,12 @@ impl<'a> Context<'a, '_> {
                 .ok_or_else(|| format!("missing record accessor {}", component.name))?;
             if raw {
                 let ty = component.ty.erased();
-                accessors.push((component, descriptor, ty.clone(), ty));
+                let types = ComponentType {
+                    erased: ty.clone(),
+                    value: ty.clone(),
+                    inferred: ty.clone(),
+                };
+                accessors.push((component, descriptor, ty.clone(), types, ty));
                 continue;
             }
             let ty = generics::method_types(self.classes, owner, Some(&captured), accessor)?
@@ -734,20 +766,33 @@ impl<'a> Context<'a, '_> {
             // javac's `Flow` takes them from the uncaptured type, where a wildcard argument
             // stands for its own upper bound.
             let plain = generics::method_types(self.classes, owner, Some(target), accessor)?;
+            let erased = match &plain {
+                Some((_, result)) if !unbounded_argument(result) => result.erased(),
+                _ => component.ty.erased(),
+            };
+            let accessed = component.ty.erased();
+            // javac's `convert` casts unless the accessor's type is already a subtype.
+            let subtype = accessed == erased || types::assignable(self.classes, &accessed, &erased)?;
+            let types = ComponentType {
+                value: if subtype { accessed } else { erased.clone() },
+                erased,
+                inferred: ty.erased(),
+            };
             let column = match plain {
                 Some((_, Type::Super(_) | Type::Wildcard)) | None => ty.clone(),
                 Some((_, result)) => result.read_type(),
             };
-            accessors.push((component, descriptor, ty, column));
+            accessors.push((component, descriptor, ty, types, column));
         }
+        let pending = pattern.pending.len();
         let mut nested = Vec::new();
         let mut children = Vec::with_capacity(patterns.len());
-        for (index, ((component, descriptor, ty, column), child)) in
+        for (index, ((component, descriptor, ty, types, column), child)) in
             accessors.iter().zip(patterns).enumerate()
         {
             pattern.path.push(index);
-            if let Some(types) = &mut pattern.component_types {
-                types.insert(pattern.path.clone(), ty.erased());
+            if let Some(collected) = &mut pattern.component_types {
+                collected.insert(pattern.path.clone(), types.clone());
             }
             let consumed = pattern.consumed.contains(&pattern.path);
             if !consumed {
@@ -759,8 +804,8 @@ impl<'a> Context<'a, '_> {
                     ty.width() - 1,
                 );
                 pattern.accessors.push((start, self.code.position()));
-                if ty.descriptor() != component.ty.descriptor() {
-                    self.checkcast(ty)?;
+                if types.value.descriptor() != component.ty.descriptor() {
+                    self.checkcast(&types.value)?;
                 }
             }
             let branch = match child {
@@ -780,7 +825,7 @@ impl<'a> Context<'a, '_> {
                 Pattern::Record(record) => {
                     pattern.bound_input = consumed;
                     self.scoped(self.locals.len(), |s| {
-                        let Some(head) = s.record_input(ty, record, pattern)? else {
+                        let Some(head) = s.record_input(ty, &types.value, record, pattern)? else {
                             return Ok(TypedPattern::binding(&Type::Null));
                         };
                         // Attribute in source order, but run nested accessors after this record's direct tests.
@@ -799,6 +844,8 @@ impl<'a> Context<'a, '_> {
                         let shape =
                             s.deconstruct_components(head, record, record.span.start, pattern);
                         fragment.swap(&mut s.code, pattern);
+                        let slots = fragment.stored.iter().map(|&(at, _)| (at, Type::Wildcard));
+                        pattern.pending.extend(slots);
                         nested.push(fragment);
                         shape
                     })?
@@ -807,6 +854,8 @@ impl<'a> Context<'a, '_> {
                     let binding = local.binding_type();
                     let target = binding.as_deref().unwrap_or(ty);
                     let unnamed = local.name == "_";
+                    // javac 22+ parses a lone `_` as an any pattern.
+                    let any = local.any_pattern(self.classes.compiler_level);
                     let mut on_stack = true;
                     if local.erroneous_type
                         || !self.classes.resolved_type(target)?
@@ -815,13 +864,8 @@ impl<'a> Context<'a, '_> {
                         // javac already reported the type. Its error type matches anything.
                         self.discard(ty);
                         self.code.default_value(target);
-                    } else if target != ty
-                        && *target != Type::Null
-                        && !(ty.reference()
-                            && target.reference()
-                            && types::assignable(self.classes, ty, target)?
-                            // javac tests against the erasure, a variable's first bound.
-                            && types::assignable(self.classes, &ty.erased(), &target.erased())?)
+                    } else if *target != Type::Null
+                        && !self.accepts_component(ty, types, target, any)?
                     {
                         let primitive = self.classes.compiler_level >= 23
                             && (!ty.reference() || !target.reference());
@@ -839,16 +883,15 @@ impl<'a> Context<'a, '_> {
                             } else {
                                 let discard = unnamed && !primitive;
                                 let temp = pattern.component_temp;
-                                self.narrow_pattern(ty, target, pattern, None, temp, discard)?;
+                                let value = &types.value;
+                                self.narrow_pattern(value, target, pattern, None, temp, discard)?;
                                 on_stack = !discard;
                             }
                         }
                     } else {
                         // javac's `let` temporary for a component its pattern accepts.
                         let temp = pattern.component_temp;
-                        self.code.store(temp, ty)?;
-                        // javac 22+ parses a lone `_` as an any pattern, which tests nothing.
-                        let any = local.any_pattern(self.classes.compiler_level);
+                        self.code.store(temp, &types.value)?;
                         if self.classes.compiler_level >= 23 && !ty.reference() && !any {
                             // javac 25 Lower: `let tmp = temp; true` for an exact primitive test.
                             self.code.load(temp, ty)?;
@@ -858,7 +901,7 @@ impl<'a> Context<'a, '_> {
                             pattern.misses.push(miss);
                         }
                         if !unnamed {
-                            self.code.load(temp, ty)?;
+                            self.code.load(temp, &types.value)?;
                         }
                         on_stack = !unnamed;
                     }
@@ -876,6 +919,9 @@ impl<'a> Context<'a, '_> {
                         }
                         self.check_binding(local)?;
                         self.store_binding(local, target)?;
+                        if let Some((_, slot)) = self.declared_bindings.get(&local.name_offset) {
+                            pattern.stored.push((*slot, target.clone()));
+                        }
                     }
                     TypedPattern::binding(target)
                 }
@@ -886,6 +932,7 @@ impl<'a> Context<'a, '_> {
         for fragment in nested {
             fragment.append(&mut self.code, pattern)?;
         }
+        pattern.pending.truncate(pending);
         if patterns.len() > components.len() {
             let scope = self.locals.len();
             for extra in &patterns[components.len()..] {
@@ -898,7 +945,7 @@ impl<'a> Context<'a, '_> {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
             let expected: Vec<_> = accessors
                 .iter()
-                .map(|(_, _, ty, _)| printer.print(ty))
+                .map(|(_, _, ty, ..)| printer.print(ty))
                 .collect();
             let actual: Vec<_> = patterns
                 .iter()
@@ -946,6 +993,30 @@ impl<'a> Context<'a, '_> {
             ty: target.erased(),
             components: Some(children),
         })
+    }
+
+    /// Whether a component matches a type pattern without a test, null included.
+    fn accepts_component(
+        &self,
+        ty: &Type,
+        types: &ComponentType,
+        target: &Type,
+        any: bool,
+    ) -> Result<bool> {
+        if !ty.reference() || !target.reference() {
+            return Ok(ty == target);
+        }
+        let value = if any {
+            // javac 23+ still tests an any pattern that the value's static type does not fit.
+            if self.classes.compiler_level < 23 {
+                return Ok(true);
+            }
+            &types.value
+        } else {
+            &types.erased
+        };
+        Ok((ty == target || types::assignable(self.classes, ty, target)?)
+            && types::assignable(self.classes, value, &target.erased())?)
     }
 
     /// javac's `checkCastablePattern` error when a value of type `from` cannot be tested against a
@@ -1237,6 +1308,16 @@ fn covers_columns(
         sealed.selector = None;
     }
     Ok(exhaustive)
+}
+
+/// Whether a component's member type is a type argument without an upper bound, or an array of one.
+/// javac's erasure then takes the type parameter's bound.
+fn unbounded_argument(ty: &Type) -> bool {
+    match ty {
+        Type::Super(_) | Type::Wildcard => true,
+        Type::Array(element, _) => unbounded_argument(element),
+        _ => false,
+    }
 }
 
 /// `ty` with every wildcard argument that its parameter's bound implies made unbounded.

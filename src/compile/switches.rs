@@ -2227,9 +2227,6 @@ impl Context<'_, '_> {
                 return Ok(false);
             }
         }
-        if self.merge_plan(switch, ty)?.is_none() {
-            return Ok(false);
-        }
         Ok(patterns || !self.direct_selector(switch, ty)?)
     }
 
@@ -2915,7 +2912,7 @@ impl Context<'_, '_> {
             ty = Type::Object("java/lang/Object".into());
         }
         let merge_plan = if indy {
-            self.merge_plan(switch, &ty)?.filter(|plan| plan.merges())
+            Some(self.merge_plan(switch, &ty)?).filter(|plan| plan.merges())
         } else {
             None
         };

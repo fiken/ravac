@@ -7994,14 +7994,21 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// Emits a conditional jump.
     fn jump_if(&mut self, opcode: u8, delta: i32) -> usize {
-        self.jump_if_within(opcode, delta, &[])
+        self.jump_if_within(opcode, delta, &[] as &[(usize, Type)])
     }
     /// Like `jump_if`, with javac's `let` temporaries in scope.
-    fn jump_if_within(&mut self, opcode: u8, delta: i32, temps: &[(usize, &Type)]) -> usize {
+    fn jump_if_within(
+        &mut self,
+        opcode: u8,
+        delta: i32,
+        temps: &[(usize, impl std::borrow::Borrow<Type>)],
+    ) -> usize {
         let jump = self.code.jump(opcode, delta);
         if self.code.wide() {
             let records = self.wide_records.iter().map(|(slot, ty)| (*slot, ty));
-            let temps: Vec<_> = records.chain(temps.iter().copied()).collect();
+            let temps: Vec<_> = records
+                .chain(temps.iter().map(|(slot, ty)| (*slot, ty.borrow())))
+                .collect();
             let locals = primitive_tests::with_temps(self.frame_locals(), &temps);
             self.code.fall_through(locals, self.parameter_slots());
         }
@@ -8807,7 +8814,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             };
             self.code.store(next, &source)?;
-            self.exactness_value(next, &source, ty, &[(current, &source), (next, &source)])?;
+            let temps = [(current, source.clone()), (next, source.clone())];
+            self.exactness_value(next, &source, ty, &temps)?;
             let mut misses = erased.map(|(_, misses)| misses).unwrap_or_default();
             misses.push(self.jump_if_within(0x99, -1, &[(current, &source)]));
             if local.name != "_" {
