@@ -874,6 +874,122 @@ fn subclasses_of_local_types_keep_their_enclosing_type_arguments() {
 }
 
 #[test]
+fn local_class_bounds_name_enclosing_type_variables() {
+    let w = Workspace::new("local-bounds-enclosing-variables");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main<C extends Number> {
+    C c;
+    static <T extends Comparable<T>> T max(List<T> xs) {
+        class Best<U extends T> {
+            U v;
+            void see(U u) { if (v == null || u.compareTo(v) > 0) v = u; }
+        }
+        Best<T> b = new Best<>();
+        for (T x : xs) b.see(x);
+        Best<T> e = new Best<T>();
+        e.see(b.v);
+        Best<? extends T> w = e;
+        T first = w.v;
+        Best<?> any = b;
+        Comparable<T> c = any.v;
+        return first.compareTo(b.v) == 0 && c != null ? first : null;
+    }
+    String inClass() {
+        class L<U extends C, V extends List<? extends U>> {
+            U u; V v;
+            L(U u, V v) { this.u = u; this.v = v; }
+            int sum() { int s = u.intValue(); for (U x : v) s += x.intValue(); return s; }
+        }
+        L<C, List<C>> l = new L<>(c, List.of(c));
+        L<C, List<C>> k = new L<C, List<C>>(c, List.of(c, c)) {};
+        Function<C, L<C, List<C>>> f = x -> new L<>(x, List.of());
+        return l.sum() + ":" + k.sum() + ":" + f.apply(c).sum();
+    }
+    static <T extends Number> String nested(T t) {
+        class A<S extends T> {
+            S s;
+            String m() {
+                class B<U extends S, V extends T> { U u; V v; }
+                B<S, T> b = new B<>();
+                b.u = s; b.v = t;
+                return "" + b.u.intValue() + b.v.intValue();
+            }
+            class M<W extends S> { W w; }
+        }
+        A<T> a = new A<>();
+        a.s = t;
+        A<T>.M<T> m = a.new M<>();
+        m.w = t;
+        Supplier<A<T>> make = A<T>::new;
+        return a.m() + m.w + (make.get().s == null);
+    }
+    public static void main(String[] args) {
+        System.out.println(max(List.of(3, 9, 4)));
+        Main<Integer> m = new Main<>();
+        m.c = 5;
+        System.out.println(m.inClass());
+        System.out.println(nested(7));
+    }
+}"#,
+    )
+    .unwrap();
+    let compiled = |mut compiler: std::process::Command, out: &str| {
+        let out = w.0.join(out);
+        success(
+            compiler
+                .args(["--release", "21", "-d"])
+                .arg(&out)
+                .arg(&file),
+        );
+        let signatures = ["1Best", "1L", "1A", "1A$1B", "1A$M"].map(|suffix| {
+            javap(&out, &format!("demo.Main${suffix}"))
+                .lines()
+                .filter(|line| line.starts_with("Signature: "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        (execute(&out).stdout, signatures)
+    };
+    let expected = compiled(jdk("javac"), "reference");
+    assert_eq!(expected.0, b"9\n10:15:5\n777true\n");
+    assert!(expected.1[0].contains(&"Signature: // <U:TT;>Ljava/lang/Object;".to_owned()));
+    assert_eq!(compiled(ravac(), "ours"), expected);
+}
+
+#[test]
+fn local_class_bounds_on_enclosing_type_variables_are_checked() {
+    common::compare_diagnostics(
+        "local-bounds-enclosing-variables-errors",
+        &[(
+            "Main.java",
+            r#"public class Main<C> {
+    static <T extends Number> void f(T t) {
+        class G<U extends T> { U u; }
+        G<T> a = new G<String>();
+        G<Object> b = null;
+        G<Integer> c = new G<>();
+        String s = new G<T>().u;
+        G<?> w = new G<T>();
+        String r = w.u;
+        record P<U extends T>(U u) {}
+    }
+    void g() {
+        class L<U extends C> { U u; }
+        L<String> l = new L<>();
+        interface I<U extends C> {}
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn dollar_is_part_of_a_declared_simple_name() {
     compare_classes(
         "named-inner-dollar",

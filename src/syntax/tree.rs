@@ -147,6 +147,9 @@ pub struct LocalClass {
     pub has_outer: std::cell::Cell<bool>,
     pub name: String,
     pub enclosing_method: Option<(String, String)>,
+    /// The declaration type when a bound names a type variable of the enclosing scope, which
+    /// the signature alone cannot resolve.
+    pub declaration: std::cell::OnceCell<Type>,
 }
 
 impl LocalClass {
@@ -441,6 +444,9 @@ impl Class {
     }
 
     pub fn declaration_type(&self) -> Type {
+        if let Some(declared) = self.local.as_ref().and_then(|l| l.declaration.get()) {
+            return declared.clone();
+        }
         if let Some((signature, ty)) = &*self.declaration_type_cache.borrow()
             && *signature == self.signature
         {

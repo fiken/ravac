@@ -600,6 +600,7 @@ pub(super) fn uninferred_diamond(
         }
         None => Bindings::default(),
     };
+    types::bind_local_scope(classes, owner, &mut vars);
     let mut values = Vec::new();
     let constructor = ctor.binary_signature.as_deref().and_then(formals);
     for (params, signature, method) in std::iter::once((class_parameters, "", None))
@@ -660,6 +661,7 @@ fn infer_diamond(
         Some(t @ Type::Member(..)) => types::bindings(classes, owner, t).ok()?,
         _ => Bindings::default(),
     };
+    types::bind_local_scope(classes, owner, &mut vars);
     for (name, _) in &formals {
         vars.remove(name);
     }

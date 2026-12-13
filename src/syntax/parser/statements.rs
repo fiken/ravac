@@ -443,6 +443,7 @@ impl<'a> Parser<'a> {
             has_outer: Default::default(),
             name: simple.clone(),
             enclosing_method: enclosing_member,
+            declaration: Default::default(),
         }));
         let docs = self.save_doc_comments(Some(start), self.words[self.pos].0);
         let mut class = self.members(class, &simple)?;

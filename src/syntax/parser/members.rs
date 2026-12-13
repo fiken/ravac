@@ -37,6 +37,13 @@ impl<'a> Parser<'a> {
             .hierarchy_sites
             .as_ref()
             .map_or(self.words[self.pos].0, |sites| sites.declaration);
+        let declared = class.declaration_type_in(self.generic_owners.last(), &self.type_variables);
+        if let Some(local) = &class.local
+            && let Type::Parameterized(..) = &declared
+            && !matches!(class.declaration_type(), Type::Parameterized(..))
+        {
+            let _ = local.declaration.set(declared.clone());
+        }
         if class.local.is_some() || class.anonymous.is_some() {
             let members = Source::scan_types(
                 &self.words[self.pos + 1..],
@@ -46,7 +53,6 @@ impl<'a> Parser<'a> {
             );
             (self.index_local)(&class, members)?;
         }
-        let declared = class.declaration_type_in(self.generic_owners.last(), &self.type_variables);
         let inner = if class.local.is_some() || class.anonymous.is_some() {
             class.flags & (ENUM | INTERFACE) == 0
                 && class.components.is_none()

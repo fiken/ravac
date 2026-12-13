@@ -756,12 +756,13 @@ impl<'e> Solver<'_, '_, 'e> {
         enclosing: Option<&Type>,
     ) -> Option<MethodType> {
         let (class_formals, _) = formals(owner.signature.as_deref()?)?;
-        let outer_vars = match enclosing {
+        let mut outer_vars = match enclosing {
             Some(t) => {
                 types::bindings(self.classes, self.classes.get(&t.class_name()?).ok()?, t).ok()?
             }
             None => Bindings::default(),
         };
+        types::bind_local_scope(self.classes, owner, &mut outer_vars);
         let class_vars = self.fresh(
             &class_formals,
             &outer_vars,

@@ -28,6 +28,7 @@ pub(crate) fn bindings<'a>(
     if let Type::Parameterized(_, args) = actual
         && let Some(parameters) = class_formals(classes, class)
     {
+        bind_local_scope(classes, class, &mut vars);
         vars.extend(
             parameters
                 .iter()
@@ -244,6 +245,7 @@ pub(crate) fn wildcard_upper(
     let (parameters, _) = formals(class.signature.as_deref()?)?;
     let bounds = &parameters.get(index)?.1;
     let mut vars = Bindings::default();
+    bind_local_scope(classes, class, &mut vars);
     bind_formals(&mut vars, &parameters, args);
     Some(Type::from_bounds(
         bounds
@@ -275,8 +277,12 @@ pub(crate) fn instance_type_in(
     {
         let shadowed = scope.shadowing_parameters(classes, class);
         let enclosing = std::cell::LazyCell::new(|| {
-            let (owner, site) = outer.as_ref()?;
-            bindings(classes, owner, site).ok()
+            let mut vars = match outer.as_ref() {
+                Some((owner, site)) => bindings(classes, owner, site).ok()?,
+                None => Bindings::default(),
+            };
+            bind_local_scope(classes, class, &mut vars);
+            Some(vars)
         });
         let enclosing = |name: &str, _: Option<&str>| enclosing.as_ref()?.get(name).cloned();
         let owner: std::rc::Rc<str> = class.name.as_str().into();
@@ -630,6 +636,39 @@ pub(crate) fn lexical_parameters<'a>(
         }
     }
     Some(vars)
+}
+
+/// Adds the type variables in scope at the declaration of a local class, or of a class nested
+/// in one, when the bounds of its formals name them.
+pub(crate) fn bind_local_scope<'a>(
+    classes: &'a Classes<'_>,
+    class: &'a Class,
+    vars: &mut Bindings<'a>,
+) {
+    let mut parts = class.name.split('$').skip(1);
+    let dependent = |signature: &str| {
+        signature.starts_with('<')
+            && crate::signature::declaration_parameters(signature).is_none()
+    };
+    if !parts.any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
+        || !classes.hierarchy_bound()
+        || !class.signature.as_deref().is_some_and(dependent)
+    {
+        return;
+    }
+    let mut scope = Some(class);
+    while let Some(current) = scope.filter(|c| c.hierarchy_sites.is_some()) {
+        if current.local.is_some() || current.anonymous.is_some() {
+            for (name, ty) in lexical_parameters(classes, current).unwrap_or_default() {
+                vars.entry(name).or_insert(ty);
+            }
+            return;
+        }
+        scope = current
+            .enclosing
+            .as_deref()
+            .and_then(|outer| classes.find(outer).ok().flatten());
+    }
 }
 
 pub(crate) fn receiver_bindings<'a>(
