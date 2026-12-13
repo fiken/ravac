@@ -525,6 +525,10 @@ impl Parser<'_> {
                 .enumerate()
                 .any(|(i, name)| self.bad_binary(last_dot - (qualifiers.len() - i) * 2, name))
             {
+                let bad = self.checks.enter_issues.last();
+                if let Some((issue, name)) = bad.and_then(|issue| Some((issue, issue.bad_class()?))) {
+                    self.checks.bad_imports.push((issue.offset, name.to_owned()));
+                }
                 if member.is_some() {
                     self.checks.imports.push((offset, Check::StaticOwner));
                 }

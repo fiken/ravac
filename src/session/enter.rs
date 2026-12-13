@@ -290,11 +290,18 @@ impl<'u> Entered<'u> {
                 diagnostics.push(located(file, offset, msg));
             }
         }
-        let mut bad_classes = HashSet::default();
+        // javac completes the imports of a file before the supertypes of its classes.
+        let imports = source_checks.iter().flat_map(|c| &c.bad_imports);
+        let imported: Vec<_> = imports
+            .filter(|_| enter_issues)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let mut bad_classes: HashSet<_> = imported.iter().cloned().collect();
         missing_supers.retain(|(.., kind)| match kind {
             diagnostics::BodyError::BadClass(name) => bad_classes.insert(name.clone()),
             _ => true,
         });
+        let before_supers = diagnostics.len();
         if !missing_supers.is_empty() {
             recoverable |= diagnostics.is_empty() && errors.is_empty();
             for (file, offset, kind) in missing_supers {
@@ -311,6 +318,7 @@ impl<'u> Entered<'u> {
                 diagnostics.push(entry);
             }
         }
+        let supers = before_supers..diagnostics.len();
         let mut import_errors = Vec::new();
         let deferred_imports: HashSet<_> = source_checks
             .iter()
@@ -332,6 +340,9 @@ impl<'u> Entered<'u> {
             &mut bad_classes,
             |f, p, m| import_errors.push(located(f, p, m)),
         )?;
+        for name in &imported {
+            bad_classes.remove(name);
+        }
         // javac reports Enter and MemberEnter errors first, then Annotate (including missing annotation
         // names), then Attr.
         let mut annotated = vec![HashSet::default(); source_checks.len()];
@@ -433,6 +444,16 @@ impl<'u> Entered<'u> {
                 phases(&mut diagnostics, Phase::Enter)?;
                 let before_declarations = diagnostics.len();
                 phases(&mut diagnostics, Phase::Declaration)?;
+                // Supertypes were reported before the imports of their own and earlier files.
+                for i in supers.rev().filter(|_| !imported.is_empty()) {
+                    let file = diagnostics[i].0;
+                    let import = diagnostics[i..].iter().rposition(|(f, pos, _)| {
+                        *f <= file && source_checks[*f].bad_imports.iter().any(|(p, _)| p == pos)
+                    });
+                    if let Some(import) = import {
+                        diagnostics[i..=i + import].rotate_left(1);
+                    }
+                }
                 for error in member_duplicates.drain(..) {
                     let at = diagnostics[before_declarations..]
                         .iter()

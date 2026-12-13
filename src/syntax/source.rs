@@ -67,6 +67,8 @@ pub struct SourceChecks {
     pub inner_statics: Vec<InnerStaticSite>,
     pub member_type_errors: Vec<(usize, DeclarationError, Option<String>)>,
     pub enter_issues: Vec<missing::EnterIssue>,
+    /// Imports of classes that cannot be loaded, by position.
+    pub bad_imports: Vec<(usize, String)>,
     pub parse_warnings: Vec<(usize, crate::lint::ParseWarning)>,
     pub name_parens: std::collections::BTreeMap<usize, unicode::NameParens>,
     /// javac's position for each method call argument, keyed by the opening `(` position.
