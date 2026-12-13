@@ -381,7 +381,7 @@ fn hash_map_order(keys: &[&str]) -> Vec<usize> {
 fn jump_if(code: &mut Code, opcode: u8, delta: i32, locals: Vec<Type>) -> usize {
     let jump = code.jump(opcode, delta);
     if code.wide() {
-        code.fall_through(locals);
+        code.fall_through(locals, 1);
     }
     jump
 }

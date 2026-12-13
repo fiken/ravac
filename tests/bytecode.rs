@@ -1752,6 +1752,61 @@ public class Main {
     );
 }
 
+/// Frames after wide jumps hold only the locals that the code before them assigned.
+#[test]
+fn patterns_and_constant_tests_in_wide_code_verify() {
+    let bodies = [
+        "return switch (o) { case P(int a, String b) -> 1; case P(int d, Integer e) -> 2; default -> 3; };",
+        "i = switch (o) { case P(int a, String b) when true -> 1; case P(int d, Integer e) -> d; default -> 3; }; return i;",
+        "switch (o) { case P(int a, String b) -> { try { i = a; } finally { i++; } } case P(int d, Integer e) -> i = e; default -> {} } return i;",
+        "return switch (o) { case P(int a, P(int b, String c)) -> b; case P(int d, P(int e, Integer f)) -> f; default -> 3; };",
+        "switch (o) { case Q(P(var a, var b), var c) when a > 1 -> i = a; case Q(String s, Integer n) -> i = n; case Q q -> i = 7; default -> {} } return i;",
+        "boolean v = null == null; return v ? 1 : 2;",
+        "boolean v = null != null || o == null; if (null != null) i++; return v ? i : 2;",
+        "i += null == null ? 3 : i; while (null != null || i < 0) i++; return i;",
+        "boolean v = !(o instanceof String s) ? T : o instanceof P(int c, Object d); return v ? 1 : 2;",
+        "boolean v = !(o instanceof P(int a, Object b)) ? T : o instanceof P(int c, Object d); return v ? 1 : 2;",
+        "if (!(o instanceof P(int a, Object b)) ? T : o instanceof P(int c, Object d) && c > 1) i++; return i;",
+        "if (!(o instanceof P(int a, Object b)) || a < 2 || !(b instanceof P(var c, String d))) return i; return c + d.length();",
+        "boolean v = (o instanceof Q(Object a, String b) && b.isEmpty()) == (o instanceof P(int c, var d) || o instanceof String); return v ? 1 : 2;",
+        "while (i-- > 0 && !(o instanceof P(int a, Object b) && b instanceof Integer n && n > 1)) calls++; return i;",
+    ];
+    let pad = increments(11000);
+    let (mut methods, mut runs) = (String::new(), String::new());
+    for (n, body) in bodies.iter().enumerate() {
+        methods += &format!(
+            "static int f{n}(Object o, int i) {{ for (int z = 0; z < 1; z++) {{ {pad} }} i = 4; {body} }}\n"
+        );
+        runs += &format!("System.out.println(f{n}(o, 1)); ");
+    }
+    let source = format!(
+        r#"package demo;
+public class Main {{
+    record P(int x, Object y) {{}}
+    record Q(Object x, Object y) {{}}
+    static boolean T = true;
+    static int calls;
+    {methods}
+    public static void main(String[] args) {{
+        Object[] values = {{ "x", new P(1, 2), new P(3, "q"), new P(3, new P(1, "zzz")), new P(3, new P(1, 2)),
+            new Q("", ""), new Q("s", 5), new Q(new P(2, 2), 1) }};
+        for (Object o : values) {{ {runs} }}
+        System.out.println(calls);
+    }}
+}}
+"#
+    );
+    let workspace = Workspace::new("wide-patterns");
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    let outputs = [(ravac(), "ours"), (jdk("javac"), "reference")].map(|(mut compiler, name)| {
+        let out = workspace.0.join(name);
+        success(compiler.arg("-d").arg(&out).arg(&file));
+        execute(&out).stdout
+    });
+    assert_eq!(outputs[0], outputs[1]);
+}
+
 /// The longest jumps that fit stay short, also next to a method that needs wide ones, and the
 /// lambdas are numbered once.
 #[test]
@@ -1809,11 +1864,17 @@ class Main {{
     static Runnable lambda() {{ return () -> {{ int i = 0; {body} }}; }}
     static int j = 1;
     static {{ int i = 0; {body} }}
+    record P(int x) {{}}
+    static void patterns(Object o, int i) {{
+        {body}
+        switch (o) {{ case P(int x) -> i++; default -> {{}} }}
+    }}
 }}
 "#,
         body = increments(22000),
     );
     let errors = common::compare_diagnostics("code-size", &[("demo/Main.java", &source)], &[]);
-    assert_eq!(errors.matches("limit.code.too.large.for.try.stmt").count(), 3);
-    assert_eq!(errors.matches("compiler.err.limit.code\n").count(), 4);
+    assert_eq!(errors.matches("limit.code.too.large.for.try.stmt").count(), 4);
+    // On JDK 21, the lambda's error has the position of the record handler's.
+    assert!(errors.matches("compiler.err.limit.code\n").count() >= 4);
 }

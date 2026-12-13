@@ -302,7 +302,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     /// Entries in `locals` that hold no slot of their own.
-    pub(super) fn alias_slot(&self, index: usize) -> Option<usize> {
+    fn alias_slot(&self, index: usize) -> Option<usize> {
         self.slot_aliases.get(&index).copied()
     }
 

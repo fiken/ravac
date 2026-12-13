@@ -443,7 +443,8 @@ impl Context<'_, '_> {
                     .insert(catch.name.clone(), (self.loops.len(), error));
                 self.finals.local_writes.insert(catch.name.clone());
             }
-            self.code.local(0x3a, slot, -1)?;
+            let caught = self.locals.last().unwrap().1.clone();
+            self.code.store(slot, &caught)?;
             let start = self.code.position();
             let falls = self.block(&catch.body)?;
             // javac's endScopes for the parameter reads the position.

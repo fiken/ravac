@@ -976,7 +976,7 @@ impl Context<'_, '_> {
             &format!("<primary:{scope}>"),
             &Type::Object(throwable.into()),
         )?;
-        self.code.local(0x3a, primary, -1)?;
+        self.code.store(primary, &Type::Object(throwable.into()))?;
         let skip = if checked {
             self.code.local(0x19, slot, 1)?;
             Some(self.jump_if(0xc6, -1))
@@ -1003,7 +1003,7 @@ impl Context<'_, '_> {
             &format!("<suppressed:{scope}>"),
             &Type::Object(throwable.into()),
         )?;
-        self.code.local(0x3a, suppressed, -1)?;
+        self.code.store(suppressed, &Type::Object(throwable.into()))?;
         self.code.local(0x19, primary, 1)?;
         self.code.local(0x19, suppressed, 1)?;
         let suppress = self

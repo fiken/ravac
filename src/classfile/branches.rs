@@ -77,11 +77,11 @@ pub struct BeforeDiscard {
 }
 
 #[derive(Clone, Copy)]
-struct Instruction {
-    pc: usize,
+pub(super) struct Instruction {
+    pub(super) pc: usize,
     end: usize,
-    op: u8,
-    target: Option<usize>,
+    pub(super) op: u8,
+    pub(super) target: Option<usize>,
     removed: bool,
 }
 
@@ -140,6 +140,18 @@ fn switch_entries(bytes: &[u8], pc: usize, end: usize) -> impl Iterator<Item = u
         (base + 12, 8)
     };
     std::iter::once(base).chain((first..end).step_by(stride))
+}
+
+pub(super) fn switch_targets<'a>(
+    bytes: &'a [u8],
+    op: &Instruction,
+) -> impl Iterator<Item = usize> + use<'a> {
+    let (pc, end) = (op.pc, op.end);
+    matches!(op.op, 0xaa | 0xab)
+        .then(|| switch_entries(bytes, pc, end))
+        .into_iter()
+        .flatten()
+        .map(move |at| pc.wrapping_add_signed(word(bytes, at) as isize))
 }
 
 impl Instruction {
@@ -331,40 +343,6 @@ impl Code {
         false
     }
 
-    fn stored_slot(&self, pc: usize) -> Option<usize> {
-        let bytes = &self.bytes[pc..];
-        match bytes[0] {
-            0x36..=0x3a => Some(bytes[1].into()),
-            0x3b..=0x4e => Some(((bytes[0] - 0x3b) % 4).into()),
-            0xc4 if matches!(bytes[1], 0x36..=0x3a) => {
-                Some(u16::from_be_bytes([bytes[2], bytes[3]]).into())
-            }
-            _ => None,
-        }
-    }
-
-    /// Passes the locals of each frame after a conditional jump in the linear code since `start`
-    /// to `settle`, with the slots stored before it.
-    pub fn settle_wide_frames(
-        &mut self,
-        start: usize,
-        settle: impl Fn(&mut Vec<super::Type>, &[usize]),
-    ) {
-        let Some(ops) = instructions(&self.bytes[start..]) else {
-            return;
-        };
-        let mut stored = vec![];
-        for op in ops {
-            stored.extend(self.stored_slot(start + op.pc));
-            if let Some(frame) = self.wide_frames.get_mut(&(start + op.end)) {
-                settle(&mut frame.locals, &stored);
-                while frame.locals.last() == Some(&super::Type::Wildcard) {
-                    frame.locals.pop();
-                }
-            }
-        }
-    }
-
     pub fn empty_since(&self, start: usize) -> bool {
         let end = self.position();
         start == end
@@ -432,8 +410,7 @@ impl Code {
         let start = default.end;
         let end = self.position();
         self.blanks.removed.push(default);
-        let wide = self.wide_frames.range(start..=end);
-        let frames = self.frames.range(start..=end).chain(wide).any(|(_, f)| {
+        let frames = self.frames.range(start..=end).any(|(_, f)| {
             frame_slot
                 .is_none_or(|slot| frame_entry(&f.locals, &entry_slots(&f.locals), slot).is_some())
         });
@@ -724,21 +701,6 @@ impl Code {
                 bytes.extend(&self.bytes[op.pc..op.end]);
             }
         }
-        let conditional = |op: &&Instruction| op.target.is_some() && op.op != 0xa7 && live[op.pc];
-        for op in ops.iter().filter(|_| self.wide).filter(conditional) {
-            let after = self.wide_frames.remove(&op.end);
-            let after = after.ok_or("wide conditional jump without a frame")?;
-            match self.frames.entry(op.end) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(after);
-                }
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    let frame = entry.get_mut();
-                    super::merge_frame_locals(&mut frame.locals, &after.locals);
-                    frame.uninitialized.extend(after.uninitialized);
-                }
-            }
-        }
         let ranges = self
             .blanks
             .ranges(&flow, &reachable, &offsets, &mut self.frames);
@@ -758,32 +720,36 @@ impl Code {
             .iter()
             .filter(|op| live[op.pc])
             .flat_map(|op| {
-                op.target.into_iter().chain(
-                    matches!(op.op, 0xaa | 0xab)
-                        .then(|| switch_entries(&self.bytes, op.pc, op.end))
-                        .into_iter()
-                        .flatten()
-                        .map(|at| op.pc.wrapping_add_signed(word(&self.bytes, at) as isize)),
-                )
+                let switch = switch_targets(&self.bytes, op);
+                op.target.into_iter().chain(switch)
             })
-            .chain(ops.iter().filter(|_| self.wide).filter(conditional).map(|op| op.end))
             .map(|t| offsets[t])
             .chain(self.handlers.iter().map(|h| h.entry))
             .chain(empty_entries.iter().map(|&entry| offsets[entry]))
             .collect();
         let mut frames = std::collections::BTreeMap::new();
+        let mut wide = std::collections::BTreeMap::new();
         for (pc, mut frame) in std::mem::take(&mut self.frames) {
             let new_pc = offsets[pc];
-            if reachable[pc] && (targets.contains(&new_pc) || self.wide && frame.entry) {
+            let target = targets.contains(&new_pc);
+            if reachable[pc] && (target || self.wide && frame.entry) {
                 frame.relocate(|at| offsets[at]);
-                if self.wide
-                    && let Some(before) = frames.get(&new_pc)
-                {
-                    let before: &super::Frame = before;
-                    super::merge_frame_locals(&mut frame.locals, &before.locals);
-                }
+                let frames = if target { &mut frames } else { &mut wide };
                 frames.insert(new_pc, frame);
             }
+        }
+        if self.wide {
+            let live: Vec<_> = ops.iter().filter(|op| live[op.pc]).collect();
+            for op in live.iter().filter(|op| op.target.is_some() && op.op != 0xa7) {
+                let after = self.wide_frames.remove(&op.end);
+                let mut after = after.ok_or("wide conditional jump without a frame")?;
+                after.relocate(|at| offsets[at]);
+                if !frames.contains_key(&offsets[op.end]) {
+                    wide.insert(offsets[op.end], after);
+                }
+            }
+            self.settle_wide_frames(&live, &offsets, &frames, &mut wide);
+            frames.append(&mut wide);
         }
         self.frames = frames;
         self.distant_jumps.clear();
@@ -1417,6 +1383,10 @@ impl Code {
                 })
                 .collect();
         }
+        self.wide_stores = std::mem::take(&mut self.wide_stores)
+            .into_iter()
+            .map(|(pc, ty)| (map(pc), ty))
+            .collect();
         if let Some(ranges) = &mut self.record_accessors {
             for (start, end) in ranges {
                 *start = map(*start);

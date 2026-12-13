@@ -14,6 +14,7 @@ use crate::messages::{diag, msg};
 use pool::Constant;
 pub use pool::{ConstantPool, PrimitiveLabel};
 mod class_gen;
+mod wide_frames;
 pub use class_gen::{ClassGen, LambdaMark, PoolCheckpoint};
 /// `compile` still calls the class generator `Pool`.
 pub type Pool = ClassGen;
@@ -274,6 +275,10 @@ pub struct Code {
     wide: bool,
     /// With `wide`, the frames after conditional jumps.
     wide_frames: BTreeMap<usize, Frame>,
+    /// With `wide`, the types of stored locals.
+    wide_stores: BTreeMap<usize, Type>,
+    /// With `wide`, the slots of `this` and the parameters.
+    parameters: usize,
     /// Compaction found a jump beyond 16 bits.
     far: bool,
     /// The offset of the lambda expression whose body this is.
@@ -357,6 +362,9 @@ impl Code {
             }
             self.wide_frames.insert(base + pc, frame);
         }
+        let stores = expression.wide_stores.into_iter();
+        self.wide_stores.extend(stores.map(|(pc, ty)| (base + pc, ty)));
+        self.parameters = self.parameters.max(expression.parameters);
         self.labeled_goto |= expression.labeled_goto;
         self.unreachable |= expression.unreachable;
         self.fixed
@@ -963,6 +971,9 @@ impl Code {
             t if t.reference() => 0x3a,
             _ => 0x36,
         };
+        if self.wide {
+            self.wide_stores.insert(self.position(), ty.clone());
+        }
         self.local(op, slot, -ty.width())
     }
     pub fn integer(&mut self, value: i32, pool: &mut ConstantPool) {
@@ -993,11 +1004,9 @@ impl Code {
         pos
     }
     /// A wide conditional jump is negated over a `goto_w`, so the code after it needs a frame.
-    pub fn fall_through(&mut self, mut locals: Vec<Type>) {
+    pub fn fall_through(&mut self, locals: Vec<Type>, parameters: usize) {
         debug_assert_eq!(self.depth, 0);
-        while locals.last() == Some(&Type::Wildcard) {
-            locals.pop();
-        }
+        self.parameters = parameters;
         let frame = Frame {
             locals,
             uninitialized: vec![],
@@ -1100,8 +1109,7 @@ impl Code {
         }
     }
     pub fn mark_reserved_local(&mut self, local: usize, start: usize) {
-        let wide = self.wide_frames.range_mut((start + 1)..);
-        for (_, frame) in self.frames.range_mut((start + 1)..).chain(wide) {
+        for (_, frame) in self.frames.range_mut((start + 1)..) {
             if frame.locals.len() == local + 1 {
                 frame.locals.truncate(local);
             } else if frame.locals.len() > local {

@@ -911,7 +911,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let lowered = if reverse {
             None
         } else {
-            self.lowered_operand(condition, usize::MAX)?
+            self.lowered_condition(condition)?
         }
         .filter(|&value| {
             let other = if value { no } else { yes };

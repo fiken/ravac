@@ -1796,14 +1796,14 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn switch_statement(&mut self, switch: &Switch) -> Result<bool> {
-        match self.switch_body(switch, None)? {
+        match self.positioned_switch(switch, None)? {
             SwitchOutcome::Statement(falls) => Ok(falls),
             _ => unreachable!(),
         }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
-        match self.switch_body(switch, Some(context))? {
+        match self.positioned_switch(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),
             _ => unreachable!(),
         }
@@ -1814,7 +1814,7 @@ impl Context<'_, '_> {
         when_true: bool,
     ) -> Result<ConditionBranch> {
         self.reserve_switch_root(switch);
-        match self.switch_body(switch, Some(YieldContext::Condition(when_true)))? {
+        match self.positioned_switch(switch, Some(YieldContext::Condition(when_true)))? {
             SwitchOutcome::Condition(branch) => Ok(branch),
             SwitchOutcome::Value(_) => Ok(ConditionBranch {
                 jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
@@ -1823,6 +1823,20 @@ impl Context<'_, '_> {
             }),
             SwitchOutcome::Statement(_) => unreachable!(),
         }
+    }
+    /// `switch_body`, which leaves javac's `TransPatterns` at the last pattern case.
+    fn positioned_switch(
+        &mut self,
+        switch: &Switch,
+        value: Option<YieldContext>,
+    ) -> Result<SwitchOutcome> {
+        let outcome = self.switch_body(switch, value)?;
+        let pattern = |label: &CaseLabel| matches!(label, CaseLabel::Pattern(..));
+        let mut groups = switch.groups.iter().rev();
+        if let Some(last) = groups.find(|g| g.labels.iter().any(pattern)) {
+            self.pool.pattern_site = last.offset;
+        }
+        Ok(outcome)
     }
     /// Checks label combinations and fallthrough to and from patterns as javac does. Like
     /// `checkSwitchCaseStructure`, report labels (pass 0) before fallthrough (pass 1).

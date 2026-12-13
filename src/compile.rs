@@ -738,6 +738,8 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// The synthetic locals of matched records with their slots, by the number of locals before.
+    wide_records: Vec<(usize, usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
     /// Static type of the last type test's operand.
@@ -881,6 +883,7 @@ impl<'a, 'p> Context<'a, 'p> {
             reassigned: HashSet::default(),
             forbidden_locals: HashSet::default(),
             match_bindings: HashSet::default(),
+            wide_records: vec![],
             declared_bindings: HashMap::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
@@ -1808,10 +1811,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn local_slots(&self) -> usize {
         self.positional_slots()
     }
+    fn parameter_slots(&self) -> usize {
+        self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0)
+    }
     fn scratch_slot(&self) -> usize {
-        self.local_slots().max(
-            self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0),
-        )
+        self.local_slots().max(self.parameter_slots())
     }
     fn declare(&mut self, name: &str, ty: &Type) -> Result<usize> {
         check_type(ty, self.classes)?;
@@ -2530,11 +2534,6 @@ impl<'a, 'p> Context<'a, 'p> {
         let otherwise = self.condition_jumps(condition, reverse)?;
         let landed = !otherwise.jumps.is_empty();
         let before = otherwise.taken;
-        let start = offsets.map_or(usize::MAX, |o| o.start);
-        let folded = self.lower_drops_arm(condition, yes, no, start)?;
-        if folded {
-            self.drop_wide_jumps(&otherwise.jumps);
-        }
         // `Lower` keeps only the arm a constant condition takes, unless the other declares a class.
         if self.classes.compiler_level <= 21
             && !self.probing_types
@@ -2637,9 +2636,6 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_expression(left_code)?;
             self.discard(&left);
             let end = self.code.jump(0xa7, 0);
-            if folded {
-                self.drop_wide_jumps(&[end]);
-            }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
             self.code.append_expression(right_code)?;
             self.discard(&right);
@@ -2731,9 +2727,6 @@ impl<'a, 'p> Context<'a, 'p> {
             })?;
             self.code.append_expression(left_code)?;
             let end = self.code.jump(0xa7, -pt.width());
-            if folded {
-                self.drop_wide_jumps(&[end]);
-            }
             self.land_with_bindings(otherwise.jumps, &false_bindings)?;
             self.code.append_expression(right_code)?;
             self.code.land_value(end, pt, self.frame_locals())?;
@@ -2786,9 +2779,6 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.append_expression(left_code)?;
         let end = self.code.jump(0xa7, -ty.width());
-        if folded {
-            self.drop_wide_jumps(&[end]);
-        }
         self.land_with_bindings(otherwise.jumps, &false_bindings)?;
         self.code.append_expression(right_code)?;
         self.code.land_value(end, &ty, self.frame_locals())?;
@@ -7945,63 +7935,14 @@ impl<'a, 'p> Context<'a, 'p> {
     fn jump_if_within(&mut self, opcode: u8, delta: i32, temps: &[(usize, &Type)]) -> usize {
         let jump = self.code.jump(opcode, delta);
         if self.code.wide() {
-            let locals = primitive_tests::with_temps(self.frame_locals(), temps);
-            self.code.fall_through(locals);
+            let depth = self.locals.len();
+            self.wide_records.retain(|&(at, ..)| at <= depth);
+            let records = self.wide_records.iter().map(|(_, slot, ty)| (*slot, ty));
+            let temps: Vec<_> = records.chain(temps.iter().copied()).collect();
+            let locals = primitive_tests::with_temps(self.frame_locals(), &temps);
+            self.code.fall_through(locals, self.parameter_slots());
         }
         jump
-    }
-    /// Wide jumps stay, so those javac's Lower removes with a constant condition are marked.
-    fn drop_wide_jumps(&mut self, jumps: &[usize]) {
-        if self.code.wide() {
-            for &jump in jumps {
-                self.code.blank_jump(jump);
-            }
-        }
-    }
-    /// Drops the wide jumps of a condition that javac's `Gen.genCond` finds always true or false.
-    fn drop_decided_jumps(&mut self, condition: &Expr, jumps: &[usize]) -> Result<bool> {
-        if !self.code.wide() {
-            return Ok(false);
-        }
-        if self.lowered_condition(condition)?.is_some() {
-            self.drop_wide_jumps(jumps);
-            return Ok(true);
-        }
-        // Operands that run before the deciding constant keep their jumps.
-        let decided = self.decided_condition(condition)?.is_some();
-        if decided && let Some(&last) = jumps.iter().max() {
-            self.drop_wide_jumps(&[last]);
-        }
-        Ok(decided)
-    }
-    /// javac's `CondItem.isTrue`/`isFalse`, which an operand with side effects does not prevent.
-    fn decided_condition(&mut self, condition: &Expr) -> Result<Option<bool>> {
-        Ok(match condition {
-            Expr::And(a, b, _) | Expr::Or(a, b, _) => {
-                let and = matches!(condition, Expr::And(..));
-                match (self.decided_condition(a)?, self.decided_condition(b)?) {
-                    (Some(a), _) if a != and => Some(a),
-                    (_, Some(b)) if b != and => Some(b),
-                    (Some(_), b) => b,
-                    _ => None,
-                }
-            }
-            Expr::Unary(UnaryOp::Not, value, _) => {
-                self.decided_condition(value)?.map(|value| !value)
-            }
-            Expr::Conditional(test, yes, no, _) => match self.decided_condition(test)? {
-                Some(true) => self.decided_condition(yes)?,
-                Some(false) => self.decided_condition(no)?,
-                None => {
-                    let (yes, no) = (self.decided_condition(yes)?, self.decided_condition(no)?);
-                    yes.filter(|_| yes == no)
-                }
-            },
-            _ => match self.constant(condition)? {
-                Some(crate::constant::Constant::Bool(value)) => Some(value),
-                _ => None,
-            },
-        })
     }
     fn join_elided(&mut self) {
         let locals = self.frame_locals();
@@ -8433,7 +8374,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
-        self.code.local(0x3a, array_slot, -1)?;
+        self.code.store(array_slot, &array)?;
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
         self.code.op(0xbe, 0);
@@ -8827,7 +8768,9 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(())
         };
         if source.is_none() && !captured {
-            self.code.local(0x3a, temp, -1)?;
+            let object = || Type::Object("java/lang/Object".into());
+            let stored = self.type_test_source.clone().unwrap_or_else(object);
+            self.code.store(temp, &stored)?;
             reload(self)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
@@ -8866,10 +8809,6 @@ impl<'a, 'p> Context<'a, 'p> {
         self.finals.merge(branch.taken);
         self.code.op(if taken { 0x03 } else { 0x04 }, 1);
         let end = self.code.jump(0xa7, -1);
-        if self.code.wide() && self.lowered_condition(expr)?.is_some() {
-            self.drop_wide_jumps(&branch.jumps);
-            self.drop_wide_jumps(&[end]);
-        }
         self.finish_scoped_locals(scoped_start)?;
         self.truncate_locals(scope);
         self.code
@@ -8881,28 +8820,12 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(crate::constant::Constant::Bool(value)) = self.constant(condition)? {
             return Ok(Some(value));
         }
-        if let Expr::And(a, b, site) | Expr::Or(a, b, site) = condition {
+        if let Expr::And(a, b, _) | Expr::Or(a, b, _) = condition {
             let and = matches!(condition, Expr::And(..));
-            return Ok(match self.lowered_operand(a, site.left)? {
-                Some(value) if value == and => self.lowered_operand(b, site.right)?,
+            return Ok(match self.lowered_condition(a)? {
+                Some(value) if value == and => self.lowered_condition(b)?,
                 decided => decided,
             });
-        }
-        if self.code.wide() {
-            match condition {
-                Expr::Unary(UnaryOp::Not, value, site) => {
-                    let value = self.lowered_operand(value, site.left)?;
-                    return Ok(value.map(|value| !value));
-                }
-                Expr::Conditional(test, yes, no, site)
-                    if self.lower_drops_arm(test, yes, no, site.start)? =>
-                {
-                    let taken = self.lowered_condition(test)? == Some(true);
-                    let arm = if taken { yes } else { no };
-                    return self.lowered_operand(arm, site.arms[usize::from(!taken)].start);
-                }
-                _ => {}
-            }
         }
         let Expr::Compare(a, op @ (Compare::Eq | Compare::Ne), b, _) = condition else {
             return Ok(None);
@@ -8922,41 +8845,6 @@ impl<'a, 'p> Context<'a, 'p> {
             (false, true) if self.lowered_literal(a)? => Some(!eq),
             _ => None,
         })
-    }
-    /// `lowered_condition` of the operand at `start`. With wide jumps it matters that javac's Lower
-    /// folds a negation in place, so that parentheses around it keep their variable type.
-    fn lowered_operand(&mut self, operand: &Expr, start: usize) -> Result<Option<bool>> {
-        if self.code.wide()
-            && let Expr::Unary(UnaryOp::Not, _, site) = operand
-            && site.operator != start
-        {
-            return Ok(match self.constant(operand)? {
-                Some(crate::constant::Constant::Bool(value)) => Some(value),
-                _ => None,
-            });
-        }
-        self.lowered_condition(operand)
-    }
-    /// Whether jumps are wide and javac's Lower keeps only one arm of the conditional at `start`.
-    fn lower_drops_arm(
-        &mut self,
-        condition: &Expr,
-        yes: &Expr,
-        no: &Expr,
-        start: usize,
-    ) -> Result<bool> {
-        if !self.code.wide() {
-            return Ok(false);
-        }
-        let Some(value) = self.lowered_operand(condition, start)? else {
-            return Ok(false);
-        };
-        let dropped = if value { no } else { yes };
-        Ok(self.classes.compiler_level < 24
-            || analyzers::declares_no_class_with_lambdas(&[Statement {
-                offset: None,
-                kind: Stmt::Eval(dropped.clone()),
-            }]))
     }
     /// Whether `expr` is a literal after javac's `Lower.access`, which replaces a constant variable
     /// with its value when a nested class reads it by simple name from an enclosing scope.
@@ -9147,7 +9035,6 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else {
                         self.finish_scoped_locals(scoped_start)?;
                         self.truncate_locals(scope);
-                        self.drop_decided_jumps(a, &first.jumps)?;
                         self.land_all(first.jumps)?;
                         self.finals.merge(first.taken);
                     }
@@ -9177,9 +9064,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.truncate_locals(scope);
                 let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
                 let end = self.code.jump(0xa7, 0);
-                if self.drop_decided_jumps(condition, &otherwise.jumps)? {
-                    self.drop_wide_jumps(&[end]);
-                }
                 self.push_outcome_bindings(&false_bindings, true);
                 self.land_all(otherwise.jumps)?;
                 self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
