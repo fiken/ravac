@@ -93,9 +93,15 @@ impl Context<'_, '_> {
         // instantiation, which only matters where the conditional can be a poly
         // expression. `isBooleanOrNumeric` also rejects type variables, which `condType` unboxes.
         let pending = matches!(context, ConditionalContext::PendingArgument);
+        let poly = matches!(
+            context,
+            ConditionalContext::PendingArgument
+                | ConditionalContext::Evidence
+                | ConditionalContext::ReturnEvidence
+        );
         let unboxed = |t: &Type| {
             match t {
-                Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) if !pending => {
+                Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) if !poly => {
                     types::unboxed(t)
                 }
                 _ => types::wrapper_primitive(t),

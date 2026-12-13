@@ -428,6 +428,8 @@ enum ConditionalContext<'a> {
     Applicability(&'a Type),
     /// A method argument typed before its target is known.
     PendingArgument,
+    /// A poly conditional typed without its target.
+    Evidence,
     StringOperand,
     /// javac's `Gen.pt` for a standalone numeric conditional.
     Coerce(&'a Type),
@@ -2460,6 +2462,9 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (ConditionalContext::AnonymousQualifier, _) => self.anonymous_qualifier(expr),
             (ConditionalContext::ReturnEvidence, _) => self.probe_return(expr),
+            (ConditionalContext::Evidence, _) => {
+                self.invocation_expr(expr, CallContext::Evidence)
+            }
             _ => self.expr(expr),
         }
     }
@@ -4515,6 +4520,11 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             (Expr::Conditional(c, y, n, offsets), CallContext::Infer) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::PendingArgument)
+            }
+            (Expr::Conditional(c, y, n, offsets), CallContext::Evidence)
+                if !infer::standalone_conditional(self, y, n) =>
+            {
+                self.conditional_value(c, y, n, Some(offsets), ConditionalContext::Evidence)
             }
             _ => self.expr(expr),
         }

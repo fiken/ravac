@@ -1229,3 +1229,25 @@ fn abrupt_for_updates_resolve_all_blank_final_writes() {
     );
     assert_eq!(errors.matches("compiler.err.var.might.be.assigned.in.loop").count(), 4);
 }
+
+#[test]
+fn constructor_arguments_keep_poly_conditionals_of_type_variables() {
+    let diagnostics = compare_diagnostics(
+        "constructor-poly-conditional",
+        &[(
+            "X.java",
+            r#"class X {
+    static class Box<T> { T t; }
+    static class R { R(long a) {} }
+    static class Q { Q(double a) {} Q(long a) {} }
+    static class S { S(long a) {} S(String a) {} }
+    static <T extends Integer> Object single(boolean c, Character k, T t) { return new R(c ? k : c ? t : null); }
+    static Object overloaded(boolean c, Character k, Box<? extends Integer> b) { return new Q(c ? k : c ? b.t : null); }
+    static Object unrelated(boolean c, Long l, Box<? extends Long> b) { return new S(c ? l : c ? b.t : null); }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("cant.apply.symbol").count(), 3);
+}

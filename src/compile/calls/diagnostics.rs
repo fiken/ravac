@@ -219,7 +219,10 @@ impl Context<'_, '_> {
                     let ty = known
                         .and_then(|types| types.get(i))
                         .cloned()
-                        .or_else(|| self.type_probe(&mut Pool::default()).expr(expr).ok());
+                        .or_else(|| match expr {
+                            Expr::Conditional(..) => self.evidence(expr),
+                            _ => self.type_probe(&mut Pool::default()).expr(expr).ok(),
+                        });
                     // javac defers a poly conditional and displays its position.
                     let display = match expr {
                         Expr::Switch(_) => {
