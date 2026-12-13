@@ -231,7 +231,7 @@ impl Context<'_, '_> {
         }
     }
 
-    fn rename_local(&mut self, index: usize, name: String) -> String {
+    pub(super) fn rename_local(&mut self, index: usize, name: String) -> String {
         let old = std::mem::replace(&mut self.locals[index].0, name);
         if self.virtual_locals.get(&old) == Some(&index) {
             self.virtual_locals.remove(&old);

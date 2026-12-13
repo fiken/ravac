@@ -1581,10 +1581,13 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if self.class.has_instance_initializers() {
             self.code.record_accessors = Some(Vec::new());
             let start = self.code.annotation_counts();
-            let names: Vec<_> = self.locals[1..]
-                .iter_mut()
-                .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
-                .collect();
+            // Reserved slots keep their names: frames record unassigned bindings as `top`.
+            let mut hidden = vec![];
+            for i in 1..self.locals.len() {
+                if !self.reserved_slot(i) {
+                    hidden.push((i, self.rename_local(i, format!("<constructor:{i}>"))));
+                }
+            }
             let mut blocks = self.class.initializer_blocks.iter().peekable();
             for index in 0..=self.class.fields.len() {
                 while let Some(block) = blocks.next_if(|b| b.before_field == index) {
@@ -1614,8 +1617,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             *initializer_annotations = Some((start, self.code.annotation_counts()));
-            for ((name, _), original) in self.locals[1..].iter_mut().zip(names) {
-                *name = original;
+            for (i, name) in hidden {
+                self.rename_local(i, name);
             }
         }
         Ok(Some(body))
