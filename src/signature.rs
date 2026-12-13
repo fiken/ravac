@@ -335,6 +335,27 @@ impl ParameterResolver<'_, '_> {
     }
 }
 
+/// The types a method signature mentions: type parameter bounds, parameters and the result.
+pub(crate) fn mentioned_types(signature: &str) -> Vec<Type> {
+    let mut types = vec![];
+    let mut rest = signature;
+    if let Some((parameters, tail)) = formals(signature) {
+        for mut bound in parameters.into_iter().flat_map(|(_, bounds)| bounds) {
+            types.extend(read_placeholders(&mut bound));
+        }
+        rest = tail;
+    }
+    rest = rest.strip_prefix('(').unwrap_or(rest);
+    while !rest.is_empty() && !rest.starts_with('^') {
+        rest = rest.strip_prefix(')').unwrap_or(rest);
+        match read_placeholders(&mut rest) {
+            Some(ty) => types.push(ty),
+            None => break,
+        }
+    }
+    types
+}
+
 pub(crate) fn warning_parameters(signature: &str) -> Option<(String, Vec<Type>)> {
     let (prefix, signature) = if let Some((vars, rest)) = formals(signature) {
         (

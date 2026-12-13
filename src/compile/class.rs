@@ -32,17 +32,10 @@ fn lint_equals(class: &Class, supers: &[&Class], classes: &Classes<'_>) {
     {
         return;
     }
-    let owner = if class.anonymous.is_some() {
-        class.name.replace('/', ".")
-    } else if let Some(local) = &class.local {
-        local.name.clone()
-    } else {
-        classes.qualified_name(&class.name)
-    };
     classes.warnings.borrow_mut().push(crate::lint::Warning {
         offset: site.declaration,
         kind: crate::lint::WarningKind::EqualsWithoutHash {
-            owner,
+            owner: class.name.clone(),
             anonymous: class.anonymous.is_some(),
             end: site.end,
         },

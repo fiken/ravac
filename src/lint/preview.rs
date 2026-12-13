@@ -49,9 +49,29 @@ pub(super) fn historical_api(
     match reflective(classes, annotations, owner) {
         Some(true) => classes.warnings.borrow_mut().push(super::Warning {
             offset,
-            kind: super::WarningKind::ReflectivePreview(symbol()),
+            kind: super::WarningKind::ReflectivePreview(symbol(), false),
         }),
         Some(false) => classes.preview_errors.borrow_mut().push((offset, symbol())),
+        None => {}
+    }
+}
+
+/// `historical_api` for a class, which the warning names when it is printed.
+pub(super) fn historical_class(
+    classes: &crate::classpath::Classes<'_>,
+    class: &crate::syntax::Class,
+    offset: Option<usize>,
+) {
+    let Some(offset) = offset else { return };
+    match reflective(classes, &class.annotations, &class.name) {
+        Some(true) => classes.warnings.borrow_mut().push(super::Warning {
+            offset,
+            kind: super::WarningKind::ReflectivePreview(class.name.clone(), true),
+        }),
+        Some(false) => {
+            let symbol = classes.qualified_name(&class.name);
+            classes.preview_errors.borrow_mut().push((offset, symbol));
+        }
         None => {}
     }
 }

@@ -628,3 +628,550 @@ class Historical {
         "compiler.warn.restricted.method: java.lang.foreign.MemorySegment, reinterpret(long)"
     ));
 }
+
+/// Compares ordinary diagnostics, where javac prints a class by its simple name unless the message
+/// has two classes of that name. Drops javac's type-variable explanations, which ravac does not
+/// print for warnings.
+fn compare_plain(name: &str, sources: &[(&str, &str)], flags: &[&str]) -> String {
+    let w = Workspace::new(name);
+    for (path, source) in sources {
+        let file = w.0.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, source).unwrap();
+    }
+    let run = |mut compiler: std::process::Command| {
+        let output = compiler
+            .current_dir(&w.0)
+            .args(["-d", "out"])
+            .args(flags)
+            .args(sources.iter().map(|(path, _)| path))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{text}");
+        let mut explained = false;
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            explained = line.starts_with("  where ") || explained && line.starts_with("    ");
+            if !explained {
+                lines.push(line);
+            }
+        }
+        lines.join("\n")
+    };
+    let reference = run(jdk("javac"));
+    assert_eq!(run(ravac()), reference, "{name} {flags:?}");
+    reference
+}
+
+#[test]
+fn plain_deprecation_warnings_print_classes_like_javac() {
+    let sources = [
+        (
+            "U.java",
+            r#"@Deprecated public class U {
+    @Deprecated public int uf;
+    @Deprecated public void um(U u) {}
+}"#,
+        ),
+        (
+            "Use.java",
+            r#"import p.Lib;
+public class Use {
+    void members(Lib l, q.Lib ql, U u) throws Throwable {
+        int x = Lib.F;
+        new Lib();
+        new Lib(null, null);
+        l.m();
+        l.gen(null, null);
+        l.ret(null);
+        l.two(null, null);
+        l.list(null, null, null);
+        l.entry(null);
+        l.self(null);
+        l.takes(null, null, null);
+        l.gone();
+        Object e = Lib.E.A;
+        ql.m(null);
+        new q.Lib(l);
+        u.um(null);
+        x = u.uf;
+        Thread.currentThread().stop();
+        new java.util.Date(1, 2, 3);
+        Runtime.getRuntime().runFinalization();
+    }
+    void nested(Lib l, Lib.Nested n, Lib.Inner i, Lib.Inner.Deep d, q.Lib.Date qd, Lib.I li) {
+        new Lib.Built();
+        n.nm();
+        int x = Lib.Nested.NF;
+        l.new Made(null);
+        i.im();
+        x = i.inf;
+        d.dm();
+        new q.Lib.Date(null);
+        qd.dm(null);
+        new V.N(null);
+        li.im();
+        Object o = new Lib.Gone();
+    }
+    Object types(Object o) {
+        if (o instanceof java.security.AccessController) return (sun.misc.Unsafe) o;
+        return null;
+    }
+}
+class Over extends Lib {
+    Over() { super(null, null); }
+    public void m() {}
+    public void gone() {}
+}
+class OverI implements Lib.I { public void im() {} }"#,
+        ),
+        (
+            "V.java",
+            r#"public class V {
+    U field;
+    public static class N { @Deprecated public N(U u) {} }
+}"#,
+        ),
+        (
+            "p/Lib.java",
+            r#"package p;
+import java.util.*;
+public class Lib {
+    @Deprecated public static int F;
+    @Deprecated public Lib() {}
+    @Deprecated public Lib(List<String> l, int[] a, String... s) {}
+    @Deprecated public void m() {}
+    @Deprecated public void gen(Map<String, ? extends List<Integer>> m, int[][] a, Object... o) {}
+    @Deprecated public java.util.Date ret(java.sql.Date d) { return null; }
+    @Deprecated public void two(java.util.Date a, java.sql.Date b) {}
+    @Deprecated public void list(List a, java.awt.List b, List<java.awt.List> c) {}
+    @Deprecated public void entry(Map.Entry<String, String> e) {}
+    @Deprecated public void self(q.Lib other) {}
+    @Deprecated public void takes(Inner i, Nested n, Inner.Deep d) {}
+    @Deprecated(forRemoval = true) public void gone() {}
+    @Deprecated public static class Nested {
+        @Deprecated public static int NF;
+        @Deprecated public void nm() {}
+    }
+    public static class Built { @Deprecated public Built() {} }
+    public class Made { @Deprecated public Made(Map.Entry<String, Made> e) {} }
+    @Deprecated public class Inner {
+        @Deprecated public int inf;
+        @Deprecated public void im() {}
+        public class Deep {
+            @Deprecated public Deep() {}
+            @Deprecated public void dm() {}
+        }
+    }
+    @Deprecated(forRemoval = true) public static class Gone {}
+    @Deprecated public interface I { @Deprecated void im(); }
+    public enum E { @Deprecated A, B }
+}"#,
+        ),
+        (
+            "q/Lib.java",
+            r#"package q;
+public class Lib {
+    public Lib() {}
+    @Deprecated public Lib(p.Lib l) {}
+    @Deprecated public void m(p.Lib l) {}
+    public static class Date {
+        @Deprecated public Date(java.util.Date d) {}
+        @Deprecated public void dm(java.util.Date d) {}
+    }
+}"#,
+        ),
+    ];
+    let all = compare_plain(
+        "plain_deprecation",
+        &sources,
+        &["--release", "21", "-Xlint:deprecation"],
+    );
+    for expected in [
+        "[removal] stop() in Thread has",
+        "[deprecation] Date(int,int,int) in Date has",
+        "[deprecation] two(java.util.Date,java.sql.Date) in Lib has",
+        "[deprecation] self(q.Lib) in p.Lib has",
+        "[deprecation] Lib.Made(Entry<String,Lib.Made>) in Lib.Made has",
+        "[deprecation] Nested in Lib has",
+        "[deprecation] U in unnamed package has",
+        "[removal] AccessController in java.security has",
+        "warning: Unsafe is internal proprietary API",
+    ] {
+        assert!(all.contains(expected), "{expected}\n{all}");
+    }
+    let default = compare_plain("plain_removal", &sources, &["--release", "21"]);
+    assert!(default.contains("[removal] gone() in Lib has"), "{default}");
+    assert!(default.contains("Note: Some input files use or override a deprecated API."));
+    assert!(!default.contains("[deprecation]"), "{default}");
+
+    let generic = compare_plain(
+        "plain_deprecation_generic",
+        &[
+            (
+                "p/G.java",
+                r#"package p;
+import java.util.*;
+public class G<T> {
+    @Deprecated public G(T t) {}
+    @Deprecated public <X> G(T t, X x) {}
+    @Deprecated public void gm(T t) {}
+    @Deprecated public <S extends Comparable<S>> S tv(S s, List<? super S> l, T t) { return s; }
+    @Deprecated public static <A, B extends List<A>> void st(A a, B b) {}
+    @Deprecated public static <D extends java.sql.Date> void bound(D d, java.util.Date other) {}
+    @Deprecated public static <Date> void named(Date d, java.util.Date other) {}
+}"#,
+            ),
+            (
+                "q/Use.java",
+                r#"package q;
+import p.G;
+class Use {
+    void m(G<String> g) {
+        new G<String>("");
+        new G<>("");
+        new G<>("", 1);
+        new G<String>("", 1);
+        g.gm("");
+        g.tv("", null, null);
+        G.st(null, null);
+        G.bound(null, null);
+        G.named(null, null);
+    }
+}"#,
+            ),
+        ],
+        &["--release", "21", "-Xlint:deprecation"],
+    );
+    assert!(generic.contains("<D>bound(D,java.util.Date) in G has"), "{generic}");
+}
+
+#[test]
+fn plain_lint_warnings_print_classes_like_javac() {
+    let old = common::javac_major() < 22;
+    let cases: &[(&str, &[&str], bool, &[(&str, &str)])] = &[
+        (
+            "static",
+            &["-Xlint:static"],
+            true,
+            &[
+                (
+                    "p/S.java",
+                    r#"package p;
+public class S {
+    public static int sf;
+    public static void sm() {}
+    public static class N { public static int nf; public static void nm() {} }
+    public class In { public static final int IF = 1; }
+}"#,
+                ),
+                (
+                    "p/T.java",
+                    r#"package p;
+class T {
+    void m(S s, S.N n, S.In in) {
+        int a = s.sf;
+        s.sm();
+        a = n.nf;
+        n.nm();
+        a = in.IF;
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "try",
+            &["-Xlint:try"],
+            true,
+            &[
+                (
+                    "p/T.java",
+                    r#"package p;
+class T {
+    static class R implements AutoCloseable { public void close() throws InterruptedException {} }
+    class In implements AutoCloseable { public void close() throws InterruptedException {} }
+    void m() throws Exception {
+        try (R r = new R()) { r.hashCode(); }
+        try (In in = new In()) { in.hashCode(); }
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "cast",
+            &["-Xlint:cast"],
+            true,
+            &[
+                (
+                    "p/T.java",
+                    r#"package p;
+import java.util.*;
+class T {
+    class In {}
+    void m(String s, Map.Entry<String, String> e, In in, Map<java.util.Date, java.sql.Date> dates) {
+        Object o = (String) s;
+        o = (Map.Entry<String, String>) e;
+        o = (In) in;
+        o = (Map<java.util.Date, java.sql.Date>) dates;
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "rawtypes",
+            &["-Xlint:rawtypes"],
+            true,
+            &[
+                (
+                    "p/A.java",
+                    r#"package p;
+import java.util.*;
+public class A {
+    public class Inner<X> { public class Deep<Y> {} }
+    static class Outer<T> { class Member {} }
+    void m(List l, Map.Entry e, Inner i, Inner.Deep d, Outer.Member m) {}
+}"#,
+                ),
+            ],
+        ),
+        (
+            "unchecked",
+            &["-Xlint:unchecked"],
+            true,
+            &[
+                (
+                    "p/A.java",
+                    r#"package p;
+import java.util.*;
+public class A {
+    public static class Date {}
+    public class Inner<X> {}
+    static class G<T> {
+        static class Date {}
+        G(List<String> l) {}
+        void raw(java.util.Date d, Date d2) {}
+    }
+    static void heap(Map.Entry<String, java.util.Date>... l) {}
+    static void same(List<java.sql.Date> l, Map.Entry<String, java.util.Date> e) {}
+    static void plain(List<String> l) {}
+    @SuppressWarnings("rawtypes")
+    void m(Map rm, List rl, Inner ri, Map.Entry re, G g) {
+        Map<java.util.Date, java.sql.Date> m = rm;
+        Map<java.util.Date, Date> m2 = rm;
+        List<Map.Entry<String, Date>> l = rl;
+        Inner<String> is = ri;
+        m = (Map<java.util.Date, java.sql.Date>) (Object) rm;
+        same(rl, re);
+        plain(rl);
+        new G<String>(rl);
+        g.raw(null, null);
+        heap(re, re);
+    }
+}"#,
+                ),
+                (
+                    "p/Ovr.java",
+                    r#"package p;
+import java.util.*;
+class Ovr {
+    static class Base { List<String> m() { return null; } Map.Entry<String, String> e() { return null; } }
+    @SuppressWarnings("rawtypes")
+    static class Derived extends Base { List m() { return null; } Map.Entry e() { return null; } }
+    interface Source<T extends java.io.IOException> { void read() throws T; }
+    static abstract class Reader<T extends java.io.IOException> implements Source<T> {
+        public void read() throws java.io.IOException {}
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "overrides",
+            &["-Xlint:overrides"],
+            true,
+            &[
+                (
+                    "p/Eq.java",
+                    r#"package p;
+public class Eq {
+    static class Nested { public boolean equals(Object o) { return true; } }
+    class Inner { public boolean equals(Object o) { return true; } }
+    void m() {
+        class Local { public boolean equals(Object o) { return true; } }
+        Object o = new Object() { public boolean equals(Object o) { return true; } };
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "overloads",
+            &["-Xlint:overloads"],
+            true,
+            &[
+                (
+                    "p/Ov.java",
+                    r#"package p;
+import java.util.*;
+public class Ov {
+    static class Date {}
+    interface F1 { void a(Date s); }
+    interface F2 { void b(java.util.Date s); }
+    void ov(F1 f, Map.Entry<String, Date> e) {}
+    void ov(F2 f, Map.Entry<String, Date> e) {}
+    class In { void in(F1 f, java.util.Date d) {} void in(F2 f, java.util.Date d) {} }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "serial",
+            &["-Xlint:serial"],
+            true,
+            &[
+                (
+                    "p/Ser.java",
+                    r#"package p;
+import java.io.*;
+import java.util.*;
+public class Ser implements Serializable {
+    static class NoArg { private NoArg() {} NoArg(int i) {} }
+    static class Sub extends NoArg implements Serializable {
+        private static final long serialVersionUID = 1;
+        Sub() { super(1); }
+    }
+    static class Date {}
+    static class ObjectInputStream {}
+    static class N implements Serializable {
+        static final long serialVersionUID = 1;
+        Date[] dates;
+        Map.Entry<String, String>[] entries;
+        private int writeObject(ObjectOutputStream o) { return 0; }
+        private void readObject(ObjectInputStream i) {}
+        private Map.Entry<String, String> readResolve() throws java.util.concurrent.TimeoutException { return null; }
+        private Date writeReplace() throws Exception { return null; }
+    }
+    class In implements Serializable { long serialVersionUID = 2; }
+    void local() { class Loc implements Serializable { static final int serialVersionUID = 2; } }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "varargs",
+            &["-Xlint:varargs"],
+            true,
+            &[
+                (
+                    "p/V.java",
+                    r#"package p;
+import java.io.*;
+import java.util.*;
+public class V {
+    static class Date {}
+    static void objects(Object... o) {}
+    static void dates(Date... o) {}
+    @SafeVarargs static void strings(String... s) {}
+    @SafeVarargs static void entries(Map.Entry<?, ?>... s) {}
+    @SafeVarargs static void nested(Date... s) {}
+    void m(boolean b) {
+        objects(null);
+        dates(null);
+        try {
+            if (b) throw new FileNotFoundException(); else throw new EOFException();
+        } catch (FileNotFoundException | EOFException e) {
+        } catch (IOException e) {
+        }
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "auxiliary",
+            &["-Xlint:auxiliaryclass"],
+            old,
+            &[
+                (
+                    "p/A.java",
+                    r#"package p;
+public class A {}
+class Aux { static class Nested {} }"#,
+                ),
+                (
+                    "q/B.java",
+                    r#"package q;
+class Aux {}"#,
+                ),
+                (
+                    "p/C.java",
+                    r#"package p;
+class C { Aux a; Aux.Nested n; }"#,
+                ),
+            ],
+        ),
+        (
+            "access",
+            &["-Xlint:serial", "-XDwarnOnAccessToMembers"],
+            old,
+            &[
+                (
+                    "SA.java",
+                    r#"import java.io.Serializable;
+import java.util.*;
+public class SA implements Serializable {
+    private static final long serialVersionUID = 1;
+    static class P {
+        static int pf;
+        P(Map.Entry<String, String> s) {}
+        static void sm(Map.Entry<String, String> e, java.util.Date d, java.sql.Date s) {}
+        class Q {
+            Q(Map.Entry<String, String> s) {}
+            void qm(List<String> l, Map.Entry<String, String> e) {}
+        }
+    }
+    public void m() {
+        P.sm(null, null, null);
+        P p = new P(null);
+        int x = P.pf;
+        P.Q q = p.new Q(null);
+        q.qm(null, null);
+    }
+}"#,
+                ),
+            ],
+        ),
+        (
+            "restricted",
+            &["-Xlint:restricted"],
+            !old,
+            &[
+                (
+                    "R.java",
+                    r#"import java.lang.foreign.*;
+public class R {
+    void m(ModuleLayer.Controller c, Module mod, Linker l, SymbolLookup s) throws Throwable {
+        System.load("x");
+        Runtime.getRuntime().load("z");
+        c.enableNativeAccess(mod);
+        l.downcallHandle(null, null);
+        SymbolLookup.libraryLookup("a", null);
+        MemorySegment ms = null; ms.reinterpret(10);
+        AddressLayout al = null; al.withTargetLayout(null);
+    }
+}"#,
+                ),
+            ],
+        ),
+    ];
+    for (name, flags, enabled, sources) in cases {
+        if *enabled {
+            let diagnostics = compare_plain(&format!("plain_{name}"), sources, flags);
+            assert!(diagnostics.contains("warning: "), "{name}\n{diagnostics}");
+        }
+    }
+}

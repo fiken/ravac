@@ -244,7 +244,8 @@ pub(crate) enum WarningKind {
         method: usize,
         order: usize,
     },
-    ReflectivePreview(String),
+    /// A reflective preview API as printed, or with the flag the binary name of a class.
+    ReflectivePreview(String, bool),
     PrimitivePattern {
         order: usize,
         conversion: bool,
@@ -450,7 +451,7 @@ impl SourceWarnings {
     pub fn reflective_preview(&mut self, offset: usize, symbol: String) {
         self.events.push(Warning {
             offset,
-            kind: WarningKind::ReflectivePreview(symbol),
+            kind: WarningKind::ReflectivePreview(symbol, false),
         });
     }
 
@@ -648,6 +649,41 @@ impl Category {
 }
 
 impl WarningKind {
+    /// The classes of the message's arguments, as javac's rich formatter collects them.
+    pub(crate) fn names(&self, classes: &Classes<'_>) -> crate::diagnostics::names::SimpleNames {
+        let mut names = crate::diagnostics::names::SimpleNames::new(true);
+        match self {
+            Self::InterruptedClose(ty, _)
+            | Self::RedundantCast(ty, _)
+            | Self::InexactVarargs(ty, _)
+            | Self::RedundantSafeVarargs(ty)
+            | Self::Array(ty, _)
+            | Self::Varargs(ty, _) => names.add(classes, ty),
+            Self::Cast(source, target, _) | Self::Assignment(source, target, _) => {
+                names.add(classes, source);
+                names.add(classes, target);
+            }
+            Self::UnreachableCatch(types) => types.iter().for_each(|ty| names.add(classes, ty)),
+            Self::RawCall { owner, params, .. } => {
+                names.add_class(classes, owner);
+                params.iter().for_each(|ty| names.add(classes, ty));
+            }
+            Self::UncheckedCall {
+                formals,
+                actuals,
+                owner,
+                ..
+            } => {
+                names.add_class(classes, owner);
+                for ty in formals.iter().chain(actuals) {
+                    names.add(classes, ty);
+                }
+            }
+            _ => {}
+        }
+        names
+    }
+
     fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
         let basic = |category, key: &str| {
             Some(warn(
@@ -657,11 +693,23 @@ impl WarningKind {
                 &[],
             ))
         };
+        // javac's rich formatter prints a class by its simple name unless the message has another
+        // class of that name.
+        let names = (!raw).then(|| self.names(classes));
+        let class_name = |binary: &str| match &names {
+            Some(names) => names.display(classes, binary),
+            None => classes.qualified_name(binary),
+        };
         let mut printer = TypePrinter::new(classes);
+        if let Some(names) = &names {
+            printer = printer.names(names);
+        }
         let (source, target, key) = match self {
             Self::UncheckedNote(_) => return None,
             Self::Unchecked(rendered) => return Some(rendered.text.clone()),
             Self::Proprietary(name) => {
+                // javac's rich formatter prints a class symbol by its simple name.
+                let name = if raw { name } else { name.rsplit('.').next()? };
                 return Some(warn(raw, None, "compiler.warn.sun.proprietary", &[&name]));
             }
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
@@ -679,7 +727,12 @@ impl WarningKind {
                 let method = owner.methods.get(*method)?;
                 return Some(api::restricted_message(classes, owner, method, raw));
             }
-            Self::ReflectivePreview(symbol) => {
+            Self::ReflectivePreview(symbol, class) => {
+                let symbol = if *class {
+                    &class_name(symbol)
+                } else {
+                    symbol
+                };
                 return Some(preview::reflective_message(symbol, raw));
             }
             Self::IdentityExpected { .. } => {
@@ -743,7 +796,7 @@ impl WarningKind {
                 return basic("finally", "finally.cannot.complete");
             }
             Self::DivisionByZero => return basic("divzero", "div.zero"),
-            Self::Deprecated(usage) => return Some(usage.message(raw)),
+            Self::Deprecated(usage) => return usage.message(classes, raw),
             Self::IneffectiveDeprecated(kind) => {
                 return Some(warn(
                     raw,
@@ -780,9 +833,10 @@ impl WarningKind {
                 owner, anonymous, ..
             } => {
                 let owner = if *anonymous {
-                    crate::messages::diag!(raw, "compiler.misc.anonymous.class", owner)
+                    let name = owner.replace('/', ".");
+                    crate::messages::diag!(raw, "compiler.misc.anonymous.class", name)
                 } else {
-                    owner.clone()
+                    class_name(owner)
                 };
                 return Some(warn(
                     raw,
@@ -802,7 +856,7 @@ impl WarningKind {
             }
             Self::Serial(warning) => return Some(warning.message(raw)),
             Self::UnreachableCatch(types) => {
-                let names = crate::diagnostics::print_types(classes, types);
+                let names = printer.print_types(types);
                 let suffix = if types.len() > 1 { ".1" } else { "" };
                 return Some(warn(
                     raw,
@@ -861,7 +915,7 @@ impl WarningKind {
                     raw,
                     None,
                     "compiler.warn.auxiliary.class.accessed.from.outside.of.its.source.file",
-                    &[class, &file],
+                    &[&class_name(class), &file],
                 ));
             }
             Self::LossyConversion(from, to) => {
@@ -892,7 +946,7 @@ impl WarningKind {
                 ));
             }
             Self::StaticByExpression(kind, owner) => {
-                let owner = owner.as_deref().map(|o| classes.qualified_name(o));
+                let owner = owner.as_deref().map(class_name);
                 let kind = crate::messages::kind(raw, kind);
                 return Some(match owner {
                     Some(owner) => warn(
@@ -959,7 +1013,7 @@ impl WarningKind {
                 varargs,
                 ..
             } => {
-                let owner = classes.qualified_name(owner);
+                let owner = class_name(owner);
                 let name = if name == "<init>" {
                     owner.as_str()
                 } else {
@@ -1019,12 +1073,7 @@ impl WarningKind {
                 let owner = if anonymous {
                     crate::diagnostics::anonymous_class_name(owner, raw)
                 } else {
-                    classes.qualified_name(owner)
-                };
-                let name = if name == "<init>" && !raw {
-                    owner.rsplit('.').next().unwrap_or(&owner).to_owned()
-                } else {
-                    name.clone()
+                    class_name(owner)
                 };
                 return Some(warn(
                     raw,
@@ -1257,7 +1306,7 @@ impl Lint {
                     }
                     WarningKind::LossyConversion(..) => Category::LossyConversions,
                     WarningKind::AuxiliaryClass(..) => Category::AuxiliaryClass,
-                    WarningKind::ReflectivePreview(_) | WarningKind::PrimitivePattern { .. } => {
+                    WarningKind::ReflectivePreview(..) | WarningKind::PrimitivePattern { .. } => {
                         Category::Preview
                     }
                     WarningKind::RestrictedMethod { .. } => Category::Restricted,
@@ -1331,7 +1380,7 @@ impl Lint {
                         continue;
                     }
                 }
-                if matches!(event.kind, WarningKind::ReflectivePreview(_))
+                if matches!(event.kind, WarningKind::ReflectivePreview(..))
                     && !self.report_reflective_preview(
                         &paths[i],
                         classes.source_level,

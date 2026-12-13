@@ -59,19 +59,19 @@ impl AccessScope {
         raw: bool,
     ) {
         self.check(classes, owner, method.flags, false, offset, || {
+            if !raw {
+                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                names.add_method(classes, owner, method);
+                return crate::diagnostics::simple_method_symbol(
+                    classes, owner, method, false, &names,
+                );
+            }
             let name = if method.name == "<init>" {
-                if raw {
-                    &classes.qualified_name(&owner.name)
-                } else {
-                    owner
-                        .member_name
-                        .as_deref()
-                        .unwrap_or_else(|| owner.name.rsplit('/').next().unwrap())
-                }
+                &classes.qualified_name(&owner.name)
             } else {
                 &method.name
             };
-            crate::diagnostics::display_method_symbol(classes, method, name, raw)
+            crate::diagnostics::method_symbol(classes, method, name)
         });
     }
 
@@ -209,8 +209,7 @@ pub(crate) fn check(
     if ordinary {
         check.constructor()?;
         if !class.fields.iter().any(|f| f.name == "serialVersionUID") {
-            let name = check.class_name();
-            check.warn("missing.SVUID", &[&name]);
+            check.warn_symbols("missing.SVUID", &[Argument::Class(&class.name)]);
         }
     }
     let check_fields = ordinary
@@ -236,17 +235,53 @@ pub(crate) fn check(
     Ok(())
 }
 
+/// A warning argument. The plain text names classes and types as javac's rich formatter does.
+enum Argument<'a> {
+    Text(&'a str),
+    Class(&'a str),
+    Type(&'a Type),
+}
+
 impl Checker<'_> {
-    fn class_name(&self) -> String {
-        self.class
-            .local
-            .as_ref()
-            .map(|local| local.name.clone())
-            .unwrap_or_else(|| self.classes.qualified_name(&self.class.name))
+    fn warn_symbols(&mut self, key: &'static str, arguments: &[Argument<'_>]) {
+        let mut names = crate::diagnostics::names::SimpleNames::new(true);
+        for argument in arguments {
+            match argument {
+                Argument::Text(_) => {}
+                Argument::Class(class) => names.add_class(self.classes, class),
+                Argument::Type(ty) => names.add(self.classes, ty),
+            }
+        }
+        let print = |plain: bool| -> Vec<String> {
+            let mut printer = TypePrinter::new(self.classes);
+            if plain {
+                printer = printer.names(&names);
+            }
+            arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Text(text) => (*text).to_owned(),
+                    Argument::Class(class) if plain => names.display(self.classes, class),
+                    Argument::Class(class) => self.classes.qualified_name(class),
+                    Argument::Type(ty) => printer.print(ty),
+                })
+                .collect()
+        };
+        self.push(self.member, key, &print(false), &print(true));
     }
 
     fn warn_at(&mut self, offset: usize, key: &'static str, arguments: &[&str]) {
-        let args: Vec<&dyn std::fmt::Display> = arguments.iter().map(|a| a as _).collect();
+        self.push(offset, key, arguments, arguments);
+    }
+
+    fn push<T: std::borrow::Borrow<str> + std::fmt::Display>(
+        &mut self,
+        offset: usize,
+        key: &'static str,
+        arguments: &[T],
+        plain: &[T],
+    ) {
+        let args: Vec<&dyn std::fmt::Display> = plain.iter().map(|a| a as _).collect();
         let description = crate::messages::message(&format!("compiler.warn.{key}"), &args);
         self.events.push(Warning {
             offset,
@@ -305,8 +340,8 @@ impl Checker<'_> {
             if element == ty {
                 self.warn("non.serializable.instance.field", &[]);
             } else {
-                let name = TypePrinter::new(self.classes).print(element);
-                self.warn("non.serializable.instance.field.array", &[&name]);
+                let key = "non.serializable.instance.field.array";
+                self.warn_symbols(key, &[Argument::Type(element)]);
             }
         }
         Ok(())
@@ -352,15 +387,15 @@ impl Checker<'_> {
         if self.class.flags & ENUM != 0 {
             self.warn("ineffectual.serial.field.enum", &[name]);
         } else if name == "serialVersionUID" {
-            let owner = self.class_name();
+            let owner = [Argument::Class(&self.class.name)];
             if field.flags & (STATIC | FINAL) != STATIC | FINAL {
-                self.warn("improper.SVUID", &[&owner]);
+                self.warn_symbols("improper.SVUID", &owner);
             }
             if field.ty != Type::Long {
-                self.warn("long.SVUID", &[&owner]);
+                self.warn_symbols("long.SVUID", &owner);
             }
             if field.constant.get().is_none() && !self.literal_constant(field) {
-                self.warn("constant.SVUID", &[&owner]);
+                self.warn_symbols("constant.SVUID", &owner);
             }
         } else if self.class.flags & INTERFACE != 0 {
             self.warn("ineffectual.serial.field.interface", &[]);
@@ -450,20 +485,27 @@ impl Checker<'_> {
             Type::Void
         };
         if m.ret != ret {
-            let mut types = TypePrinter::new(self.classes);
-            let (actual, expected) = (types.print(&m.ret), types.print(&ret));
-            self.warn(
+            self.warn_symbols(
                 "serial.method.unexpected.return.type",
-                &[name, &actual, &expected],
+                &[
+                    Argument::Text(name),
+                    Argument::Type(&m.ret),
+                    Argument::Type(&ret),
+                ],
             );
         }
         if let Some(expected) = stream {
             match m.params.as_slice() {
                 [(_, ty)] if *ty == Type::Object(expected.into()) => {}
                 [(_, ty)] => {
-                    let actual = TypePrinter::new(self.classes).print(ty);
-                    let expected = self.classes.qualified_name(expected);
-                    self.warn("serial.method.parameter.type", &[name, &expected, &actual]);
+                    self.warn_symbols(
+                        "serial.method.parameter.type",
+                        &[
+                            Argument::Text(name),
+                            Argument::Class(expected),
+                            Argument::Type(ty),
+                        ],
+                    );
                 }
                 args => self.warn("serial.method.one.arg", &[name, &args.len().to_string()]),
             }
@@ -492,8 +534,9 @@ impl Checker<'_> {
             if !permitted {
                 let exception = signature
                     .and_then(|s| s.strip_prefix('T')?.strip_suffix(';'))
-                    .map_or_else(|| self.classes.qualified_name(ty), str::to_owned);
-                self.warn("serial.method.unexpected.exception", &[name, &exception]);
+                    .map_or(Argument::Class(ty), Argument::Text);
+                let key = "serial.method.unexpected.exception";
+                self.warn_symbols(key, &[Argument::Text(name), exception]);
             }
         }
         if self.external && !returns_object {

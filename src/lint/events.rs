@@ -38,7 +38,7 @@ impl Reader<'_> {
         Some(self.number()?.checked_sub(1))
     }
 
-    fn byte(&mut self) -> Option<u8> {
+    pub(super) fn byte(&mut self) -> Option<u8> {
         let (&head, rest) = self.0.split_first()?;
         self.0 = rest;
         Some(head)
@@ -118,7 +118,12 @@ pub(crate) fn encode(
             }
             WarningKind::RedundantSafeVarargs(ty) => {
                 out.0.push(20);
-                out.text(&crate::diagnostics::TypePrinter::new(classes).print(ty));
+                let names = event.kind.names(classes);
+                out.text(
+                    &crate::diagnostics::TypePrinter::new(classes)
+                        .names(&names)
+                        .print(ty),
+                );
                 continue;
             }
             WarningKind::Serial(diagnostic) => {

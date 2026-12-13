@@ -165,7 +165,24 @@ impl SimpleNames {
             })
     }
 
-    fn add_class(&mut self, classes: &Classes<'_>, binary: &str) {
+    /// The classes javac collects from a method symbol: its owner and those of its type.
+    pub fn add_method(
+        &mut self,
+        classes: &Classes<'_>,
+        owner: &crate::syntax::Class,
+        method: &crate::syntax::Method,
+    ) {
+        self.add_class(classes, &owner.name);
+        for ty in method.params.iter().map(|(_, t)| t).chain([&method.ret]) {
+            self.add(classes, ty);
+        }
+        let signature = method.binary_signature.as_deref();
+        for ty in signature.map(crate::signature::mentioned_types).unwrap_or_default() {
+            self.add(classes, &ty);
+        }
+    }
+
+    pub fn add_class(&mut self, classes: &Classes<'_>, binary: &str) {
         let short = classes.display_name(binary, false);
         self.record(short.rsplit('.').next().unwrap(), binary);
         if let Some((owner, _)) = enclosing_instance(classes, binary) {

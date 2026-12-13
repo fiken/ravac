@@ -52,10 +52,50 @@ impl OverrideProblem {
         raw: bool,
         label: Option<&str>,
     ) -> String {
-        let owner = label.map_or_else(|| class_label(classes, m.owner, raw), str::to_owned);
+        // A warning's plain text names classes as javac's rich formatter does.
+        let plain = !raw
+            && matches!(
+                self,
+                Self::Varargs | Self::UncheckedReturn | Self::UncheckedThrows(_)
+            );
+        let mut names = crate::diagnostics::names::SimpleNames::new(plain);
+        if plain {
+            names.add_method(classes, m.owner, m.method);
+            names.add_method(classes, p.owner, p.method);
+            if let Some((a, b)) = m
+                .signature(classes, receiver)
+                .zip(p.signature(classes, receiver))
+            {
+                match self {
+                    Self::UncheckedReturn => {
+                        names.add(classes, &a.result);
+                        names.add(classes, &b.result);
+                    }
+                    Self::UncheckedThrows(_) => {
+                        if let Some((t, _)) = incompatible_throws(classes, &a.throws, &b.throws) {
+                            names.add(classes, t);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let symbol = |member: &Member<'_>| {
+            if plain {
+                let (owner, method) = (member.owner, member.method);
+                crate::diagnostics::simple_method_symbol(classes, owner, method, false, &names)
+            } else {
+                symbol(classes, member.method)
+            }
+        };
+        let owner = match label {
+            Some(label) => label.to_owned(),
+            None if plain && m.owner.anonymous.is_none() => names.display(classes, &m.owner.name),
+            None => class_label(classes, m.owner, raw),
+        };
         let interface = label.is_none() && m.owner.flags & INTERFACE != 0;
-        let other = classes.qualified_name(&p.owner.name);
-        let name = symbol(classes, m.method);
+        let other = names.display(classes, &p.owner.name);
+        let name = symbol(m);
         if matches!(self, Self::DefaultObject) {
             return if raw {
                 format!(
@@ -67,25 +107,28 @@ impl OverrideProblem {
             };
         }
         if matches!(self, Self::Varargs) {
-            let prior = symbol(classes, p.method);
-            let (relation, verb) = if p.owner.flags & INTERFACE == 0 {
-                ("override", "overrides")
+            let prior = symbol(p);
+            let relation = if p.owner.flags & INTERFACE == 0 {
+                "override"
             } else if !interface {
-                ("implement", "implements")
+                "implement"
             } else {
-                ("clash.with", "clashes with")
+                "clash.with"
             };
-            let (key, detail) = if m.method.flags & VARARGS != 0 {
-                ("missing", "overridden method has no '...'")
+            let key = if m.method.flags & VARARGS != 0 {
+                "missing"
             } else {
-                ("extra", "overriding method is missing '...'")
+                "extra"
             };
             return if raw {
                 format!(
                     "compiler.warn.override.varargs.{key}: (compiler.misc.varargs.{relation}: {name}, {owner}, {prior}, {other})"
                 )
             } else {
-                format!("warning: {name} in {owner} {verb} {prior} in {other}; {detail}")
+                let relation = format!("compiler.misc.varargs.{relation}");
+                let relation = msg!(&relation, name, owner, prior, other);
+                let key = format!("compiler.warn.override.varargs.{key}");
+                crate::lint::warn(false, None, &key, &[&relation])
             };
         }
         let unchecked = matches!(self, Self::UncheckedReturn);
@@ -110,10 +153,15 @@ impl OverrideProblem {
                 "cant.override"
             }
         };
-        let relation = format!(
-            "(compiler.misc.{key}: {name}, {owner}, {}, {other})",
-            symbol(classes, p.method)
-        );
+        let prior = symbol(p);
+        let relation = format!("(compiler.misc.{key}: {name}, {owner}, {prior}, {other})");
+        let plain_warning = |detail: &str, rest: &[&dyn std::fmt::Display]| {
+            let relation = msg!(&format!("compiler.misc.{key}"), name, owner, prior, other);
+            let mut arguments: Vec<&dyn std::fmt::Display> = vec![&relation];
+            arguments.extend(rest);
+            let key = format!("compiler.warn.override.unchecked.{detail}");
+            crate::lint::warn(false, Some("unchecked"), &key, &arguments)
+        };
         let detail = match self {
             Self::DefaultObject | Self::Varargs => unreachable!(),
             Self::Static if raw => return format!("compiler.err.override.static: {relation}"),
@@ -137,7 +185,6 @@ impl OverrideProblem {
                     let names = crate::diagnostics::names::SimpleNames::new(true);
                     let owner = names.display(classes, &m.owner.name);
                     let other = names.display(classes, &p.owner.name);
-                    let prior = symbol(classes, p.method);
                     let relation = msg!("compiler.misc.cant.implement", name, owner, prior, other);
                     return msg!("compiler.err.override.weaker.access", relation, level);
                 }
@@ -147,6 +194,9 @@ impl OverrideProblem {
                 let a = m.signature(classes, receiver).unwrap();
                 let b = p.signature(classes, receiver).unwrap();
                 let mut printer = crate::diagnostics::TypePrinter::new(classes);
+                if plain {
+                    printer = printer.names(&names);
+                }
                 let actual = a.restore_names(printer.print(&a.result));
                 let names = if a.names.len() == b.names.len() { a } else { b };
                 let expected = names.restore_names(printer.print(&b.result));
@@ -156,9 +206,7 @@ impl OverrideProblem {
                             "compiler.warn.override.unchecked.ret: {relation}, {actual}, {expected}"
                         );
                     }
-                    return format!(
-                        "warning: {owner}.{name} requires unchecked return conversion from {actual} to {expected}"
-                    );
+                    return plain_warning("ret", &[&actual, &expected]);
                 }
                 if raw {
                     return format!(
@@ -168,13 +216,21 @@ impl OverrideProblem {
                 format!("returns {actual}, incompatible with {expected}")
             }
             Self::UncheckedThrows(exception) => {
-                return if raw {
-                    format!("compiler.warn.override.unchecked.thrown: {relation}, {exception}")
-                } else {
-                    format!(
-                        "warning: {owner}.{name} declares unchecked override of throws clause in {other} with {exception}"
-                    )
+                if raw {
+                    return format!(
+                        "compiler.warn.override.unchecked.thrown: {relation}, {exception}"
+                    );
+                }
+                let a = m.signature(classes, receiver).unwrap();
+                let b = p.signature(classes, receiver).unwrap();
+                let exception = match incompatible_throws(classes, &a.throws, &b.throws) {
+                    Some((t, _)) => {
+                        let printer = crate::diagnostics::TypePrinter::new(classes);
+                        a.restore_names(printer.names(&names).print(t))
+                    }
+                    None => exception.clone(),
                 };
+                return plain_warning("thrown", &[&exception]);
             }
             Self::Throws(exception) => {
                 if raw {

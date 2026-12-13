@@ -1237,8 +1237,8 @@ public class Generate extends AbstractProcessor {
         if (!generated) {
             generated = true;
             try (var out = processingEnv.getFiler().createSourceFile("Base").openWriter()) {
-                if (processingEnv.getOptions().containsKey("deprecated")) out.write("@Deprecated ");
-                out.write("class Base {}");
+                String mark = processingEnv.getOptions().containsKey("deprecated") ? "@Deprecated " : "";
+                out.write(mark + "class Base { " + mark + "static class Nested {} }");
             } catch (java.io.IOException e) { throw new RuntimeException(e); }
         }
         return false;
@@ -1257,7 +1257,7 @@ public class Generate extends AbstractProcessor {
         r#"/*🦀*/ class Use extends \u0042ase {
         java.util.Map<Base,Base> value;
         @SuppressWarnings("deprecation") Base ignored;
-        void body() { Base local; }
+        void body() { Base local; Base.Nested nested; }
     }
     record Pair(Base value) { Pair(Base value) { this.value = value; } }"#,
     )
@@ -1266,7 +1266,10 @@ public class Generate extends AbstractProcessor {
         fs::create_dir(w.0.join(folder)).unwrap();
         fs::write(w.0.join(folder).join("keep"), b"untouched").unwrap();
     }
-    for deprecated in [true, false, false] {
+    for (raw, deprecated) in [true, false]
+        .into_iter()
+        .flat_map(|raw| [true, false, false].map(|deprecated| (raw, deprecated)))
+    {
         let compile = |mut cmd: Command, dir: &str| {
             cmd.current_dir(&w.0).args([
                 "--release",
@@ -1279,9 +1282,11 @@ public class Generate extends AbstractProcessor {
                 dir,
                 "-cp",
                 dir,
-                "-XDrawDiagnostics",
                 "-Xlint:deprecation",
             ]);
+            if raw {
+                cmd.arg("-XDrawDiagnostics");
+            }
             if deprecated {
                 cmd.arg("-Adeprecated");
             }

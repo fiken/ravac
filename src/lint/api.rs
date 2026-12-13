@@ -13,9 +13,71 @@ pub struct Deprecation {
     pub annotation_scan: bool,
     /// From an override of a deprecated method. Not sent between processes.
     pub overriding: bool,
-    symbol: String,
-    owner: String,
+    symbol: Symbol,
     pub removal: bool,
+}
+
+/// What a deprecation warning names. javac prints it when it formats the message.
+#[derive(Clone)]
+enum Symbol {
+    Class(String),
+    /// Owner and field name.
+    Field(String, String),
+    /// Owner, index among its methods and whether javac's synthetic diamond constructor is meant.
+    Method(String, usize, bool),
+    /// A method outside its owner's list, with its location, as raw diagnostics print them.
+    Printed(String, String),
+}
+
+impl Symbol {
+    /// The symbol and its location.
+    fn print(&self, classes: &Classes<'_>, raw: bool) -> Option<(String, String)> {
+        let mut names = crate::diagnostics::names::SimpleNames::new(!raw);
+        Some(match self {
+            Self::Printed(symbol, owner) => (symbol.clone(), owner.clone()),
+            Self::Class(name) => {
+                let class = classes.find(name).ok().flatten();
+                let owner = match class.and_then(|c| c.enclosing.as_deref()) {
+                    Some(outer) => names.display(classes, outer),
+                    None => name
+                        .rsplit_once('/')
+                        .map_or(String::new(), |(p, _)| p.replace('/', ".")),
+                };
+                (names.display(classes, name), owner)
+            }
+            Self::Field(owner, name) => (name.clone(), names.display(classes, owner)),
+            Self::Method(owner, index, diamond) => {
+                let owner = classes.find(owner).ok()??;
+                let method = owner.methods.get(*index)?;
+                if raw {
+                    printed_method(classes, owner, method, *diamond)
+                } else {
+                    names.add_method(classes, owner, method);
+                    let symbol = crate::diagnostics::simple_method_symbol(
+                        classes, owner, method, *diamond, &names,
+                    );
+                    (symbol, names.display(classes, &owner.name))
+                }
+            }
+        })
+    }
+}
+
+fn printed_method(
+    classes: &Classes<'_>,
+    owner: &Class,
+    method: &Method,
+    diamond: bool,
+) -> (String, String) {
+    let owner_name = classes.qualified_name(&owner.name);
+    let symbol = if method.name != "<init>" {
+        crate::diagnostics::method_symbol(classes, method, &method.name)
+    } else if diamond {
+        crate::diagnostics::diamond_constructor_symbol(classes, owner, method, &owner_name)
+    } else {
+        crate::diagnostics::method_symbol(classes, method, &owner_name)
+    };
+    (symbol, owner_name)
 }
 
 impl Deprecation {
@@ -25,8 +87,28 @@ impl Deprecation {
         out.option(self.order.map(|o| o.1));
         out.option(self.order.map(|o| o.2));
         out.flag(self.annotation_scan);
-        out.text(&self.symbol);
-        out.text(&self.owner);
+        match &self.symbol {
+            Symbol::Class(name) => {
+                out.0.push(0);
+                out.text(name);
+            }
+            Symbol::Field(owner, name) => {
+                out.0.push(1);
+                out.text(owner);
+                out.text(name);
+            }
+            Symbol::Method(owner, index, diamond) => {
+                out.0.push(2);
+                out.text(owner);
+                out.number(*index);
+                out.flag(*diamond);
+            }
+            Symbol::Printed(symbol, owner) => {
+                out.0.push(3);
+                out.text(symbol);
+                out.text(owner);
+            }
+        }
         out.flag(self.removal);
     }
 
@@ -41,15 +123,19 @@ impl Deprecation {
             },
             annotation_scan: input.flag()?,
             overriding: false,
-            symbol: input.text()?,
-            owner: input.text()?,
+            symbol: match input.byte()? {
+                0 => Symbol::Class(input.text()?),
+                1 => Symbol::Field(input.text()?, input.text()?),
+                2 => Symbol::Method(input.text()?, input.number()?, input.flag()?),
+                3 => Symbol::Printed(input.text()?, input.text()?),
+                _ => return None,
+            },
             removal: input.flag()?,
         })
     }
 
     fn new(
-        symbol: String,
-        owner: String,
+        symbol: Symbol,
         annotations: &[Annotation],
         context: &Class,
         classes: &Classes<'_>,
@@ -74,23 +160,20 @@ impl Deprecation {
             processing_order: None,
             order: None,
             symbol,
-            owner,
             removal,
         }
     }
 
-    pub fn message(&self, raw: bool) -> String {
-        let owner = if self.owner.is_empty() {
+    pub fn message(&self, classes: &Classes<'_>, raw: bool) -> Option<String> {
+        let (symbol, owner) = self.symbol.print(classes, raw)?;
+        let owner = if owner.is_empty() {
             crate::messages::diag!(raw, "compiler.misc.unnamed.package")
         } else {
-            self.owner.clone()
+            owner
         };
-        if raw {
+        Some(if raw {
             let suffix = if self.removal { ".for.removal" } else { "" };
-            format!(
-                "compiler.warn.has.been.deprecated{suffix}: {}, {owner}",
-                self.symbol
-            )
+            format!("compiler.warn.has.been.deprecated{suffix}: {symbol}, {owner}")
         } else {
             let (category, suffix) = if self.removal {
                 ("removal", ".for.removal")
@@ -98,8 +181,8 @@ impl Deprecation {
                 ("deprecation", "")
             };
             let key = format!("compiler.warn.has.been.deprecated{suffix}");
-            crate::lint::warn(false, Some(category), &key, &[&self.symbol, &owner])
-        }
+            crate::lint::warn(false, Some(category), &key, &[&symbol, &owner])
+        })
     }
 }
 
@@ -128,7 +211,6 @@ impl RoundDeprecations {
                 "r" => true,
                 _ => return Err(invalid.into()),
             };
-            let owner = fields.next().ok_or(invalid)?;
             let path = paths
                 .entry(file)
                 .or_insert_with(|| std::fs::canonicalize(file).unwrap_or_else(|_| file.into()));
@@ -140,8 +222,7 @@ impl RoundDeprecations {
                     overriding: false,
                     processing_order: Some(order),
                     removal,
-                    symbol: symbol.to_owned(),
-                    owner: owner.to_owned(),
+                    symbol: Symbol::Class(symbol.replace('.', "/")),
                 },
             ));
             order += 1;
@@ -352,15 +433,8 @@ impl SourceWarnings {
                 }
             }
         }
-        let preview_type = |class: &Class, offset| {
-            super::preview::historical_api(
-                classes,
-                &class.annotations,
-                &class.name,
-                Some(offset),
-                || classes.qualified_name(&class.name),
-            )
-        };
+        let preview_type =
+            |class: &Class, offset| super::preview::historical_class(classes, class, Some(offset));
         for (name, offset) in std::mem::take(&mut self.preview_imports) {
             if let Ok(Some(class)) = classes.find(&name) {
                 preview_type(class, offset);
@@ -417,10 +491,7 @@ impl SourceWarnings {
                 for &offset in &offsets {
                     self.events.push(Warning {
                         offset,
-                        kind: WarningKind::AuxiliaryClass(
-                            classes.qualified_name(&class.name),
-                            file.clone(),
-                        ),
+                        kind: WarningKind::AuxiliaryClass(class.name.clone(), file.clone()),
                     });
                 }
             }
@@ -470,23 +541,12 @@ fn same_package(a: &str, b: &str) -> bool {
 }
 
 fn class_use(classes: &Classes<'_>, class: &Class) -> Deprecation {
-    let name = &class.name;
-    let symbol = classes.qualified_name(name);
-    let owner = class
-        .enclosing
-        .as_ref()
-        .map(|n| classes.qualified_name(n))
-        .unwrap_or_else(|| {
-            name.rsplit_once('/')
-                .map_or(String::new(), |(p, _)| p.replace('/', "."))
-        });
-    Deprecation::new(symbol, owner, &class.annotations, class, classes)
+    let symbol = Symbol::Class(class.name.clone());
+    Deprecation::new(symbol, &class.annotations, class, classes)
 }
 
 pub fn qualifier(classes: &Classes<'_>, caller: &Class, class: &Class, offset: Option<usize>) {
-    super::preview::historical_api(classes, &class.annotations, &class.name, offset, || {
-        classes.qualified_name(&class.name)
-    });
+    super::preview::historical_class(classes, class, offset);
     if class.deprecated
         && let Some(offset) = offset
         && !same_nest(classes, caller, class)
@@ -515,8 +575,7 @@ pub fn field(
         classes.warnings.borrow_mut().push(Warning {
             offset,
             kind: WarningKind::Deprecated(Deprecation::new(
-                field.name.clone(),
-                classes.qualified_name(&owner.name),
+                Symbol::Field(owner.name.clone(), field.name.clone()),
                 &field.annotations,
                 owner,
                 classes,
@@ -542,8 +601,14 @@ pub(super) fn restricted_message(
 ) -> String {
     use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 
-    let name = classes.display_name(&owner.name, raw);
-    let symbol = crate::diagnostics::display_method_symbol(classes, method, &method.name, raw);
+    let mut names = crate::diagnostics::names::SimpleNames::new(!raw);
+    names.add_method(classes, owner, method);
+    let name = names.display(classes, &owner.name);
+    let symbol = if raw {
+        crate::diagnostics::method_symbol(classes, method, &method.name)
+    } else {
+        crate::diagnostics::simple_method_symbol(classes, owner, method, false, &names)
+    };
     let mut message = crate::lint::warn(
         raw,
         Some("restricted"),
@@ -658,17 +723,15 @@ fn symbol_use(
     if !method.deprecated || same_nest(classes, caller, owner) {
         return None;
     }
-    let owner_name = classes.qualified_name(&owner.name);
-    let symbol = if method.name != "<init>" {
-        crate::diagnostics::method_symbol(classes, method, &method.name)
-    } else if diamond {
-        crate::diagnostics::diamond_constructor_symbol(classes, owner, method, &owner_name)
-    } else {
-        crate::diagnostics::method_symbol(classes, method, &owner_name)
+    let symbol = match owner.methods.iter().position(|m| std::ptr::eq(m, method)) {
+        Some(index) => Symbol::Method(owner.name.clone(), index, diamond),
+        None => {
+            let (symbol, owner) = printed_method(classes, owner, method, diamond);
+            Symbol::Printed(symbol, owner)
+        }
     };
     Some(Deprecation::new(
         symbol,
-        owner_name,
         &method.annotations,
         owner,
         classes,

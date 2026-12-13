@@ -1910,6 +1910,21 @@ pub fn diamond_constructor_symbol(
     method: &crate::syntax::Method,
     name: &str,
 ) -> String {
+    let (prefix, params) = diamond_parameters(owner, method);
+    format_method_symbol(
+        classes,
+        method,
+        name,
+        &prefix,
+        &params,
+        TypePrinter::new(classes),
+    )
+}
+
+fn diamond_parameters(
+    owner: &crate::syntax::Class,
+    method: &crate::syntax::Method,
+) -> (String, Vec<Type>) {
     let (prefix, params) = method
         .binary_signature
         .as_deref()
@@ -1939,14 +1954,39 @@ pub fn diamond_constructor_symbol(
         (true, false) => format!("<{own}>"),
         (false, false) => format!("<{class_formals},{own}>"),
     };
-    format_method_symbol(
-        classes,
-        method,
-        name,
-        &prefix,
-        &params,
-        TypePrinter::new(classes),
-    )
+    (prefix, params)
+}
+
+/// A method of `owner` as javac's rich formatter prints it in a message with the classes of
+/// `names`, or with `diamond` the synthetic diamond constructor.
+pub(crate) fn simple_method_symbol(
+    classes: &Classes<'_>,
+    owner: &crate::syntax::Class,
+    method: &crate::syntax::Method,
+    diamond: bool,
+    names: &names::SimpleNames,
+) -> String {
+    let (prefix, params) = if diamond {
+        diamond_parameters(owner, method)
+    } else {
+        method
+            .binary_signature
+            .as_deref()
+            .and_then(crate::signature::warning_parameters)
+            .unwrap_or_else(|| {
+                (
+                    String::new(),
+                    method.params.iter().map(|(_, t)| t.clone()).collect(),
+                )
+            })
+    };
+    let name = if method.name == "<init>" {
+        names.display(classes, &owner.name)
+    } else {
+        method.name.clone()
+    };
+    let printer = TypePrinter::new(classes).names(names);
+    format_method_symbol(classes, method, &name, &prefix, &params, printer)
 }
 
 pub fn instantiated_method_symbol(
@@ -2009,6 +2049,7 @@ pub(crate) struct TypePrinter<'a> {
     qualified: bool,
     plain: bool,
     simple: bool,
+    names: Option<&'a names::SimpleNames>,
     /// Inside a raw capture's wildcard, which javac prints with `toString`.
     wildcard_text: bool,
 }
@@ -2022,6 +2063,7 @@ impl<'a> TypePrinter<'a> {
             qualified: true,
             plain: false,
             simple: false,
+            names: None,
             wildcard_text: false,
         }
     }
@@ -2047,6 +2089,12 @@ impl<'a> TypePrinter<'a> {
         self.plain()
     }
 
+    /// Prints class names as javac's rich formatter does in a message with the classes of `names`.
+    pub(crate) fn names(mut self, names: &'a names::SimpleNames) -> Self {
+        self.names = Some(names);
+        self
+    }
+
     /// Numbers the captures it prints after `count` others the message shows.
     pub(crate) fn captures_after(mut self, count: usize) -> Self {
         self.capture_base = count;
@@ -2064,7 +2112,9 @@ impl<'a> TypePrinter<'a> {
     }
 
     pub(crate) fn class_name(&self, binary: &str) -> String {
-        if self.simple {
+        if let Some(names) = self.names {
+            names.display(self.classes, binary)
+        } else if self.simple {
             names::SimpleNames::new(true).display(self.classes, binary)
         } else if self.qualified
             && let Some(names) = &self.classes.simple_names

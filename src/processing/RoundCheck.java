@@ -18,8 +18,7 @@ public final class RoundCheck extends Check {
         public void write(Writer output) throws IOException {
             output.append(source.toString()).append('\0').append(Integer.toString(position)).append('\0')
                     .append(symbol.isDeprecatedForRemoval() ? 'r' : 'd')
-                    .append(symbol.getQualifiedName()).append('\0')
-                    .append(symbol.owner.getQualifiedName()).append('\0');
+                    .append(symbol.flatName()).append('\0');
         }
     }
 

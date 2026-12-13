@@ -71,6 +71,15 @@ pub(crate) fn check(
             });
             if let Some(i) = matched {
                 let b = visible.remove(i);
+                // javac's rich formatter collects the classes of both methods.
+                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                for m in [a, b].iter().filter(|_| !raw) {
+                    let signature = m.signature(classes, &receiver).unwrap();
+                    names.add_class(classes, &m.owner.name);
+                    for ty in signature.params.iter().chain([&signature.result]) {
+                        names.add(classes, ty);
+                    }
+                }
                 let methods = [a, b].map(|m| {
                     let signature = m.signature(classes, &receiver).unwrap();
                     if raw {
@@ -80,7 +89,7 @@ pub(crate) fn check(
                         )
                     } else {
                         let mut printer =
-                            crate::diagnostics::TypePrinter::new(classes).qualified(false);
+                            crate::diagnostics::TypePrinter::new(classes).names(&names);
                         let params = signature
                             .params
                             .iter()
@@ -90,7 +99,7 @@ pub(crate) fn check(
                         let owner = if m.owner.anonymous.is_some() {
                             format!("<anonymous {}>", m.owner.name.replace('/', "."))
                         } else {
-                            classes.display_name(&m.owner.name, false)
+                            names.display(classes, &m.owner.name)
                         };
                         (
                             signature.display_params(m, classes, signature.restore_names(params)),
