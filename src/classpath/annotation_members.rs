@@ -220,7 +220,12 @@ impl Classes<'_> {
     fn annotation_class_failure(&self, ty: &str, error: &str, raw: bool) -> String {
         let file = format!("{ty}.class");
         let detail = self.path.borrow_mut().read_class(ty, self.platform(), false, |bytes, entry, _| {
-            let cause = failure_cause(bytes, ty, error, raw)?;
+            let cause = match bytes {
+                Ok(bytes) => failure_cause(bytes, ty, error, raw)?,
+                Err(file) => {
+                    crate::messages::diag!(raw, "compiler.misc.unable.to.access.file", file.cause)
+                }
+            };
             if raw {
                 let basename = file.rsplit('/').next().unwrap();
                 Ok(format!("compiler.misc.bad.class.file.header: {basename}, ({cause})"))

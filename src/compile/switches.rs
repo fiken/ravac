@@ -172,6 +172,8 @@ struct Dispatch {
     direct_unmatched: bool,
     exhaustive: bool,
     enhanced: bool,
+    /// A supertype of the patterns that cannot be loaded.
+    bad_supertype: Option<String>,
     /// `pattern.dominated` positions, reported by javac after bodies and structural errors.
     dominated: Vec<usize>,
     /// Diagnostic count where each group's labels start.
@@ -223,9 +225,7 @@ impl Context<'_, '_> {
     pub(super) fn guard_reference(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         if let Some(start) = self.guard_locals
             && self
-                .locals
-                .iter()
-                .rposition(|(n, _)| n == name)
+                .local_index(name)
                 .is_some_and(|i| i < start)
         {
             self.remember_capture(name, offset.map(|p| (p, CaptureKind::Guard)).into_iter())?;
@@ -243,9 +243,7 @@ impl Context<'_, '_> {
         };
         if matches!(target, Expr::Name(..))
             && self
-                .locals
-                .iter()
-                .rposition(|(n, _)| n == name)
+                .local_index(name)
                 .is_some_and(|i| i >= start)
         {
             return Ok(());
@@ -292,9 +290,14 @@ impl Context<'_, '_> {
                 )
         {
             let message = error.kind.plain_message(self.classes);
-            Err(self
-                .classes
-                .plain_error(offset, message, || error.raw_message(self.classes)))
+            let raw = || error.raw_message(self.classes);
+            let message = self.classes.plain_error(offset, message, raw);
+            if let BodyError::BadClass(name) = &error.kind
+                && let Some((_, failure)) = self.classes.plain_failure.borrow_mut().as_mut()
+            {
+                failure.bad_class = Some(name.as_str().into());
+            }
+            Err(message)
         } else {
             Err(error.raw_message(self.classes))
         }
@@ -492,35 +495,35 @@ impl Context<'_, '_> {
     fn case_jump(&mut self, key: &Key, slot: usize, ty: &Type) -> Result<usize> {
         self.code.load(slot, ty)?;
         Ok(match key {
-            Key::Null => self.code.jump(0xc6, -1),
+            Key::Null => self.jump_if(0xc6, -1),
             Key::Boolean(value) => {
                 self.convert(ty, &Type::Boolean)?;
-                self.code.jump(if *value { 0x9a } else { 0x99 }, -1)
+                self.jump_if(if *value { 0x9a } else { 0x99 }, -1)
             }
             Key::Long(value) => {
                 self.convert(ty, &Type::Long)?;
                 self.code.long(*value, self.pool);
                 self.code.op(0x94, -3);
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             }
             Key::Float(bits) => {
                 self.convert(ty, &Type::Float)?;
                 self.code.float(f32::from_bits(*bits), self.pool);
                 let compare = self.pool.method("java/lang/Float", "compare", "(FF)I");
                 self.code.indexed(0xb8, compare, -1);
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             }
             Key::Double(bits) => {
                 self.convert(ty, &Type::Double)?;
                 self.code.double(f64::from_bits(*bits), self.pool);
                 let compare = self.pool.method("java/lang/Double", "compare", "(DD)I");
                 self.code.indexed(0xb8, compare, -3);
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             }
             Key::Integer(n) => {
                 self.convert(ty, &Type::Int)?;
                 self.code.integer(*n, self.pool);
-                self.code.jump(0x9f, -2)
+                self.jump_if(0x9f, -2)
             }
             Key::Text(s) => {
                 self.emit_string(s);
@@ -529,12 +532,12 @@ impl Context<'_, '_> {
                     self.pool
                         .method("java/lang/String", "equals", "(Ljava/lang/Object;)Z");
                 self.code.indexed(0xb6, equals, -1);
-                self.code.jump(0x9a, -1)
+                self.jump_if(0x9a, -1)
             }
             Key::Enum(owner, name) => {
                 let field = self.pool.field(owner, name, &format!("L{owner};"));
                 self.code.indexed(0xb2, field, 1);
-                self.code.jump(0xa5, -2)
+                self.jump_if(0xa5, -2)
             }
         })
     }
@@ -616,6 +619,8 @@ impl Context<'_, '_> {
                 .map(|(group, name)| (ordinals[name.as_str()], *group))
                 .collect());
         }
+        // A selector with an error has no map yet.
+        self.enum_map_field(owner)?;
         Ok(self
             .classes
             .synthetic_helpers
@@ -717,10 +722,10 @@ impl Context<'_, '_> {
                 self.code.load(temp, &Type::Int)?;
             }
             let jump = if end == 1 {
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             } else {
                 self.code.integer(end as i32, self.pool);
-                self.code.jump(0xa1, -2)
+                self.jump_if(0xa1, -2)
             };
             groups[labels[0].0].jumps.push(jump);
         }
@@ -783,6 +788,7 @@ impl Context<'_, '_> {
             direct_unmatched: false,
             exhaustive: names || default,
             enhanced: null,
+            bad_supertype: None,
             dominated: vec![],
             label_marks: vec![],
         })
@@ -967,7 +973,7 @@ impl Context<'_, '_> {
                                     self.store_binding(local, target)?;
                                 }
                                 self.code.op(0x03, 1);
-                                vec![self.code.jump(0x99, -1)]
+                                vec![self.jump_if(0x99, -1)]
                             } else if primitive
                                 && !local.erroneous_type
                                 && self.classes.resolved_type(target)?
@@ -1145,9 +1151,10 @@ impl Context<'_, '_> {
                     known = Some((constant, name));
                 } else if let Expr::Name(name, _) = expr
                     && enum_selector.is_none()
-                    && self.finals.unassigned.contains(name)
+                    && let key = self.local_key(name)
+                    && self.finals.unassigned.contains(&*key)
                     && let Some((_, ty)) = self.slot(name)
-                    && let Some(value) = self.local_constants.get(name)
+                    && let Some(value) = self.local_constants.get(&*key)
                 {
                     // An enclosing switch's local is a constant that Flow finds unassigned.
                     known = Some((Constant::from_field(value, &ty), name));
@@ -1327,10 +1334,12 @@ impl Context<'_, '_> {
                 prior_patterns.push(TypedPattern::binding(&Type::Object(owner.into())));
             }
         }
-        let exhaustive = default.is_some()
-            || total_pattern
-            || covered
-            || both_booleans(&seen)
+        let complete = default.is_some() || total_pattern || covered || both_booleans(&seen);
+        let bad_supertype = match complete {
+            true => None,
+            false => TypedPattern::bad_supertype(self.classes, ty, &prior_patterns)?,
+        };
+        let exhaustive = complete
             || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         if let Some(info) = &mut info
@@ -1359,6 +1368,7 @@ impl Context<'_, '_> {
             direct_unmatched: direct.is_some() && default.is_none(),
             exhaustive,
             enhanced,
+            bad_supertype,
             dominated: dominated_labels,
             label_marks,
         })
@@ -1419,11 +1429,14 @@ impl Context<'_, '_> {
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             // Like javac's `visitYield`, the value jumps when false and the true path comes first.
-            let branch = self.condition_jumps_at(
-                expr,
-                false,
-                value.offset.map(|p| (p, "switch.expression")),
-            )?;
+            let scope = self.locals.len();
+            let switch = entry.offset;
+            let first = self.diagnostic_count();
+            let branch = match self.declared_condition(expr, false)? {
+                Some(branch) => branch,
+                None => self.condition_jumps_at(expr, false, value.offset)?,
+            };
+            self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
             let index = self.yields.len() - 1;
             let stash = self.yields[index].stash.clone();
             // The finalizer of an enclosing `try` reads the position, which lands the false path.
@@ -1445,6 +1458,8 @@ impl Context<'_, '_> {
                 );
             }
             let fall_state = std::mem::replace(&mut self.finals, branch.taken);
+            self.code.close_locals(scope);
+            self.hide_bindings(scope);
             self.land_all(branch.jumps)?;
             if enclosed {
                 self.code.resolve_pending();
@@ -1796,7 +1811,7 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn switch_statement(&mut self, switch: &Switch) -> Result<bool> {
-        match self.switch_body(switch, None)? {
+        match self.positioned_switch(switch, None)? {
             SwitchOutcome::Statement(falls) => Ok(falls),
             _ => unreachable!(),
         }
@@ -1811,7 +1826,7 @@ impl Context<'_, '_> {
     }
     fn computed_switch(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
-        match self.switch_body(switch, Some(context))? {
+        match self.positioned_switch(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),
             _ => unreachable!(),
         }
@@ -1822,15 +1837,29 @@ impl Context<'_, '_> {
         when_true: bool,
     ) -> Result<ConditionBranch> {
         self.reserve_switch_root(switch);
-        match self.switch_body(switch, Some(YieldContext::Condition(when_true)))? {
+        match self.positioned_switch(switch, Some(YieldContext::Condition(when_true)))? {
             SwitchOutcome::Condition(branch) => Ok(branch),
             SwitchOutcome::Value(_) => Ok(ConditionBranch {
-                jumps: vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+                jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
                 taken: self.finals.clone(),
                 primitive_boolean: true,
             }),
             SwitchOutcome::Statement(_) => unreachable!(),
         }
+    }
+    /// `switch_body`, which leaves javac's `TransPatterns` at the last pattern case.
+    fn positioned_switch(
+        &mut self,
+        switch: &Switch,
+        value: Option<YieldContext>,
+    ) -> Result<SwitchOutcome> {
+        let outcome = self.switch_body(switch, value)?;
+        let pattern = |label: &CaseLabel| matches!(label, CaseLabel::Pattern(..));
+        let mut groups = switch.groups.iter().rev();
+        if let Some(last) = groups.find(|g| g.labels.iter().any(pattern)) {
+            self.pool.pattern_site = last.offset;
+        }
+        Ok(outcome)
     }
     /// Checks label combinations and fallthrough to and from patterns as javac does. Like
     /// `checkSwitchCaseStructure`, report labels (pass 0) before fallthrough (pass 1).
@@ -2148,7 +2177,9 @@ impl Context<'_, '_> {
                     }
                     CaseLabel::Pattern(Pattern::Record(record), _) => {
                         count += 1;
-                        if !group.arrow && declares_locals(&group.body)
+                        // Guards of a switch that ravac lowers itself reserve no hoisted slots.
+                        if self.hoist_disabled
+                            || !group.arrow && declares_locals(&group.body)
                             || !self.indy_record(record)?
                         {
                             return Ok(false);
@@ -2355,7 +2386,7 @@ impl Context<'_, '_> {
                 let erased = ty.erased();
                 let class = erased.class_name().ok_or("pattern requires a class")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
-                let miss = self.code.jump(0x99, -1);
+                let miss = self.jump_if(0x99, -1);
                 if i + 1 < types.len() || group.guard.is_none() {
                     tests.push(self.code.jump(0xa7, 0));
                 }
@@ -2402,6 +2433,10 @@ impl Context<'_, '_> {
         };
         if misses.is_empty() && !guarded {
             // A label that always matches, like javac's `t || true`, leaves no restart.
+            let mut body = body;
+            if self.code.wide() && (records || !types.is_empty()) {
+                body.push(self.code.jump(0xa7, 0));
+            }
             self.land_all(body)?;
             return Ok(false);
         }
@@ -2459,7 +2494,7 @@ impl Context<'_, '_> {
                 self.code.load(slot, selector)?;
                 let class = ty.class_name().ok_or("pattern requires a class")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
-                label_misses.push(self.code.jump(0x99, -1));
+                label_misses.push(self.jump_if(0x99, -1));
             }
             if let CaseLabel::Pattern(Pattern::Record(record), _) = label {
                 // The labels already reported the pattern's errors.
@@ -2594,7 +2629,7 @@ impl Context<'_, '_> {
                     self.code.load(selector, &string)?;
                     self.emit_string(text);
                     self.code.indexed(0xb6, equals, -1);
-                    let jump = self.code.jump(0x99, -1);
+                    let jump = self.jump_if(0x99, -1);
                     if i + 1 == texts.len() {
                         exits.push(jump);
                     } else {
@@ -3013,7 +3048,13 @@ impl Context<'_, '_> {
             });
         }
         dispatch.exhaustive |= unresolved && patterns;
-        if (expression || dispatch.enhanced) && !dispatch.exhaustive {
+        if (expression || dispatch.enhanced)
+            && let Some(name) = dispatch.bad_supertype.take()
+        {
+            let message = self.classes.bad_class_message(&name, false);
+            let kind = BodyError::FlowBadClass(name);
+            self.flow_issue(Some(switch.selector_offset), kind, || message)?;
+        } else if (expression || dispatch.enhanced) && !dispatch.exhaustive {
             self.case_error(
                 switch.offset,
                 BodyError::SwitchFlow(if expression {
@@ -3347,7 +3388,7 @@ impl Context<'_, '_> {
         self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
-            if target.exits.is_empty() {
+            if target.exits.is_empty() && target.taken.is_empty() {
                 let code = if switch.groups.is_empty() {
                     "compiler.err.switch.expression.empty"
                 } else {
@@ -3376,10 +3417,17 @@ impl Context<'_, '_> {
                     self.code.fix_position();
                 }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;
-                self.finals = target.state.unwrap();
+                // No `yield` reaches an outcome that their constants rule out.
+                let (state, taken) = match (target.state, target.taken_state) {
+                    (Some(state), Some(taken)) => (state, taken),
+                    (Some(state), None) => (state.clone(), self.unreachable_state(state)),
+                    (None, Some(taken)) => (self.unreachable_state(taken.clone()), taken),
+                    (None, None) => return Err("yield without an exit".into()),
+                };
+                self.finals = state;
                 return Ok(SwitchOutcome::Condition(ConditionBranch {
                     jumps: target.taken,
-                    taken: target.taken_state.unwrap(),
+                    taken,
                     primitive_boolean: true,
                 }));
             }

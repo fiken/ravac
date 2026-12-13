@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Workspace, jdk, ravac, success};
+use common::{Workspace, javac_major, jdk, ravac, success};
 use std::{fs, io::Write};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -479,16 +479,9 @@ fn hand_written_archives_are_accepted_and_rejected_like_javac() {
         };
         let reference = compile(jdk("javac"));
         let file = format!("{jar}(/lib/Choice.class)");
-        let cause = reference
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("unable to access file: "))
-            .unwrap_or_else(|| panic!("{jar}: {reference}"));
         assert!(reference.contains(&file), "{jar}: {reference}");
-        let ours = compile(ravac());
-        assert!(
-            ours.contains(&format!("{file}: unable to access file: {cause}")),
-            "{jar}: {ours}"
-        );
+        assert!(reference.contains("unable to access file: "), "{jar}: {reference}");
+        assert_eq!(compile(ravac()), reference, "{jar}");
     }
 }
 
@@ -750,6 +743,458 @@ fn a_broken_archive_precedes_discovered_processors() {
         assert_eq!(ours, compile(jdk("javac")), "{variable} {paths}");
         assert!(ours.1.starts_with("error: error reading broken.jar; "), "{}", ours.1);
     }
+}
+
+/// Changes a path in a workspace and changes it back, also when the test fails.
+struct Damaged {
+    path: std::path::PathBuf,
+    /// Permissions to restore, or `None` for a path replaced by a symbolic link.
+    mode: Option<fs::Permissions>,
+}
+
+impl Damaged {
+    fn mode(path: std::path::PathBuf, mode: u32) -> Self {
+        let before = fs::metadata(&path).unwrap().permissions();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(&path, mode).unwrap();
+        Self { path, mode: Some(before) }
+    }
+
+    fn link(path: std::path::PathBuf, target: &str) -> Self {
+        if path.exists() {
+            fs::rename(&path, path.with_extension("saved")).unwrap();
+        }
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        Self { path, mode: None }
+    }
+}
+
+impl Drop for Damaged {
+    fn drop(&mut self) {
+        match self.mode.take() {
+            Some(mode) => drop(fs::set_permissions(&self.path, mode)),
+            None => {
+                let _ = fs::remove_file(&self.path);
+                let _ = fs::rename(self.path.with_extension("saved"), &self.path);
+            }
+        }
+    }
+}
+
+/// A directory that cannot be listed holds nothing. A file that cannot be read is an error only
+/// when a class needs it.
+#[test]
+fn unreadable_files_and_directories_are_treated_like_in_javac() {
+    let w = Workspace::new("classpath-permissions");
+    for (file, text) in [
+        ("src/p/A.java", "package p; public class A {}"),
+        ("src/p/q/B.java", "package p.q; public class B {}"),
+        ("module/module-info.java", "module lib { exports p; }"),
+        ("Plain.java", "class Plain { java.util.List<String> a; }"),
+        ("Star.java", "import p.*; class Star {}"),
+        ("Use.java", "class Use { p.A a; }"),
+        ("Nested.java", "class Nested { p.q.B b; }"),
+        ("named/module-info.java", "module named {}"),
+        ("needs/module-info.java", "module needs { requires lib; }"),
+    ] {
+        let file = w.0.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let sources = ["src/p/A.java", "src/p/q/B.java"];
+    for out in ["cls", "good"] {
+        success(jdk("javac").current_dir(&w.0).args(["-d", out]).args(sources));
+    }
+    let module = ["-d", "mods/lib", "module/module-info.java"];
+    success(jdk("javac").current_dir(&w.0).args(module).args(sources));
+    fs::create_dir_all(w.0.join("target/p")).unwrap();
+    fs::write(w.0.join("target/module-info.class"), "").unwrap();
+    fs::write(w.0.join("target/Plain.class"), "").unwrap();
+    fs::create_dir(w.0.join("archives")).unwrap();
+    fs::write(w.0.join("archives/lib.jar"), hand_written(&[stored("x.txt", b"")])).unwrap();
+    {
+        let _hidden = Damaged::mode(w.0.join("Plain.java"), 0);
+        if fs::read(w.0.join("Plain.java")).is_ok() {
+            eprintln!("skipped: permissions do not apply to this user");
+            return;
+        }
+    }
+
+    let compile = |mut compiler: std::process::Command, args: &[&str]| {
+        compiler.current_dir(&w.0).env_remove("CLASSPATH");
+        let out = compiler.args(["-d", "out"]).args(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    // `bench/cargo_test.py` replays javac when the files and arguments are the same. It sees
+    // neither permissions nor links, so the arguments name the change.
+    let javac = |change: &str| {
+        let mut javac = jdk("javac");
+        javac.arg(format!("-J-Dravac.change={change}"));
+        javac
+    };
+    let check = |change: &str, args: &[&str], code: i32| {
+        let ours = compile(ravac(), args);
+        assert_eq!(ours, compile(javac(change), args), "{change}: {args:?}");
+        assert_eq!(ours.0, Some(code), "{change}: {args:?}: {}", ours.1);
+    };
+    // The exit codes are for programs that need `p` and `p.q`.
+    let changes = [
+        ("", 0, "", [1, 1]),
+        ("", 0o111, "", [0, 0]),
+        ("", 0o444, "", [1, 1]),
+        ("/p", 0, "", [1, 1]),
+        ("/p", 0o111, "", [1, 0]),
+        ("/p", 0, "nowhere", [1, 1]),
+        ("/p", 0, "p", [1, 1]),
+        ("/p/q", 0, "", [0, 1]),
+        ("/p/A", 0, "", [1, 0]),
+        ("/p/A", 0, "nowhere", [1, 0]),
+        ("/p/A", 0, "itself", [1, 0]),
+        ("/p/A", 0, "q", [1, 0]),
+    ];
+    for (option, root, kind) in [("-cp", "cls", "class"), ("-sourcepath", "src", "java")] {
+        for (path, mode, target, [code, nested]) in changes {
+            let file = path.ends_with('A');
+            let name = match file {
+                true => format!("{root}{path}.{kind}"),
+                false => format!("{root}{path}"),
+            };
+            let target = match target {
+                "itself" => format!("A.{kind}"),
+                _ => target.to_owned(),
+            };
+            let _damaged = match target.is_empty() {
+                true => Damaged::mode(w.0.join(&name), mode),
+                false => Damaged::link(w.0.join(&name), &target),
+            };
+            let change = format!("{name},{mode:o},{target}");
+            let paths = [option, root, "-implicit:none", "-Xlint:path"];
+            for (programs, code) in [
+                (&["Plain.java"][..], 0),
+                (&["Star.java", "Use.java"], code),
+                (&["Nested.java"], nested),
+            ] {
+                let args = [&paths, programs].concat();
+                if kind == "java" && file && code == 1 && target != "q" {
+                    // javac crashes after the error.
+                    let ours = compile(ravac(), &args);
+                    let reference = compile(javac(&change), &args);
+                    assert_eq!(ours.0, Some(1), "{change}");
+                    assert!(ours.1.ends_with("\n1 error\n"), "{change}: {}", ours.1);
+                    assert!(reference.1.starts_with(&ours.1), "{reference:?}\n{ours:?}");
+                } else {
+                    check(&change, &args, code);
+                }
+            }
+            // Another root provides the class. The first file found counts, readable or not.
+            let both = format!("{root}:good");
+            if kind == "class" {
+                let found = file && target != "q";
+                check(&change, &["-cp", &both, "Use.java"], found.into());
+            }
+        }
+    }
+    // The readable one of a class file and a source file is the newer one.
+    for damaged in ["cls/p/A.class", "src/p/A.java"] {
+        let _damaged = Damaged::link(w.0.join(damaged), "nowhere");
+        let paths = ["-cp", "cls", "-sourcepath", "src", "-implicit:none"];
+        check(damaged, &[&paths[..], &["Use.java"]].concat(), 0);
+    }
+    // The module path.
+    for (path, mode, direct, parent) in [
+        ("mods/lib", 0, 1, 0),
+        ("mods/lib", 0o111, 1, 0),
+        ("mods/lib", 0o444, 1, 0),
+        ("mods/lib/module-info.class", 0, 1, 0),
+        ("mods/lib/p", 0, 0, 0),
+        ("mods", 0, 0, 1),
+        ("mods", 0o111, 0, 1),
+    ] {
+        let _damaged = Damaged::mode(w.0.join(path), mode);
+        let change = format!("{path},{mode:o}");
+        check(&change, &["-p", "mods/lib", "Plain.java"], direct);
+        check(&change, &["-p", "mods", "named/module-info.java"], parent);
+    }
+    // A module that cannot be read is an error when it is resolved, also when another root has it.
+    let class = |name: &str| fs::read(w.0.join("mods/lib").join(name)).unwrap();
+    let [info, a] = ["module-info.class", "p/A.class"].map(|name| (name, class(name)));
+    let jar = hand_written(&[stored(info.0, &info.1), stored(a.0, &a.1)]);
+    fs::create_dir(w.0.join("jars")).unwrap();
+    fs::write(w.0.join("jars/lib.jar"), jar).unwrap();
+    let damaged = Damaged::mode(w.0.join("mods/lib/module-info.class"), 0);
+    for (path, needed) in [("mods", 1), ("mods:jars", 1), ("jars:mods", 0)] {
+        for (args, code) in [
+            (&["needs/module-info.java"][..], needed),
+            (&["--add-modules", "lib", "Plain.java"], needed),
+            (&["--add-modules", "ALL-MODULE-PATH", "Plain.java"], needed),
+            (&["named/module-info.java"], 0),
+            (&["Plain.java"], 0),
+        ] {
+            let raw = if path == "mods" { "-nowarn" } else { "-XDrawDiagnostics" };
+            let args = [&[raw, "-p", path], args].concat();
+            let [ours, reference] = [ravac(), javac("module-info,0")].map(|compiler| {
+                // javac would take an earlier output for the module it compiles.
+                let _ = fs::remove_dir_all(w.0.join("out"));
+                let (code, text) = compile(compiler, &args);
+                // It then misses the module at `module`, not at its name.
+                (code, text.split("module-info.java:").next().unwrap().to_owned())
+            });
+            assert_eq!(ours, reference, "{args:?}");
+            assert_eq!(ours.0, Some(code), "{args:?}: {}", ours.1);
+        }
+    }
+    drop(damaged);
+    check("", &["-p", "archives", "Plain.java"], 0);
+    let damaged = Damaged::mode(w.0.join("archives/lib.jar"), 0);
+    check("lib.jar,0", &["-p", "archives", "Plain.java"], 1);
+    drop(damaged);
+    // The output directory.
+    let write = |compiler: std::process::Command| compile(compiler, &["-d", "target", "Plain.java"]);
+    for (path, mode, code) in [
+        ("target", 0, 1),
+        ("target", 0o333, 0),
+        ("target", 0o555, 0),
+        ("target/Plain.class", 0o444, 1),
+        ("target/p", 0, 0),
+    ] {
+        let descriptor = w.0.join("target/module-info.class");
+        let _ = fs::remove_file(&descriptor);
+        let _damaged = Damaged::mode(w.0.join(path), mode);
+        let change = format!("{path},{mode:o}");
+        assert_eq!(write(javac(&change)).0, Some(code), "{change}");
+        assert_eq!(write(ravac()).0, Some(code), "{change}");
+    }
+    fs::write(w.0.join("target/module-info.class"), "").unwrap();
+    let damaged = Damaged::mode(w.0.join("target/module-info.class"), 0);
+    let reference = write(javac("module-info,0"));
+    assert_eq!((write(ravac()), reference.0), (reference, Some(1)));
+    drop(damaged);
+    let _damaged = Damaged::link(w.0.join("target/module-info.class"), "module-info.class");
+    assert_eq!((write(ravac()).0, write(javac("module-info,loop")).0), (Some(0), Some(0)));
+}
+
+/// A class that cannot be loaded is an error where javac asks for the supertypes of a class that
+/// extends it.
+#[test]
+fn classes_with_unusable_ancestors_are_rejected_where_javac_loads_them() {
+    let w = Workspace::new("classpath-ancestors");
+    let library = [
+        ("A", "public class A { public static void s() {} public void m() {} public interface I {} }"),
+        ("B", "public class B extends A { public void run() {} }"),
+        ("C", "public class C extends B {}"),
+        ("I", "public interface I {}"),
+        ("K", "public interface K extends I { void k(); }"),
+        ("D", "public class D implements K { public void k() {} }"),
+        ("R", "public record R(A a, int i) {}"),
+        ("O", "public class O { public static class N extends A {} }"),
+        ("Res", "public class Res extends A implements AutoCloseable { public void close() {} }"),
+        ("J", "public interface J {}"),
+        ("S", "public sealed interface S extends J permits S1, S2 {}"),
+        ("S1", "public final class S1 implements S {}"),
+        ("S2", "public final class S2 implements S {}"),
+        ("U", "public class U { public static void sup(java.util.function.Supplier<B> s) {} }"),
+    ];
+    fs::create_dir_all(w.0.join("src/p")).unwrap();
+    for (name, text) in library {
+        fs::write(w.0.join(format!("src/p/{name}.java")), format!("package p; {text}")).unwrap();
+    }
+    let sources = library.map(|(name, _)| format!("src/p/{name}.java"));
+    success(jdk("javac").current_dir(&w.0).args(["-d", "cls"]).args(sources));
+    let unreadable = {
+        let _hidden = Damaged::mode(w.0.join("src/p/A.java"), 0);
+        fs::read(w.0.join("src/p/A.java")).is_err()
+    };
+    let bodies = |text: &str| format!("class T {{ void f(Object o) {{ {text} }} }}");
+    // The unusable class, the program and whether javac rejects it.
+    let programs = [
+        ("A", "class T extends p.B {}".into(), true),
+        ("A", "class T extends p.C {}".into(), true),
+        ("B", "class T extends p.C {}".into(), true),
+        ("A", "class T extends p.O.N {}".into(), true),
+        ("A", "class T<X extends p.B> {}".into(), true),
+        ("A", "class T { p.A.I i; }".into(), true),
+        ("A", "import p.A.I; class T {}".into(), true),
+        ("A", "import static p.B.s; class T {}".into(), true),
+        ("I", "class T implements p.K { public void k() {} }".into(), true),
+        ("I", "interface T extends p.K {}".into(), true),
+        ("I", "class T extends p.D {}".into(), true),
+        ("K", "class T extends p.D {}".into(), true),
+        ("I", "class T { p.K k = () -> {}; }".into(), true),
+        ("A", bodies("if (o instanceof p.R(var a, var i)) {}"), true),
+        ("A", bodies("int n = switch (o) { case p.R(var a, int i) -> i; default -> 0; };"), true),
+        ("A", bodies("new p.B().run();"), true),
+        ("A", bodies("new p.B() {};"), true),
+        ("A", bodies("class L extends p.B {}"), true),
+        ("A", bodies("Runnable r = new p.B()::run;"), true),
+        ("A", bodies("try (var r = new p.Res()) {}"), true),
+        ("B", bodies("p.U.sup(() -> null);"), true),
+        (
+            "J",
+            "class T { int f(p.S s) { return switch (s) { case p.S1 a -> 1; case p.S2 b -> 2; }; } }"
+                .into(),
+            javac_major() >= 25,
+        ),
+        ("A", "class T { AutoCloseable c = new p.Res(); }".into(), true),
+        ("A", "class T { p.B b; p.C c; p.O.N n; p.R r; }".into(), false),
+        ("I", "class T { p.K k; p.D d; }".into(), false),
+        ("A", bodies("p.B b = null; b = (p.B) o; o = b;"), false),
+        ("A", bodies("p.C c = new p.C(); p.B b = c;"), false),
+        ("I", bodies("if (o instanceof p.K k) k.hashCode();"), true),
+        ("I", bodies("o = new p.D();"), false),
+    ];
+    // javac may report the variables of a pattern with an unusable type as well.
+    let compile = |mut compiler: std::process::Command| {
+        compiler.current_dir(&w.0).args(["-XDrawDiagnostics", "-d", "out", "-cp", "cls"]);
+        let out = compiler.arg("T.java").output().unwrap();
+        let text = String::from_utf8(out.stderr).unwrap();
+        let mut error = text.lines().next().unwrap_or_default().to_owned();
+        // javac reports the target type of a lambda at the method that has the parameter.
+        if fs::read_to_string(w.0.join("T.java")).unwrap().contains("sup(") {
+            error = error.split(" compiler.").last().unwrap().to_owned();
+        }
+        (out.status.code(), error)
+    };
+    for (damaged, text, rejected) in programs {
+        fs::write(w.0.join("T.java"), &text).unwrap();
+        let path = w.0.join(format!("cls/p/{damaged}.class"));
+        let class = fs::read(&path).unwrap();
+        let mut newer = class.clone();
+        newer[7] = 99;
+        fs::write(&path, newer).unwrap();
+        let ours = compile(ravac());
+        let reference = compile(jdk("javac"));
+        fs::write(&path, class).unwrap();
+        assert_eq!(ours, reference, "version of {damaged}: {text}");
+        assert_eq!(ours.0, Some(rejected.into()), "version of {damaged}: {text}");
+        if unreadable {
+            let _damaged = Damaged::mode(path, 0);
+            let (code, error) = compile(ravac());
+            assert_eq!(code, ours.0, "{damaged}: {text}");
+            let site = |error: &str| error.split("compiler.misc.wrong").next().unwrap().to_owned();
+            let error = error.replace("compiler.misc.unable.to", "compiler.misc.wrong");
+            assert_eq!(site(&error), site(&ours.1), "{damaged}: {text}");
+        }
+    }
+}
+
+/// javac reports each class it cannot load once and knows no supertypes of it.
+#[test]
+fn unusable_classes_are_reported_once_like_javac() {
+    let w = Workspace::new("classpath-unusable");
+    let library = [
+        ("A", "public class A {}"),
+        ("B", "public class B extends A { public void run() {} }"),
+        ("C", "public class C extends B {}"),
+        ("I", "public interface I { default void i() {} }"),
+        ("K", "public interface K extends I {}"),
+        ("D", "public class D implements K { public void d() {} }"),
+        ("E0", "public interface E0 {}"),
+        ("E", "public enum E implements E0 { X, Y }"),
+        ("G", "public class G {}"),
+        (
+            "U",
+            "public class U { public static B b; public static D d; public static E e() { return E.X; } \
+             @SafeVarargs public static <T> T any(T... t) { return t[0]; } }",
+        ),
+    ];
+    fs::create_dir_all(w.0.join("src/p")).unwrap();
+    for (name, text) in library {
+        fs::write(w.0.join(format!("src/p/{name}.java")), format!("package p; {text}")).unwrap();
+    }
+    let sources = library.map(|(name, _)| format!("src/p/{name}.java"));
+    success(jdk("javac").current_dir(&w.0).args(["-d", "cls"]).args(sources));
+    let all = library.map(|(name, _)| name);
+    let uses = "class T2 { void f(p.E e) { e.name(); } void g(p.E e) { e.name(); } }";
+    let yields = "class T2 { int f(p.E e) { return switch (e) { case X -> 1; case Y -> 2; }; } \
+                  int g(p.E e) { return switch (e) { case X -> 1; case Y -> 2; }; } }";
+    let programs: [(&[&str], &[&str]); 17] = [
+        (&all, &["class T1 extends p.B {}"]),
+        (&all, &["class T1 extends p.C { T1(int i) { super(); } }"]),
+        (&all, &["class T1 implements p.K {}"]),
+        (&all, &["enum T1 implements p.K { X }"]),
+        (&all, &["record T1() implements p.K {}"]),
+        (&all, &["sealed interface T1 extends p.K {} final class T2 implements T1 {}"]),
+        (&["A", "B"], &["class T1 extends p.B {}"]),
+        (&["A", "B"], &["class T1 extends p.C {}", "class T2 extends p.B {}"]),
+        (&["A", "B"], &["class T1 { Object o = p.U.any(p.U.b, \"s\"); }"]),
+        (&["A", "B"], &["class T1 { void f(Object o) { var b = o == null ? p.U.b : p.U.d; } }"]),
+        (&["I", "D"], &["class T1 extends p.D {}"]),
+        (&["A", "E"], &["class T1 extends p.B {}", uses]),
+        (&["A"], &["class T1 { void f() { p.U.b.run(); } }", "class T2<X extends p.C> {}"]),
+        (&["E"], &["class T1 { void f() { switch (p.U.e()) { case X: } } }"]),
+        (&["E0"], &["class T1 { int i = \"s\"; }", yields]),
+        (&["E0"], &[yields]),
+        (&["A", "G"], &["class T0 {}", "import p.G; class T1 extends p.B {}"]),
+    ];
+    for (unusable, texts) in programs {
+        let classes: Vec<_> = unusable
+            .iter()
+            .map(|name| {
+                let path = w.0.join(format!("cls/p/{name}.class"));
+                let class = fs::read(&path).unwrap();
+                let mut newer = class.clone();
+                newer[7] = 99;
+                fs::write(&path, newer).unwrap();
+                (path, class)
+            })
+            .collect();
+        let files: Vec<_> = (0..texts.len()).map(|i| format!("F{i}.java")).collect();
+        for (file, text) in files.iter().zip(texts) {
+            fs::write(w.0.join(file), text).unwrap();
+        }
+        for options in [&["-d", "out"][..], &["-d", "out", "-XDrawDiagnostics"]] {
+            let compile = |mut compiler: std::process::Command| {
+                compiler.current_dir(&w.0).args(options).args(["-cp", "cls"]);
+                let out = compiler.args(&files).output().unwrap();
+                (out.status.code(), String::from_utf8(out.stderr).unwrap())
+            };
+            let reference = compile(jdk("javac"));
+            assert_eq!(reference.0, Some(1), "{unusable:?}: {texts:?}");
+            assert_eq!(compile(ravac()), reference, "{unusable:?}: {texts:?}");
+        }
+        for (path, class) in classes {
+            fs::write(path, class).unwrap();
+        }
+    }
+}
+
+/// A directory that cannot be listed is unknown, not empty, so the class in the next root may be the
+/// wrong one.
+#[test]
+fn a_directory_that_cannot_be_listed_does_not_hide_classes() {
+    let w = Workspace::new("classpath-listing");
+    for out in ["first", "second"] {
+        fs::create_dir_all(w.0.join(out).join("p")).unwrap();
+        fs::write(w.0.join("A.java"), "package p; public class A {}").unwrap();
+        success(jdk("javac").current_dir(&w.0).args(["-d", out, "A.java"]));
+    }
+    fs::write(w.0.join("Use.java"), "class Use { p.A a; }").unwrap();
+    // The root is a valid path, but the path of its package is too long.
+    let length = libc::PATH_MAX as usize - 2;
+    let mut root = "./".repeat((length - "first".len()) / 2) + "first";
+    if root.len() < length {
+        root.insert(1, '/');
+    }
+    let class_path = format!("{root}:second");
+    let out = ravac().current_dir(&w.0).args(["-cp", &class_path, "Use.java"]).output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && error.contains("File name too long"), "{out:?}");
+    assert!(!w.0.join("Use.class").exists());
+}
+
+/// Every archive holds a descriptor. Like the JVM, ravac raises the soft limit.
+#[test]
+fn more_archives_than_the_soft_limit_on_open_files() {
+    let w = Workspace::new("classpath-descriptors");
+    fs::write(w.0.join("Use.java"), "class Use {}").unwrap();
+    let archives: Vec<_> = (0..80).map(|i| format!("{i}.jar")).collect();
+    for archive in &archives {
+        fs::write(w.0.join(archive), hand_written(&[stored("x.txt", b"")])).unwrap();
+    }
+    let mut shell = std::process::Command::new("sh");
+    shell.current_dir(&w.0).args(["-c", "ulimit -S -n 64 && exec \"$@\"", "sh"]);
+    shell.arg(env!("CARGO_BIN_EXE_ravac")).args(["-cp", &archives.join(":"), "Use.java"]);
+    success(&mut shell);
 }
 
 /// javac reads the search paths of the options in their order, also after a bad option value, then

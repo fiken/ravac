@@ -151,7 +151,7 @@ impl Scan<'_, '_, '_> {
                     self.expr(message);
                 }
             }
-            Stmt::Synchronized(lock, _) => self.expr(lock),
+            Stmt::Synchronized(lock, _, _) => self.expr(lock),
             Stmt::Resource(_, value, _, _) => self.expr(value),
             Stmt::Switch(switch) => self.switch(switch),
             _ => {}
@@ -369,29 +369,6 @@ impl<'a, 'p> Context<'a, 'p> {
         out
     }
 
-    /// Position in `frame_locals` of the local at `index`.
-    pub(super) fn frame_index(&self, index: usize) -> usize {
-        if self.slot_aliases.is_empty() && self.hoist_roots.is_empty() {
-            return index;
-        }
-        let end = index.min(self.locals.len());
-        let mut position = 0;
-        let mut slot = 0;
-        for (i, (name, ty)) in self.locals[..end].iter().enumerate() {
-            if self.slot_aliases.contains_key(&i) {
-                continue;
-            }
-            let unassigned = name.starts_with(PLACEHOLDER)
-                && !self
-                    .slot_aliases
-                    .iter()
-                    .any(|(&i, &s)| s == slot && self.assigns_slot(i));
-            position += if unassigned { ty.width() as usize } else { 1 };
-            slot += self.local_width(i);
-        }
-        position + index - end
-    }
-
     /// Slot at which frames record the local at `index`, whichever bindings are assigned. A
     /// constant local without a slot has none.
     pub(super) fn frame_slot(&self, index: usize) -> Option<usize> {
@@ -556,7 +533,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 exprs.push(target);
                 exprs.push(&value.expr);
             }
-            Stmt::Eval(value) | Stmt::Throw(value) | Stmt::Synchronized(value, _) => {
+            Stmt::Eval(value) | Stmt::Throw(value) | Stmt::Synchronized(value, _, _) => {
                 exprs.push(value)
             }
             Stmt::Resource(_, value, _, _) => exprs.push(value),
@@ -574,7 +551,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut roots = vec![];
         for expr in exprs {
+            let known = roots.len();
             self.expression_roots(expr, &mut roots);
+            if roots.len() > known {
+                let site = value_site(expr).or(statement.offset);
+                self.pool.pattern_site = site.unwrap_or_default();
+            }
         }
         for mut decls in roots {
             if decls.iter().any(|d| self.placeholder(d.key).is_some()) {
@@ -606,6 +588,104 @@ impl<'a, 'p> Context<'a, 'p> {
                 Child::P(_) => {}
             }
         }
+    }
+
+    /// Compiles a condition whose bindings javac declares around it. Gen loads the value of that
+    /// `LetExpr` before it branches. `None` for other conditions.
+    pub(super) fn declared_condition(
+        &mut self,
+        expr: &Expr,
+        when_true: bool,
+    ) -> Result<Option<ConditionBranch>> {
+        if let Expr::Unary(UnaryOp::Not, value, _) = expr {
+            return self.declared_condition(value, !when_true);
+        }
+        if self.hoist_disabled || !root_kind(expr) {
+            return Ok(None);
+        }
+        let mut scan = self.scan();
+        scan.expr(expr);
+        let declares = scan.decls.first().is_some_and(|d| {
+            self.hoist_roots.contains_key(&self.hoist_key(d.key))
+                && self.placeholder(d.key).is_none()
+        });
+        if !declares {
+            return Ok(None);
+        }
+        // `condition_jumps_at` reports an erroneous condition.
+        if self.diagnostics.is_some()
+            && !self
+                .condition_operand(expr)
+                .is_some_and(|ty| operators::boolean(&ty))
+        {
+            return Ok(None);
+        }
+        // javac's class fails verification where only one outcome assigns a local that is read
+        // later. Jumps keep the states apart.
+        if self.assigns_one_outcome(expr) {
+            return Ok(None);
+        }
+        let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
+        self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
+        let jumps = vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)];
+        if when_true {
+            std::mem::swap(&mut self.finals, &mut taken);
+        }
+        Ok(Some(ConditionBranch {
+            jumps,
+            taken,
+            primitive_boolean: ty == Type::Boolean,
+        }))
+    }
+
+    fn assigns_one_outcome(&self, expr: &Expr) -> bool {
+        if self.probing_types || self.finals.unassigned.is_empty() {
+            return false;
+        }
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        probe.probing_assignments = true;
+        probe.probes = Default::default();
+        let outcomes = probe.value_outcomes(expr, |s| s.expr(expr));
+        outcomes.is_ok_and(|(_, no)| probe.finals.unassigned != no.unassigned)
+    }
+
+    /// Compiles a value and returns the state when it is false. `finals` becomes the one when it
+    /// is true.
+    pub(super) fn value_outcomes(
+        &mut self,
+        expr: &Expr,
+        value: impl FnOnce(&mut Self) -> Result<Type>,
+    ) -> Result<(Type, FinalAssignments)> {
+        let root = match expr {
+            Expr::Conditional(condition, ..) => condition,
+            _ => expr,
+        };
+        let request = (std::ptr::from_ref(root) as usize, None);
+        let outer = self.false_outcome.replace(request);
+        let ty = value(self);
+        let outcome = std::mem::replace(&mut self.false_outcome, outer);
+        let ty = ty?;
+        let constant = match self.constant(expr)? {
+            Some(crate::constant::Constant::Bool(value)) => Some(value),
+            _ => None,
+        };
+        let mut no = match outcome {
+            Some((_, Some(no))) if constant.is_none() => no,
+            _ => self.enter_condition_arm(constant, false),
+        };
+        if ty != Type::Boolean {
+            self.finals.merge(no);
+            no = self.finals.clone();
+        }
+        Ok((ty, no))
+    }
+
+    /// Where `value_outcomes` wants the state when the value of `root` is false.
+    pub(super) fn false_outcome(&mut self, root: &Expr) -> Option<&mut Option<FinalAssignments>> {
+        let root = std::ptr::from_ref(root) as usize;
+        let (_, outcome) = self.false_outcome.as_mut().filter(|(at, _)| *at == root)?;
+        Some(outcome)
     }
 
     /// Renames case locals from `start` so they keep their slots until the switch ends. Hoisted

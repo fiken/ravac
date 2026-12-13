@@ -709,12 +709,20 @@ fn static_members_within_a_local_class_cannot_create_it() {
         static class B { static A a() { return new A(); } A b() { return new A(); } }
         enum E { X { A a() { return new A(); } }; A a = new A(); }
         record R(A a) { R() { this(new A()); } }
+        interface I {
+            A implied = new A(), other = new A() { A a = new A(); };
+            static A written = new A(), second = new A() { };
+            java.util.function.Supplier<A> lambda = () -> new A();
+            public static final java.util.function.Supplier<A> reference = A::new;
+            static Object object = new Object() { A a = new A(); };
+            static Object body = (java.util.function.Supplier<A>) () -> { class L extends A { } return new A(); };
+        }
     }
 } }",
         )],
         &[],
     );
-    let expected = if javac_major() >= 24 { 6 } else { 0 };
+    let expected = if javac_major() >= 24 { 12 } else { 0 };
     let count = errors.matches("compiler.err.local.cant.be.inst.static").count();
     assert_eq!(count, expected, "{errors}");
 }

@@ -565,6 +565,11 @@ pub(crate) fn may_share_subtype<'a>(
         {
             continue;
         }
+        if initial {
+            // javac's `sideCast` visits the supertypes of the interface.
+            let interface = if b.flags & INTERFACE != 0 { b } else { a };
+            classes.pass_supertypes(&interface.name)?;
+        }
         // Before Java 17 an enum with constant bodies is not sealed.
         let sealed = classes.source_level >= 17;
         if sealed && let Sealing::Sealed(children) = &a.sealing {

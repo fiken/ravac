@@ -115,9 +115,7 @@ impl Context<'_, '_> {
 
     /// Whether `name` is a `var` local with an error type, suppressing cascading errors.
     pub(super) fn erroneous_local(&self, name: &str) -> bool {
-        self.locals
-            .iter()
-            .rposition(|(n, _)| n == name)
+        self.local_index(name)
             .is_some_and(|index| self.locals[index].1.is_error())
     }
 
@@ -323,7 +321,7 @@ impl TargetScan<'_, '_> {
                     self.expr(condition);
                     self.exprs(detail);
                 }
-                Stmt::Synchronized(lock, body) => {
+                Stmt::Synchronized(lock, body, _) => {
                     self.expr(lock);
                     self.statements(body);
                 }

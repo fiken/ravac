@@ -368,6 +368,7 @@ impl Context<'_, '_> {
                 // javac generates no handler, so the annotations have no target.
                 self.code.truncate_annotations(counts);
             }
+            self.code.try_site = catch.offset;
             self.code.handlers(
                 ranges.iter().flat_map(|&(start, end)| {
                     valid().map(move |alternative| (start, end, alternative.name.as_str()))
@@ -442,7 +443,8 @@ impl Context<'_, '_> {
                     .insert(catch.name.clone(), (self.loops.len(), error));
                 self.finals.local_writes.insert(catch.name.clone());
             }
-            self.code.local(0x3a, slot, -1)?;
+            let caught = self.locals.last().unwrap().1.clone();
+            self.code.store(slot, &caught)?;
             let start = self.code.position();
             let falls = self.block(&catch.body)?;
             // javac's endScopes for the parameter reads the position.

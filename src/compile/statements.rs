@@ -45,14 +45,14 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.unchecked_try_escape(&[])?;
                 return Ok(falls);
             }
-            Stmt::Finally(body, cleanup, end) if body.is_empty() => {
-                return self.finally_block(cleanup, *end);
+            Stmt::Finally(body, cleanup, site) if body.is_empty() => {
+                return self.finally_block(cleanup, site.end);
             }
-            Stmt::Finally(body, cleanup, end) => {
-                return self.finally_statement(body, cleanup, *end);
+            Stmt::Finally(body, cleanup, site) => {
+                return self.finally_statement(body, cleanup, *site);
             }
-            Stmt::Synchronized(monitor, body) => {
-                return self.synchronized_block(monitor, body, stmt.offset);
+            Stmt::Synchronized(monitor, body, site) => {
+                return self.synchronized_block(monitor, body, *site, stmt.offset);
             }
             Stmt::Try(body, catches) => return self.try_catch(body, catches),
             Stmt::This(args) | Stmt::Super(_, args) => {
@@ -78,7 +78,7 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::AssertionStatus => {
                 let flag = self.assertion_flag(None)?;
                 self.code.indexed(0xb2, flag, 1);
-                let next = self.code.jump(0x99, -1);
+                let next = self.jump_if(0x99, -1);
                 self.code.land(next, self.frame_locals())?;
             }
             Stmt::ForEach(local, iterable, body) => {
@@ -163,7 +163,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let before = self.finals.clone();
         let flag = self.assertion_flag(stmt.offset)?;
         self.code.indexed(0xb2, flag, 1);
-        let disabled = self.code.jump(0x9a, -1);
+        let disabled = self.jump_if(0x9a, -1);
         let success = self.condition_jumps(condition, true)?;
         self.truncate_locals(scope);
         let error = "java/lang/AssertionError";
@@ -266,10 +266,10 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         body: &[Statement],
         cleanup: &[Statement],
-        end: usize,
+        site: FinallySite,
     ) -> Result<bool> {
         self.source_line(body.first().and_then(|stmt| stmt.offset));
-        let falls = self.try_finally(body, cleanup, end)?;
+        let falls = self.try_finally(body, cleanup, site)?;
         let caught: Vec<_> = match body {
             [
                 Statement {
@@ -431,13 +431,13 @@ impl<'a, 'p> Context<'a, 'p> {
                                 .any_operand(&|e| matches!(e, Expr::MethodReference(..))))
                 {
                     let depth = self.locals.len();
-                    let frame_depth = self.frame_index(depth);
+                    let slot = self.slot_at(depth);
                     let start = self.code.position();
                     self.locals.push(("<initializer>".into(), ty.clone()));
                     let result = self.located_assignment(expr, ty);
                     self.truncate_locals(depth);
                     result?;
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 } else {
                     self.located_assignment(expr, ty)?;
                 }
@@ -457,7 +457,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     _ => None,
                 };
                 let depth = self.locals.len();
-                let frame_depth = self.frame_index(depth);
+                let slot = self.slot_at(depth);
                 let start = self.code.position();
                 if let Some(ty) = &probed {
                     self.locals.push(("<initializer>".into(), ty.clone()));
@@ -465,7 +465,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let inferred = self.inferred_local_type(local, init.as_ref());
                 if probed.is_some() {
                     self.truncate_locals(depth);
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 }
                 self.initializing = None;
                 let ty;
@@ -805,7 +805,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     Stmt::Block(b)
                     | Stmt::Locals(b)
                     | Stmt::Labeled(_, _, b)
-                    | Stmt::Synchronized(_, b),
+                    | Stmt::Synchronized(_, b, _),
                 ) => ends_in_finally(b),
                 Some(Stmt::If(_, yes, no, _)) => ends_in_finally(yes) || ends_in_finally(no),
                 _ => false,
@@ -932,13 +932,17 @@ impl<'a, 'p> Context<'a, 'p> {
         let yes_continues = self.pruned_branch(lowered == Some(false), |s| {
             s.scoped(scope, |s| s.block(yes))
         })?;
+        // Without `else`, javac elides the `goto`, unless jumps are wide.
+        let wide_end = (self.code.wide() && yes_continues && lowered.is_none())
+            .then(|| self.code.jump(0xa7, 0));
         self.code.close_locals(scope);
         let bindings = self.hide_bindings(scope);
         let mut yes_finals = std::mem::replace(&mut self.finals, before);
-        let end =
-            (yes_continues && !no.is_empty() && lowered.is_none()).then(|| self.code.jump(0xa7, 0));
+        let end = wide_end.or_else(|| {
+            (yes_continues && !no.is_empty() && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
+        });
         // Where the `then` branch falls through, it joins without the bindings.
-        if end.is_some() || !yes_continues {
+        if !no.is_empty() || !yes_continues {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;

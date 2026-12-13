@@ -36,6 +36,11 @@ struct PendingFile {
 
 impl PendingFile {
     fn stage(dest: &Path, bytes: &[u8], next_id: &AtomicU64, log: Log) -> io::Result<Self> {
+        // javac writes in place, so a file that does not open for writing stays.
+        match File::options().write(true).open(dest) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
         loop {
             let id = next_id.fetch_add(1, Ordering::Relaxed);
             let temp = dest.with_extension(format!("class.{}.{id}.tmp", std::process::id()));
@@ -358,9 +363,14 @@ pub fn write_keyed(
             }
             result = result.and_then(|()| match create(path, bytes, None).map_err(fail)? {
                 true => Ok(()),
-                false => PendingFile::stage(path, bytes, &next_id, None)
-                    .map_err(fail)?
-                    .publish(),
+                false => match PendingFile::stage(path, bytes, &next_id, None) {
+                    Ok(mut file) => file.publish(),
+                    // The directory may allow no new files.
+                    Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                        fs::write(path, bytes).map_err(fail)
+                    }
+                    Err(err) => Err(fail(err)),
+                },
             });
             if let Err(message) = result {
                 failed.fetch_min(key, Ordering::Relaxed);

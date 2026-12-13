@@ -1670,3 +1670,447 @@ fn component_patterns_cover_only_the_bounds_that_javac_tests() {
     let expected = if javac_major() >= 24 { 1 } else { 2 };
     assert_eq!(errors.matches("not.exhaustive").count(), expected, "{errors}");
 }
+
+#[test]
+fn yielded_conditions_leave_their_bindings_before_the_branch() {
+    let src = r#"package demo;
+        public class Main {
+            record P(int x, Object y) {}
+            static int calls;
+            static boolean t(int i) { calls++; return (i & 1) == 0; }
+            static int crossed(int i, Object o) {
+                if (switch (i) { case 1 -> t(1); default -> { try { yield o instanceof String s; } finally { calls++; } } }) i++;
+                while (switch (i) { case 1 -> t(1); default -> { try { yield !(o instanceof String s) || t(s.length()); } finally { calls++; } } } && i < 9) i += 2;
+                return (switch (i) { case 2 -> t(i); default -> {
+                    try { yield o instanceof P(int x, String s) && x > s.length(); } catch (IllegalStateException e) { yield t(i); } finally { calls++; }
+                } }) ? i : -i;
+            }
+            static int held(int i, Object o) {
+                return i + Math.max(i, (switch (i) {
+                    case 1 -> { try { yield t(i); } finally { calls++; } }
+                    case 2 -> o instanceof String s && s.length() > 1;
+                    case 3 -> !(o instanceof P(int x, var y)) || x > 2;
+                    default -> { if (o instanceof P(var x, String s)) yield !(o instanceof P(int z, Integer k)); yield o instanceof P p && t(p.x()); }
+                }) ? 10 : 20);
+            }
+            static int plain(int i, Object o) {
+                if (switch (i) { case 1 -> t(1); default -> { t(2); yield !(o instanceof String s && s.length() > 1); } }) i++;
+                return i;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { "", "ab", "abc", 1, new P(1, "s"), new P(4, "ab"), new P(3, 4) })
+                    for (int i = 0; i < 5; i++)
+                        System.out.print(crossed(i, o) + " " + held(i, o) + " " + plain(i, o) + " " + calls + ", ");
+            }
+        }"#;
+    compare_program("pattern-yielded-conditions", src);
+}
+
+#[test]
+fn record_cases_in_guards_of_tested_switches_compile() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object a, Object b) {}
+            record Q(int x, Object y) {}
+            static int guarded(Object o, Object p) {
+                int h = 0;
+                switch (o) {
+                    case P(Object a, Q(int x, String s)) when switch (p) {
+                        case P(Integer i, Integer j) -> i > j;
+                        case P(Integer i, String t) when t.length() > 1 -> a instanceof Integer;
+                        case Q(int y, P(Object q, var r)) -> y > x;
+                        default -> s.isEmpty();
+                    }:
+                        int k = x + s.length();
+                        h += k;
+                        break;
+                    case Q(int x, Object y) when !(p instanceof P(Object a, Integer i)) || i > x:
+                        long l = x;
+                        h -= (int) l;
+                        break;
+                    default:
+                        h += 100;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                Object[] values = { new P(1, new Q(2, "ab")), new P("a", new Q(3, "")), new P(2, 1), new P(1, 2), new P(1, "abc"),
+                    new Q(1, 2), new Q(5, new P(1, 2)), "s" };
+                for (Object o : values) for (Object p : values) System.out.print(guarded(o, p) + " ");
+            }
+        }"#;
+    compare_program("pattern-guard-record-cases", src);
+}
+
+#[test]
+fn case_bindings_after_blank_locals_of_earlier_cases_stay_assigned() {
+    let src = r#"package demo;
+        public class Main {
+            record D(double d, String s) {}
+            static long body(int a, Object p, boolean c) {
+                long h = a;
+                switch (p) {
+                    case D(double d, String s) when c || a > 2: {
+                        double z;
+                        int k = s.length();
+                        h += k;
+                        break;
+                    }
+                    case D(double d, String s) when !(!(s instanceof String t) || t.isEmpty()):
+                        int k = t.length();
+                        h += k + (long) d;
+                        break;
+                    default:
+                        h += 7;
+                }
+                return h;
+            }
+            static long operand(int a, Object p, boolean c) {
+                return Math.max(a, (switch (p) {
+                    case D(double d, String s) when c || a > 2 -> { double z; yield (c ? a : 0) + s.length(); }
+                    case D(double d, String s) when !(!(s instanceof String t)) -> { if (c) {} yield a + t.length(); }
+                    default -> a;
+                }));
+            }
+            public static void main(String[] args) {
+                for (Object p : new Object[] { new D(1, "ab"), new D(2, ""), 1 })
+                    for (int a = 1; a < 4; a++)
+                        System.out.print(body(a, p, true) + " " + body(a, p, false) + " " + operand(a, p, true) + " " + operand(a, p, false) + ", ");
+            }
+        }"#;
+    compare_program("pattern-slots-after-blank-locals", src);
+}
+
+#[test]
+fn locals_after_wide_bindings_are_unassigned_in_their_initializers() {
+    let src = r#"package demo;
+        public class Main {
+            record L(long w, String s, double d) {}
+            record Pair(Object a, Object b) {}
+            static int typed(Object o, int i) {
+                switch (o) {
+                    case L all:
+                        int n = switch (o) {
+                            case L(long w, var s, var d) when s.length() > i -> { yield (int) w + i; }
+                            default -> { yield all.s().length(); }
+                        };
+                        var m = o instanceof L(long w, var s, double d) && (i > 0 ? w > 1 : d > 1) ? s.length() : i;
+                        return n * 100 + m;
+                    default:
+                        return i;
+                }
+            }
+            static Object allocated(Object o, int i) {
+                return new Pair(o instanceof L(long w, var s, double d) && (i > 0 ? w > 1 : d > 1) ? s : "none",
+                    switch (o) { case L(var w, var s, var d) when i < w -> { yield w; } default -> { yield i > 0 ? 1 : 2; } });
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { new L(1, "ab", 2), new L(7, "", 0), "s" })
+                    for (int i = 0; i < 3; i++)
+                        System.out.print(typed(o, i) + " " + allocated(o, i) + ", ");
+            }
+        }"#;
+    compare_program("pattern-wide-before-initializer", src);
+}
+
+#[test]
+fn dropped_conditions_leave_no_empty_handlers() {
+    let src = r#"package demo;
+        public class Main {
+            static boolean flag = true;
+            static int conditional(int i) {
+                return true ? i : (switch (i) {
+                    case 1 -> { try { yield true; } catch (IllegalStateException e) { yield false; } }
+                    default -> flag;
+                }) ? i : 5;
+            }
+            static boolean shorted(int i, Object o) {
+                return true || switch (o) {
+                    case String s -> { try { yield true; } catch (IllegalStateException e) { yield s.isEmpty(); } }
+                    default -> flag;
+                };
+            }
+            static int live(int i) {
+                int r = i;
+                try { } catch (RuntimeException e) { r = 3; }
+                try { return r; } finally { try { } finally { flag = !flag; } }
+            }
+            public static void main(String[] args) {
+                System.out.println(conditional(1) + " " + shorted(1, "a") + " " + live(2) + flag);
+            }
+        }"#;
+    compare_program("pattern-dropped-handlers", src);
+}
+
+#[test]
+fn decided_conditions_declare_the_bindings_of_the_dropped_branch() {
+    let src = r#"package demo;
+        public class Main {
+            record P(int x, Object y) {}
+            static int decided(Object o, int i) {
+                if (true || !(o instanceof String s)) i++; else i += s.length();
+                switch (i) {
+                    case 2:
+                        if (!(1 > 2) || !(o instanceof P(var x, P(int z, var y)))) {} else { i += x + z; }
+                    default:
+                        if (true || !(o instanceof Integer n)) return i; else return n;
+                }
+            }
+            public static void main(String[] args) {
+                System.out.println(decided("ab", 1) + " " + decided(new P(1, "s"), 2));
+            }
+        }"#;
+    compare_program("pattern-decided-bindings", src);
+}
+
+#[test]
+fn erased_reference_operands_keep_their_type_below_branches() {
+    let src = r#"package demo;
+        public class Main {
+            interface Named {}
+            static class Item implements Named {}
+            static class Box<T extends Named> {
+                T v;
+                Box(T v) { this.v = v; }
+            }
+            static <T> T id(T t) { return t; }
+            static <T, R> R apply(T t, java.util.function.Function<T, R> f) { return f.apply(t); }
+            static int fields(Box<Item> b, int n) {
+                int r = 0;
+                if (b.v == (n == 0 ? id(b.v) : b.v)) r++;
+                if (id(b.v) != (switch (n) { case 0 -> b.v; case 1 -> { try { yield id(b.v); } finally { r += 2; } } default -> new Item(); })) r += 4;
+                return r;
+            }
+            static boolean calls(Object o, Long l) {
+                return id(l) != apply(switch (o) { case String s -> s; default -> "x"; }, x -> l);
+            }
+            static boolean boxed(Long l, int n) {
+                return id(l) == (n > 0 ? 1 : 2L) && id(n) == (switch (n) { case 1 -> 1; default -> 0; });
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++)
+                    System.out.print(fields(new Box<>(new Item()), n) + " " + calls("s", 1000L + n) + " " + boxed(1L, n) + ", ");
+            }
+        }"#;
+    compare_program("erased-held-operand", src);
+}
+
+#[test]
+fn assigned_operands_keep_the_type_of_their_value_below_branches() {
+    let src = r#"package demo;
+        public class Main {
+            static class Box<T> {
+                T v;
+                T get() { return v; }
+            }
+            static <T> T id(T t) { return t; }
+            static String test(Box<String> b, Box<Integer> i, Object o, int n) {
+                boolean concat = (b.v = "q" + n) == (n > 0 ? b.v : "x");
+                boolean read = (b.v = b.get()) == (n > 0 ? b.v : "x");
+                boolean nested = (b.v = b.v = id(b.v)) != (n > 1 ? b.v : "x");
+                boolean cast = (b.v = (String) o) == (n > 0 ? b.v : "x");
+                boolean chosen = (b.v = n > 0 ? "a" : b.v) == (n > 0 ? b.v : "x");
+                boolean boxed = (i.v = id(5)) != (n > 0 ? i.v : null);
+                return concat + " " + read + " " + nested + " " + cast + " " + chosen + " " + boxed;
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++)
+                    System.out.println(test(new Box<>(), new Box<>(), "o", n));
+            }
+        }"#;
+    compare_program("assigned-held-operand", src);
+    let [ours, reference] = compiled_by_both("assigned-held-operand-frames", src, |classes| {
+        let stacks = javap(classes, "demo.Main");
+        let stacks = stacks.lines().filter(|l| l.contains("stack = [ "));
+        stacks.map(str::to_owned).collect::<Vec<_>>()
+    });
+    assert_eq!(ours, reference);
+}
+
+#[test]
+fn yielded_conditions_load_their_value_like_javac() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object a, Object b) {}
+            static boolean f(Object o, int i, boolean b) {
+                return switch (i) {
+                    case 0 -> b;
+                    case 1 -> { yield (o instanceof String s) & b; }
+                    case 2 -> { yield (o instanceof String s) ^ (o instanceof P(String t, var u)); }
+                    case 3 -> { yield b | (o instanceof P(var t, Integer u)); }
+                    case 4 -> { yield o instanceof String s ? s.isEmpty() : b; }
+                    case 5 -> { yield !(o instanceof P(String s, var t) ? b : i > 2); }
+                    default -> { yield o instanceof String s && s.length() > 1; }
+                } ? b : !b;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { "", "abc", 1, new P("", 1), new P(1, "") })
+                    for (int i = 0; i < 7; i++)
+                        System.out.print(f(o, i, true) + " " + f(o, i, false) + ", ");
+            }
+        }"#;
+    compare_program("pattern-yielded-values", src);
+    let [ours, reference] = compiled_by_both("pattern-yielded-values-code", src, |classes| {
+        instructions(classes, "demo.Main")
+    });
+    assert_eq!(ours, reference);
+}
+
+#[test]
+fn yielded_conditions_assign_variables_per_outcome() {
+    let src = r#"package demo;
+        public class Main {
+            static int f(Object o, int i, boolean b) {
+                int x;
+                if (switch (i) { default -> { yield o instanceof String s && (x = s.length()) > 0; } }) return x;
+                if (!switch (i) { default -> { yield !(o instanceof Integer n) || (x = n) > 0; } }) return x;
+                if (switch (i) { default -> { yield o instanceof String s ? b && (x = i) > 1 : false; } }) return x;
+                if (switch (i) { default -> { yield o instanceof Long l ? b ? (x = i) > 0 : false : (x = 7) < i; } }) return x;
+                if (switch (i) { default -> { yield true && (o instanceof Long l && (x = 9) > i); } }) return x;
+                final int y;
+                if (switch (i) { default -> { yield o instanceof Long l && (y = i) > 1; } }) return y;
+                return -1;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] {"ab", 5, 3L, 'c'})
+                    for (int i = 0; i < 9; i += 4)
+                        System.out.print(f(o, i, true) + " " + f(o, i, false) + " ");
+            }
+        }"#;
+    // The JVM rejects javac's class, which forgets the assignments where it loads the value.
+    let work = Workspace::new("pattern-yielded-assignments");
+    std::fs::write(work.0.join("Main.java"), src).unwrap();
+    success(ravac().current_dir(&work.0).args(["-d", ".", "Main.java"]));
+    assert_eq!(
+        String::from_utf8_lossy(&execute(&work.0).stdout),
+        "2 2 2 2 2 2 -1 -1 -1 -1 7 7 9 9 4 9 8 9 -1 -1 -1 -1 7 7 "
+    );
+    compare_diagnostics(
+        "pattern-yielded-assignment-errors",
+        &[(
+            "X.java",
+            r#"class X {
+    void f(Object o, int i, boolean b, Boolean w) {
+        int x;
+        if (switch (i) { default -> { yield o instanceof String s ? (x = 1) > 0 : w; } }) System.out.println(x);
+        int y;
+        if (switch (i) { default -> { yield o instanceof String s ? b || (y = 1) > 0 : false; } }) System.out.println(y);
+        int z;
+        if (switch (i) { default -> { yield o instanceof String s && (z = 1) > 0; } }) {} else System.out.println(z);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn mistyped_conditional_yields_in_conditions_match_javac() {
+    compare_diagnostics(
+        "mistyped-conditional-yields",
+        &[(
+            "X.java",
+            r#"class X {
+    String str;
+    static <T> T id(T t) { return t; }
+    static void none() {}
+    void f(Object o, int i, boolean b, Boolean w, String t) {
+        if (switch (i) { default -> { yield o instanceof String s ? s : 1; } }) {}
+        if (switch (i) { default -> { yield b ? "s" : 1; } }) {}
+        if (switch (i) { default -> { yield (o instanceof String s) ? 1 : 2; } }) {}
+        if (switch (i) { default -> { yield o instanceof String s ? none() : true; } }) {}
+        if (switch (i) { default -> { yield o instanceof String s ? missing : 1; } }) {}
+        if (switch (i) { default -> { yield !(o instanceof String s ? s : true); } }) {}
+        if (switch (i) { default -> "s"; }) {}
+        if (b ? "s" : 1) {}
+        if (b ? (b ? this.str : 1) : id(true)) {}
+        while (o instanceof String s ? s : w) {}
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+/// What `view` sees in the classes of `demo.Main` from ravac and from javac.
+fn compiled_by_both<T>(name: &str, source: &str, view: impl Fn(&std::path::Path) -> T) -> [T; 2] {
+    let work = Workspace::new(name);
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    [(ravac(), "ours"), (jdk("javac"), "reference")].map(|(mut compiler, out)| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(compiler.current_dir(&work.0).args(args));
+        view(&work.0.join(out))
+    })
+}
+
+#[test]
+fn prologue_locals_keep_their_frames_in_field_initializers() {
+    if javac_major() < 25 {
+        return;
+    }
+    let work = Workspace::new("pattern-prologue-initializers");
+    let source = r#"package demo;
+class Main {
+    record P(int x, Object y) {}
+    static class B { B(int i) {} }
+    static Object so = "so";
+    static class C0 extends B {
+        Object g = so == null ? 1 : 2;
+        C0(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); super(a); g = g + "" + b; }
+    }
+    static class C1 extends B {
+        Object g = so instanceof P(int a, Object b) ? a : "g" + so;
+        C1(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); long l = a; super(a); g = g + "" + b + l; }
+    }
+    static class C2 extends B {
+        Object g;
+        { for (int i = 0; i < 3; i++) if (so instanceof String s && s.length() > i) g = s + i; }
+        C2(int n, Object v) { final int q = 5; String z = "a" + n; super(q); g = g + z + q; }
+    }
+    static class C3 extends B {
+        static int q = 8;
+        Object g = so == "so" ? q : -1;
+        C3(int n, Object v) { final long q = 5; if (!(v instanceof P(var a, String b)) || b.isEmpty()) v = n; super((int) q); g = g + "" + v + q; }
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] { "s", new P(1, 2), new P(3, "q") })
+            System.out.println(new C0(1, o).g + " " + new C1(1, o).g + " " + new C2(1, o).g + " " + new C3(1, o).g);
+    }
+}
+"#;
+    let file = work.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    for debug in ["-g:lines", "-g"] {
+        let run = |mut compiler: std::process::Command, name: &str| {
+            let out = work.0.join(format!("{name}{}", debug.replace(':', "-")));
+            success(compiler.arg(debug).arg("-d").arg(&out).arg(&file));
+            success(jdk("java").arg("-cp").arg(&out).arg("demo.Main")).stdout
+        };
+        assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"), "{debug}");
+    }
+}
+
+#[test]
+fn switch_arguments_of_tested_allocations_verify() {
+    compare_program(
+        "switch-argument-of-tested-allocation",
+        r#"package demo;
+public class Main {
+    record Q(Object a, Object b) {}
+    record W(long l, Object s) {}
+    static Object l(Object o, int n) {
+        if ((Object) new Q(0, switch (o) {
+            case Long p -> { try { yield "n"; } catch (RuntimeException e) { yield o; } }
+            case W(long c, var d) -> o;
+            default -> n;
+        }) instanceof Q p && n > 1) return p;
+        return "none";
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] {5L, new W(3, 4), ""})
+            System.out.println(l(o, 2) + " " + l(o, 1));
+    }
+}
+"#,
+    );
+}

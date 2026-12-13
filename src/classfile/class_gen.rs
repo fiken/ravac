@@ -49,6 +49,9 @@ pub struct ClassGen {
     pub emitting: bool,
     pub enum_map: Option<String>,
     pub long_string_reported: bool,
+    /// The last statement or expression with pattern bindings of its own, whose offset javac's
+    /// `TransPatterns` gives the handler of record patterns.
+    pub pattern_site: usize,
     pub invalid_parameters: bool,
     pub deserialize_cases: Vec<DeserializeCase>,
     pub(super) constants: ConstantPool,
@@ -257,6 +260,12 @@ impl ClassGen {
                 .rev()
                 .map(|(method, code, _)| (method, code)),
         );
+    }
+
+    pub fn synthetic_bodies(&mut self) -> impl Iterator<Item = (&Method, &mut Code)> {
+        self.synthetic_methods
+            .iter_mut()
+            .filter_map(|(method, code)| Some((&*method, code.as_mut()?)))
     }
 
     /// Numbers and lists the lambda methods in source order across the class's members, like

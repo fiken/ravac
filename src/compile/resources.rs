@@ -46,6 +46,7 @@ enum Finalizer {
 }
 
 struct CatchAll {
+    site: usize,
     handler: usize,
     exception: usize,
     reserved: usize,
@@ -125,7 +126,7 @@ impl Cleanup {
 impl Context<'_, '_> {
     pub(super) fn is_resource_variable(&self, name: &str) -> Result<bool> {
         if self.slot(name).is_some() {
-            return Ok(self.resource_uses.contains_key(name));
+            return Ok(self.resource_uses.contains_key(&*self.local_key(name)));
         }
         Ok(self
             .lexical_field(name)?
@@ -230,7 +231,7 @@ impl Context<'_, '_> {
         }
     }
 
-    fn rename_local(&mut self, index: usize, name: String) -> String {
+    pub(super) fn rename_local(&mut self, index: usize, name: String) -> String {
         let old = std::mem::replace(&mut self.locals[index].0, name);
         if self.virtual_locals.get(&old) == Some(&index) {
             self.virtual_locals.remove(&old);
@@ -478,7 +479,7 @@ impl Context<'_, '_> {
     ) -> Result<Vec<Thrown>> {
         let skip = if checked {
             self.code.local(0x19, slot, 1)?;
-            Some(self.code.jump(0xc6, -1))
+            Some(self.jump_if(0xc6, -1))
         } else {
             None
         };
@@ -496,8 +497,10 @@ impl Context<'_, '_> {
 
     /// Starts javac's catch-all handler for code from `start` minus `gaps`, with the exception
     /// stored in a new register segment.
-    fn begin_catch_all(&mut self, start: usize, gaps: &[usize]) -> Result<CatchAll> {
+    /// `site` is the offset of the protected block.
+    fn begin_catch_all(&mut self, start: usize, gaps: &[usize], site: usize) -> Result<CatchAll> {
         let handler = self.code.position();
+        self.code.try_site = site;
         self.code.handlers(
             std::iter::empty(),
             "java/lang/Throwable",
@@ -518,6 +521,7 @@ impl Context<'_, '_> {
         let exception = self.declare(&format!("<exception:{scope}>"), &throwable)?;
         self.code.store(exception, &throwable)?;
         Ok(CatchAll {
+            site,
             handler,
             exception,
             reserved,
@@ -541,12 +545,13 @@ impl Context<'_, '_> {
             )?;
             self.code.op(0xbf, -1);
         }
+        self.code.try_site = catch_all.site;
         self.code
             .catch_all(catch_all.segment, gap, catch_all.handler);
         let mut index = catch_all.reserved;
         while self.locals[index].0.starts_with("<segment:") {
             self.code
-                .mark_reserved_local(self.frame_index(index), catch_all.handler);
+                .mark_reserved_local(self.slot_at(index), catch_all.handler);
             index += 1;
         }
         self.truncate_locals(catch_all.reserved);
@@ -557,6 +562,7 @@ impl Context<'_, '_> {
         &mut self,
         monitor: &Expr,
         body: &[Statement],
+        site: usize,
         offset: Option<usize>,
     ) -> Result<bool> {
         let scope = self.locals.len();
@@ -601,7 +607,7 @@ impl Context<'_, '_> {
             None
         };
         let gaps = self.resources[index].gaps.clone();
-        let catch_all = self.begin_catch_all(start, &gaps)?;
+        let catch_all = self.begin_catch_all(start, &gaps, site)?;
         self.finalize(index, false)?;
         let gap = self.resources[index].gaps[gaps.len()];
         self.end_catch_all(catch_all, gap, true, None)?;
@@ -618,8 +624,9 @@ impl Context<'_, '_> {
         &mut self,
         body: &[Statement],
         cleanup: &[Statement],
-        end: usize,
+        site: FinallySite,
     ) -> Result<bool> {
+        let end = site.end;
         let first = cleanup.first().and_then(|stmt| stmt.offset).unwrap_or(end);
         let scope = self.locals.len();
         let index = self.push_cleanup(
@@ -665,7 +672,7 @@ impl Context<'_, '_> {
         } else {
             let gaps = self.resources[index].gaps.clone();
             self.source_line(Some(first));
-            let catch_all = self.begin_catch_all(start, &gaps)?;
+            let catch_all = self.begin_catch_all(start, &gaps, site.body)?;
             let falls = self.finalize(index, false)?;
             let gap = self.resources[index].gaps[gaps.len()];
             self.end_catch_all(catch_all, gap, falls, Some(end))?;
@@ -729,7 +736,7 @@ impl Context<'_, '_> {
     fn existing_resource(&mut self, init: &Expr) -> Result<Option<Type>> {
         let (receiver, name) = match init {
             Expr::Name(name, _) if self.slot(name).is_some() => {
-                let unassigned = self.finals.unassigned.contains(name);
+                let unassigned = self.finals.unassigned.contains(&*self.local_key(name));
                 let ty = self.expr(init)?;
                 if self.discard_failed_value(init, &ty) {
                     return Ok(None);
@@ -797,13 +804,13 @@ impl Context<'_, '_> {
                     && init.any_operand(&|e| matches!(e, Expr::MethodReference(..)))
                 {
                     let depth = self.locals.len();
-                    let frame_depth = self.frame_index(depth);
+                    let slot = self.slot_at(depth);
                     let start = self.code.position();
                     self.locals.push(("<initializer>".into(), ty.clone()));
                     let result = self.checked_expr(init, ty);
                     self.truncate_locals(depth);
                     result?;
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 } else {
                     self.checked_expr(init, ty)?;
                 }
@@ -863,6 +870,11 @@ impl Context<'_, '_> {
             self.truncate_locals(scope);
             return Ok(normal);
         }
+        if let Some(name) = ty.class_name()
+            && let Some(bad) = self.classes.bad_supertype(&name)?
+        {
+            self.case_error(site.statement, BodyError::BadClass(bad))?;
+        }
         let (close, recovered_throws) = if let Some(CloseError { raw, plain, thrown }) =
             self.resource_close_error(&ty, site.statement)?
         {
@@ -875,7 +887,7 @@ impl Context<'_, '_> {
                 self.classes
                     .plain_flow
                     .borrow_mut()
-                    .push((site.statement, plain));
+                    .push((site.statement, plain.into()));
             }
             (None, thrown)
         } else {
@@ -962,16 +974,17 @@ impl Context<'_, '_> {
         if segment < end {
             segments.push((segment, end, throwable));
         }
+        self.code.try_site = site.statement;
         self.code.handlers(segments, throwable, self.frame_locals());
         self.source_line(Some(site.statement));
         let primary = self.declare(
             &format!("<primary:{scope}>"),
             &Type::Object(throwable.into()),
         )?;
-        self.code.local(0x3a, primary, -1)?;
+        self.code.store(primary, &Type::Object(throwable.into()))?;
         let skip = if checked {
             self.code.local(0x19, slot, 1)?;
-            Some(self.code.jump(0xc6, -1))
+            Some(self.jump_if(0xc6, -1))
         } else {
             None
         };
@@ -988,13 +1001,14 @@ impl Context<'_, '_> {
         }
         let close_end = self.code.position();
         let rethrow = self.code.jump(0xa7, 0);
+        self.code.try_site = site.statement;
         self.code
             .handler(close_start, close_end, throwable, self.frame_locals());
         let suppressed = self.declare(
             &format!("<suppressed:{scope}>"),
             &Type::Object(throwable.into()),
         )?;
-        self.code.local(0x3a, suppressed, -1)?;
+        self.code.store(suppressed, &Type::Object(throwable.into()))?;
         self.code.local(0x19, primary, 1)?;
         self.code.local(0x19, suppressed, 1)?;
         let suppress = self

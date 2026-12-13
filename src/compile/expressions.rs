@@ -159,7 +159,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         .probe_value_type(b)
                         .is_some_and(|t| operators::boolean(&t)) =>
             {
-                let ty = self.target_expr(b, &Type::Boolean)?;
+                let (ty, no) = self.value_outcomes(b, |s| s.target_expr(b, &Type::Boolean))?;
+                match self.false_outcome(expr) {
+                    Some(outcome) => *outcome = Some(no),
+                    None => self.finals.merge(no),
+                }
                 self.convert(&ty, &Type::Boolean)?;
                 Ok(Type::Boolean)
             }
@@ -286,6 +290,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if ty.reference() {
             self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
             self.check_intersection_implementation(ty, site.cast, site.operand)?;
+            for bound in ty.intersection_bounds().unwrap_or_default() {
+                self.classes.pass_supertypes(&bound.class_name().unwrap_or_default())?;
+            }
         }
         if let Some(offset) = value.functional_site() {
             if matches!(ty, Type::Intersection(_))
@@ -384,8 +391,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
         }
         self.instruction_annotations(annotations)?;
-        let stack = erased.unwrap_or_else(|| actual.clone());
+        let mut stack = erased.unwrap_or_else(|| actual.clone());
         if let Type::Intersection(bounds) = ty {
+            // TransTypes keeps its cast to the erasure inside a parenthesized operand, but casts no
+            // compound assignment.
+            if site.grouped
+                && stack != Type::Null
+                && !matches!(
+                    value,
+                    Expr::Compound(..) | Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+                )
+                && !self.needless_checkcast(&stack, ty)?
+            {
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
+                stack = ty.erased();
+            }
             self.intersection_casts(&stack, bounds, target.as_ref())?;
         } else if !self.needless_checkcast(&stack, ty)? {
             self.code.indexed(0xc0, self.pool.class(&name), 0);
@@ -424,6 +444,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("local '{name}' used in its initializer"));
         }
         if let Some((slot, ty)) = self.slot(name) {
+            let name = &*self.local_key(name);
             if self.classes.lint_try
                 && expr.member_offset().is_some()
                 && let Some(used) = self.resource_uses.get(name)
@@ -454,6 +475,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if (self.before_super || self.classes.compiler_level >= 24 && self.method.name == "<init>")
             && let Some(c) = self.class.local_captures().find(|c| c.local == *name)
             && let Some((slot, ty)) = self.slot(&format!("<capture:{name}>"))
+            && self.variable(name)?.as_ref() == Some(&c.variable)
         {
             self.capture_access(c, expr.member_offset(), false, true);
             self.code.load(slot, &ty)?;
