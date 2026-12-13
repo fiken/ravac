@@ -104,7 +104,7 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
             0xb9..=0xba | 0xc8 => 5,
             0xc4 if bytes.get(pc + 1) == Some(&0x84) => 6,
             0xc4 => 4,
-            0xaa | 0xab => instruction_length(bytes, pc),
+            0xaa | 0xab => instruction_length(bytes, pc, 0),
             0xa8 | 0xa9 | 0xc9..=0xff => return None,
             _ => 1,
         };
@@ -300,22 +300,24 @@ impl BlankLocals {
 impl Code {
     /// Whether code since `start` stores to `slot`, which opens javac's live range for it.
     pub fn stores_since(&self, start: usize, slot: usize) -> bool {
-        let Some(ops) = instructions(&self.bytes) else {
-            return true;
-        };
         let bytes = &self.bytes;
-        ops.iter()
-            .filter(|op| op.pc >= start)
-            .any(|op| match op.op {
-                0x36..=0x3a => usize::from(bytes[op.pc + 1]) == slot,
-                0x3b..=0x4e => usize::from((op.op - 0x3b) % 4) == slot,
+        let mut pc = start;
+        while pc < bytes.len() {
+            let stores = match bytes[pc] {
+                0x36..=0x3a => usize::from(bytes[pc + 1]) == slot,
+                op @ 0x3b..=0x4e => usize::from((op - 0x3b) % 4) == slot,
                 0xc4 => {
-                    matches!(bytes[op.pc + 1], 0x36..=0x3a)
-                        && usize::from(u16::from_be_bytes([bytes[op.pc + 2], bytes[op.pc + 3]]))
-                            == slot
+                    matches!(bytes[pc + 1], 0x36..=0x3a)
+                        && usize::from(u16::from_be_bytes([bytes[pc + 2], bytes[pc + 3]])) == slot
                 }
                 _ => false,
-            })
+            };
+            if stores {
+                return true;
+            }
+            pc += instruction_length(bytes, pc, self.origin);
+        }
+        false
     }
 
     pub fn empty_since(&self, start: usize) -> bool {
@@ -964,15 +966,16 @@ impl Code {
     }
 }
 
-pub(super) fn instruction_length(bytes: &[u8], pc: usize) -> usize {
+/// `origin` is the position of `bytes` in the method, which switch padding depends on.
+pub(super) fn instruction_length(bytes: &[u8], pc: usize, origin: usize) -> usize {
     match bytes[pc] {
         0xaa => {
-            let base = pc + 1 + switch_padding(pc);
+            let base = pc + 1 + switch_padding(origin + pc);
             let (low, high) = (word(bytes, base + 4), word(bytes, base + 8));
             base - pc + 12 + 4 * (high - low + 1) as usize
         }
         0xab => {
-            let base = pc + 1 + switch_padding(pc);
+            let base = pc + 1 + switch_padding(origin + pc);
             base - pc + 8 + 8 * word(bytes, base + 4) as usize
         }
         0x10 | 0x12 | 0x15..=0x19 | 0x36..=0x3a | 0xa9 | 0xbc => 2,
@@ -1005,7 +1008,7 @@ impl Code {
                 let old = u16::from_be_bytes([bytes[0], bytes[1]]);
                 bytes.copy_from_slice(&order.index(old).to_be_bytes());
             }
-            pc += instruction_length(&self.bytes, pc);
+            pc += instruction_length(&self.bytes, pc, 0);
         }
     }
 
@@ -1042,7 +1045,7 @@ impl Code {
         let mut ops = vec![];
         let mut pc = 0;
         while pc < len {
-            let size = instruction_length(&self.bytes, pc);
+            let size = instruction_length(&self.bytes, pc, 0);
             ops.push((pc, size));
             pc += size;
         }
@@ -1191,17 +1194,8 @@ impl Code {
     pub(super) fn realign(&mut self, origin: usize) -> bool {
         let padding = |pc: usize, origin: usize| switch_padding(origin + pc);
         let length = |bytes: &[u8], pc: usize, origin: usize| match bytes[pc] {
-            0xaa | 0xab => {
-                let base = pc + 1 + padding(pc, origin);
-                if bytes[pc] == 0xaa {
-                    let (low, high) = (word(bytes, base + 4), word(bytes, base + 8));
-                    base - pc + 12 + 4 * (high - low + 1) as usize
-                } else {
-                    base - pc + 8 + 8 * word(bytes, base + 4) as usize
-                }
-            }
             0xa8 | 0xa9 | 0xc9..=0xff => 0,
-            _ => instruction_length(bytes, pc),
+            _ => instruction_length(bytes, pc, origin),
         };
         let mut ops = vec![];
         let mut pc = 0;
