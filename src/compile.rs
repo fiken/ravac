@@ -8783,6 +8783,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let Some(source) = source else {
             return Ok(None);
         };
+        if self.failed_value(value) || erroneous_value(value, &source) {
+            return Ok(None);
+        }
         if !types::reference_cast(self.classes, &source, ty)? {
             self.case_error(site.value, BodyError::TypeMismatch(source, ty.clone()))?;
             return Ok(None);

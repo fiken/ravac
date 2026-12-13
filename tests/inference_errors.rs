@@ -2049,6 +2049,8 @@ fn conditionals_with_an_erroneous_arm_have_the_type_of_the_first() {
         String g = "" + (c ? (l + o) : t) + (c ? t : missing);
         (c ? s : missing).foo();
         (c ? missing : s).foo();
+        boolean e = (c ? (s | x) : w) instanceof CharSequence h && h.length() > 0;
+        boolean j = (c ? w : (s | x)) instanceof CharSequence;
     }
 }
 "#,
