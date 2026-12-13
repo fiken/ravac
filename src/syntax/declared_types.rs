@@ -407,6 +407,19 @@ impl Parser<'_> {
                 &mut self.header_errors
             },
         );
+        if !cyclic.is_empty() {
+            // javac gives the variable an erroneous bound, which those bounded by it share.
+            let mut reaching = cyclic.clone();
+            while variable_bounds.iter().any(|(i, parent)| {
+                names.get(&**parent).is_some_and(|j| reaching.contains(j)) && reaching.insert(*i)
+            }) {}
+            let erroneous = self
+                .checks
+                .erroneous_formals
+                .entry(formals_offset)
+                .or_default();
+            erroneous.extend(reaching.into_iter().map(|i| i as u8));
+        }
         let invalid = !cyclic.is_empty()
             || problems
                 .iter()
@@ -429,9 +442,18 @@ impl Parser<'_> {
                 .cloned()
                 .unwrap_or_default();
             let owner = (!method).then(|| Rc::<str>::from(owner));
-            for (name, _) in declarations {
+            for (index, (name, _)) in declarations.into_iter().enumerate() {
                 signature.push_str(&name);
-                signature.push_str(":Ljava/lang/Object;");
+                let parent = variable_bounds.iter().find(|(i, parent)| {
+                    *i == index
+                        && !cyclic.contains(i)
+                        && erroneous.contains(&(index as u8))
+                        && names.contains_key(&**parent)
+                });
+                match parent {
+                    Some((_, parent)) => signature.push_str(&format!(":T{parent};")),
+                    None => signature.push_str(":Ljava/lang/Object;"),
+                }
                 let object = Type::Object("java/lang/Object".into());
                 self.type_variables.get_mut(&name).unwrap().bound = if erroneous
                     .contains(&(names[&name] as u8))

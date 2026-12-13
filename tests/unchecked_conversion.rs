@@ -1056,3 +1056,22 @@ fn inner_and_local_classes_compare_enclosing_variables() {
     assert!(diagnostics.contains("compiler.misc.inconvertible.types"));
     assert!(diagnostics.contains("compiler.misc.unchecked.cast.to.type"));
 }
+
+#[test]
+fn cyclic_variables_have_erroneous_bounds() {
+    let source = r#"class H<T extends U, U extends T, V extends T> {
+            class J0<X extends U> {}
+            class J1<X extends V> {}
+            static class J2<X extends Y, Y> {}
+            void m(J0<? extends U> a, J0<U> b, J0<T> c, J0<String> d, J1<? super V> e, J1<U> f) {}
+            <N extends U> void n(J2<? extends Long, ? extends N> a, J2<? extends N, Long> b) {}
+            class J3 extends J0<U> {}
+            Object o(J3 p) { return (J0<? super Integer>) p; }
+            Object p(J3 p) { return (J0<Integer>) p; }
+            static class Self<X extends X> {}
+            static class Outer<X> { class In<Y extends X> {} }
+            <M> void q(Outer<? super Self<M>>.In<? super Self<? super M>> a) {}
+        }"#;
+    let diagnostics = compare_diagnostics("cyclic-variables", &[("H.java", source)], &[]);
+    assert_eq!(diagnostics.matches("compiler.err.cyclic.inheritance").count(), 2);
+}
