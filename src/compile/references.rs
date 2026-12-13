@@ -1609,6 +1609,10 @@ impl<'a> Context<'a, '_> {
                     else {
                         continue;
                     };
+                    // The body reports a variable it cannot reach.
+                    if self.captured_in_static_class(capture)? {
+                        continue;
+                    }
                     (capture.field.ty.clone(), Err(capture), capture.field.constant.get())
                 }
             };

@@ -421,11 +421,11 @@ impl<'a> Context<'a, '_> {
         Ok(unused)
     }
 
-    /// Whether a static class separates this method from the variable, or from `holder`, the class
-    /// with a field for it.
-    fn captured_in_static_class(&self, capture: &Capture, holder: Option<&Class>) -> Result<bool> {
-        let owner = match holder {
-            Some(holder) => &holder.name,
+    /// Whether a static class separates this method from the variable and the classes with a field
+    /// for it.
+    pub(super) fn captured_in_static_class(&self, capture: &Capture) -> Result<bool> {
+        let owner = match self.enclosing_capture(&capture.variable)? {
+            Some((holder, _)) => &holder.name,
             None => capture.variable.split_once('@').map_or("", |(_, c)| c),
         };
         let mut scope = self.class;
@@ -447,8 +447,7 @@ impl<'a> Context<'a, '_> {
                 return self.code.load(slot, &ty);
             }
         }
-        let found = self.enclosing_capture(&capture.variable)?;
-        if self.captured_in_static_class(capture, found.map(|(class, _)| class))? {
+        if self.captured_in_static_class(capture)? {
             // javac 25 passes a default value, and `Lower` crashes in javac 21.
             if self.classes.compiler_level < 24 {
                 let declaration = self.class.hierarchy_sites.as_ref().map(|s| s.declaration);
@@ -461,7 +460,7 @@ impl<'a> Context<'a, '_> {
         }
         // Creating a class in a static context it cannot reach is an error reported earlier.
         let reported = self.diagnostic_count() + self.classes.plain_attr.borrow().len() > 0;
-        let Some((scope, capture)) = found else {
+        let Some((scope, capture)) = self.enclosing_capture(&capture.variable)? else {
             if reported {
                 self.code.default_value(&capture.field.ty);
                 return Ok(());

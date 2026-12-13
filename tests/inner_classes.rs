@@ -748,6 +748,18 @@ fn local_records_cannot_create_inner_classes_of_the_enclosing_body() {
         &[],
     );
     let errors = common::compare_diagnostics(
+        "lambda-in-local-record",
+        &[(
+            "Main.java",
+            "class Main { void m(String s) { class Q { Object h() {
+                record R() { void h() { Runnable r = () -> { Object z = \"\" + s; }; } }
+                return \"\" + s;
+            } } } }",
+        )],
+        &[],
+    );
+    assert!(errors.contains("non-static.cant.be.ref"), "{errors}");
+    let errors = common::compare_diagnostics(
         "local-record-error-order",
         &[(
             "Main.java",
