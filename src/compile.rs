@@ -7543,6 +7543,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     if !blank_final {
                         self.check_local_write(name, lhs.member_offset())?;
                     }
+                    let writes = self.first_writes.len();
                     if self.erroneous_local(name) {
                         self.check_erroneous_initializer(&rhs.expr)?;
                         self.guard_assignment(lhs)?;
@@ -7556,6 +7557,9 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.guard_assignment(lhs)?;
                     if blank_final {
                         self.check_local_write(name, lhs.member_offset())?;
+                    } else if self.first_writes[writes..].iter().any(|(local, ..)| local == name) {
+                        // AssignAnalyzer assigns the target after a right side that wrote it.
+                        self.mark_reassigned(name)?;
                     }
                     self.finals.unassigned.remove(name);
                     if keep {

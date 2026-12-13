@@ -541,7 +541,7 @@ fn writes_in_dead_code_keep_locals_effectively_final() {
         b"x s e guard a11atrue2\nx e 24 b12btrue3\n17 \n"
     );
     let bad = r#"class Bad {
-            static final boolean DEBUG = false;
+            static final boolean DEBUG = false, ON = true;
             static void use(Object o) { }
             static void run(Runnable r) { }
             void deadBeforeLive() { int t; if (DEBUG) t = 1; t = 2; run(() -> use(t)); }
@@ -552,6 +552,10 @@ fn writes_in_dead_code_keep_locals_effectively_final() {
             void afterBreak(boolean c) { int t; while (c) { if (c) break; if (DEBUG) t = 1; } t = 2; run(() -> use(t)); }
             void afterLabeledBreak(boolean c) { int t; L: { while (c) { if (c) break L; if (DEBUG) t = 1; } } t = 2; run(() -> use(t)); }
             void afterContinue(int[] xs) { int t; a: for (int x : xs) { while (x > 0) { if (x > 1) continue a; if (DEBUG) t = 1; } } t = 2; run(() -> use(t)); }
+            void rightSide() { int t; t = ON ? 2 : (t = 3); run(() -> use(t)); }
+            void ownInitializer() { int t = DEBUG ? (t = 3) : 2; run(() -> use(t)); }
+            void rightSideInDeadCode() { int t = 1; if (DEBUG) { t = DEBUG ? (t = 3) : 2; } run(() -> use(t)); }
+            void compoundInDeadCode() { int t = 1; if (DEBUG) { t += DEBUG ? (t = 3) : 2; } run(() -> use(t)); }
             void declaredInDeadCode() { if (DEBUG) { int t = 1; t = 2; run(() -> use(t)); } }
             void caughtInDeadCode() { if (DEBUG) { try { use(0); } catch (RuntimeException e) { e = null; run(() -> use(e)); } } }
             void writtenByLambda() { int t = 1; run(() -> { if (DEBUG) t = 2; }); }
@@ -562,7 +566,7 @@ fn writes_in_dead_code_keep_locals_effectively_final() {
             void unreachableWrite(boolean c) { int t = 1; Runnable r = () -> use(t); if (c) { return; t = 2; } }
         }"#;
     let errors = compare_diagnostics("dead-code-writes-rejected", &[("Bad.java", bad)], &[]);
-    assert_eq!(errors.lines().count(), 17, "{errors}");
+    assert_eq!(errors.lines().count(), 21, "{errors}");
 }
 
 #[test]

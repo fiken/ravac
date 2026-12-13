@@ -453,8 +453,14 @@ impl<'a> Context<'a, '_> {
         discard: bool,
     ) -> Result<Type> {
         let scope = self.locals.len();
+        let writes = self.first_writes.len();
         let result = self.compound_target(place, op, rhs, site, discard);
         self.truncate_locals(scope);
+        if let Expr::Name(name, _) = place
+            && self.first_writes[writes..].iter().filter(|(local, ..)| local == name).count() > 1
+        {
+            self.mark_reassigned(name)?;
+        }
         result
     }
 

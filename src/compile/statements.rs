@@ -377,6 +377,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn local_statement(&mut self, local: &LocalDecl, init: &Option<LocatedExpr>) -> Result<bool> {
         let mut reserved = None;
         let mut slotless = false;
+        let writes = self.first_writes.len();
         let mut erroneous = local.erroneous_type;
         let declaring = self.declaring.replace(local.name.clone());
         // javac gives a declared type it reports inaccessible its error type.
@@ -497,6 +498,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.push_virtual_local(local, &ty);
         } else {
             if let Some(slot) = reserved {
+                if self.first_writes[writes..].iter().any(|(name, ..)| *name == local.name) {
+                    self.mark_reassigned(&local.name)?;
+                }
                 self.finals.unassigned.remove(&local.name);
                 self.code.blank_store(slot);
                 self.code.store(slot, &ty)?;
