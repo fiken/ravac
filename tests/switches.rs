@@ -1171,6 +1171,26 @@ fn case_constants_without_a_slot_shift_no_later_locals() {
 }
 
 #[test]
+fn block_locals_after_a_switch_in_a_nested_buffer_compile() {
+    let src = r#"package demo;
+        public class Main {
+            static int nested(int x) {
+                int h = x;
+                h += (x > 3 ? switch (h + x) {
+                    default:
+                    case 1, 2, 3: { int q; if (x > 5) q = 1; else q = 2; h += q; }
+                    case 4, 5: yield h;
+                } : 8);
+                return h;
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 9; i++) System.out.print(nested(i) + " ");
+            }
+        }"#;
+    compare_program("switch-nested-buffer-padding", src);
+}
+
+#[test]
 fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
     let work = Workspace::new("switch-dropped-break-frame");
     let source = r#"package demo;

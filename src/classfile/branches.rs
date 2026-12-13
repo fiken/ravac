@@ -49,18 +49,24 @@ impl BlankLocals {
     }
 }
 
+/// The slots of the entries in a frame's locals.
+fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
+    locals
+        .iter()
+        .scan(0, |next, ty| {
+            let slot = *next;
+            *next += ty.width() as usize;
+            Some(slot)
+        })
+        .collect()
+}
+
 /// Index of the entry at `slot` in a frame's locals. A wide hoisted binding takes two entries
 /// until it is assigned, so the index differs between frames.
-fn frame_entry(locals: &[super::Type], slot: usize) -> Option<usize> {
-    let mut at = 0;
-    for (index, ty) in locals.iter().enumerate() {
-        let width = ty.width() as usize;
-        if at == slot && width > 0 {
-            return Some(index);
-        }
-        at += width;
-    }
-    None
+fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) -> Option<usize> {
+    // Constants without a slot come before the local at theirs.
+    let index = slots.partition_point(|&at| at <= slot).checked_sub(1)?;
+    (slots[index] == slot && locals[index].width() > 0).then_some(index)
 }
 
 /// The frame and line entries at the start of code that may be discarded.
@@ -104,7 +110,7 @@ fn instructions(bytes: &[u8]) -> Option<Vec<Instruction>> {
             0xb9..=0xba | 0xc8 => 5,
             0xc4 if bytes.get(pc + 1) == Some(&0x84) => 6,
             0xc4 => 4,
-            0xaa | 0xab => instruction_length(bytes, pc),
+            0xaa | 0xab => instruction_length(bytes, pc, 0),
             0xa8 | 0xa9 | 0xc9..=0xff => return None,
             _ => 1,
         };
@@ -252,6 +258,7 @@ impl BlankLocals {
             return result;
         }
         let incoming = flow.incoming_bounds(reachable);
+        let mut slots: HashMap<usize, Vec<usize>> = HashMap::default();
         for &((start, end, slot), frame_slot) in &self.scopes {
             let range = start..end;
             let first = self.stores.partition_point(|&(pc, _)| pc < start);
@@ -272,7 +279,11 @@ impl BlankLocals {
             if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
                     if (pc == end || unassigned[pc - start] && !self.binds(pc, frame_slot))
-                        && let Some(local) = frame_entry(&frame.locals, frame_slot)
+                        && let Some(local) = frame_entry(
+                            &frame.locals,
+                            slots.entry(pc).or_insert_with(|| entry_slots(&frame.locals)),
+                            frame_slot,
+                        )
                         && !frame.uninitialized.iter().any(|(index, _)| *index == local)
                     {
                         frame.uninitialized.push((local, None));
@@ -300,22 +311,24 @@ impl BlankLocals {
 impl Code {
     /// Whether code since `start` stores to `slot`, which opens javac's live range for it.
     pub fn stores_since(&self, start: usize, slot: usize) -> bool {
-        let Some(ops) = instructions(&self.bytes) else {
-            return true;
-        };
         let bytes = &self.bytes;
-        ops.iter()
-            .filter(|op| op.pc >= start)
-            .any(|op| match op.op {
-                0x36..=0x3a => usize::from(bytes[op.pc + 1]) == slot,
-                0x3b..=0x4e => usize::from((op.op - 0x3b) % 4) == slot,
+        let mut pc = start;
+        while pc < bytes.len() {
+            let stores = match bytes[pc] {
+                0x36..=0x3a => usize::from(bytes[pc + 1]) == slot,
+                op @ 0x3b..=0x4e => usize::from((op - 0x3b) % 4) == slot,
                 0xc4 => {
-                    matches!(bytes[op.pc + 1], 0x36..=0x3a)
-                        && usize::from(u16::from_be_bytes([bytes[op.pc + 2], bytes[op.pc + 3]]))
-                            == slot
+                    matches!(bytes[pc + 1], 0x36..=0x3a)
+                        && usize::from(u16::from_be_bytes([bytes[pc + 2], bytes[pc + 3]])) == slot
                 }
                 _ => false,
-            })
+            };
+            if stores {
+                return true;
+            }
+            pc += instruction_length(bytes, pc, self.origin);
+        }
+        false
     }
 
     pub fn empty_since(&self, start: usize) -> bool {
@@ -385,10 +398,10 @@ impl Code {
         let start = default.end;
         let end = self.position();
         self.blanks.removed.push(default);
-        let frames = self
-            .frames
-            .range(start..=end)
-            .any(|(_, f)| frame_slot.is_none_or(|slot| frame_entry(&f.locals, slot).is_some()));
+        let frames = self.frames.range(start..=end).any(|(_, f)| {
+            frame_slot
+                .is_none_or(|slot| frame_entry(&f.locals, &entry_slots(&f.locals), slot).is_some())
+        });
         if metadata || frames {
             self.blanks
                 .scopes
@@ -448,6 +461,9 @@ impl Code {
         self.fixed.retain(|&pc| pc <= start);
         self.resolved.retain(|&pc| pc < start);
         self.blanks.entries.retain(|&(pc, _)| pc <= start);
+        if let Some(accessors) = &mut self.record_accessors {
+            accessors.retain(|&(_, to)| to <= start);
+        }
         self.dead_jumps.retain(|&pc| pc < start);
         let displaced = self.landing.0 > start;
         for landing in [&mut self.landing, &mut self.previous_landing] {
@@ -964,15 +980,16 @@ impl Code {
     }
 }
 
-pub(super) fn instruction_length(bytes: &[u8], pc: usize) -> usize {
+/// `origin` is the position of `bytes` in the method, which switch padding depends on.
+pub(super) fn instruction_length(bytes: &[u8], pc: usize, origin: usize) -> usize {
     match bytes[pc] {
         0xaa => {
-            let base = pc + 1 + switch_padding(pc);
+            let base = pc + 1 + switch_padding(origin + pc);
             let (low, high) = (word(bytes, base + 4), word(bytes, base + 8));
             base - pc + 12 + 4 * (high - low + 1) as usize
         }
         0xab => {
-            let base = pc + 1 + switch_padding(pc);
+            let base = pc + 1 + switch_padding(origin + pc);
             base - pc + 8 + 8 * word(bytes, base + 4) as usize
         }
         0x10 | 0x12 | 0x15..=0x19 | 0x36..=0x3a | 0xa9 | 0xbc => 2,
@@ -1005,7 +1022,7 @@ impl Code {
                 let old = u16::from_be_bytes([bytes[0], bytes[1]]);
                 bytes.copy_from_slice(&order.index(old).to_be_bytes());
             }
-            pc += instruction_length(&self.bytes, pc);
+            pc += instruction_length(&self.bytes, pc, 0);
         }
     }
 
@@ -1042,7 +1059,7 @@ impl Code {
         let mut ops = vec![];
         let mut pc = 0;
         while pc < len {
-            let size = instruction_length(&self.bytes, pc);
+            let size = instruction_length(&self.bytes, pc, 0);
             ops.push((pc, size));
             pc += size;
         }
@@ -1191,17 +1208,8 @@ impl Code {
     pub(super) fn realign(&mut self, origin: usize) -> bool {
         let padding = |pc: usize, origin: usize| switch_padding(origin + pc);
         let length = |bytes: &[u8], pc: usize, origin: usize| match bytes[pc] {
-            0xaa | 0xab => {
-                let base = pc + 1 + padding(pc, origin);
-                if bytes[pc] == 0xaa {
-                    let (low, high) = (word(bytes, base + 4), word(bytes, base + 8));
-                    base - pc + 12 + 4 * (high - low + 1) as usize
-                } else {
-                    base - pc + 8 + 8 * word(bytes, base + 4) as usize
-                }
-            }
             0xa8 | 0xa9 | 0xc9..=0xff => 0,
-            _ => instruction_length(bytes, pc),
+            _ => instruction_length(bytes, pc, origin),
         };
         let mut ops = vec![];
         let mut pc = 0;
