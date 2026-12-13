@@ -78,6 +78,8 @@ struct RecordMatch {
     path: Vec<usize>,
     /// The next `record_input` finds its record already bound.
     bound_input: bool,
+    /// Collects the erased type of each component by path.
+    component_types: Option<HashMap<Vec<usize>, Type>>,
 }
 
 #[derive(Default)]
@@ -324,6 +326,28 @@ impl<'a> Context<'a, '_> {
             let depth = self.locals.len();
             self.wide_records.push((depth, slot, ty.clone()));
         }
+    }
+
+    /// javac's erased `fullComponentTypes` of a record pattern and its nested ones, by path.
+    pub(super) fn record_component_types(
+        &self,
+        source: &Type,
+        record: &RecordPattern,
+    ) -> Result<HashMap<Vec<usize>, Type>> {
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        let temp = probe.local_slots();
+        let mut pattern = RecordMatch {
+            operand_temp: temp,
+            component_temp: temp,
+            record_temp: Some(temp),
+            top: true,
+            component_types: Some(HashMap::default()),
+            ..RecordMatch::default()
+        };
+        probe.code.default_value(source);
+        probe.deconstruct(source, record, record.span.start, &mut pattern)?;
+        Ok(pattern.component_types.unwrap_or_default())
     }
 
     pub(super) fn record_accessor_ranges(
@@ -699,6 +723,9 @@ impl<'a> Context<'a, '_> {
             accessors.iter().zip(patterns).enumerate()
         {
             pattern.path.push(index);
+            if let Some(types) = &mut pattern.component_types {
+                types.insert(pattern.path.clone(), ty.erased());
+            }
             let consumed = pattern.consumed.contains(&pattern.path);
             if !consumed {
                 self.code.load(input.slot, target)?;
@@ -766,7 +793,9 @@ impl<'a> Context<'a, '_> {
                         && *target != Type::Null
                         && !(ty.reference()
                             && target.reference()
-                            && types::assignable(self.classes, ty, target)?)
+                            && types::assignable(self.classes, ty, target)?
+                            // javac tests against the erasure, a variable's first bound.
+                            && types::assignable(self.classes, &ty.erased(), &target.erased())?)
                     {
                         let primitive = self.classes.compiler_level >= 23
                             && (!ty.reference() || !target.reference());
