@@ -65,8 +65,8 @@ pub(super) struct DebugTables {
     coverage: Vec<(usize, usize, u32, u32, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
-    /// Where an elided `goto` left its line entry.
-    elided: Option<usize>,
+    /// The line table where javac last recorded a line without code after it.
+    pub(super) settled: Option<(usize, LineMark)>,
 }
 
 #[derive(Clone)]
@@ -147,6 +147,11 @@ impl Code {
         add_line(&mut self.debug.lines, pc, line);
     }
 
+    /// javac's `Code.entryPoint` records the pending line.
+    pub fn settle_line(&mut self) {
+        self.debug.settle_line(self.position());
+    }
+
     pub fn block_lines(&self) -> BlockLines {
         BlockLines {
             start: self.position(),
@@ -221,14 +226,23 @@ impl DebugTables {
         self.lines.extend(last);
     }
 
-    /// javac keeps the line entry of a `goto` it elides.
-    pub(super) fn keep_line(&mut self, pc: usize) {
-        self.elided = self.lines.last().filter(|last| last.0 == pc).map(|_| pc);
+    /// javac keeps the line entry of a `goto` it elides and of a loop's start.
+    pub(super) fn settle_line(&mut self, pc: usize) {
+        self.settled = Some((pc, self.line_mark()));
     }
 
-    /// Drops a line entry at `pc` that no code follows, unless an elided `goto` left it.
+    /// Brings back the line table settled at `pc`.
+    pub(super) fn restore_settled(&mut self, pc: usize) -> bool {
+        match self.settled {
+            Some((at, mark)) if at == pc => self.restore_lines(mark),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Drops a line entry at `pc` that no code follows, unless it is settled.
     pub(super) fn drop_pending_line(&mut self, pc: usize) -> bool {
-        if self.elided == Some(pc) {
+        if self.restore_settled(pc) {
             return false;
         }
         if self.lines.last().is_some_and(|last| last.0 == pc) {
@@ -240,6 +254,7 @@ impl DebugTables {
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
     pub(super) fn retract(&mut self, start: usize, end: usize) {
         self.lines.retain(|(pc, _)| *pc <= start);
+        self.settled = self.settled.filter(|(pc, _)| *pc <= start);
         for range in &mut self.locals {
             if range.end > start && range.end <= end {
                 range.end = start;

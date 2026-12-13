@@ -168,6 +168,61 @@ fn pruned_statements_leave_no_line_entries() {
         }
         return y;
     }
+    static int jump(int n) {
+        int y = 0;
+        while (n-- > 0) {
+            for (;;) {
+                break;
+            }
+        }
+        while (n++ < 0) {
+            while (true) {
+                break;
+            }
+        }
+        while (n-- > 0) {
+            do {
+                continue;
+            } while (false);
+        }
+        if (n < -1) {
+            done: {
+                break done;
+            }
+        } else {
+            y--;
+        }
+        if (n < -2) {
+            {
+                do {
+                    break;
+                } while (true);
+            }
+        } else {
+            y--;
+        }
+        while (n++ < 0) {
+            done: {
+                y++;
+                break done;
+            }
+            ;
+        }
+        while (n-- > 0) {
+            do {
+                ;
+            } while (false);
+        }
+        while (n++ < 0) {
+            y++;
+            if (DEBUG) {
+                while (y > n) {
+                    y--;
+                }
+            }
+        }
+        return y;
+    }
 }"#;
     std::fs::write(workspace.0.join("Pruned.java"), source).unwrap();
     let tables = |mut tool: std::process::Command, out: &str| {

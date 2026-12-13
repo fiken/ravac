@@ -48,6 +48,7 @@ impl BlankLocals {
 pub struct BeforeDiscard {
     frame: Option<super::Frame>,
     lines: super::debug::LineMark,
+    settled: Option<(usize, super::debug::LineMark)>,
 }
 
 #[derive(Clone, Copy)]
@@ -303,6 +304,7 @@ impl Code {
         BeforeDiscard {
             frame: self.frames.get(&self.position()).cloned(),
             lines: self.debug.line_mark(),
+            settled: self.debug.settled,
         }
     }
 
@@ -312,6 +314,7 @@ impl Code {
         self.frames.split_off(&start);
         self.frames.extend(before.frame.map(|frame| (start, frame)));
         self.debug.restore_lines(before.lines);
+        self.debug.settled = before.settled;
     }
 
     /// javac's `visitBlock` clears `pendingStatPos`: a statement that ends the block without
@@ -326,7 +329,7 @@ impl Code {
                 None => return,
             }
         }
-        if pc == block.start {
+        if pc == block.start && !self.debug.restore_settled(pc) {
             self.debug.restore_lines(block.mark);
         }
     }
@@ -818,7 +821,7 @@ impl Code {
         self.resolved.retain(|&pc| pc < jump);
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
-        self.debug.keep_line(jump);
+        self.debug.settle_line(jump);
         // Branches that landed before the goto are pending again.
         let mut landed = match std::mem::take(&mut self.previous_landing) {
             (at, landed) if at == jump => landed,

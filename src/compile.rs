@@ -7900,6 +7900,7 @@ impl<'a, 'p> Context<'a, 'p> {
     fn loop_head(&mut self) -> usize {
         self.code.resolve_pending();
         self.code.enter();
+        self.code.settle_line();
         self.code.mark(self.frame_locals())
     }
     /// javac resolves the back edge to the loop start, which fixes the position after it.
