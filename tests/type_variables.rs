@@ -841,3 +841,31 @@ fn unbounded_wildcards_reach_supertypes_without_their_bound() {
     );
     assert_eq!(diagnostics.matches("cant.inherit.diff.arg").count(), 1);
 }
+
+#[test]
+fn inherited_wildcards_are_compared_and_printed_as_written() {
+    let diagnostics = compare_diagnostics(
+        "inherited-wildcards-as-written",
+        &[(
+            "X.java",
+            r#"import java.util.*;
+class X {
+    interface L<T> extends Comparable<List<T>> {}
+    interface N<T extends Number> extends Comparable<T> {}
+    interface P<A, B> {}
+    interface Q<A> extends P<A, String> {}
+    interface R<A extends Number, B> extends P<A, B> {}
+    static class C<T extends Integer> implements N<T> { public int compareTo(T t) { return 0; } }
+    Object nested(Object o) { return (Comparable<?> & L<?>) o; }
+    Object explicit(Object o) { return (P<? extends Object, Integer> & Q<?>) o; }
+    Object third(Object o) { return (Enum<?> & Comparable<? extends Enum<?>> & L<?>) o; }
+    Object superclass(Object o) { return (C<?> & Comparable<Integer>) o; }
+    Object bound(Object o) { return (C<?> & Comparable<? extends Number>) o; }
+    Object mixed(Object o) { return (R<?, ?> & P<? extends Number, ?>) o; }
+    <T extends L<?> & Comparable<?>> void variable() {}
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("cant.inherit.diff.arg").count(), 5);
+}

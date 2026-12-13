@@ -313,88 +313,121 @@ pub(crate) fn check_interface_bounds(
     raw: bool,
     mut report: impl FnMut(String),
 ) -> Result<()> {
-    let Some(mut conflict) = interface_conflict(classes, bounds, raw, false)? else {
-        return Ok(());
-    };
-    // `bindings` gives a supertype the formal's bound for `?`, but javac substitutes `?` itself.
-    let object = Type::Extends(Box::new(Type::Object("java/lang/Object".into())));
-    let mut unbounded = bounds.to_vec();
-    for bound in &mut unbounded {
-        if let Type::Parameterized(_, args) = bound {
-            for arg in args.iter_mut().filter(|arg| **arg == Type::Wildcard) {
-                *arg = object.clone();
-            }
-        }
+    // `bindings` gives a supertype the formal's bound for `?`, while javac substitutes a `?` that
+    // knows its bound. `written` keeps the `?`.
+    let mut pending: Vec<_> = bounds.iter().rev().map(|ty| (ty.clone(), ty.clone())).collect();
+    // An intersection's class bound is its superclass, which comes after the interfaces.
+    if let Some(name) = bounds.first().and_then(Type::class_name)
+        && classes.find(&name)?.is_some_and(|class| class.flags & INTERFACE == 0)
+    {
+        pending.rotate_right(1);
     }
-    if unbounded != bounds {
-        match interface_conflict(classes, &unbounded, raw, true)? {
-            Some(message) => conflict = message,
-            None => return Ok(()),
-        }
-    }
-    report(conflict);
-    Ok(())
-}
-
-fn interface_conflict(
-    classes: &Classes<'_>,
-    bounds: &[Type],
-    raw: bool,
-    unbounded: bool,
-) -> Result<Option<String>> {
-    let mut pending: Vec<_> = bounds.iter().rev().cloned().collect();
-    let mut seen = HashMap::<String, Type>::default();
-    while let Some(ty) = pending.pop() {
+    let mut seen = HashMap::<String, (Type, Type)>::default();
+    while let Some((ty, written)) = pending.pop() {
         let Some(name) = ty.class_name() else {
             continue;
         };
         let Some(class) = classes.find(&name)? else {
             continue;
         };
-        if let Some(previous) = seen.get(name.as_ref()) {
-            if class.flags & INTERFACE != 0 && !types::same_instantiation(classes, previous, &ty)? {
+        if let Some((previous, left)) = seen.get(name.as_ref()) {
+            if class.flags & INTERFACE != 0
+                && !types::same_instantiation(classes, previous, &ty)?
+                && !same_written(classes, (previous, left), (&ty, &written))?
+            {
                 let args = |t: &Type| match t {
-                    Type::Parameterized(_, args) if unbounded => {
-                        let args: Vec<_> = args
-                            .iter()
-                            .map(|arg| match arg {
-                                Type::Extends(b) if **b == Type::Object("java/lang/Object".into()) => Type::Wildcard,
-                                _ => arg.clone(),
-                            })
-                            .collect();
-                        crate::diagnostics::print_types(classes, &args)
-                    }
                     Type::Parameterized(_, args) => crate::diagnostics::print_types(classes, args),
                     _ => String::new(),
                 };
-                let left = args(previous);
-                let right = args(&ty);
+                let left = args(left);
+                let right = args(&written);
                 let name = classes.qualified_name(&name);
+                report(crate::messages::diag!(raw, "compiler.err.cant.inherit.diff.arg", name, left, right));
                 // javac's log keeps only the first error at a position.
-                return Ok(Some(crate::messages::diag!(raw, "compiler.err.cant.inherit.diff.arg", name, left, right)));
+                return Ok(());
             }
+            seen.insert(name.into_owned(), (ty, written));
             continue;
         }
-        let mut parents = types::direct_parents(classes, class, &ty)?;
-        if class.parent.is_some() && !parents.is_empty() {
-            parents.rotate_left(1);
-        }
-        if let Type::Parameterized(..) = &ty
-            && let Some(sites) = &class.hierarchy_sites
-            && !sites.wildcard_interfaces.is_empty()
-            && !types::has_erased_supertypes(classes, class, &ty)?
-        {
-            let vars = types::bindings(classes, class, &ty)?;
-            for (index, interface) in sites.wildcard_interfaces.iter().rev() {
-                let interface =
-                    crate::syntax::map_variables(interface, &|name, _| vars.get(name).cloned());
-                parents.insert((*index).min(parents.len()), interface);
+        let parents = class_bounds(classes, class, &ty)?;
+        let written_parents = match wildcards_as_variables(&written) {
+            Some(marked) => class_bounds(classes, class, &marked)?
+                .iter()
+                .map(|parent| {
+                    crate::syntax::map_variables(parent, &|name, _| {
+                        (name == WILDCARD_VARIABLE).then_some(Type::Wildcard)
+                    })
+                })
+                .collect(),
+            None if ty == written => parents.clone(),
+            None => class_bounds(classes, class, &written)?,
+        };
+        seen.insert(name.into_owned(), (ty, written));
+        pending.extend(parents.into_iter().zip(written_parents).rev());
+    }
+    Ok(())
+}
+
+/// Compares the written types, where `?` is equivalent to `? extends T` if its bound is below `T`.
+fn same_written(classes: &Classes<'_>, left: (&Type, &Type), right: (&Type, &Type)) -> Result<bool> {
+    let (mut a, mut b) = (left.1.clone(), right.1.clone());
+    if let (Type::Parameterized(_, xs), Type::Parameterized(_, ys)) = (&mut a, &mut b)
+        && let (Type::Parameterized(_, left), Type::Parameterized(_, right)) = (left.0, right.0)
+    {
+        for (index, (x, y)) in xs.iter_mut().zip(ys).enumerate() {
+            let (Type::Extends(bound), limit) = (match (&*x, &*y) {
+                (Type::Wildcard, Type::Extends(limit)) => (&left[index], limit),
+                (Type::Extends(limit), Type::Wildcard) => (&right[index], limit),
+                _ => continue,
+            }) else {
+                continue;
+            };
+            if types::assignable(classes, bound, limit)? {
+                *x = Type::Wildcard;
+                *y = Type::Wildcard;
             }
         }
-        seen.insert(name.into_owned(), ty);
-        pending.extend(parents.into_iter().rev());
     }
-    Ok(None)
+    types::same_instantiation(classes, &a, &b)
+}
+
+const WILDCARD_VARIABLE: &str = "?";
+
+fn wildcards_as_variables(ty: &Type) -> Option<Type> {
+    let Type::Parameterized(name, args) = ty else {
+        return None;
+    };
+    args.contains(&Type::Wildcard).then(|| {
+        let args = args.iter().map(|arg| match arg {
+            Type::Wildcard => Type::Variable(
+                WILDCARD_VARIABLE.into(),
+                Type::Object("java/lang/Object".into()).into(),
+            ),
+            _ => arg.clone(),
+        });
+        Type::Parameterized(name.clone(), args.collect())
+    })
+}
+
+/// Supertypes in the order of `checkClassBounds`, interfaces first.
+fn class_bounds(classes: &Classes<'_>, class: &Class, ty: &Type) -> Result<Vec<Type>> {
+    let mut parents = types::direct_parents(classes, class, ty)?;
+    if class.parent.is_some() && !parents.is_empty() {
+        parents.rotate_left(1);
+    }
+    if let Type::Parameterized(..) = ty
+        && let Some(sites) = &class.hierarchy_sites
+        && !sites.wildcard_interfaces.is_empty()
+        && !types::has_erased_supertypes(classes, class, ty)?
+    {
+        let vars = types::bindings(classes, class, ty)?;
+        for (index, interface) in sites.wildcard_interfaces.iter().rev() {
+            let interface =
+                crate::syntax::map_variables(interface, &|name, _| vars.get(name).cloned());
+            parents.insert((*index).min(parents.len()), interface);
+        }
+    }
+    Ok(parents)
 }
 
 // A header publishes its superclass before its interfaces. A recursive completion
