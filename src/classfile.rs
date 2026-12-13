@@ -1188,6 +1188,9 @@ impl Code {
                     .count();
                 let slotless = locals.iter().filter(|ty| **ty == Type::Void).count();
                 count(&mut table, locals.len() + extra - slotless)?;
+                // The stable sort keeps the first mark of each local in front.
+                let mut marks = uninitialized;
+                marks.sort_by_key(|&(local, _)| local);
                 for (index, ty) in locals.into_iter().enumerate() {
                     if ty == Type::Void {
                         continue;
@@ -1196,8 +1199,9 @@ impl Code {
                         table.push(6);
                         continue;
                     }
+                    let first = marks.partition_point(|&(local, _)| local < index);
                     if let Some((_, allocation)) =
-                        uninitialized.iter().find(|(local, _)| *local == index)
+                        marks.get(first).filter(|(local, _)| *local == index)
                     {
                         if let Some(at) = allocation {
                             table.push(8);

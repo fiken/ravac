@@ -1173,6 +1173,44 @@ public class Main {
 }
 
 #[test]
+fn realigned_switch_expressions_drop_the_goto_over_blank_code() {
+    // The first switch moves the padding of the second one, whose last exit passes blank code.
+    compare_methods(
+        "realigned-blank-jump",
+        r#"package demo;
+public class Main {
+    sealed interface S permits C0, C1, C2, C3 {}
+    record C0(int v) implements S {}
+    record C1(int v) implements S {}
+    record C2(int v) implements S {}
+    record C3(int v) implements S {}
+    static S make(int x) { return x == 0 ? new C0(x) : x == 1 ? new C1(x) : x == 2 ? new C2(x) : new C3(x); }
+    static int sum(int x) {
+        int acc = x;
+        { S a = make(x); acc += switch (a) {
+            case C2 b -> { try { yield 1; } finally { acc++; } }
+            case C0 b -> acc > 2 ? 1 : 0;
+            default -> -1;
+        };
+        }
+        { S a = make(x); acc += switch (a) {
+            case C1 b -> 1;
+            case C3 b -> { if (acc > 3) acc++; yield 1; }
+            default -> -1;
+        };
+        }
+        return acc;
+    }
+    public static void main(String[] args) {
+        for (int i = 0; i < 6; i++) System.out.println(sum(i));
+    }
+}
+"#,
+        &["sum"],
+    );
+}
+
+#[test]
 fn finally_blocks_are_inlined_at_each_exit_like_javac() {
     compare_methods(
         "inlined-finally",

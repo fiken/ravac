@@ -1878,7 +1878,15 @@ impl Context<'_, '_> {
         errors
     }
 
-    fn enter_case(&mut self, base: usize, mut arm: Arm, falls: bool, empty: bool) -> Result<()> {
+    /// `blanked` holds the slots of the switch's locals that an earlier case made blank.
+    fn enter_case(
+        &mut self,
+        base: usize,
+        mut arm: Arm,
+        falls: bool,
+        empty: bool,
+        blanked: &mut Vec<usize>,
+    ) -> Result<()> {
         if falls && empty {
             // An empty group reached by fallthrough from the previous group has no usable bindings.
             arm.bindings.clear();
@@ -1886,6 +1894,7 @@ impl Context<'_, '_> {
         let shared = self.locals.split_off(base);
         let first_slot = self.local_slots();
         let fallthrough = (falls && !shared.is_empty()).then(|| self.code.jump(0xa7, 0));
+        let entered = !arm.switch_edges.is_empty() || !arm.jumps.is_empty();
         self.locals
             .extend(arm.bindings.iter().map(|b| (b.name.clone(), b.ty.clone())));
         if !arm.switch_edges.is_empty() {
@@ -1909,9 +1918,23 @@ impl Context<'_, '_> {
                 self.code.store(end + width, ty)?;
             }
             // Locals of earlier cases are unassigned here. Their default values only satisfy
-            // frames until the blank local analysis removes them.
-            let mut slot = first_slot;
-            for (index, (_, ty)) in shared.iter().enumerate() {
+            // frames until the blank local analysis removes them. The dispatch enters each case
+            // from outside the switch, so a local's first blank scope covers the later cases.
+            // The last local is blank again in every case, which keeps the entry frame apart
+            // from frames of the body.
+            let slots: Vec<_> = shared
+                .iter()
+                .scan(first_slot, |next, (_, ty)| {
+                    let slot = *next;
+                    *next += ty.width() as usize;
+                    Some(slot)
+                })
+                .collect();
+            let known = slots.iter().zip(&*blanked).take_while(|(a, b)| a == b);
+            let first = if entered { known.count() } else { 0 }.min(shared.len() - 1);
+            *blanked = slots;
+            for (index, (_, ty)) in shared.iter().enumerate().skip(first) {
+                let slot = blanked[index];
                 let at = self.code.position();
                 self.code.default_value(ty);
                 self.code.store(slot, ty)?;
@@ -1932,7 +1955,6 @@ impl Context<'_, '_> {
                     },
                     blank_default: Some(at),
                 });
-                slot += ty.width() as usize;
             }
             self.locals.extend(shared);
         }
@@ -2954,6 +2976,7 @@ impl Context<'_, '_> {
         };
         let mut merge = merged_cases::MergeState::default();
         let mut merge_top = 0;
+        let mut blanked = vec![];
         let label_end = self.diagnostic_len();
         let label_marks = std::mem::take(&mut dispatch.label_marks);
         let mut body_marks = vec![];
@@ -3003,7 +3026,7 @@ impl Context<'_, '_> {
             };
             let schedule = schedules.get(index).filter(|s| s.depth > 0);
             if !schedule.is_some_and(|s| s.continues) {
-                self.enter_case(cases, arm, falls, group.body.is_empty())?;
+                self.enter_case(cases, arm, falls, group.body.is_empty(), &mut blanked)?;
             }
             let number = dispatch.indy.as_ref().and_then(|info| info.numbers[index]);
             if let Some(schedule) = schedule {

@@ -920,3 +920,45 @@ class Use {
     );
     assert_eq!(errors.matches("compiler.err.not.def.public.cant.access").count(), 9);
 }
+
+#[test]
+fn many_case_locals_and_guarded_patterns_run_like_javac() {
+    let mut locals = String::new();
+    let mut guards = String::new();
+    for i in 0..400 {
+        locals.push_str(&format!("case {i}: "));
+        if i % 7 == 3 {
+            locals.push_str(&format!("a{} = s * 2; total += a{}; ", i - 2, i - 2));
+        }
+        locals.push_str(&format!(
+            "int a{i} = s + {i}; if (a{i} > 500) return total + a{i};\n"
+        ));
+        guards.push_str(&format!("case Integer c when c == {i} -> {i} + c;\n"));
+    }
+    let src = format!(
+        r#"package demo;
+        class Main {{
+            static int locals(int s) {{
+                int total = 0;
+                switch (s) {{
+                    {locals}
+                }}
+                return -1;
+            }}
+            static int guards(Object o) {{
+                return switch (o) {{
+                    {guards}
+                    default -> -1;
+                }};
+            }}
+            public static void main(String[] args) {{
+                long sum = 0;
+                for (int i = -1; i <= 400; i++) {{
+                    sum = sum * 31 + locals(i) + guards(i);
+                }}
+                System.out.println(locals(0) + " " + locals(399) + " " + guards(7) + " " + sum);
+            }}
+        }}"#
+    );
+    compare_program("many-case-locals", &src);
+}

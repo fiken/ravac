@@ -510,14 +510,15 @@ impl Code {
         }
 
         // A position javac fixed stays fixed after the blank code following it.
-        let mut fixed = self.fixed.clone();
+        let mut fixed: std::collections::BTreeSet<_> = self.fixed.iter().copied().collect();
         let mut ranges: Vec<_> = self.blanks.removed.iter().collect();
         ranges.sort_by_key(|r| r.start);
         for range in ranges {
             if fixed.contains(&range.start) {
-                fixed.push(range.end);
+                fixed.insert(range.end);
             }
         }
+        let blank_jumps: HashSet<_> = self.blanks.jumps.iter().copied().collect();
         // Offsets from the end let us drop jumps over dead code in one reverse pass.
         let mut offsets = vec![0; len + 1];
         let mut size = 0;
@@ -525,10 +526,10 @@ impl Code {
         let mut elided_at = None;
         for op in ops.iter().rev() {
             if live[op.pc] {
-                let blank = self.blanks.jumps.contains(&op.pc);
+                let blank = blank_jumps.contains(&op.pc);
                 // A goto javac also emitted before a fixed position and the elided goto.
                 let kept = |&(at, pc): &(usize, usize)| {
-                    at == size && fixed.iter().any(|&f| op.pc < f && f <= pc)
+                    at == size && op.pc < pc && fixed.range(op.pc + 1..=pc).next().is_some()
                 };
                 if op.op == 0xa7
                     && op.target.is_some_and(|t| {
@@ -1104,6 +1105,9 @@ impl BlankLocals {
             *end = map(*end);
         }
         for (pc, _) in &mut self.stores {
+            *pc = map(*pc);
+        }
+        for pc in &mut self.jumps {
             *pc = map(*pc);
         }
     }
