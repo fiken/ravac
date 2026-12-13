@@ -618,7 +618,8 @@ impl<'a> Context<'a, '_> {
             // The matched expression's type is captured.
             let site = CaptureSite::of(record);
             let captured = types::capture_at(self.classes, source.clone(), site);
-            self.pattern_cast_error(&captured, target, true)?
+            let unchecked = !unbounded(self.classes, target)?;
+            self.pattern_cast_error(&captured, target, unchecked)?
         } else {
             // A nested raw pattern takes its type from the component: no unchecked test assumed.
             self.pattern_cast_error(source, target, !raw)?
@@ -669,6 +670,9 @@ impl<'a> Context<'a, '_> {
         let target = &input.ty;
         let components = owner.components.as_deref().expect("validated record");
         let mut accessors = Vec::with_capacity(components.len());
+        // javac types the components from the captured record type, projected upwards.
+        let site = CaptureSite::part(record, 1);
+        let captured = types::capture_at(self.classes, implied_bounds(self.classes, target)?, site);
         for component in components {
             let descriptor = format!("(){}", component.ty.descriptor());
             let accessor = owner
@@ -676,14 +680,22 @@ impl<'a> Context<'a, '_> {
                 .iter()
                 .find(|m| m.name == component.name && m.descriptor() == descriptor)
                 .ok_or_else(|| format!("missing record accessor {}", component.name))?;
-            let ty = generics::method_types(self.classes, owner, Some(target), accessor)?
+            let ty = generics::method_types(self.classes, owner, Some(&captured), accessor)?
                 .map(|(_, result)| result.read_type())
+                .map(|result| result.upward_projection().unwrap_or(result))
                 .unwrap_or_else(|| component.ty.erased());
-            accessors.push((component, descriptor, ty));
+            // javac's `Flow` takes them from the uncaptured type, where a wildcard argument
+            // stands for its own upper bound.
+            let plain = generics::method_types(self.classes, owner, Some(target), accessor)?;
+            let column = match plain {
+                Some((_, Type::Super(_) | Type::Wildcard)) | None => ty.clone(),
+                Some((_, result)) => result.read_type(),
+            };
+            accessors.push((component, descriptor, ty, column));
         }
         let mut nested = Vec::new();
         let mut children = Vec::with_capacity(patterns.len());
-        for (index, ((component, descriptor, ty), child)) in
+        for (index, ((component, descriptor, ty, column), child)) in
             accessors.iter().zip(patterns).enumerate()
         {
             pattern.path.push(index);
@@ -801,14 +813,17 @@ impl<'a> Context<'a, '_> {
                             );
                         }
                     } else {
-                        self.check_declared_type(target, Some(TypeUseSite::At(local.name_offset)))?;
+                        if binding.is_some() {
+                            let site = TypeUseSite::At(local.name_offset);
+                            self.check_declared_type(target, Some(site))?;
+                        }
                         self.check_binding(local)?;
                         self.store_binding(local, target)?;
                     }
                     TypedPattern::binding(target)
                 }
             };
-            children.push((ty.clone(), branch));
+            children.push((column.clone(), branch));
             pattern.path.pop();
         }
         for fragment in nested {
@@ -826,7 +841,7 @@ impl<'a> Context<'a, '_> {
             let mut printer = crate::diagnostics::TypePrinter::new(self.classes);
             let expected: Vec<_> = accessors
                 .iter()
-                .map(|(_, _, ty)| printer.print(ty))
+                .map(|(_, _, ty, _)| printer.print(ty))
                 .collect();
             let actual: Vec<_> = patterns
                 .iter()
@@ -1158,6 +1173,32 @@ fn covers_columns(
         sealed.selector = None;
     }
     Ok(exhaustive)
+}
+
+/// `ty` with every wildcard argument that its parameter's bound implies made unbounded.
+fn implied_bounds(classes: &Classes<'_>, ty: &Type) -> Result<Type> {
+    let mut ty = ty.clone();
+    if let Type::Parameterized(name, args) = &mut ty
+        && let Type::Parameterized(_, formals) = classes.get(name)?.declaration_type()
+    {
+        for (arg, formal) in args.iter_mut().zip(&formals) {
+            if let (Type::Extends(bound), Type::Variable(_, declared)) = (&*arg, formal) {
+                let declared = types::upper_bound(&declared.resolved(), formal);
+                if types::assignable(classes, &declared, bound)? {
+                    *arg = Type::Wildcard;
+                }
+            }
+        }
+    }
+    Ok(ty)
+}
+
+/// javac's `isUnbounded`: each type argument is a wildcard that the parameter's bound implies.
+fn unbounded(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
+    Ok(match implied_bounds(classes, ty)? {
+        Type::Parameterized(_, args) => args.iter().all(|arg| *arg == Type::Wildcard),
+        _ => false,
+    })
 }
 
 /// Bounds on a pattern's source type. Variables and captures contribute their upper bounds.

@@ -510,6 +510,67 @@ public class Main {
 }
 
 #[test]
+fn record_patterns_type_components_from_the_captured_record_type() {
+    compare_program(
+        "record-captured-components",
+        r#"package demo;
+public class Main {
+    sealed interface I<T> permits RN, A, E {}
+    record RN<T extends Number>(T t) implements I<T> {}
+    record A<T>(T t) implements I<T> {}
+    record E<X extends Enum<X>>(X e) implements I<X> {}
+    static int captured(I<? super Integer> s) {
+        if (s instanceof RN(var x)) return x.intValue();
+        if (s instanceof RN<? super Integer>(var y)) return y.intValue();
+        return -1;
+    }
+    static int total(I<? super Integer> s) {
+        return switch (s) { case RN(Number x) -> x.intValue() + 1; case A(var y) -> 0; };
+    }
+    static int same(RN<? super Integer> s) {
+        return s instanceof RN(var x) ? x.intValue() : -1;
+    }
+    static String recursive(I<? extends Enum<?>> i) {
+        return switch (i) { case E<?> e -> "E" + e.e().ordinal(); case A<?> a -> "A"; case RN<?> r -> "RN"; };
+    }
+    static String raw(I<? extends Enum<?>> i, Object o) {
+        return (i instanceof E(var e) ? e.name() : "-") + (o instanceof E(var e) ? e.ordinal() : -1);
+    }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        I state = new E<>(Thread.State.BLOCKED);
+        System.out.println(captured(new RN<>(41)) + " " + captured(new A<Object>("a")) + " " + total(new RN<Number>(41))
+            + " " + total(new A<Object>("a")) + " " + same(new RN<Number>(7)) + " " + recursive(state)
+            + " " + recursive((I) new A<>(Thread.State.NEW)) + " " + raw(state, state) + " " + raw((I) new A<>(1), "s"));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn raw_record_patterns_keep_recursive_bounds_for_the_unchecked_test() {
+    compare_diagnostics(
+        "record-recursive-bounds-unchecked",
+        &[("Y.java", r#"import java.util.List;
+public class Y {
+    sealed interface I<T> permits A, C, E {}
+    record A<T>(T t) implements I<T> {}
+    record C<T extends Comparable<T>>(T t) implements I<T> {}
+    record E<X extends Enum<X>>(X e) implements I<X> {}
+    static boolean unchecked(I<? extends Number> i, I<? extends List<?>> l) {
+        return i instanceof C(var t) || l instanceof C(var u);
+    }
+    static boolean implied(I<?> i) {
+        return i instanceof C(var t) || i instanceof E(var e);
+    }
+}
+"#)],
+        &[],
+    );
+}
+
+#[test]
 fn uninferable_and_primitive_patterns_report_like_javac() {
     const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
     for body in [

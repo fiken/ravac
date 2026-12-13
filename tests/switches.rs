@@ -1112,6 +1112,31 @@ fn many_case_locals_and_guarded_patterns_run_like_javac() {
 }
 
 #[test]
+fn exhaustiveness_counts_permitted_subtypes_with_recursive_bounds() {
+    compare_diagnostics(
+        "switch-exhaustive-recursive-bounds",
+        &[("Z.java", r#"import java.util.List;
+public class Z {
+    sealed interface I<T> permits A, C, E {}
+    record A<T>(T t) implements I<T> {}
+    record C<T extends Comparable<T>>(T t) implements I<T> {}
+    record E<X extends Enum<X>>(X e) implements I<X> {}
+    static String missing(I<? extends Enum<?>> i) {
+        return switch (i) { case A<?> a -> "A"; case C<?> c -> "C"; };
+    }
+    static String covered(I<? extends Enum<?>> i) {
+        return switch (i) { case A<?> a -> "A"; case C<?> c -> "C"; case E<?> e -> "E"; };
+    }
+    static int bound(I<? extends CharSequence> i) {
+        return switch (i) { case A<? extends CharSequence>(var a) -> 1; case C<? extends CharSequence>(var c) -> 2; case E<?> e -> 3; };
+    }
+}
+"#)],
+        &[],
+    );
+}
+
+#[test]
 fn exhaustiveness_fits_generic_permitted_subtypes_to_the_selector() {
     compare_diagnostics(
         "switch-exhaustive-generic-sealed",

@@ -73,8 +73,15 @@ pub(in crate::compile) fn pattern_type(
         .iter()
         .map(|var| var.eq.iter().find(|t| proper(t)).cloned())
         .collect();
+    // A variable without a proper instantiation becomes a fresh type variable, opaque here.
+    let fresh: Vec<_> = (0..solver.vars.len())
+        .map(|i| {
+            let variable = || Type::Variable(format!("#pattern.{i}").into(), object().into());
+            Some(instantiated[i].clone().unwrap_or_else(variable))
+        })
+        .collect();
     // javac's `replaceTypeVarsInBounds`: upper bounds that mention other variables need a glb
-    // once those are instantiated, to fresh type variables where nothing fixes them.
+    // once those are instantiated or fresh.
     for i in (0..solver.vars.len()).filter(|i| instantiated[*i].is_none()) {
         let upper = &solver.vars[i].upper;
         if upper.iter().all(proper) {
@@ -89,32 +96,21 @@ pub(in crate::compile) fn pattern_type(
         let classes = bounds
             .iter()
             .filter(|b| class_bound(classes, b))
-            .filter(|b| {
-                !bounds
-                    .iter()
-                    .any(|o| o != *b && below(&solver, &instantiated, o, b, 0))
-            })
+            .filter(|b| !bounds.iter().any(|o| o != *b && below(&solver, &fresh, o, b, 0)))
             .count();
         if classes > 1 {
             return None;
         }
     }
-    // A variable without a proper instantiation becomes a fresh type variable, whose upward
-    // projection is a wildcard.
+    // The type argument is the upward projection of the fresh type variable.
     let args = (0..parameters)
         .map(|i| {
             if let Some(t) = &instantiated[i] {
                 return t.clone();
             }
             let var = &solver.vars[i];
-            let upper: Vec<_> = var
-                .upper
-                .iter()
-                .filter(|t| proper(t) && !is_object(t))
-                .cloned()
-                .collect();
-            if !upper.is_empty() {
-                let bound = types::glb(classes, upper);
+            let bound = upper_bound(&solver, &instantiated, i, &mut vec![]);
+            if !is_object(&bound) {
                 if matches!(bound, Type::Error(_)) {
                     return Type::Wildcard;
                 }
@@ -135,6 +131,66 @@ pub(in crate::compile) fn pattern_type(
     Some(Type::Parameterized(class.name.clone().into(), args))
 }
 
+/// The upward projection of variable `i`'s fresh type variable: the glb of its projected upper
+/// bounds. `visiting` holds the variables whose bounds are being projected.
+fn upper_bound(
+    solver: &Solver<'_, '_, '_>,
+    instantiated: &[Option<Type>],
+    i: usize,
+    visiting: &mut Vec<usize>,
+) -> Type {
+    visiting.push(i);
+    let mut bounds: Vec<Type> = vec![];
+    for bound in &solver.vars[i].upper {
+        let bound = projected(solver, instantiated, bound, visiting);
+        if !is_object(&bound) && !bounds.contains(&bound) {
+            bounds.push(bound);
+        }
+    }
+    visiting.pop();
+    if bounds.is_empty() {
+        return object();
+    }
+    types::glb(solver.classes, bounds)
+}
+
+/// The upward projection of bound `t`. A variable met again inside its own bound is unbounded.
+fn projected(
+    solver: &Solver<'_, '_, '_>,
+    instantiated: &[Option<Type>],
+    t: &Type,
+    visiting: &mut Vec<usize>,
+) -> Type {
+    let t = substitute(t, instantiated);
+    if proper(&t) {
+        return t;
+    }
+    match t {
+        Type::Inference(i) if visiting.contains(&(i as usize)) => object(),
+        Type::Inference(i) => upper_bound(solver, instantiated, i as usize, visiting),
+        Type::Parameterized(name, args) => {
+            let args = args
+                .iter()
+                .map(|arg| {
+                    let bound = match arg {
+                        arg if proper(arg) => return arg.clone(),
+                        Type::Super(_) => return Type::Wildcard,
+                        Type::Extends(bound) => projected(solver, instantiated, bound, visiting),
+                        arg => projected(solver, instantiated, arg, visiting),
+                    };
+                    if is_object(&bound) || matches!(bound, Type::Error(_)) {
+                        Type::Wildcard
+                    } else {
+                        Type::Extends(bound.into())
+                    }
+                })
+                .collect();
+            Type::Parameterized(name, args)
+        }
+        _ => object(),
+    }
+}
+
 /// javac's `glbFlattened` counts every bound that is not an interface type as a class.
 fn class_bound(classes: &Classes<'_>, bound: &Type) -> bool {
     match bound.declared_name() {
@@ -145,11 +201,11 @@ fn class_bound(classes: &Classes<'_>, bound: &Type) -> bool {
     }
 }
 
-/// Whether bound `a` is a subtype of bound `b`, where an inference variable stands for its
-/// fresh type variable.
+/// Whether bound `a` is a subtype of bound `b`, where `fresh` holds the type each inference
+/// variable stands for.
 fn below(
     solver: &Solver<'_, '_, '_>,
-    instantiated: &[Option<Type>],
+    fresh: &[Option<Type>],
     a: &Type,
     b: &Type,
     depth: usize,
@@ -163,8 +219,8 @@ fn below(
                 && solver.vars[i]
                     .upper
                     .iter()
-                    .any(|u| below(solver, instantiated, &substitute(u, instantiated), b, depth + 1))
+                    .any(|u| below(solver, fresh, u, b, depth + 1))
         }
-        None => proper(a) && proper(b) && solver.assignable(a, b),
+        None => solver.assignable(&substitute(a, fresh), &substitute(b, fresh)),
     }
 }
