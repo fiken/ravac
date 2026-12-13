@@ -13,7 +13,7 @@ const STEP_LIMIT: usize = 200_000;
 /// The name prefix of a variable that stands for a node in a `Type`.
 const NODE_PREFIX: &str = "#node.";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Id(u32);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1813,7 +1813,7 @@ impl<'c, 'p> Relations<'c, 'p> {
             high,
             variables,
             seen: (self.classes.compiler_level >= 23).then(Vec::new),
-            known: vec![],
+            known: HashMap::default(),
         }
         .visit(self, t)
     }
@@ -1915,7 +1915,7 @@ struct Rewriter {
     variables: bool,
     /// Variables met, where javac (from 23) stops at the second sight of one.
     seen: Option<Vec<Id>>,
-    known: Vec<(Id, Id)>,
+    known: HashMap<Id, Id>,
 }
 
 impl Rewriter {
@@ -1934,13 +1934,14 @@ impl Rewriter {
                 let params = r.all_params(t);
                 let mut rewritten = vec![];
                 for &arg in &params {
-                    let known = self.known.iter().find(|(from, _)| *from == arg);
-                    let bound = match known {
-                        Some((_, to)) if self.seen.is_some() => *to,
-                        _ => {
-                            let to = self.visit(r, arg);
-                            self.known.push((arg, to));
-                            to
+                    let bound = match self.known.get(&arg) {
+                        Some(&bound) => bound,
+                        None => {
+                            let bound = self.visit(r, arg);
+                            if self.seen.is_some() {
+                                self.known.insert(arg, bound);
+                            }
+                            bound
                         }
                     };
                     rewritten.push(bound);
