@@ -303,12 +303,13 @@ mod unix {
     use std::cell::Cell;
     use std::fs::File;
     use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
     use std::sync::{Mutex, mpsc};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     type Files = Vec<(u64, PathBuf, Vec<u8>)>;
 
@@ -537,7 +538,7 @@ mod unix {
         pub(super) carried: crate::hash::HashMap<usize, Vec<u8>>,
         pub(super) escapes: crate::hash::HashMap<usize, Vec<u8>>,
         report: File,
-        commit: File,
+        commit: UnixStream,
     }
 
     impl Child {
@@ -723,11 +724,103 @@ mod unix {
         0
     }
 
+    /// How often the parent checks on a child it waits for.
+    const CHECK: Duration = Duration::from_secs(5);
+    /// Consecutive checks without CPU use that make a child stuck.
+    const STUCK: u8 = 12;
+
+    /// Kills a child that is stuck. Its channels then close as if it had died by itself.
+    struct Watch {
+        pid: libc::pid_t,
+        cpu: Option<u64>,
+        idle: u8,
+    }
+
+    impl Watch {
+        fn new(pid: libc::pid_t) -> Self {
+            Self {
+                pid,
+                cpu: None,
+                idle: 0,
+            }
+        }
+
+        /// Call after waiting `CHECK` in vain.
+        fn check(&mut self) {
+            let cpu = cpu_time(self.pid);
+            if cpu.is_none() || cpu != self.cpu {
+                self.cpu = cpu;
+                self.idle = 0;
+                return;
+            }
+            self.idle += 1;
+            if self.idle >= STUCK {
+                // SAFETY: the parent has not reaped this child, so the id is still its own.
+                unsafe { libc::kill(self.pid, libc::SIGKILL) };
+            }
+        }
+    }
+
+    /// CPU time used by a process, in a unit that depends on the system.
+    #[cfg(target_os = "macos")]
+    fn cpu_time(pid: libc::pid_t) -> Option<u64> {
+        // SAFETY: zero-initialized structure of the type required by `proc_pid_rusage`.
+        let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+        let status =
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut info).cast()) };
+        (status == 0).then_some(info.ri_user_time + info.ri_system_time)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cpu_time(pid: libc::pid_t) -> Option<u64> {
+        let mut clock = 0;
+        // SAFETY: zero-initialized output parameters.
+        let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            libc::clock_getcpuclockid(pid, &mut clock) == 0
+                && libc::clock_gettime(clock, &mut time) == 0
+        };
+        ok.then_some(time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn cpu_time(_: libc::pid_t) -> Option<u64> {
+        None
+    }
+
+    /// Messages from a child. `read` waits for them.
+    struct Report {
+        pipe: File,
+        watch: Watch,
+    }
+
+    impl Read for Report {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            loop {
+                let mut fd = libc::pollfd {
+                    fd: self.pipe.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `fd` is one valid descriptor.
+                if unsafe { libc::poll(&mut fd, 1, CHECK.as_millis() as _) } == 0 {
+                    self.watch.check();
+                    continue;
+                }
+                match self.pipe.read(buffer) {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    result => return result,
+                }
+            }
+        }
+    }
+
     struct Worker {
         id: u8,
         pid: libc::pid_t,
-        report: Option<File>,
-        commit: Option<File>,
+        report: Option<Report>,
+        /// Build outcome for the child. It holds the other end open until it exits.
+        commit: Option<UnixStream>,
         buffer: Vec<u8>,
         ended: bool,
     }
@@ -824,10 +917,12 @@ mod unix {
 
         let mut pipes = Vec::with_capacity(jobs);
         for _ in 0..jobs {
-            match (pipe(), pipe()) {
-                (Ok(report), Ok(commit)) => pipes.push((report, commit)),
-                (report, commit) => {
-                    for (read, write) in report.into_iter().chain(commit) {
+            match (pipe(), UnixStream::pair()) {
+                (Ok(report), Ok((parent, child))) => {
+                    pipes.push((report, (child.into_raw_fd(), parent.into_raw_fd())));
+                }
+                (report, _) => {
+                    if let Ok((read, write)) = report {
                         close(read);
                         close(write);
                     }
@@ -891,7 +986,7 @@ mod unix {
                     escapes: Default::default(),
                     // SAFETY: the child exclusively owns these ends.
                     report: unsafe { File::from_raw_fd(report_write) },
-                    commit: unsafe { File::from_raw_fd(commit_read) },
+                    commit: unsafe { UnixStream::from_raw_fd(commit_read) },
                 });
             }
             // SAFETY: the descriptor is valid and owned by the parent.
@@ -900,8 +995,11 @@ mod unix {
                 id: (k + 1) as u8,
                 pid,
                 // SAFETY: the parent exclusively owns these ends.
-                report: Some(unsafe { File::from_raw_fd(report_read) }),
-                commit: Some(unsafe { File::from_raw_fd(commit_write) }),
+                report: Some(Report {
+                    pipe: unsafe { File::from_raw_fd(report_read) },
+                    watch: Watch::new(pid),
+                }),
+                commit: Some(unsafe { UnixStream::from_raw_fd(commit_write) }),
                 buffer: Vec::new(),
                 ended: false,
             });
@@ -996,8 +1094,8 @@ mod unix {
                 .iter()
                 .filter(|w| !w.ended)
                 .filter_map(|w| w.report.as_ref())
-                .map(|f| libc::pollfd {
-                    fd: f.as_raw_fd(),
+                .map(|r| libc::pollfd {
+                    fd: r.pipe.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 })
@@ -1006,9 +1104,18 @@ mod unix {
                 return false;
             }
             // SAFETY: `fds` is a valid array of the specified length.
-            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+            let ready =
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, CHECK.as_millis() as _) };
             if ready < 0 {
                 return io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            }
+            if ready == 0 {
+                for worker in self.workers.iter_mut().filter(|w| !w.ended) {
+                    if let Some(report) = &mut worker.report {
+                        report.watch.check();
+                    }
+                }
+                return true;
             }
             for k in 0..self.workers.len() {
                 let worker = &mut self.workers[k];
@@ -1018,13 +1125,13 @@ mod unix {
                 if worker.ended
                     || !fds
                         .iter()
-                        .any(|p| p.fd == report.as_raw_fd() && p.revents != 0)
+                        .any(|p| p.fd == report.pipe.as_raw_fd() && p.revents != 0)
                 {
                     continue;
                 }
                 let mut chunk = [0; 4096];
                 let closed = loop {
-                    match report.read(&mut chunk) {
+                    match report.pipe.read(&mut chunk) {
                         Ok(0) => break true,
                         Ok(n) => worker.buffer.extend_from_slice(&chunk[..n]),
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -1162,8 +1269,6 @@ mod unix {
             for k in committed {
                 let worker = &mut self.workers[k];
                 let report = worker.report.as_mut().unwrap();
-                // SAFETY: the descriptor is valid and the response is read in blocking mode.
-                unsafe { libc::fcntl(report.as_raw_fd(), libc::F_SETFL, 0) };
                 let buffer = &mut worker.buffer;
                 let result = loop {
                     if buffer.len() >= 12 {
@@ -1221,8 +1326,10 @@ mod unix {
             let mut faults = 0;
             let mut abnormal = 0;
             for worker in self.workers.drain(..) {
-                drop(worker.commit);
                 drop(worker.report);
+                if let Some(commit) = worker.commit {
+                    await_exit(commit, worker.pid);
+                }
                 let mut status = 0;
                 // SAFETY: a zero-initialized rusage is valid.
                 let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
@@ -1264,6 +1371,22 @@ mod unix {
         }
     }
 
+    /// Tells the child that nothing more follows and waits until it closes its end by exiting.
+    fn await_exit(mut commit: UnixStream, pid: libc::pid_t) {
+        let _ = commit.shutdown(std::net::Shutdown::Write);
+        if commit.set_read_timeout(Some(CHECK)).is_err() {
+            return;
+        }
+        let mut watch = Watch::new(pid);
+        while let Err(error) = commit.read(&mut [0]) {
+            match error.kind() {
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => watch.check(),
+                io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+    }
+
     impl Drop for Parent {
         fn drop(&mut self) {
             if self.committed && self.stats.is_none() {
@@ -1280,6 +1403,35 @@ mod unix {
             self.wait();
             if !self.committed {
                 crate::output::remove_empty_dirs(&self.board.logged_dirs());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Command;
+
+        #[test]
+        fn kills_only_a_child_that_uses_no_cpu() {
+            let mut child = Command::new("sleep").arg("600").spawn().unwrap();
+            let mut watch = Watch::new(child.id() as _);
+            for _ in 0..1000 {
+                watch.check();
+                if watch.idle >= STUCK {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+
+            let mut own = Watch::new(std::process::id() as _);
+            for _ in 0..2 * STUCK {
+                own.check();
+                assert_eq!(own.idle, 0);
+                let before = own.cpu;
+                while cpu_time(own.pid) == before {}
             }
         }
     }
