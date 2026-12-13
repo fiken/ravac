@@ -126,7 +126,7 @@ impl Cleanup {
 impl Context<'_, '_> {
     pub(super) fn is_resource_variable(&self, name: &str) -> Result<bool> {
         if self.slot(name).is_some() {
-            return Ok(self.resource_uses.contains_key(name));
+            return Ok(self.resource_uses.contains_key(&*self.local_key(name)));
         }
         Ok(self
             .lexical_field(name)?
@@ -551,7 +551,7 @@ impl Context<'_, '_> {
         let mut index = catch_all.reserved;
         while self.locals[index].0.starts_with("<segment:") {
             self.code
-                .mark_reserved_local(self.frame_index(index), catch_all.handler);
+                .mark_reserved_local(self.slot_at(index), catch_all.handler);
             index += 1;
         }
         self.truncate_locals(catch_all.reserved);
@@ -736,7 +736,7 @@ impl Context<'_, '_> {
     fn existing_resource(&mut self, init: &Expr) -> Result<Option<Type>> {
         let (receiver, name) = match init {
             Expr::Name(name, _) if self.slot(name).is_some() => {
-                let unassigned = self.finals.unassigned.contains(name);
+                let unassigned = self.finals.unassigned.contains(&*self.local_key(name));
                 let ty = self.expr(init)?;
                 if self.discard_failed_value(init, &ty) {
                     return Ok(None);
@@ -804,13 +804,13 @@ impl Context<'_, '_> {
                     && init.any_operand(&|e| matches!(e, Expr::MethodReference(..)))
                 {
                     let depth = self.locals.len();
-                    let frame_depth = self.frame_index(depth);
+                    let slot = self.slot_at(depth);
                     let start = self.code.position();
                     self.locals.push(("<initializer>".into(), ty.clone()));
                     let result = self.checked_expr(init, ty);
                     self.truncate_locals(depth);
                     result?;
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 } else {
                     self.checked_expr(init, ty)?;
                 }
@@ -870,6 +870,11 @@ impl Context<'_, '_> {
             self.truncate_locals(scope);
             return Ok(normal);
         }
+        if let Some(name) = ty.class_name()
+            && let Some(bad) = self.classes.bad_supertype(&name)?
+        {
+            self.case_error(site.statement, BodyError::BadClass(bad))?;
+        }
         let (close, recovered_throws) = if let Some(CloseError { raw, plain, thrown }) =
             self.resource_close_error(&ty, site.statement)?
         {
@@ -882,7 +887,7 @@ impl Context<'_, '_> {
                 self.classes
                     .plain_flow
                     .borrow_mut()
-                    .push((site.statement, plain));
+                    .push((site.statement, plain.into()));
             }
             (None, thrown)
         } else {

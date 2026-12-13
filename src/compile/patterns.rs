@@ -21,7 +21,15 @@ impl PatternSite {
 
 pub(super) struct TypedPattern {
     pub ty: Type,
-    components: Option<Vec<(Type, TypedPattern)>>,
+    components: Option<Vec<(Column, TypedPattern)>>,
+}
+
+/// The type of a value that patterns must cover.
+#[derive(Clone)]
+struct Column {
+    ty: Type,
+    /// javac compares the patterns with the erased type instead of each of its bounds.
+    erased: bool,
 }
 
 impl TypedPattern {
@@ -653,6 +661,11 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         };
         let owner = self.object(declared.clone())?;
+        for component in owner.components.iter().flatten() {
+            if let Some(name) = self.classes.bad_signature_type(&component.ty)? {
+                self.case_error(offset, BodyError::BadClass(name))?;
+            }
+        }
         // The matched expression's type is captured.
         let captured = if top {
             types::capture_at(self.classes, source.clone(), CaptureSite::of(record))
@@ -927,7 +940,8 @@ impl<'a> Context<'a, '_> {
                     TypedPattern::binding(target)
                 }
             };
-            children.push((column.clone(), branch));
+            let column = self.covered_column(owner, &record.ty, &component.ty, column);
+            children.push((column, branch));
             pattern.path.pop();
         }
         for fragment in nested {
@@ -1018,6 +1032,34 @@ impl<'a> Context<'a, '_> {
         };
         Ok((ty == target || types::assignable(self.classes, ty, target)?)
             && types::assignable(self.classes, value, &target.erased())?)
+    }
+
+    /// The value of a component declared with type `declared` and read with type `ty`. An explicit
+    /// wildcard argument stays a wildcard, which javac covers through its erased bound.
+    fn covered_column(
+        &self,
+        owner: &Class,
+        record: &RecordPatternType,
+        declared: &Type,
+        ty: &Type,
+    ) -> Column {
+        let wildcard = if let Type::Variable(name, _) = declared
+            && let Some(Type::Parameterized(_, args)) = record.declared()
+            && let Type::Parameterized(_, formals) = owner.declaration_type()
+        {
+            let named = |f: &Type| matches!(f, Type::Variable(n, _) if n == name);
+            let argument = formals.iter().position(named).and_then(|i| args.get(i));
+            argument.filter(|a| matches!(a, Type::Wildcard | Type::Extends(_) | Type::Super(_)))
+        } else {
+            None
+        };
+        Column {
+            ty: match wildcard {
+                Some(Type::Extends(bound)) => bound.as_ref().clone(),
+                _ => ty.clone(),
+            },
+            erased: wildcard.is_some() || self.classes.compiler_level < 23,
+        }
     }
 
     /// javac's `checkCastablePattern` error when a value of type `from` cannot be tested against a
@@ -1150,12 +1192,71 @@ impl TypedPattern {
             return Ok(false);
         }
         let rows = patterns.iter().map(|p| vec![Some(p)]).collect::<Vec<_>>();
-        covers_rows(
-            classes,
-            std::slice::from_ref(selector),
-            &rows,
-            &mut Sealed::default(),
-        )
+        let selector = Column {
+            ty: selector.clone(),
+            erased: false,
+        };
+        covers_rows(classes, &[selector], &rows, &mut Sealed::default())
+    }
+
+    /// The first class that javac's `Flow.exhausts` fails to load when it climbs from the patterns
+    /// to the sealed types they cover.
+    pub fn bad_supertype(
+        classes: &Classes<'_>,
+        selector: &Type,
+        patterns: &[Self],
+    ) -> Result<Option<String>> {
+        // Since javac 25 the climb goes on from the type of the selector.
+        Self::climb(classes, selector, patterns, classes.compiler_level >= 25)
+    }
+
+    fn climb(
+        classes: &Classes<'_>,
+        selector: &Type,
+        patterns: &[Self],
+        beyond: bool,
+    ) -> Result<Option<String>> {
+        let bounds = source_bounds(selector);
+        let ends = |name: &str| {
+            !beyond && bounds.iter().any(|b| b.declared_name() == Some(name))
+        };
+        let mut pending = Vec::new();
+        for pattern in patterns {
+            for (column, nested) in pattern.components.iter().flatten() {
+                let nested = std::slice::from_ref(nested);
+                if let Some(bad) = Self::climb(classes, &column.ty, nested, false)? {
+                    return Ok(Some(bad));
+                }
+            }
+            let name = pattern.ty.declared_name();
+            pending.extend(name.filter(|n| pattern.components.is_none() || !ends(n)));
+        }
+        let mut seen = HashSet::default();
+        while let Some(name) = pending.pop() {
+            let Some(class) = classes.find(name)?.filter(|_| seen.insert(name)) else {
+                continue;
+            };
+            for parent in class.parent.iter().chain(&class.interfaces) {
+                let Some(class) = classes.find(parent)? else {
+                    continue;
+                };
+                if classes.is_bad_class(parent) {
+                    return Ok(Some(parent.clone()));
+                }
+                if class.flags & ABSTRACT != 0
+                    && matches!(class.sealing, Sealing::Sealed(_))
+                    && !ends(parent)
+                {
+                    for bound in bounds.iter().filter_map(Type::declared_name) {
+                        if classes.is_subtype(parent, bound)? {
+                            pending.push(parent);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -1170,7 +1271,7 @@ struct Sealed {
 
 fn covers_rows(
     classes: &Classes<'_>,
-    columns: &[Type],
+    columns: &[Column],
     rows: &[PatternRow<'_>],
     sealed: &mut Sealed,
 ) -> Result<bool> {
@@ -1183,15 +1284,15 @@ fn covers_rows(
     // Like javac's `Flow.components`, a variable or intersection is covered when one of its bounds
     // is. Permitted subtypes must still be castable to the whole type.
     if matches!(
-        first,
+        first.ty,
         Type::Variable(..) | Type::Capture(_) | Type::Intersection(_)
     ) {
-        let bounds = source_bounds(first);
+        let bounds = source_bounds(&first.ty);
         let mut specialized = columns.to_vec();
-        for i in 0..bounds.len() {
+        for i in 0..if first.erased { 1 } else { bounds.len() } {
             let mut rotated = bounds.clone();
             rotated.rotate_left(i);
-            specialized[0] = if rotated.len() == 1 {
+            specialized[0].ty = if rotated.len() == 1 {
                 rotated.pop().unwrap()
             } else {
                 Type::Intersection(rotated)
@@ -1207,13 +1308,14 @@ fn covers_rows(
 
 fn covers_columns(
     classes: &Classes<'_>,
-    columns: &[Type],
+    columns: &[Column],
     rows: &[PatternRow<'_>],
     sealed: &mut Sealed,
 ) -> Result<bool> {
     let Some((first, rest)) = columns.split_first() else {
         return Ok(true);
     };
+    let first = &first.ty;
     let erased = first.erased();
     let unboxed = types::unboxed(&erased);
     let mut wildcards = Vec::new();
@@ -1251,7 +1353,7 @@ fn covers_columns(
         return Ok(false);
     }
     if let Some((fields, _)) = records.first() {
-        let mut columns: Vec<_> = fields.iter().map(|(t, _)| t.clone()).collect();
+        let mut columns: Vec<_> = fields.iter().map(|(column, _)| column.clone()).collect();
         columns.extend_from_slice(rest);
         let mut expanded = Vec::with_capacity(records.len() + wildcards.len());
         for (fields, tail) in records {
@@ -1298,7 +1400,7 @@ fn covers_columns(
         if !types::reference_cast(classes, &selector, &ty)? {
             continue;
         }
-        specialized[0] = ty;
+        specialized[0].ty = ty;
         if !covers_rows(classes, &specialized, rows, sealed)? {
             exhaustive = false;
             break;

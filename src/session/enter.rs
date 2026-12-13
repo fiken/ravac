@@ -290,6 +290,18 @@ impl<'u> Entered<'u> {
                 diagnostics.push(located(file, offset, msg));
             }
         }
+        // javac completes the imports of a file before the supertypes of its classes.
+        let imports = source_checks.iter().flat_map(|c| &c.bad_imports);
+        let imported: Vec<_> = imports
+            .filter(|_| enter_issues)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let mut bad_classes: HashSet<_> = imported.iter().cloned().collect();
+        missing_supers.retain(|(.., kind)| match kind {
+            diagnostics::BodyError::BadClass(name) => bad_classes.insert(name.clone()),
+            _ => true,
+        });
+        let before_supers = diagnostics.len();
         if !missing_supers.is_empty() {
             recoverable |= diagnostics.is_empty() && errors.is_empty();
             for (file, offset, kind) in missing_supers {
@@ -306,6 +318,7 @@ impl<'u> Entered<'u> {
                 diagnostics.push(entry);
             }
         }
+        let supers = before_supers..diagnostics.len();
         let mut import_errors = Vec::new();
         let deferred_imports: HashSet<_> = source_checks
             .iter()
@@ -320,15 +333,21 @@ impl<'u> Entered<'u> {
         // Signature errors of local class members by position, with the class body where javac's
         // MemberEnter reports them.
         let member_enter = std::cell::RefCell::new(HashMap::default());
-        syntax::imports::check(&source_checks, &classes, draw_diagnostics, |f, p, m| {
-            import_errors.push(located(f, p, m))
-        })?;
+        syntax::imports::check(
+            &source_checks,
+            &classes,
+            draw_diagnostics,
+            &mut bad_classes,
+            |f, p, m| import_errors.push(located(f, p, m)),
+        )?;
+        for name in &imported {
+            bad_classes.remove(name);
+        }
         // javac reports Enter and MemberEnter errors first, then Annotate (including missing annotation
         // names), then Attr.
         let mut annotated = vec![HashSet::default(); source_checks.len()];
         let mut annotations_checked = false;
         let mut annotation_validation = annotation::Validation::default();
-        let mut bad_classes = HashSet::default();
         let invalid_bounds = |classes: &classpath::Classes<'_>| {
             let mut bound_errors = vec![];
             for (file, checks) in source_checks.iter().enumerate() {
@@ -425,6 +444,16 @@ impl<'u> Entered<'u> {
                 phases(&mut diagnostics, Phase::Enter)?;
                 let before_declarations = diagnostics.len();
                 phases(&mut diagnostics, Phase::Declaration)?;
+                // Supertypes were reported before the imports of their own and earlier files.
+                for i in supers.rev().filter(|_| !imported.is_empty()) {
+                    let file = diagnostics[i].0;
+                    let import = diagnostics[i..].iter().rposition(|(f, pos, _)| {
+                        *f <= file && source_checks[*f].bad_imports.iter().any(|(p, _)| p == pos)
+                    });
+                    if let Some(import) = import {
+                        diagnostics[i..=i + import].rotate_left(1);
+                    }
+                }
                 for error in member_duplicates.drain(..) {
                     let at = diagnostics[before_declarations..]
                         .iter()
@@ -660,7 +689,19 @@ impl<'u> Entered<'u> {
         classes.entered_with_errors = entered_issues > body_issues.len();
         let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
         let mut bound_errors = invalid_bounds(&classes);
+        let mut bad_bounds = HashSet::default();
         for (file, checks) in source_checks.iter().enumerate() {
+            for (offset, bound) in &checks.type_bounds {
+                if let Some(bad) = classes.bad_supertype(bound)?
+                    && !bad_classes.contains(&bad)
+                    && bad_bounds.insert(bad.clone())
+                {
+                    let msg = classes.bad_class_message(&bad, draw_diagnostics);
+                    let mut entry = located(file, *offset, msg);
+                    entry.2.bad_class = Some(bad.into());
+                    bound_errors.push(entry);
+                }
+            }
             for (span, bounds, package) in &checks.intersections {
                 if let Some(msg) = compile::bound_conflict(
                     span.start,

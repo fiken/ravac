@@ -1565,6 +1565,10 @@ impl<'c, 'p> Relations<'c, 'p> {
         let Some(below) = self.class_name(from).cloned() else {
             return false;
         };
+        if let Some(interface) = self.class_name(to) {
+            // A supertype that cannot be loaded is reported after the cast.
+            let _ = self.classes.pass_supertypes(interface);
+        }
         let mut common = vec![];
         self.super_closure(to, &below, &mut common);
         let mut warn = common.is_empty();

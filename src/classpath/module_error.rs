@@ -1,4 +1,5 @@
-//! Class-file diagnostics when the output directory contains an unreadable module descriptor.
+//! Class-file diagnostics for module descriptors that cannot be read.
+use super::Unreadable;
 use crate::messages::{self, diag, msg};
 use crate::classformat::{Reader, read_pool};
 use std::path::Path;
@@ -40,14 +41,23 @@ impl Cause {
 
 pub(super) fn diagnostic(bytes: &[u8], path: &Path, latest: u8, raw: bool) -> Option<String> {
     let reason = cause(bytes, latest)?.message(path, raw);
-    Some(if raw {
+    Some(bad_file("<error>", &path.display().to_string(), &reason, raw))
+}
+
+pub(super) fn unreadable(module: &str, file: &Unreadable, raw: bool) -> String {
+    let reason = diag!(raw, "compiler.misc.unable.to.access.file", file.cause);
+    bad_file(module, &file.path, &reason, raw)
+}
+
+fn bad_file(module: &str, path: &str, reason: &str, raw: bool) -> String {
+    if raw {
         format!(
-            "- compiler.err.cant.access: <error>.module-info, (compiler.misc.bad.class.file.header: module-info.class, ({reason}))"
+            "- compiler.err.cant.access: {module}.module-info, (compiler.misc.bad.class.file.header: module-info.class, ({reason}))"
         )
     } else {
-        let header = msg!("compiler.misc.bad.class.file.header", path.display(), reason);
+        let header = msg!("compiler.misc.bad.class.file.header", path, reason);
         messages::error_line(false, "compiler.err.cant.access", &[&"module-info", &header])
-    })
+    }
 }
 
 fn cause(bytes: &[u8], latest: u8) -> Option<Cause> {

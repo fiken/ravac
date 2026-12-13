@@ -50,7 +50,7 @@ impl BlankLocals {
 }
 
 /// The slots of the entries in a frame's locals.
-fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
+pub(super) fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
     locals
         .iter()
         .scan(0, |next, ty| {
@@ -63,7 +63,7 @@ fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
 
 /// Index of the entry at `slot` in a frame's locals. A wide hoisted binding takes two entries
 /// until it is assigned, so the index differs between frames.
-fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) -> Option<usize> {
+pub(super) fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) -> Option<usize> {
     // Constants without a slot come before the local at theirs.
     let index = slots.partition_point(|&at| at <= slot).checked_sub(1)?;
     (slots[index] == slot && locals[index].width() > 0).then_some(index)
@@ -290,7 +290,8 @@ impl BlankLocals {
             let (unassigned, _) = flow.trace(roots, range, |pc| stores.contains(&pc));
             if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
-                    if (pc == end || unassigned[pc - start] && !self.binds(pc, frame_slot))
+                    if (pc == end || unassigned[pc - start])
+                        && !self.binds(pc, frame_slot)
                         && let Some(local) = frame_entry(
                             &frame.locals,
                             slots.entry(pc).or_insert_with(|| entry_slots(&frame.locals)),
@@ -585,15 +586,28 @@ impl Code {
             index: &index,
             handlers: &self.handlers,
         };
-        // javac emits a handler at an entry point even when its range ends up empty.
-        let empty_entries: Vec<_> = self
+        // javac emits a handler at an entry point even when its range ends up empty, unless the
+        // `try` is dead.
+        let mut empty_handlers: Vec<_> = self
             .handlers
             .iter()
             .filter(|h| h.start >= h.end && h.entry < len && self.frames.contains_key(&h.entry))
-            .map(|h| h.entry)
+            .map(|h| (h.start, h.entry))
             .collect();
-        let roots = std::iter::once(0).chain(empty_entries.iter().copied());
-        let (reachable, active_handlers) = flow.trace(roots, 0..len + 1, |_| false);
+        let mut empty_entries = vec![];
+        let (reachable, active_handlers) = loop {
+            let roots = std::iter::once(0).chain(empty_entries.iter().copied());
+            let flow = flow.trace(roots, 0..len + 1, |_| false);
+            let known = empty_entries.len();
+            empty_handlers.retain(|&(start, entry)| {
+                let live = flow.0[start];
+                empty_entries.extend(live.then_some(entry));
+                !live
+            });
+            if empty_entries.len() == known {
+                break flow;
+            }
+        };
         let mut live = reachable.clone();
         for range in &self.blanks.removed {
             live[range.clone()].fill(false);

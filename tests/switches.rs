@@ -1287,6 +1287,39 @@ fn annotated_pattern_before_an_elided_jump_matches_javac() {
 }
 
 #[test]
+fn switch_conditions_whose_yields_are_constant_compile() {
+    compare_program(
+        "constant-yield-conditions",
+        r#"package demo;
+        class Main {
+            static int negated(int i) {
+                int r = !(switch (i) { case 1: yield true; default: yield true; }) ? 1 : 2;
+                if (!switch (i) { default -> true; }) r += 10;
+                if (!switch (i) { default -> false; } && i > 0) r += 100;
+                int x;
+                if (!switch (i) { default -> { yield true; } }) System.out.println(x); else x = 3;
+                return r + x;
+            }
+            static int crossed(int i) {
+                int r = 0;
+                if (switch (i) { default -> { try { yield true; } finally { r++; } } }) r += 10;
+                if (switch (i) { default -> { synchronized ("a") { yield true; } } }) r += 100;
+                if (!(switch (i) { default -> { try { yield false; } finally { r++; } } })) r += 1000;
+                while (switch (i) { default -> { try { yield false; } finally { r++; } } }) r += 10000;
+                if (switch (i) { case 1 -> { try { yield false; } finally { r++; } } default -> { try { yield true; } finally { r++; } } }) r += 20000;
+                int x;
+                if (switch (i) { default -> { try { yield true; } finally { r++; } } }) x = 3;
+                return r + x;
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 3; i++)
+                    System.out.println(negated(i) + " " + crossed(i));
+            }
+        }"#,
+    );
+}
+
+#[test]
 fn exhaustiveness_counts_permitted_subtypes_with_recursive_bounds() {
     compare_diagnostics(
         "switch-exhaustive-recursive-bounds",

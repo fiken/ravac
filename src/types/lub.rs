@@ -7,7 +7,9 @@ pub(crate) fn common_reference_type(classes: &Classes<'_>, inputs: &[Type]) -> O
     {
         return Some(first.clone());
     }
-    common_type(classes, inputs, &mut HashSet::default())
+    classes.pass_first(inputs, || {
+        common_type(classes, inputs, &mut HashSet::default())
+    })
 }
 
 pub(crate) fn common_argument(

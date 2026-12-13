@@ -723,6 +723,7 @@ impl<'a> Parser<'a> {
             protected_calls: Default::default(),
             local: None,
             copied_captures: Default::default(),
+            free_variable_order: Default::default(),
             sealing: Sealing::Open,
             anonymous: None,
             components,
@@ -843,6 +844,7 @@ impl<'a> Parser<'a> {
         let mut sites = HierarchySites {
             strict_context: self.strict_context,
             parameterized: self.parameterized_context,
+            in_static_field: initializer_lambda.is_some_and(|init| init.written_static),
             // javac positions a constant body at the constant name.
             start: class_offset,
             declaration: if enum_constant {
@@ -870,6 +872,7 @@ impl<'a> Parser<'a> {
             protected_calls: Default::default(),
             local: None,
             copied_captures: Default::default(),
+            free_variable_order: Default::default(),
             sealing: Sealing::Open,
             anonymous: Some(Box::new(Anonymous {
                 first_argument,

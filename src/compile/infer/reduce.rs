@@ -1202,6 +1202,8 @@ impl<'e> Solver<'_, '_, 'e> {
             args.as_ptr() as usize,
             (
                 "overload",
+                // Empty argument lists share an address.
+                methods.first().map(|m| std::ptr::from_ref(m.method) as usize),
                 receiver,
                 self.applicability_only,
                 self.infer_captures,

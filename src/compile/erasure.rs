@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct ErasedRead {
     pub(super) offset: usize,
     pub(super) descriptor: Type,
+    /// Type javac has on the stack: an assigned value keeps its own.
+    pub(super) stacked: Type,
     actual: Type,
 }
 
@@ -29,6 +31,7 @@ impl Context<'_, '_> {
             self.erased_read = Some(Box::new(ErasedRead {
                 offset: site.unwrap(),
                 descriptor: declared.erased(),
+                stacked: declared.erased(),
                 actual: ty.clone(),
             }));
             return Ok(());
@@ -79,6 +82,7 @@ impl Context<'_, '_> {
             self.erased_read = Some(Box::new(ErasedRead {
                 offset,
                 descriptor: declared.erased(),
+                stacked: declared.erased(),
                 actual: ty.clone(),
             }));
             return Ok(true);
@@ -107,15 +111,16 @@ impl Context<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn coerce_read(&mut self, read: &ErasedRead, target: &Type) -> Result<()> {
+    /// Returns the type left on the stack.
+    pub(super) fn coerce_read(&mut self, read: &ErasedRead, target: &Type) -> Result<Type> {
         let target = if target.reference() {
             target.erased()
         } else {
             read.actual.erased()
         };
         if !target.reference() || self.needless_read_cast(&read.descriptor, &target)? {
-            self.code.set_read_type(read.descriptor.clone());
-            return Ok(());
+            self.code.set_read_type(read.stacked.clone());
+            return Ok(read.stacked.clone());
         }
         if let Type::Object(name) = &target
             && let Some(class) = self.classes.find(name)?
@@ -132,8 +137,8 @@ impl Context<'_, '_> {
                 .push((read.offset, message));
         }
         self.checkcast(&target)?;
-        self.code.set_read_type(target);
-        Ok(())
+        self.code.set_read_type(target.clone());
+        Ok(target)
     }
 }
 

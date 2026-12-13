@@ -427,7 +427,9 @@ impl<'a> Parser<'a> {
         if self.release >= 17 && class.flags & ENUM == 0 && class.components.is_none() {
             self.permits_clause(&mut class, Sealing::Open)?;
         }
-        class.hierarchy_sites.as_mut().unwrap().start = start;
+        let sites = class.hierarchy_sites.as_mut().unwrap();
+        sites.start = start;
+        sites.in_static_field = initializer_lambda.is_some_and(|init| init.written_static);
         class.member_name = None;
         class.local = Some(Box::new(LocalClass {
             omitted: Default::default(),

@@ -82,6 +82,7 @@ impl Context<'_, '_> {
     #[inline(never)]
     fn typing_scope(&self) -> Option<u64> {
         if !self.speculative()
+            || self.probing_assignments
             || self.observe.is_some()
             || self.initializing.is_some()
             || self.inferring.is_some()

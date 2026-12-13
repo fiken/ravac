@@ -500,6 +500,7 @@ impl<'a> Context<'a, '_> {
         {
             return Err(msg!("compiler.misc.not.a.functional.intf", interface.name));
         }
+        self.classes.pass_supertypes(&interface.name)?;
         let key = std::ptr::from_ref(interface) as usize;
         let bound = self.classes.hierarchy_bound();
         if bound
@@ -1498,7 +1499,7 @@ impl<'a> Context<'a, '_> {
             }
         }
         for (name, offset) in lambda.params.iter().zip(&lambda.parameter_offsets) {
-            if self.slot(name).is_some() && !self.erroneous_local(name)
+            if self.own_local(name).is_some() && !self.erroneous_local(name)
                 || self.forbidden_locals.contains(name)
                 || self
                     .inferring
@@ -1518,16 +1519,36 @@ impl<'a> Context<'a, '_> {
             captures.push(self.load_this()?);
         }
         // Captures in javac order, by first body occurrence and at `new` for local class captures.
-        let mut used: Vec<&str> = vec![];
+        let mut used: Vec<String> = vec![];
         // Variables that classes created in the body capture.
-        let mut created: HashSet<&str> = HashSet::default();
+        let mut created: HashSet<String> = HashSet::default();
+        // Names that the body also declares, with the enclosing variable each means outside the
+        // scope of its own. Only a variable from outside the class can share a name.
+        let mut shared: HashMap<String, String> = HashMap::default();
+        let mut declared = None;
+        let mut variables: HashMap<String, String> = HashMap::default();
+        let mut key = |this: &Self, name: &str, variable: &str| -> Result<String> {
+            variables.insert(name.to_owned(), variable.to_owned());
+            if !this.outside_variable(variable) {
+                return Ok(name.to_owned());
+            }
+            if declared.is_none() {
+                let names = local_classes::lambda_declares(this.classes, this.class, lambda)?;
+                declared = Some(names);
+            }
+            if declared.as_ref().is_some_and(|names| !names.contains(name)) {
+                return Ok(name.to_owned());
+            }
+            shared.insert(name.to_owned(), variable.to_owned());
+            Ok(variable.to_owned())
+        };
         for name in &lambda.names {
-            let start = used.len();
+            let mut captures: Vec<&Capture> = vec![];
             if let Some(binary) = name.strip_prefix("<new>") {
                 if let Some(class) = self.classes.find(binary)?
                     && !self.captures_via_this(class)?
                 {
-                    used.extend(class.local_captures().map(|capture| capture.local.as_str()));
+                    captures.extend(class.local_captures());
                 }
             } else if let Some(member) = name.strip_prefix("<qnew>") {
                 // A member class that copies its local class's captured variables.
@@ -1535,65 +1556,86 @@ impl<'a> Context<'a, '_> {
                     if class.member_name.as_deref() == Some(member)
                         && let Some(copies) = class.copied_captures.get()
                     {
-                        used.extend(copies.iter().map(|capture| capture.local.as_str()));
+                        captures.extend(copies);
                     }
                 }
             } else {
-                used.push(name);
+                used.push(match self.variable(name)? {
+                    Some(variable) => key(self, name, &variable)?,
+                    None => name.clone(),
+                });
                 continue;
             }
-            created.extend(&used[start..]);
+            for capture in captures {
+                let name = local_classes::variable_name(&capture.variable);
+                let name = match self.variable(name)? {
+                    Some(variable) if variable == capture.variable => {
+                        key(self, name, &capture.variable)?
+                    }
+                    _ => capture.variable.clone(),
+                };
+                created.insert(name.clone());
+                used.push(name);
+            }
         }
         let mut seen = HashSet::default();
         let mut field_captures = HashMap::default();
         // Enclosing variables the body names, a local of this method with its slot.
         let mut outer = vec![];
-        for &name in &used {
-            if name == "this" || lambda.params.iter().any(|p| p == name) || !seen.insert(name) {
+        for name in used {
+            if name == "this" || lambda.params.contains(&name) || !seen.insert(name.clone()) {
                 continue;
             }
-            let Some((slot, ty)) = self.slot(name) else {
+            let (ty, source, constant) = match self.slot(&name) {
+                Some((slot, ty)) => {
+                    let constant = self.local_constants.get(&*self.local_key(&name));
+                    (ty, Ok(slot), constant)
+                }
                 // javac captures a local from an enclosing local class as a lambda parameter, read
                 // here from `val$x`.
-                if self.lexical_method.flags & STATIC == 0
-                    && let Some(field) = self.lexical_field(name)?
-                    && let Some(capture) = field.capture
-                {
-                    outer.push((name, capture.field.ty.clone(), Err(capture)));
+                None => {
+                    let capture = match name.contains('@') {
+                        true => self.enclosing_capture(&name)?.map(|(_, capture)| capture),
+                        false => self.lexical_field(&name)?.and_then(|f| f.capture),
+                    };
+                    let Some(capture) =
+                        capture.filter(|_| self.lexical_method.flags & STATIC == 0)
+                    else {
+                        continue;
+                    };
+                    // The body reports a variable it cannot reach.
+                    if self.captured_in_static_class(capture)? {
+                        continue;
+                    }
+                    (capture.field.ty.clone(), Err(capture), capture.field.constant.get())
                 }
-                continue;
             };
-            match self.local_constants.get(name) {
-                Some(value) => constants.push((name.to_owned(), ty, value.clone())),
-                None => outer.push((name, ty, Ok(slot))),
+            match constant {
+                Some(value) => constants.push((name, ty, value.clone())),
+                None => outer.push((name, ty, source)),
             }
         }
         // A name in the body can be a variable the body declares, as in a class body.
         let reads = match outer.iter().all(|(name, ..)| created.contains(name)) {
             true => Default::default(),
             false => {
-                let names = outer.iter().map(|(name, ..)| *name).collect();
+                let names = outer.iter().map(|(name, ..)| local_classes::variable_name(name));
                 local_classes::lambda_reads(self.classes, self.class, lambda, names)?
             }
         };
         for (name, ty, source) in outer {
-            if !created.contains(name) && !reads.contains(name) {
+            if !created.contains(&name) && !reads.contains(local_classes::variable_name(&name)) {
                 continue;
             }
             match source {
                 Ok(slot) => self.code.load(slot, &ty)?,
                 Err(capture) => {
-                    match self.slot(&format!("<capture:{name}>")) {
-                        Some((slot, ty)) if self.before_super => self.code.load(slot, &ty)?,
-                        _ => {
-                            self.read_field(None, name, None)?;
-                        }
-                    }
-                    field_captures.insert(name.to_owned(), capture);
+                    self.load_captured(capture)?;
+                    field_captures.insert(name.clone(), capture);
                 }
             }
             captures.push(ty.clone());
-            method_params.push((name.to_owned(), ty));
+            method_params.push((name, ty));
         }
         let captured_locals = method_params.len();
         let needs_outer = self.before_super && self.lambda_needs_receiver(lambda)?;
@@ -1702,7 +1744,7 @@ impl<'a> Context<'a, '_> {
                     Some(capture) if self.classes.compiler_level >= 24 => {
                         (capture.field.name.clone(), ty.clone())
                     }
-                    _ => (name.clone(), ty.clone()),
+                    _ => (local_classes::variable_name(name).to_owned(), ty.clone()),
                 })
                 .collect();
             self.serial_lambda_prefix(LambdaOrigin::Expression, sam_owner, &captured)
@@ -1717,6 +1759,42 @@ impl<'a> Context<'a, '_> {
                 serial.take(),
             )
         });
+        let mut own_locals = HashSet::with_capacity_and_hasher(
+            self.locals.len() + self.forbidden_locals.len(),
+            Default::default(),
+        );
+        for (i, (name, _)) in self.locals.iter().enumerate() {
+            let captured = self.captured_variables.get(&i);
+            if captured.is_some_and(|v| self.outside_variable(v)) {
+                own_locals.remove(name);
+            } else if !name.starts_with('<') {
+                own_locals.insert(name.clone());
+            }
+        }
+        let captured = method.params[..captured_locals].iter().map(|(name, _)| name).enumerate();
+        let first_constant = method.params.len();
+        let constant_names = constants.iter().map(|(name, ..)| name).enumerate();
+        let mut captured_variables = HashMap::default();
+        let mut captured_names = HashMap::default();
+        for (i, name) in captured.chain(constant_names.map(|(i, name)| (first_constant + i, name))) {
+            let index = i + usize::from(!is_static);
+            let plain = local_classes::variable_name(name);
+            if shared.get(plain) == Some(name) {
+                captured_names.insert(plain.to_owned(), index);
+            }
+            let variable = match name.contains('@') {
+                true => Some(name.clone()),
+                false => variables.remove(name),
+            };
+            captured_variables.extend(variable.map(|v| (index, v)));
+        }
+        let captured_keys: Vec<_> = method.params[..capture_count]
+            .iter()
+            .map(|(name, _)| {
+                let key = self.local_key(name).into_owned();
+                (name, key, self.final_parameter(name))
+            })
+            .collect();
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
         inner.code.lambda_site = Some(lambda.offset);
@@ -1726,14 +1804,16 @@ impl<'a> Context<'a, '_> {
         inner.method_owners = self.method_owners.clone();
         inner.uncaught = Some(&mut uncaught);
         inner.lambda_throws = lambda_throws.as_deref();
+        inner.captured_variables = captured_variables;
+        inner.captured_names = captured_names;
         inner.lambda_site = Some(lambda.offset);
         inner.outermost_lambda = self.outermost_lambda.or(Some(lambda.offset));
         inner.defer_lambda_accesses();
         inner.lambda_argument = argument;
         if self.classes.lint_try {
-            for (name, _) in &method.params[..capture_count] {
-                if let Some(used) = self.resource_uses.get(name) {
-                    inner.resource_uses.insert(name.clone(), used.clone());
+            for (name, key, _) in &captured_keys {
+                if let Some(used) = self.resource_uses.get(key) {
+                    inner.resource_uses.insert((*name).clone(), used.clone());
                 }
             }
         }
@@ -1789,23 +1869,23 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        for (name, _) in &method.params[..capture_count] {
+        for (name, key, final_parameter) in &captured_keys {
+            let name = *name;
             inner.lambda_inputs.insert(name.clone(), Vec::new());
-            if self.finals.unassigned.contains(name) || self.initializing.as_ref() == Some(name) {
+            if self.finals.unassigned.contains(key) || self.initializing.as_ref() == Some(name) {
                 inner.finals.unassigned.insert(name.clone());
             }
-            let final_kind = self.final_locals.get(name).map(|v| v.1).or_else(|| {
-                self.method
-                    .final_params
-                    .contains(name)
-                    .then_some(AssignmentError::FinalParameter)
+            let final_kind = self.final_locals.get(key).map(|v| v.1).or_else(|| {
+                final_parameter.then_some(AssignmentError::FinalParameter)
             });
             if let Some(kind) = final_kind {
                 inner.final_locals.insert(name.clone(), (0, kind));
             }
         }
         for (name, ty, value) in constants {
+            let max_locals = inner.code.max_locals;
             inner.declare(&name, &ty)?;
+            inner.code.max_locals = max_locals;
             inner
                 .virtual_locals
                 .insert(name.clone(), inner.locals.len() - 1);
@@ -1814,12 +1894,7 @@ impl<'a> Context<'a, '_> {
                 .final_locals
                 .insert(name.clone(), (0, AssignmentError::FinalLocal));
         }
-        inner.forbidden_locals.extend(
-            self.locals
-                .iter()
-                .filter(|(n, _)| !n.starts_with('<'))
-                .map(|(n, _)| n.clone()),
-        );
+        inner.forbidden_locals = own_locals;
         inner
             .forbidden_locals
             .extend(self.forbidden_locals.iter().cloned());
@@ -1939,6 +2014,7 @@ impl<'a> Context<'a, '_> {
                 self.remember_capture(&name, sites.into_iter())?;
             }
         }
+        self.lambda_input_writes.extend(write_sites);
         if invalid_params {
             if !rejected_statement {
                 self.attribution_error(
@@ -1960,6 +2036,11 @@ impl<'a> Context<'a, '_> {
             lambda.offset,
             lambda.body_end,
         )?;
+        for (name, _) in &mut method.params[..capture_count] {
+            if let Some(end) = name.find('@') {
+                name.truncate(end);
+            }
+        }
         let interface = self.class.flags & INTERFACE != 0;
         let body = early_body.unwrap_or_else(|| {
             self.prepare_synthetic(
@@ -2702,10 +2783,9 @@ impl<'a> Context<'a, '_> {
             return None;
         }
         // Like `new`, javac's resolveImplicitThis rejects a local class across a static context.
-        if self.classes.compiler_level >= 24
-            && self
-                .class
-                .local_crosses_static(owner, self.lexical_method.flags & STATIC != 0)
+        if self
+            .crosses_static_member(owner, self.lexical_method.flags & STATIC != 0)
+            .ok()?
         {
             let name = &owner.local.as_ref()?.name;
             return Some(format!(
@@ -2713,7 +2793,8 @@ impl<'a> Context<'a, '_> {
             ));
         }
         let outer = owner.outer_instance()?;
-        if self.uninitialized_enclosing_instance(owner).ok()?
+        if self.classes.compiler_level >= 24 && owner.local.is_some()
+            || self.uninitialized_enclosing_instance(owner).ok()?
             || self
                 .type_probe(&mut Pool::default())
                 .load_enclosing_instance(owner)
@@ -2727,7 +2808,7 @@ impl<'a> Context<'a, '_> {
         let qualified = self.classes.qualified_name(&owner.name);
         let name = qualified.rsplit('.').next().unwrap_or(&qualified);
         let args = crate::diagnostics::print_types(self.classes, params);
-        let outer = self.classes.qualified_name(outer);
+        let outer = crate::diagnostics::print_types(self.classes, &[Type::Object(outer.into())]);
         Some(format!(
             "compiler.err.invalid.mref: kindname.constructor, (compiler.misc.cant.access.inner.cls.constr: {name}, {args}, {outer})"
         ))
@@ -3855,7 +3936,7 @@ impl<'a> Context<'a, '_> {
             inner.code.indexed(0xbb, inner.pool.class(owner), 1);
             inner.code.op(0x59, 1);
             if from_this && outer {
-                inner.load_enclosing_instance(target.qualifier)?;
+                inner.load_enclosing_instance_at(target.qualifier, Some(offset))?;
             } else if outer {
                 inner.code.load(0, &inputs[0])?;
                 if self.classes.compiler_level < 24 {
@@ -3942,7 +4023,7 @@ impl<'a> Context<'a, '_> {
         }
         if via_this {
             for c in target.owner.local_captures() {
-                inner.load_capture_argument(target.owner, c)?;
+                inner.load_captured(c)?;
             }
         }
         let constructor_call = constructor
@@ -4610,6 +4691,12 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             return Ok(());
         }
+        if name != "<init>"
+            && let Some(owner) = owner_type.class_name()
+            && !self.classes.is_bad_class(&owner)
+        {
+            self.classes.pass_supertypes(&owner)?;
+        }
         if let Some(name) = method.bad_signature(self.classes)? {
             self.case_error(offset, BodyError::BadClass(name))?;
         }
@@ -4866,7 +4953,7 @@ impl<'a> Context<'a, '_> {
         }
         if name == "<init>" && !(outer_from_this && self.captures_via_this(receiver)?) {
             for c in receiver.local_captures() {
-                self.load_capture_argument(receiver, c)?;
+                self.load_captured(c)?;
                 captures.push(c.field.ty.clone());
             }
         }
