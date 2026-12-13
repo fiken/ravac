@@ -1000,6 +1000,12 @@ impl Code {
         self.frame(locals);
         self.position()
     }
+    /// javac's `Code.resolve` joins the state at a dropped `goto` with the branches landing here.
+    pub fn join(&mut self, locals: &[Type]) {
+        if let Some(frame) = self.frames.get_mut(&self.bytes.len()) {
+            merge_frame_locals(&mut frame.locals, locals);
+        }
+    }
     fn frame(&mut self, locals: Vec<Type>) -> &mut Frame {
         let pos = self.position();
         self.frames

@@ -7892,9 +7892,14 @@ impl<'a, 'p> Context<'a, 'p> {
     fn land(&mut self, branch: usize) -> Result<()> {
         // javac's `Code.resolve` drops a `goto` to the next instruction.
         if self.code.elide_goto(branch) {
+            self.join_elided();
             return Ok(());
         }
         self.code.land(branch, self.frame_locals())
+    }
+    fn join_elided(&mut self) {
+        let locals = self.frame_locals();
+        self.code.join(&locals);
     }
     /// javac's `Code.entryPoint` reads the position at the loop start.
     fn loop_head(&mut self) -> usize {

@@ -1891,13 +1891,18 @@ impl Context<'_, '_> {
         mut arm: Arm,
         falls: bool,
         empty: bool,
-        blanked: &mut Vec<usize>,
+        blanked: &mut Vec<Option<usize>>,
     ) -> Result<()> {
         if falls && empty {
             // An empty group reached by fallthrough from the previous group has no usable bindings.
             arm.bindings.clear();
         }
+        // Bindings of earlier cases that share their hoisted slots hold none of their own.
+        let aliases: Vec<_> = (base..self.locals.len())
+            .map(|i| self.slot_aliases.get(&i).copied())
+            .collect();
         let shared = self.locals.split_off(base);
+        self.forget_aliases_from(base);
         let first_slot = self.local_slots();
         let fallthrough = (falls && !shared.is_empty()).then(|| self.code.jump(0xa7, 0));
         let entered = !arm.switch_edges.is_empty() || !arm.jumps.is_empty();
@@ -1911,7 +1916,8 @@ impl Context<'_, '_> {
         self.truncate_locals(base);
         if !shared.is_empty() {
             // Dispatch placed pattern bindings immediately after the selector.
-            let width: usize = shared.iter().map(|(_, t)| t.width() as usize).sum();
+            let owned = shared.iter().zip(&aliases).filter(|(_, alias)| alias.is_none());
+            let width: usize = owned.map(|((_, t), _)| t.width() as usize).sum();
             let mut end = first_slot
                 + arm
                     .bindings
@@ -1926,21 +1932,28 @@ impl Context<'_, '_> {
             // Locals of earlier cases are unassigned here. Their default values only satisfy
             // frames until the blank local analysis removes them. The dispatch enters each case
             // from outside the switch, so a local's first blank scope covers the later cases.
-            // The last local is blank again in every case, which keeps the entry frame apart
-            // from frames of the body.
+            // The last local with a slot is blank again in every case, which keeps the entry
+            // frame apart from frames of the body.
             let slots: Vec<_> = shared
                 .iter()
-                .scan(first_slot, |next, (_, ty)| {
+                .zip(&aliases)
+                .scan(first_slot, |next, ((_, ty), alias)| {
+                    if alias.is_some() {
+                        return Some(None);
+                    }
                     let slot = *next;
                     *next += ty.width() as usize;
-                    Some(slot)
+                    Some(Some(slot))
                 })
                 .collect();
             let known = slots.iter().zip(&*blanked).take_while(|(a, b)| a == b);
-            let first = if entered { known.count() } else { 0 }.min(shared.len() - 1);
+            let last = slots.iter().rposition(Option::is_some).unwrap_or(0);
+            let first = if entered { known.count() } else { 0 }.min(last);
             *blanked = slots;
             for (index, (_, ty)) in shared.iter().enumerate().skip(first) {
-                let slot = blanked[index];
+                let Some(slot) = blanked[index] else {
+                    continue;
+                };
                 let at = self.code.position();
                 self.code.default_value(ty);
                 self.code.store(slot, ty)?;
@@ -1963,6 +1976,11 @@ impl Context<'_, '_> {
                 });
             }
             self.locals.extend(shared);
+            for (index, alias) in aliases.into_iter().enumerate() {
+                if let Some(alias) = alias {
+                    self.slot_aliases.insert(base + index, alias);
+                }
+            }
         }
         let shared = self.locals.len();
         for CaseBinding {
@@ -3428,11 +3446,13 @@ impl Context<'_, '_> {
                 if let Some(i) = exits.iter().position(|&j| j == at) {
                     if self.code.elide_goto(at) {
                         exits.remove(i);
+                        self.join_elided();
                     }
                 } else if let Some(i) = breaks.iter().position(|&j| j == at)
                     && self.code.elide_goto(at)
                 {
                     breaks.remove(i);
+                    self.join_elided();
                 }
             }
             self.land_all(exits)?;

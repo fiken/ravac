@@ -241,6 +241,263 @@ fn bindings_after_loops_and_in_conditions_match_javac() {
 }
 
 #[test]
+fn unassigned_bindings_stay_top_in_finalizer_copies() {
+    let work = Workspace::new("pattern-finalizer-frames");
+    let source = r#"package demo;
+        class Main {
+            record Box(Object value) {}
+            static final java.util.concurrent.locks.Lock lock = new java.util.concurrent.locks.ReentrantLock();
+            static int count;
+            static int returns(Object o) {
+                lock.lock();
+                try { if (!(o instanceof String s)) return -1; return s.length(); }
+                finally { if (count++ > 100) count = 0; lock.unlock(); }
+            }
+            static long loops(Object o, int x) {
+                long h = 17;
+                try {
+                    if (!(o instanceof String s) || s.isEmpty()) return -1;
+                    h += s.length();
+                } finally {
+                    for (int i = 0; i < 2; i++) h++;
+                }
+                return h;
+            }
+            static long either(Object o, int x) {
+                long h = 17;
+                try {
+                    if (o instanceof String s && s.length() > x || x > 5) return -1;
+                } finally {
+                    if (x > 0) h++;
+                }
+                return h;
+            }
+            static long exits(Object o, int x) {
+                long h = 0;
+                outer:
+                for (int k = 0; k < 3; k++) {
+                    try {
+                        try {
+                            if (!(o instanceof Box(String t))) {
+                                if (k == 0) continue;
+                                if (k == 1) break outer;
+                                throw new IllegalStateException();
+                            }
+                            while (!(o instanceof Integer i)) {
+                                o = t.length();
+                                if (x > 2) break outer;
+                            }
+                            h += i;
+                        } finally {
+                            h += x > 0 ? 10 : 20;
+                        }
+                    } catch (IllegalStateException e) {
+                        h += 1000;
+                    } finally {
+                        synchronized (lock) { if (x > 1) h += 100; }
+                    }
+                }
+                return h;
+            }
+            static int yields(Object o, int x) {
+                return switch (o) {
+                    case String s when s.length() > x -> {
+                        try (java.io.StringReader r = new java.io.StringReader(s)) {
+                            if (!(o instanceof CharSequence c) || c.isEmpty()) yield 1;
+                            yield c.length();
+                        } finally {
+                            if (x > 0) count++;
+                        }
+                    }
+                    case Box(Integer i) -> {
+                        try { if (i > x) yield i; } finally { count += x > 0 ? 1 : 2; }
+                        yield 2;
+                    }
+                    default -> 3;
+                };
+            }
+            static int groups(Object o, int x) {
+                try {
+                    switch (x) {
+                        case 1:
+                            if (!(o instanceof String s) || s.length() > x) break;
+                            long v = s.length() + x;
+                            count += v;
+                        case 2:
+                            return x + count;
+                    }
+                } finally {
+                    for (int w = 0; w < 2; w++) if (x > w) count++;
+                }
+                return -x;
+            }
+            public static void main(String[] args) {
+                System.out.println(returns("abc") + " " + returns(1));
+                System.out.println(loops("a", 1) + " " + loops(null, 2) + " " + either("ab", 1) + " " + either(null, 0));
+                for (Object o : new Object[]{"s", new Box("abc"), new Box(1)})
+                    for (int x = 0; x < 4; x++) System.out.print(exits(o, x) + " ");
+                System.out.println();
+                for (Object o : new Object[]{"", "ab", new Box(5), new Box(""), 1})
+                    System.out.print(yields(o, 1) + " ");
+                System.out.println(count);
+                for (int x = 0; x < 4; x++) System.out.print(groups(x == 3 ? 1 : "s", x) + " ");
+                System.out.println();
+            }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    for debug in ["-g", "-g:none"] {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            let out = format!("{out}{debug}").replace(':', "-");
+            success(compiler.current_dir(&work.0).args([
+                "--release",
+                "21",
+                debug,
+                "-d",
+                &out,
+                "Main.java",
+            ]));
+            execute(&work.0.join(out)).stdout
+        };
+        let ours = run(ravac(), "ours");
+        assert_eq!(ours, run(jdk("javac"), "reference"));
+        assert!(ours.starts_with(b"3 -1\n20 -1 -1 17\n"));
+    }
+}
+
+#[test]
+fn bindings_of_earlier_case_groups_leave_their_slots_unassigned() {
+    let src = r#"package demo;
+        class Main {
+            static boolean t(boolean b) { return b; }
+            static int loops(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    case 5:
+                        Object on = o;
+                        for (int i = 0; !(on instanceof String s) || s.isEmpty(); i++) on = "f" + i;
+                        int u;
+                        if (a <= 3 ? t(false) : z) u = 1; else u = s.length();
+                        h += u;
+                    case 1:
+                        while (!(o instanceof Integer n)) o = h;
+                        long w;
+                        if (z ? t(true) : a > 1) w = n; else w = 2;
+                        h += w;
+                        break;
+                    default:
+                        int v = 3;
+                        if (z) v++;
+                        h += v;
+                }
+                return h;
+            }
+            static int exits(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    case 5:
+                        if (!(o instanceof String s)) break;
+                        int u = s.length();
+                        h += u;
+                    case 1:
+                        if (z) h++;
+                        double d = h;
+                        h += 2;
+                        if (!(o instanceof CharSequence c) || c.isEmpty()) return h;
+                        long q;
+                        try { if (z) return h + c.length(); q = (long) d; } finally { if (a > 1) h++; }
+                        h += q;
+                    default:
+                        int v;
+                        if (z ? t(false) : a > 5) v = 1; else v = 2;
+                        h += v;
+                }
+                return h;
+            }
+            record Rec(Object o, int n) {}
+            static int records(int a, boolean z, Object o) {
+                int h = 0;
+                switch (o) {
+                    case Rec(String s, int n):
+                        int u = s.length();
+                        h += u + n;
+                        break;
+                    case Rec(Object q, int n) when n > 1:
+                        if (z) h++;
+                        int w = 3;
+                        if (!(q instanceof Integer i)) break;
+                        long y;
+                        if (z ? t(true) : a > 1) y = i; else y = w;
+                        h += y;
+                        break;
+                    case null:
+                    default:
+                        h--;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[]{new Rec("abc", 1), new Rec(4, 2), new Rec(4, 1), new Rec(null, 5), "s"})
+                    System.out.print(records(2, true, o) + records(1, false, o) + " ");
+                for (Object o : new Object[]{"", "ab", 7, null})
+                    for (int a : new int[]{5, 1, 0})
+                        System.out.print(loops(a, a > 1, o) + loops(a, a < 1, o) + " " + exits(a, a > 1, o) + exits(a, a < 5, o) + " ");
+                System.out.println();
+            }
+        }"#;
+    assert!(compare_program("pattern-case-group-frames", src).starts_with(b"8 8 -2 1 -2 6 32 "));
+}
+
+#[test]
+fn bindings_assigned_on_one_path_are_unassigned_after_a_dropped_goto() {
+    let src = r#"package demo;
+        class Main {
+            record Rec(Object o, int n) {}
+            static int breaks(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    default:
+                        if (z) h++;
+                    case 1:
+                        if (!(o instanceof String s)) {
+                            h += 2;
+                            break;
+                        }
+                }
+                Object v = null;
+                switch (a + "") {
+                    default:
+                        if (!(o instanceof Rec(Object q, int n))) {
+                            h += 4;
+                            break;
+                        }
+                }
+                long w = a > 2 ? 8 : 16;
+                return h + (int) w + (v == null ? 0 : 1);
+            }
+            static int continues(int a, boolean z, Object o) {
+                int h = 0;
+                for (int i = 0; i < a; i++)
+                    switch (i) {
+                        default:
+                            if (!(o instanceof String s)) {
+                                h += z ? 1 : 2;
+                                continue;
+                            }
+                    }
+                return h;
+            }
+            public static void main(String[] args) {
+                Object[] values = {"x", 2, new Rec("r", 3), null};
+                for (int a : new int[] {0, 1, 3})
+                    for (Object o : values)
+                        System.out.print(breaks(a, a > 1, o) + " " + continues(a, a < 1, o) + " ");
+                System.out.println();
+            }
+        }"#;
+    assert!(compare_program("pattern-dropped-goto-frames", src).starts_with(b"20 0 22 0 18 0 "));
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
