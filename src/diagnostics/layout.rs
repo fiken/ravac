@@ -93,16 +93,7 @@ impl Layout {
             }
         }
         if let Some((_, text, byte)) = site {
-            let (original, units) = text.original_position(byte);
-            let byte = original
-                .char_indices()
-                .scan(0, |used, (pos, c)| {
-                    let before = *used;
-                    *used += c.len_utf16();
-                    Some((before, pos))
-                })
-                .find(|(n, _)| *n >= units)
-                .map_or(original.len(), |(_, b)| b);
+            let (original, byte) = text.original_byte(byte);
             let before = original[..byte].rsplit(['\n', '\r']).next().unwrap();
             let after = original[byte..].split(['\n', '\r']).next().unwrap();
             let mut source = format!("\n{before}{after}\n");

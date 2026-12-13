@@ -736,3 +736,66 @@ fn nested_lambda_overloads_preserve_bounds_and_run_each_body_once() {
         }"#;
     assert_eq!(compare_program("nested-lambda-bounds", src), b"ok\n7\n22\n");
 }
+
+#[test]
+fn pruned_lambdas_leave_no_deduplication_candidates() {
+    let w = Workspace::new("pruned-lambda");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo; class Main {
+        public static void main(String[] args) {
+            if (false) { Runnable r = () -> System.out.print(1); }
+            Runnable s = () -> System.out.print(1);
+            s.run();
+            if (false) { Runnable r = () -> {}; }
+            java.util.function.Consumer<String> c = x -> {};
+            Runnable t = () -> {};
+            t.run();
+        }
+    }"#,
+    )
+    .unwrap();
+    for mut cmd in [jdk("javac"), crate::common::ravac()] {
+        crate::common::success(cmd.args(["-g:none", "-d"]).arg(&w.0).arg(&file));
+        assert_eq!(crate::common::execute(&w.0).stdout, b"1");
+    }
+}
+
+#[test]
+fn lambda_renumbering_preserves_literals_and_unrelated_members() {
+    compare_program(
+        "lambda-names",
+        r#"package demo;
+        class Helper {
+            static void lambda$new$0() { System.out.print("ok"); }
+        }
+        class Main {
+            static Runnable a = () -> {};
+            Runnable b = () -> {};
+            public static void main(String[] args) {
+                System.out.print("lambda$new$0");
+                Helper.lambda$new$0();
+                Runnable r = Helper::lambda$new$0;
+                r.run();
+                a.run();
+                new Main().b.run();
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn deep_functional_interface_inherits_its_method() {
+    let mut source = String::from("package demo; interface I0 { int value(); }\n");
+    for i in 1..70 {
+        source.push_str(&format!("interface I{i} extends I{} {{}}\n", i - 1));
+    }
+    source.push_str(
+        "class Main { public static void main(String[] args) {
+        I69 f = () -> 1;
+        System.out.print(f.value());
+    }}",
+    );
+    assert_eq!(compare_program("deep-functional", &source), b"1");
+}

@@ -5,6 +5,18 @@ use std::fmt::Display;
 
 pub(crate) const CURRENT: u8 = 25;
 
+pub(crate) fn jdk21_update(compiler: u8, since: u16) -> bool {
+    static UPDATE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    compiler == 21 && *UPDATE.get_or_init(|| {
+        let version = std::env::var_os("JAVA_HOME")
+            .and_then(|home| crate::classpath::platform_full_version(std::path::Path::new(&home)));
+        version.as_deref()
+            .and_then(|s| s.strip_prefix("21.0."))
+            .and_then(|s| s.split(['.', '-', '+']).next()?.parse().ok())
+            .unwrap_or(0)
+    }) >= since
+}
+
 pub(crate) struct VersionOptions<'a> {
     /// Highest release the emulated javac accepts: the version of the JDK in
     /// `JAVA_HOME`, capped at `CURRENT`, or `CURRENT` without a readable JDK.

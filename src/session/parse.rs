@@ -365,7 +365,10 @@ impl<'s> Parsed<'s> {
                     }
                     // -XDforcePreview marks class files as if the source used a preview feature.
                     let uses_preview = uses_preview || lint.force_preview && binary.preview;
-                    if uses_preview
+                    let sibling_dir = binary.sibling_output.then(|| path.parent())
+                        .flatten().filter(|dir| dir.as_os_str().is_empty() || dir.is_dir());
+                    if sibling_dir.is_some()
+                        || uses_preview
                         || binary.debug.coverage
                         || binary.debug.source
                         || binary.debug.lines
@@ -383,6 +386,7 @@ impl<'s> Parsed<'s> {
                             .any(|a| a.in_body && !a.arguments.is_empty())
                     {
                         let source = std::rc::Rc::new(syntax::unicode::SourceInfo {
+                            sibling_dir: sibling_dir.map(Into::into),
                             scoped_bounds: std::mem::take(&mut source_checks[i].scoped_bounds),
                             erroneous_formals: std::mem::take(
                                 &mut source_checks[i].erroneous_formals,

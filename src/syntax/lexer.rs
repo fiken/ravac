@@ -214,6 +214,22 @@ impl<'a> Source<'a> {
                         self.lexical_errors.push((i, i + offset, error));
                     },
                 );
+                if byte == 39 && self.compiler_release >= 25
+                    && tail[1..len].chars().next().is_some_and(|ch| ch.len_utf16() > 1)
+                {
+                    self.lexical_errors.push((i, i, LexicalError::MultipleSurrogates));
+                }
+                if self.release < 15 && !tail.starts_with("\"\"\"") {
+                    let mut bytes = tail[..len].bytes().enumerate();
+                    while let Some((_, ch)) = bytes.next() {
+                        if ch == b'\\' && let Some((offset, b's')) = bytes.next() {
+                            if !self.lexical_errors.iter().any(|e| matches!(e.2, LexicalError::SpaceEscape(_))) {
+                                self.lexical_errors.push((i, i + offset, LexicalError::SpaceEscape(self.release)));
+                            }
+                            break;
+                        }
+                    }
+                }
                 if template && tail[..len].ends_with(r"\{") {
                     templates.push((
                         continuation.unwrap_or_else(|| tail.starts_with("\"\"\"")),

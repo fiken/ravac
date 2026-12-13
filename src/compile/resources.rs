@@ -36,6 +36,7 @@ enum Finalizer {
         slot: usize,
         close: Option<String>,
         checked: bool,
+        body_end: usize,
     },
     /// Statements that outlive the cleanup entry.
     Finally {
@@ -211,9 +212,12 @@ impl Context<'_, '_> {
                 slot,
                 close,
                 checked,
+                body_end,
             } => {
+                let body_end = *body_end;
                 let (slot, close, checked) = (*slot, close.clone(), *checked);
                 self.resources[index].gaps.push(position);
+                self.source_line(Some(body_end));
                 self.close_resource(slot, close.as_deref(), checked)?;
                 Ok(true)
             }
@@ -767,6 +771,7 @@ impl Context<'_, '_> {
         site: ResourceSite,
     ) -> Result<bool> {
         let offset = site.variable;
+        self.source_line(Some(offset));
         let scope = self.locals.len();
         let temporary = format!("<resource:{scope}>");
         let name = local.map_or(temporary.as_str(), |decl| decl.name.as_str());
@@ -894,6 +899,7 @@ impl Context<'_, '_> {
                 slot,
                 close: close_name,
                 checked,
+                body_end: site.body_end,
             },
             Some(name.into()),
         );
@@ -917,6 +923,7 @@ impl Context<'_, '_> {
         if body.is_empty() {
             // javac drops an empty `try`, leaving the close.
             self.resources.pop();
+            self.source_line(Some(site.body_end));
             for event in self
                 .close_resource(slot, close, checked)?
                 .into_iter()
@@ -952,6 +959,7 @@ impl Context<'_, '_> {
             segments.push((segment, end, throwable));
         }
         self.code.handlers(segments, throwable, self.frame_locals());
+        self.source_line(Some(site.statement));
         let primary = self.declare(
             &format!("<primary:{scope}>"),
             &Type::Object(throwable.into()),

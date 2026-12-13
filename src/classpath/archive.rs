@@ -40,6 +40,7 @@ pub(super) struct Archive {
     packages: HashSet<Box<str>>,
     /// Whether the archive contains source files.
     sources: bool,
+    pub(super) processor: bool,
     multi_release: bool,
     pub(super) class_path: Option<String>,
     directory: OnceLock<Directory>,
@@ -505,6 +506,7 @@ struct Summary {
     /// Packages with classes under `META-INF/versions/`, applicable only in multi-release archives.
     versioned: HashSet<Box<str>>,
     sources: bool,
+    processor: bool,
     /// Whether the archive contains entries under `META-INF/versions/`.
     any_versioned: bool,
     manifest: Option<(Member, usize)>,
@@ -530,6 +532,8 @@ impl Summary {
             }
         } else if name.ends_with(".java") {
             self.sources = true;
+        } else if name == super::class_path::PROCESSOR {
+            self.processor = true;
         } else if name == "META-INF/MANIFEST.MF" {
             // Duplicate names take the last entry's data, as in the table.
             self.manifest = Some((Member { ..*member }, name.len()));
@@ -629,6 +633,7 @@ impl Archive {
             mut packages,
             versioned,
             sources,
+            processor,
             any_versioned,
             manifest,
         } = summary;
@@ -639,6 +644,7 @@ impl Archive {
             end: found,
             packages: HashSet::default(),
             sources,
+            processor,
             multi_release: false,
             class_path: None,
             directory: OnceLock::new(),

@@ -73,7 +73,16 @@ impl Opening {
     }
 }
 
+pub(super) const PROCESSOR: &str = "META-INF/services/javax.annotation.processing.Processor";
+
 impl ClassPath {
+    pub fn has_processor(&self) -> bool {
+        self.files.iter().any(|(path, found)| {
+            (found.directory && path.join(PROCESSOR).is_file())
+                || found.archive.as_ref().is_some_and(|a| a.processor)
+        })
+    }
+
     pub fn spawn(paths: Vec<PathBuf>, target: u8) -> Opening {
         // An unstarted thread leaves the paths in the slot.
         let slot = Arc::new(Mutex::new(Some(paths)));

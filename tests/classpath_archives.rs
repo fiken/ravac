@@ -192,3 +192,42 @@ fn archives_on_the_class_path_resolve_in_order_and_report_broken_files() {
         }
     }
 }
+
+#[test]
+fn class_versions_follow_the_compiler_not_release() {
+    let w = Workspace::new("class-versions");
+    fs::write(w.0.join("Lib.java"), "public class Lib { public static int hi(){return 1;} }").unwrap();
+    fs::write(w.0.join("T.java"), "class T { int f(){ return Lib.hi(); } }").unwrap();
+    success(jdk("javac").current_dir(&w.0).args(["-d", "dep", "Lib.java"]));
+    let lib = w.0.join("dep/Lib.class");
+    let mut bytes = fs::read(&lib).unwrap();
+    let max = u16::from(common::javac_major()) + 44;
+    for (major, minor, options) in [
+        (max, 0u16, &[][..]),
+        (max + 1, 0, &[]),
+        (max + 1, 0, &["-Werror"]),
+        (max + 1, 0, &["-nowarn"]),
+        (max + 1, u16::MAX, &[]),
+        (max + 2, 0, &[]),
+        (44, 0, &[]),
+    ] {
+        bytes[4..6].copy_from_slice(&minor.to_be_bytes());
+        bytes[6..8].copy_from_slice(&major.to_be_bytes());
+        fs::write(&lib, &bytes).unwrap();
+        let run = |mut cmd: std::process::Command| {
+            cmd.current_dir(&w.0)
+                .args(["--release", "17", "-XDrawDiagnostics", "-cp", "dep", "T.java"])
+                .args(options)
+                .output()
+                .unwrap()
+        };
+        let reference = run(jdk("javac"));
+        let ours = run(ravac());
+        assert_eq!(ours.status.code(), reference.status.code(), "{major}.{minor} {options:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&ours.stderr),
+            String::from_utf8_lossy(&reference.stderr),
+            "{major}.{minor} {options:?}",
+        );
+    }
+}

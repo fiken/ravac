@@ -69,9 +69,13 @@ def plan(case):
     return jdk, flags, main, vm
 
 
+def expects_run(case):
+    return "Conform" in (case["kind"] or "") and case.get("expected") is not None
+
+
 def key(case):
     jdk, flags, _, vm = plan(case)
-    blob = json.dumps([jdk, flags, vm, case["files"]], ensure_ascii=True)
+    blob = json.dumps([jdk, flags, vm, case["files"], expects_run(case), "-constants"], ensure_ascii=True)
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
@@ -149,8 +153,8 @@ def disassemble(javac, jdk, out, target):
     files = sorted(out.rglob("*.class"))
     if not files:
         return ""
-    if javac.compile(jdk, target, ["-c", "-p", *files], tool="javap") == "timeout":
-        return "timeout"
+    if javac.compile(jdk, target, ["-c", "-p", "-constants", *files], tool="javap") != 0:
+        return None
     return normalize(target.read_text(), out)
 
 
@@ -192,7 +196,7 @@ def javac_side(case, base, javac):
     err = (base / "javac.err").read_text() if (base / "javac.err").is_file() else ""
     result = {"rc": rc, "err": normalize(err, src), "classes": classes(out)}
     accepted = ecj_accepts(case)
-    if rc == 0 and main and accepted and case["kind"] and "Conform" in case["kind"] and case.get("expected") is not None:
+    if rc == 0 and main and accepted and expects_run(case):
         result["run"] = run_java(jdk, out, main, vm)
     record.write_text(json.dumps(result))
     return result
@@ -255,23 +259,30 @@ def judge(case, base, j, r, javac):
     jc = cached.read_text() if cached.is_file() else None
     if jc is None:
         jc = disassemble(javac, jdk, base / "javac-out", base / "javap.tmp")
+        if jc is None:
+            return "javac-javap"
         cached.write_text(jc)
     rc = disassemble(javac, jdk, base / "ravac-out", base / "ravac.javap")
+    if rc is None:
+        return "ravac-javap"
     (base / "ravac.javap").write_text(rc)
-    if POOL_INDEX.sub("# ", jc) == POOL_INDEX.sub("# ", rc):
-        return "ok"
-    if main and (main.replace(".", "/") + ".class") in j["classes"]:
+    same = POOL_INDEX.sub("# ", jc) == POOL_INDEX.sub("# ", rc)
+    if main and (expects_run(case) or not same) and (main.replace(".", "/") + ".class") in j["classes"]:
         cached = base / "javac-run.json"
-        if cached.is_file():
+        if "run" in j:
+            jr = j["run"]
+        elif cached.is_file():
             jr = json.loads(cached.read_text())
         else:
             jr = run_java(jdk, base / "javac-out", main, vm)
             cached.write_text(json.dumps(jr))
         rr = run_java(jdk, base / "ravac-out", main, vm)
+        if "timeout" in (jr["rc"], rr["rc"]):
+            return "timeout"
         if jr != rr:
             (base / "run.json").write_text(json.dumps({"javac": jr, "ravac": rr}, indent=1))
             return "run"
-    return "code"
+    return "ok" if same else "code"
 
 
 def run(args):

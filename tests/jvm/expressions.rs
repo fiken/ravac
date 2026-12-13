@@ -761,6 +761,9 @@ fn unpaired_surrogates_in_string_literals_match_javac() {
                     case "a\ud800b" -> System.out.println("switch");
                     default -> System.out.println("default");
                 }
+                System.out.println(PAIR == "😀");
+                System.out.println(("\ud83d" + "\ude00") != "😀");
+                System.out.println(("a" + (char)0xd800) == "a\ud800");
                 System.out.println(PAIR.codePointAt(0) == 0x1F600);
             }
         }"#,
@@ -779,6 +782,8 @@ fn unicode_identifiers_link_across_compilers() {
         r#"
         pub\u0000lic class Libr\u200dary {
             // An isolated surrogate in a comment: \udfff
+            public static final String S = "\ud800😀\u0000\udfff";
+            public static final int OK = 42;
             public static int €x = 3;
             public static int Ⅹá = 5;
             public static int aa\ud834\udd7b = 7;
@@ -796,6 +801,8 @@ fn unicode_identifiers_link_across_compilers() {
                 System.out.println(Library.€\u0000x + Library.Ⅹá + Library.aa\ud834\udd7b);
                 System.out.println((int)Library.surrogate());
                 System.out.println(Library.text().length());
+                System.out.println(Library.OK);
+                for (char c : Library.S.toCharArray()) System.out.println((int)c);
             }
         }
     "#,
@@ -837,7 +844,56 @@ fn unicode_identifiers_link_across_compilers() {
                     .args(["-Xverify:all", "-cp", out, "Main"])
             )
             .stdout,
-            b"15\n55297\n3\n"
+            b"15\n55297\n3\n42\n55296\n55357\n56832\n0\n57343\n"
         );
     }
+}
+
+#[test]
+fn nested_string_addition_preserves_numeric_boundaries() {
+    compare_program(
+        "nested-string-add",
+        r#"package demo; class Main {
+            public static void main(String[] args) {
+                int x = 1, y = 2;
+                Integer a = null;
+                System.out.println(x + (y + "x"));
+                System.out.println(x + y + (x + y + "x"));
+                System.out.println(1 + (a + "!"));
+                System.out.println(1 + ((Object)null + "yes"));
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn forward_constant_dependencies_resume_without_revisiting_cycles() {
+    compare_program(
+        "forward-constant-dependencies",
+        r#"package demo;
+        class Main {
+            static final int SUM = Main.B + Main.C;
+            static final int A = Main.B + 1;
+            static final int C = Main.D + 2;
+            static final int B = Main.D + 1;
+            static final int D = 2;
+            static final int X = Main.Y + 1, Y = Main.X + 1;
+            public static void main(String[] args) {
+                switch (7) { case SUM: System.out.print(A + ":" + X + ":" + Y); }
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn runtime_string_chain_preserves_constant_prefix_across_factory_calls() {
+    let terms = "+ i++".repeat(420);
+    let source = format!(r#"package demo; class Main {{
+        public static void main(String[] args) {{
+            int i = 0;
+            String text = 1 + 2 + "x" {terms};
+            System.out.print(text + ":" + i);
+        }}
+    }}"#);
+    compare_program("runtime-string-chain", &source);
 }

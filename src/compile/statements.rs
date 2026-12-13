@@ -844,14 +844,16 @@ impl<'a, 'p> Context<'a, 'p> {
             if self.ends_in_abrupt_cleanup(body, &writes) {
                 self.check_loop_backedge(&writes_before, &writes)?;
             }
-            // AssignAnalyzer still visits the updates after an abrupt loop body.
-            let assigned: Vec<String> = updates
-                .iter()
-                .filter_map(assigned_name)
-                .filter(|name| self.slot(name).is_some())
-                .map(String::from)
-                .collect();
-            if self.flow_errors == writes.flow_errors && !assigned.is_empty() {
+            if !updates.is_empty() && self.flow_errors == writes.flow_errors {
+                // Resolve nested assignments in the update scope without emitting dead code.
+                let mut pool = Pool::default();
+                let mut probe = self.type_probe(&mut pool);
+                probe.final_locals.clone_from(&self.final_locals);
+                probe.finals.local_writes.clear();
+                let _ = probe.block(updates);
+                let mut assigned = probe.finals.local_writes;
+                assigned.extend(updates.iter().filter_map(assigned_name).map(String::from));
+                assigned.retain(|name| self.slot(name).is_some());
                 for i in writes.first_site..self.final_write_sites.len() {
                     let site = &self.final_write_sites[i];
                     if !site.field
@@ -863,7 +865,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 // The second pass leaves through the jumps with the updates' writes; the
                 // condition's exit keeps the state of the first.
-                self.repeat_loop_exits(&assigned, &writes);
+                let written: Vec<_> = assigned.into_iter().collect();
+                self.repeat_loop_exits(&written, &writes);
             }
             self.keep_dead_field_writes(&writes, updates, None);
         }

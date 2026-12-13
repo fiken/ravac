@@ -517,7 +517,9 @@ impl<'a> Analyzer<'a> {
             if receiver == NONE && outer == NONE && refs.iter().all(|r| *r == NONE) {
                 return NONE;
             }
-            let identity = if self.classes.compiler_level >= 22 {
+            let identity = if self.classes.compiler_level >= 22
+                || crate::versions::jdk21_update(self.classes.compiler_level, 2)
+            {
                 std::ptr::from_ref(method).addr()
             } else {
                 site

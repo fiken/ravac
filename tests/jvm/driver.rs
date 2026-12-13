@@ -1087,6 +1087,18 @@ public class Gen extends AbstractProcessor {
         "Gen\n",
     )
     .unwrap();
+    for disabled in [false, true] {
+        let dest = if disabled { "disabled" } else { "automatic" };
+        let mut cmd = crate::common::ravac();
+        cmd.current_dir(&w.0).args(["-cp", "processors", "-Alabel=ran", "-d", dest]);
+        if disabled {
+            cmd.arg("-proc:none");
+        }
+        let result = cmd.arg("Main.java").output().unwrap();
+        let auto = !disabled && javac_major() < 23;
+        assert_eq!(result.status.success(), auto, "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(w.0.join(dest).join("result.txt").is_file(), auto);
+    }
     for (dest, mode, mut compiler) in [
         (
             "only",
@@ -1743,4 +1755,44 @@ class Hidden<T> { private <X> Hidden(X x) {} }"#,
     }
     assert!(results[0].ends_with("9 errors\n"));
     assert_eq!(results[0], results[1]);
+}
+
+#[test]
+fn default_output_is_next_to_each_source() {
+    let w = Workspace::new("sibling-output");
+    for (dir, jobs, count) in [("single", "1", 1), ("stream", "1", 40), ("fork", "3", 40)] {
+        let cwd = w.0.join(dir);
+        let mut cmd = crate::common::ravac();
+        cmd.current_dir(&cwd).env("RAVAC_JOBS", jobs).arg("-g:none");
+        for i in 0..count {
+            let folder = cwd.join(format!("src{i}"));
+            fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("C{i}.java"));
+            fs::write(&file, format!("package p; class C{i} {{ class Inner {{}} }}")).unwrap();
+            cmd.arg(file);
+        }
+        success(&mut cmd);
+        for i in 0..count {
+            for suffix in ["", "$Inner"] {
+                assert!(cwd.join(format!("src{i}/C{i}{suffix}.class")).is_file());
+            }
+        }
+        assert!(!cwd.join("p").exists());
+    }
+}
+
+#[test]
+fn source_path_batches_member_dependencies_without_loading_shadowed_types() {
+    let w = Workspace::new("source-path-chain");
+    for i in 0..64 {
+        fs::write(w.0.join(format!("F{i}.java")),
+            format!("class F{i} {{ private F{} next; }}", i + 1)).unwrap();
+    }
+    fs::write(w.0.join("F64.java"), "class F64<Other> { Other member; F0 cycle; }").unwrap();
+    fs::write(w.0.join("Other.java"), "invalid").unwrap();
+    let output = success(crate::common::ravac().current_dir(&w.0)
+        .env("RAVAC_JOBS_STATS", "1").env("RAVAC_JOBS", "1")
+        .args(["--source-path", ".", "-d", "out", "F0.java"]));
+    assert!(w.0.join("out/F64.class").is_file());
+    assert!(String::from_utf8_lossy(&output.stderr).matches("ravac-jobs: tokenize").count() < 6);
 }

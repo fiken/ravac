@@ -438,12 +438,12 @@ impl SearchPath {
         name: &str,
         system_count: usize,
         decoded: bool,
-        read: impl FnOnce(&[u8], Option<&Entry>) -> Result<T>,
+        read: impl FnOnce(&[u8], Option<&Entry>, bool) -> Result<T>,
     ) -> Result<Option<T>> {
         if let Some(signatures) = &mut self.signatures
             && let Some(bytes) = signatures.read(name)?
         {
-            return read(&bytes, None)
+            return read(&bytes, None, true)
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
@@ -475,7 +475,7 @@ impl SearchPath {
                 version: u16::from_be_bytes([bytes[6], bytes[7]]).saturating_sub(44),
             });
         }
-        read(&bytes, Some(entry))
+        read(&bytes, Some(entry), i < system_count)
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
@@ -542,6 +542,7 @@ struct MemberNames {
 }
 
 pub struct Libraries {
+    pub sibling_output: bool,
     pub source_output: Option<crate::output::source::Options>,
     pub stop: crate::phases::StopPolicy,
     pub policy: Option<crate::phases::Policy>,
@@ -577,6 +578,7 @@ pub struct Libraries {
     pub lint_classfile: bool,
     pub lint_restricted: bool,
     annotation_members: RefCell<Vec<Rc<annotation_members::BinaryAnnotations>>>,
+    newer_classes: RefCell<Vec<(String, String)>>,
     bad_classes: FrozenMap<String, Box<BadClassFile>>,
     path: RefCell<SearchPath>,
 }
@@ -599,7 +601,7 @@ impl Libraries {
     ) -> Result<Option<T>> {
         self.path
             .borrow_mut()
-            .read_class(name, self.system_count, false, |bytes, _| read(bytes))
+            .read_class(name, self.system_count, false, |bytes, _, _| read(bytes))
     }
 
     /// `class_path` gives the class path and the source roots once the platform is set up.
@@ -677,6 +679,7 @@ impl Libraries {
         let binary_count = entries.len();
         let sources = SourcePath::new(&mut entries, source_roots, prefer_source, versions.target);
         Ok(Self {
+            sibling_output: false,
             source_output: None,
             stop: crate::phases::StopPolicy::new(versions.latest),
             null_check_outer_this: false,
@@ -706,6 +709,7 @@ impl Libraries {
             lint_classfile: false,
             lint_restricted: false,
             annotation_members: Default::default(),
+            newer_classes: Default::default(),
             bad_classes: FrozenMap::default(),
             path: RefCell::new(SearchPath {
                 preview_classes: Vec::new(),
@@ -993,13 +997,32 @@ impl Libraries {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
     }
 
-    pub fn report_preview_classes(
+    pub fn report_class_versions(
         &self,
         raw: bool,
         lint: &mut crate::lint::Lint,
         mut error: impl FnMut(String),
     ) {
+        let max = u16::from(self.compiler_level) + 44;
+        for (name, path) in self.newer_classes.borrow().iter() {
+            let key = "compiler.warn.big.major.version";
+            lint.expected.report(Some(key));
+            if !lint.quiet {
+                if lint.warning_count < lint.warning_limit.0 {
+                    let message = if raw {
+                        format!("- {key}: {name}, {}, {max}", max + 1)
+                    } else {
+                        crate::lint::warn(false, None, key, &[path, &(max + 1), &max])
+                    };
+                    lint.preview.warnings.push(message);
+                }
+                lint.warning_count += 1;
+            }
+        }
         for class in &self.path.borrow().preview_classes {
+            if class.version > u16::from(self.compiler_level) {
+                continue;
+            }
             if !self.preview {
                 error(class.message(false, raw));
             } else if lint.enabled(crate::lint::Category::Preview, false)
@@ -1009,6 +1032,15 @@ impl Libraries {
                 lint.warning_count += 1;
             }
         }
+    }
+
+    pub fn request_source(&self, name: &str) -> Result<()> {
+        let mut path = self.path.borrow_mut();
+        let SearchPath { sources, entries, .. } = &mut *path;
+        if sources.locate(entries, name)?.is_some() {
+            path.read_class(name, self.system_count, true, |_, _, _| Ok(()))?;
+        }
+        Ok(())
     }
 
     pub fn take_sources(&self) -> Vec<(PathBuf, Vec<u8>)> {
@@ -1031,9 +1063,11 @@ impl Libraries {
             path,
             unknown_target_classes,
             annotation_members,
+            newer_classes,
             bad_classes,
             legacy_packages,
             // Caches and settings.
+            sibling_output: _,
             source_output: _,
             stop: _,
             policy: _,
@@ -1067,6 +1101,7 @@ impl Libraries {
             pending_sources: path.sources.pending.len(),
             unknown_target_classes: unknown_target_classes.borrow().len(),
             annotation_members: annotation_members.borrow().len(),
+            newer_classes: newer_classes.borrow().len(),
             bad_classes: bad_classes.len(),
             legacy_packages: legacy_packages.borrow().len(),
         }
@@ -1080,6 +1115,7 @@ pub struct LibraryNoise {
     pending_sources: usize,
     unknown_target_classes: usize,
     annotation_members: usize,
+    newer_classes: usize,
     bad_classes: usize,
     legacy_packages: usize,
 }
@@ -2794,7 +2830,7 @@ impl<'a> Classes<'a> {
             name,
             self.system_count,
             !self.lint_classfile,
-            |bytes, entry| {
+            |bytes, entry, platform| {
                 let mut references = self
                     .lint_classfile
                     .then(annotation_members::References::default);
@@ -2824,6 +2860,27 @@ impl<'a> Classes<'a> {
                         },
                     ));
                 }
+                let invalid = if !platform {
+                    let minor = u16::from_be_bytes([bytes[4], bytes[5]]);
+                    let major = u16::from_be_bytes([bytes[6], bytes[7]]);
+                    let max = u16::from(self.compiler_level) + 44;
+                    if (major, minor) < (45, 3)
+                        || major > max + 1
+                        || (major == max + 1 && minor == u16::MAX)
+                    {
+                        Some(BadMember::Version(major, minor, max))
+                    } else {
+                        if major == max + 1 && let Some(entry) = entry {
+                            self.newer_classes.borrow_mut().push((
+                                format!("{}.class", name.rsplit('/').next().unwrap()),
+                                entry.classfile_path(&format!("{name}.class")),
+                            ));
+                        }
+                        invalid
+                    }
+                } else {
+                    invalid
+                };
                 if let Some(member) = invalid {
                     let path = entry.map_or_else(
                         || "ct.sym".into(),

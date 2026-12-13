@@ -83,6 +83,8 @@ pub enum LexicalError {
     NonasciiDigit,
     IllegalEscape,
     EmptyChar,
+    MultipleSurrogates,
+    SpaceEscape(u8),
     UnclosedChar,
     CharLineEnd,
     UnclosedString,
@@ -99,6 +101,10 @@ impl LexicalError {
             Self::NonasciiDigit => "illegal.nonascii.digit",
             Self::IllegalEscape => "illegal.esc.char",
             Self::EmptyChar => "empty.char.lit",
+            Self::MultipleSurrogates => "illegal.char.literal.multiple.surrogates",
+            Self::SpaceEscape(level) => {
+                return DeclarationError::Feature("text.blocks", *level, 15).message(raw);
+            }
             Self::UnclosedChar => "unclosed.char.lit",
             Self::CharLineEnd => "illegal.line.end.in.char.lit",
             Self::UnclosedString => "unclosed.str.lit",

@@ -77,6 +77,10 @@ impl<'a> Processing<'a> {
         self.processor_path && self.processor_module_path
     }
 
+    pub fn discover(&self, compiler: u8) -> bool {
+        compiler < 23 && self.mode.is_none() && !self.requested && !self.print
+    }
+
     pub fn enabled(&self) -> bool {
         if self.print {
             return true;

@@ -180,6 +180,11 @@ impl ClassGen {
 
     /// Drops the lambdas created since `mark`, as javac 24+ does for code `Lower` prunes.
     pub fn drop_lambdas_since(&mut self, mark: LambdaMark) {
+        if self.lambda_methods.len() > mark.methods
+            && let Some(bodies) = &mut self.lambda_bodies
+        {
+            bodies.truncate(mark.methods);
+        }
         self.lambda_methods.truncate(mark.methods);
         self.lambda_count = mark.count;
         self.counted_lambdas.truncate(mark.counted);
@@ -213,7 +218,7 @@ impl ClassGen {
     /// bodies and in source order across the class's members. Ravac compiles field initializers
     /// with each constructor, so renumber the class-wide counter by source order and list the
     /// lambda methods to match.
-    pub fn order_lambdas(&mut self) {
+    pub fn order_lambdas(&mut self, class: &Class) {
         let mut counted = std::mem::take(&mut self.counted_lambdas);
         self.lambda_methods.sort_by_key(|(_, _, order)| *order);
         if counted.len() < 2 {
@@ -241,11 +246,24 @@ impl ClassGen {
                 renames.insert(std::mem::take(&mut counted[i].0), name);
             }
         }
+        let mut members = HashMap::default();
         for (method, ..) in &mut self.lambda_methods {
-            if let Some(name) = renames.get(&method.name) {
-                method.name = name.clone();
+            if let Some(name) = renames.remove(&method.name) {
+                let member = LambdaMember::new(
+                    &class.name,
+                    &method.name,
+                    method.descriptor(),
+                    class.flags & crate::syntax::INTERFACE != 0,
+                );
+                members.insert(member, name.clone());
+                method.name = name;
             }
         }
-        self.constants.rename_lambdas(&renames);
+        if !members.is_empty() {
+            self.constants.bootstraps = std::mem::take(&mut self.constants.bootstraps)
+                .into_iter()
+                .map(|bootstrap| bootstrap.renamed(&members))
+                .collect();
+        }
     }
 }

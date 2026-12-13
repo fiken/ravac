@@ -1245,7 +1245,9 @@ impl Context<'_, '_> {
                         dominated_labels.push(pos);
                     }
                 }
-                if unconditional || self.classes.source_level >= 22 {
+                if unconditional || self.classes.source_level >= 22
+                    || crate::versions::jdk21_update(self.classes.compiler_level, 2)
+                {
                     prior_patterns.push(pattern);
                 }
             }

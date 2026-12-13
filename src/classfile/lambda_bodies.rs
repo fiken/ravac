@@ -16,6 +16,15 @@ pub(super) struct Bodies {
     equivalent: crate::hash::HashMap<(u16, String, Tree), Vec<usize>>,
 }
 
+impl Bodies {
+    pub(super) fn truncate(&mut self, len: usize) {
+        self.equivalent.retain(|_, indices| {
+            indices.retain(|&i| i < len);
+            !indices.is_empty()
+        });
+    }
+}
+
 struct Builder<'a> {
     method: &'a Method,
     members: &'a crate::hash::HashMap<usize, (Type, Literal)>,

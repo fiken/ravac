@@ -83,27 +83,30 @@ pub fn resolve_constants<'a>(units: &'a [Class], classes: &Classes<'_>) -> Resul
             }
         }
     }
-    loop {
-        let size = pending.len();
-        let mut unresolved = Vec::new();
-        for (class, init, field, expr) in pending {
-            let mut pool = Pool::default();
-            let mut context = Context::new(class, classes, init, &mut pool);
-            context.initializing_field = Some(field);
-            // Report invalid initializers when compiling the field.
-            let Some(value) = context.constant(expr).ok().flatten() else {
-                unresolved.push((class, init, field, expr));
-                continue;
-            };
-            let Some(value) = value.into_field(&field.ty) else {
-                continue;
-            };
+    let mut waiting: HashMap<*const Field, Vec<_>> = HashMap::default();
+    pending.reverse();
+    while let Some(item @ (class, init, field, expr)) = pending.pop() {
+        let mut pool = Pool::default();
+        let mut context = Context::new(class, classes, init, &mut pool);
+        context.initializing_field = Some(field);
+        // Wait for one missing operand. Cycles remain unresolved.
+        let missing = std::cell::Cell::new(None);
+        let Some(value) = context
+            .constant_with(expr, false, Some(&missing))
+            .ok()
+            .flatten()
+        else {
+            if let Some(dependency) = missing.get() {
+                waiting.entry(dependency).or_default().push(item);
+            }
+            continue;
+        };
+        if let Some(value) = value.into_field(&field.ty) {
             let _ = field.constant.set(value);
+            if let Some(ready) = waiting.remove(&std::ptr::from_ref(field)) {
+                pending.extend(ready);
+            }
         }
-        if unresolved.len() == size || unresolved.is_empty() {
-            break;
-        }
-        pending = unresolved;
     }
     Ok(())
 }
@@ -338,7 +341,7 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn constant(&self, expr: &Expr) -> Result<Option<Constant>> {
-        self.constant_with(expr, self.pool.emitting && self.classes.lint_cast)
+        self.constant_with(expr, self.pool.emitting && self.classes.lint_cast, None)
     }
 
     /// A loop condition's constant. javac keeps the value of an instance constant named in a
@@ -364,10 +367,15 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn constant_without_lint(&self, expr: &Expr) -> Result<Option<Constant>> {
-        self.constant_with(expr, false)
+        self.constant_with(expr, false, None)
     }
 
-    fn constant_with(&self, expr: &Expr, lint: bool) -> Result<Option<Constant>> {
+    fn constant_with(
+        &self,
+        expr: &Expr,
+        lint: bool,
+        missing: Option<&std::cell::Cell<Option<*const Field>>>,
+    ) -> Result<Option<Constant>> {
         let field = |expr: &Expr| {
             let search = match expr {
                 Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
@@ -404,8 +412,13 @@ impl Context<'_, '_> {
                     || matches!(expr, Expr::Name(_, _))
                         && self.method.flags & STATIC == 0
                         && !self.before_super)
-                && let Some(value) = field.constant.get()
             {
+                let Some(value) = field.constant.get() else {
+                    if let Some(missing) = missing {
+                        missing.set(Some(std::ptr::from_ref(field)));
+                    }
+                    return Ok(None);
+                };
                 if let Some(kind) = self.initializer_reference(field, expr.member_offset()) {
                     if matches!(expr, Expr::Name(_, _)) {
                         return Ok(None);
@@ -466,7 +479,30 @@ impl Context<'_, '_> {
 
     pub(super) fn add(&mut self, left: &Expr, right: &Expr, site: OperatorSite) -> Result<Type> {
         let string = Type::Object(STRING.into());
-        if let (Some(l), Some(r)) = (self.constant(left)?, self.constant(right)?) {
+        let mut first = left;
+        let mut terms = Vec::new();
+        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first {
+            terms.push((first, rhs.as_ref(), *inner));
+            first = lhs;
+        }
+        // Keep the maximal constant prefix as one operand, as StringConcat.collect does.
+        let mut prefix = self.constant(first)?;
+        while let (Some(l), Some(&(node, rhs, _))) = (&prefix, terms.last()) {
+            let Some(r) = self.constant(rhs)? else { break };
+            let Some(sum) = l
+                .concat(&r)
+                .map(Constant::Text)
+                .or_else(|| l.clone().numeric_sum(r))
+            else {
+                break;
+            };
+            first = node;
+            prefix = Some(sum);
+            terms.pop();
+        }
+        if terms.is_empty()
+            && let (Some(l), Some(r)) = (prefix, self.constant(right)?)
+        {
             if let Some(text) = l.concat(&r) {
                 self.check_string_constant(&text, Some(site.operator))?;
                 self.emit_string(&text);
@@ -490,22 +526,20 @@ impl Context<'_, '_> {
             self.start_builder();
             return self.append_terms(operands.into_iter(), site.operator, &None);
         }
-        let mut first = left;
-        let mut terms = Vec::new();
-        // javac's `StringConcat.collect` keeps a constant operand whole.
-        while let Expr::Binary(lhs, BinaryOp::Add, rhs, inner) = first
-            && self.constant(first)?.is_none()
-        {
-            terms.push((rhs.as_ref(), *inner));
-            first = lhs;
-        }
         let mut flat = Vec::new();
+        let mut concat_start = None;
         for (term, site) in terms
             .into_iter()
             .rev()
+            .map(|(_, rhs, site)| (rhs, site))
             .chain(std::iter::once((right, site)))
         {
+            let start = flat.len();
             self.flatten_concat(term, site, &mut flat)?;
+            // The whole right operand was a String, even if its first term is numeric.
+            if flat.len() > start + 1 {
+                concat_start.get_or_insert(start);
+            }
         }
         let mut terms = flat.into_iter().peekable();
         if self.classes.concat_mode != ConcatMode::Inline
@@ -569,8 +603,12 @@ impl Context<'_, '_> {
                 self.coerce_erased_read(first, &ty)?;
             }
         }
+        let concat_remaining = concat_start.map(|i| terms.len() - i - 1);
         while let Some((rhs, site)) = terms.next() {
-            if ty == string || matches!(rhs, Expr::String(_)) {
+            if ty == string
+                || matches!(rhs, Expr::String(_))
+                || concat_remaining == Some(terms.len())
+            {
                 let terms = std::iter::once((rhs, site)).chain(terms);
                 return self.concat_from_value(ty, site.left, terms, &None);
             }

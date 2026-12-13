@@ -261,3 +261,47 @@ class Old {
         }
     }
 }
+
+#[test]
+fn resource_closing_uses_the_end_of_the_try_body() {
+    use common::{Workspace, javap, jdk, ravac, success};
+    let w = Workspace::new("resource-lines");
+    std::fs::write(
+        w.0.join("Main.java"),
+        r#"package demo;
+public class Main implements AutoCloseable {
+    public void close() {}
+
+    static void empty() {
+        try (Main a = new Main()) {
+        }
+    }
+
+    static int result() {
+        try (Main a = new Main()) {
+            return 42;
+        }
+    }
+
+    public static void main(String[] args) {
+        try (Main a = new Main();
+             Main b = new Main()) {
+            System.out.println(result());
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let lines = |mut compiler: std::process::Command, dest: &str| {
+        success(compiler.current_dir(&w.0).args(["-d", dest, "Main.java"]));
+        javap(&w.0.join(dest), "demo.Main")
+            .lines()
+            .filter(|line| line.starts_with("line "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let expected = lines(jdk("javac"), "reference");
+    assert!(!expected.is_empty());
+    assert_eq!(lines(ravac(), "ours"), expected);
+}

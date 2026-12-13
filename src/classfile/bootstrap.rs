@@ -60,7 +60,7 @@ enum Factory {
 
 impl Bootstrap {
     /// The bootstrap with its lambda implementation method renamed per `renames`.
-    pub(super) fn renamed(self, renames: &HashMap<String, String>) -> Self {
+    pub(super) fn renamed(self, renames: &HashMap<LambdaMember, String>) -> Self {
         match self {
             Self::Lambda {
                 sam,
@@ -68,7 +68,7 @@ impl Bootstrap {
                 instantiated,
                 alternate,
             } => {
-                let member = match renames.get(&member.0.name) {
+                let member = match renames.get(&member) {
                     Some(name) => LambdaMember::new(
                         &member.0.owner,
                         name,

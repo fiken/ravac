@@ -6,6 +6,7 @@ pub(crate) struct Translated {
     /// Byte offsets of the first invalid digit of each broken Unicode escape, which javac's
     /// `UnicodeReader` reports and skips.
     pub broken_escapes: Vec<usize>,
+    index: std::sync::OnceLock<Box<PositionIndex>>,
     original: Option<(String, Vec<(usize, usize)>)>,
 }
 
@@ -16,6 +17,7 @@ pub(crate) struct NameParens {
 }
 
 pub(crate) struct SourceInfo {
+    pub sibling_dir: Option<std::path::PathBuf>,
     pub scoped_bounds: std::collections::BTreeMap<usize, Vec<super::ScopedTypeBound>>,
     pub erroneous_formals: std::collections::BTreeMap<usize, Vec<u8>>,
     pub invalid_repeated_annotations: std::cell::RefCell<crate::hash::HashSet<usize>>,
@@ -114,7 +116,67 @@ fn line_starts(text: &str) -> Vec<u32> {
     exact
 }
 
+#[derive(Default)]
+struct PositionIndex {
+    decoded: Vec<(usize, usize)>,
+    raw: Vec<(usize, usize)>,
+    lines: Vec<(usize, usize)>,
+    tabs: Vec<(usize, usize)>,
+}
+
+impl PositionIndex {
+    fn new(source: &Translated) -> Self {
+        let mut index = Self::default();
+        let raw = source
+            .original
+            .as_ref()
+            .map_or(&source.text, |(raw, _)| raw);
+        let mut units = 0;
+        let mut start = 0;
+        let mut extra = 0;
+        let mut cr = false;
+        for (byte, ch) in raw.char_indices() {
+            units += ch.len_utf16();
+            if !ch.is_ascii() {
+                index.raw.push((byte + ch.len_utf8(), units));
+            }
+            match ch {
+                '\n' if cr => {
+                    start = units;
+                    index.lines.last_mut().unwrap().1 = units;
+                }
+                '\r' | '\n' => {
+                    start = units;
+                    extra = 0;
+                    index.lines.push((units, units));
+                }
+                '\t' => {
+                    extra += 7 - (units - 1 - start + extra) % 8;
+                    index.tabs.push((units, extra));
+                }
+                _ => {}
+            }
+            cr = ch == '\r';
+        }
+        if source.original.is_some() {
+            let mut units = 0;
+            for (byte, ch) in source.text.char_indices() {
+                units += ch.len_utf16();
+                if !ch.is_ascii() {
+                    index.decoded.push((byte + ch.len_utf8(), units));
+                }
+            }
+        }
+        index
+    }
+}
+
 impl Translated {
+    fn index(&self) -> &PositionIndex {
+        self.index
+            .get_or_init(|| Box::new(PositionIndex::new(self)))
+    }
+
     pub fn coverage(
         &self,
         sites: crate::hash::HashMap<usize, CoverageSite>,
@@ -205,7 +267,14 @@ impl Translated {
     }
 
     pub fn original_position(&self, byte: usize) -> (&str, usize) {
-        let mut end = self.text[..byte].encode_utf16().count();
+        let index = self.index();
+        let offsets = if self.original.is_some() {
+            &index.decoded
+        } else {
+            &index.raw
+        };
+        let n = offsets.partition_point(|&(b, _)| b <= byte);
+        let mut end = offsets[..n].last().map_or(byte, |&(b, u)| byte - b + u);
         let raw = if let Some((original, escapes)) = &self.original {
             let count = escapes.partition_point(|&(decoded, _)| decoded <= end);
             if count > 0 {
@@ -222,27 +291,29 @@ impl Translated {
         self.position_with_tabs(byte, true)
     }
 
-    pub fn position_with_tabs(&self, byte: usize, expand_tabs: bool) -> (usize, usize) {
+    pub fn original_byte(&self, byte: usize) -> (&str, usize) {
         let (raw, end) = self.original_position(byte);
-        let (mut line, mut column) = (1, 1);
-        let mut cr = false;
-        for ch in raw.encode_utf16().take(end) {
-            match ch {
-                13 => {
-                    line += 1;
-                    column = 1;
-                }
-                10 if cr => {}
-                10 => {
-                    line += 1;
-                    column = 1;
-                }
-                9 if expand_tabs => column += 8 - (column - 1) % 8,
-                _ => column += 1,
+        let offsets = &self.index().raw;
+        let n = offsets.partition_point(|&(_, u)| u <= end);
+        let pos = offsets[..n].last().map_or(end, |&(b, u)| end - u + b);
+        (raw, raw.ceil_char_boundary(pos))
+    }
+
+    pub fn position_with_tabs(&self, byte: usize, expand_tabs: bool) -> (usize, usize) {
+        let (_, end) = self.original_position(byte);
+        let index = self.index();
+        let line = index.lines.partition_point(|&(at, _)| at <= end);
+        let start = index.lines[..line].last().map_or(0, |&(_, start)| start);
+        let mut column = end.saturating_sub(start) + 1;
+        if expand_tabs {
+            let n = index.tabs.partition_point(|&(at, _)| at <= end);
+            if let Some(&(at, extra)) = index.tabs[..n].last()
+                && at > start
+            {
+                column += extra;
             }
-            cr = ch == 13;
         }
-        (line, column)
+        (line + 1, column)
     }
 }
 
@@ -250,6 +321,7 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
     if !source.contains("\\u") {
         return Ok(Translated {
             text: source,
+            index: Default::default(),
             original: None,
             surrogates: Default::default(),
             broken_escapes: Vec::new(),
@@ -325,6 +397,7 @@ pub(crate) fn translate(source: String) -> Result<Translated> {
         text,
         surrogates,
         broken_escapes,
+        index: Default::default(),
         original: Some((source, escapes)),
     })
 }
@@ -393,4 +466,53 @@ pub(crate) fn java_utf8(s: &str) -> std::borrow::Cow<'_, [u8]> {
         }
     }
     out.into()
+}
+
+#[test]
+fn indexed_positions_match_utf16_scan() {
+    for raw in [
+        "\tå😄\t\t\r\nx\t\n\r測試",
+        "å\\u0061\t\\uD800\\uDC00\r\n\\u000a😄\t\\uu00FF",
+    ] {
+        let source = translate(raw.into()).unwrap();
+        for byte in source
+            .text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([source.text.len()])
+        {
+            let mut end = source.text[..byte].encode_utf16().count();
+            if let Some((_, escapes)) = &source.original {
+                if let Some((_, extra)) = escapes.iter().rev().find(|&&(at, _)| at <= end) {
+                    end += extra;
+                }
+            }
+            assert_eq!(source.original_position(byte), (raw, end));
+            assert_eq!(
+                raw[..source.original_byte(byte).1].encode_utf16().count(),
+                end
+            );
+            for expand_tabs in [false, true] {
+                let (mut line, mut column) = (1, 1);
+                let mut cr = false;
+                for ch in raw.encode_utf16().take(end) {
+                    match ch {
+                        13 => {
+                            line += 1;
+                            column = 1;
+                        }
+                        10 if cr => {}
+                        10 => {
+                            line += 1;
+                            column = 1;
+                        }
+                        9 if expand_tabs => column += 8 - (column - 1) % 8,
+                        _ => column += 1,
+                    }
+                    cr = ch == 13;
+                }
+                assert_eq!(source.position_with_tabs(byte, expand_tabs), (line, column));
+            }
+        }
+    }
 }

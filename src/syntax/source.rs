@@ -295,6 +295,51 @@ impl<'a> Source<'a> {
         offset
     }
 
+    /// Follow simple member types only when imports, inheritance, type parameters
+    /// and nested types cannot shadow a class in this package.
+    pub fn direct_member_types(&self, declarations: &[Declaration], out: &mut Vec<String>) {
+        let [class] = declarations else { return };
+        let words = self.words.as_slice();
+        if !self.lexical_errors.is_empty()
+            || words[..class.pos].iter().any(|w| w.1 == "import")
+            || !matches!(words[class.pos].1, "class" | "interface")
+            || words.get(class.pos + 2).is_none_or(|w| w.1 != "{")
+        {
+            return;
+        }
+        let prefix = class.name.rsplit_once('/').map(|(p, _)| p);
+        let mut depth = 1usize;
+        let mut start = true;
+        for (i, &(_, word)) in words.iter().enumerate().skip(class.pos + 3) {
+            match word {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    start = depth == 1;
+                }
+                _ if depth != 1 => {}
+                ";" => start = true,
+                "public" | "private" | "protected" | "static" | "final" | "volatile"
+                | "abstract" | "synchronized" | "transient" | "native" if start => {}
+                _ if start => {
+                    start = false;
+                    if type_identifier(word, self.release)
+                        && words.get(i + 1).is_some_and(|w| identifier(w.1))
+                    {
+                        out.push(match prefix {
+                            Some(p) => format!("{p}/{word}"),
+                            None => word.to_owned(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Names in import declarations, without `*` and with `/` separators.
     pub fn import_names(&self, names: &mut Vec<String>) {
         let mut i = 0;
