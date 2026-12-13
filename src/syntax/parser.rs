@@ -200,7 +200,7 @@ pub(super) struct Parser<'a> {
     pub(super) qualified_parents: Option<&'a HashMap<String, Option<Type>>>,
     pub(super) scope_name: Option<Rc<str>>,
     pub(super) index_local: &'a dyn Fn(&Class, Vec<Declaration>) -> Result<()>,
-    pub(super) words: &'a [(usize, &'a str)],
+    pub(super) words: words::Tokens<'a>,
     pub(super) pos: usize,
     pub(super) package: String,
     pub(super) imports: Imports,

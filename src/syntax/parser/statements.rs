@@ -116,6 +116,12 @@ impl<'a> Parser<'a> {
         if self.syntax_error_end.is_none_or(|end| offset > end)
             && !self.source.lexer_suppresses(offset, lookahead)
         {
+            // javac's `reportSyntaxError` names the end of the file instead of the error there.
+            let error = if self.peek().is_empty() {
+                DeclarationError::PrematureEof
+            } else {
+                error
+            };
             self.syntax_error_end = Some(offset);
             self.declaration_errors.push((offset, error));
         }
@@ -895,7 +901,18 @@ impl<'a> Parser<'a> {
                 }
                 self.accept(")");
             }
-            let mut body = self.block()?;
+            let body = self.block();
+            if body.is_err()
+                && !has_resource
+                && let Some(&(offset, lookahead, DeclarationError::PrematureEof)) =
+                    self.syntax_error.as_ref()
+            {
+                // javac goes on at the end of the file and finds no `catch` or `finally`.
+                self.report_syntax_error_at(offset, lookahead, DeclarationError::PrematureEof);
+                self.declaration_errors
+                    .push((try_offset, DeclarationError::PlainTry));
+            }
+            let mut body = body?;
             for (local, init, offset) in resources.into_iter().rev() {
                 let site = ResourceSite {
                     variable: offset,

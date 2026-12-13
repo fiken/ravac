@@ -1146,7 +1146,7 @@ impl Parser<'_> {
             if let Some(i) = annotation
                 .offset
                 .and_then(|pos| self.words.binary_search_by_key(&pos, |t| t.0).ok())
-                && annotations::after_annotation(self.words, i) == Some(first)
+                && annotations::after_annotation(&self.words, i) == Some(first)
             {
                 first = i;
             }

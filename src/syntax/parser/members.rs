@@ -1670,7 +1670,7 @@ impl<'a> Parser<'a> {
                 // `&` may introduce an intersection cast checked with the declarations.
                 "" | "@" | "_" | "&" | "assert" | "interface" | "enum" | "record" => return None,
                 "class" if words[i - 1].1 != "." => return None,
-                "new" if words::anonymous_class(words, i) => return None,
+                "new" if words::anonymous_class(&words, i) => return None,
                 _ => {}
             }
             i += 1;

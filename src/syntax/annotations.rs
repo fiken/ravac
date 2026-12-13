@@ -2,6 +2,7 @@ use super::*;
 use crate::annotation::{DefaultSite, ValueSite};
 
 pub(super) fn after_annotation(words: &[(usize, &str)], mut pos: usize) -> Option<usize> {
+    let words = words::Tokens(words);
     pos += 1;
     if !identifier(words[pos].1) {
         return None;
@@ -36,6 +37,7 @@ pub(super) struct ModifierAnnotations {
 }
 
 pub(super) fn after_modifiers(words: &[(usize, &str)], mut pos: usize) -> usize {
+    let words = words::Tokens(words);
     loop {
         match words[pos].1 {
             "abstract" | "public" | "protected" | "private" | "final" | "strictfp" | "static"
@@ -49,7 +51,7 @@ pub(super) fn after_modifiers(words: &[(usize, &str)], mut pos: usize) -> usize 
             {
                 pos += 3
             }
-            "@" => match after_annotation(words, pos) {
+            "@" => match after_annotation(&words, pos) {
                 Some(next) => pos = next,
                 None => return pos,
             },
@@ -516,13 +518,13 @@ impl Parser<'_> {
             return Ok(());
         }
         let start = self.pos;
-        let decl = after_modifiers(self.words, self.pos);
+        let decl = after_modifiers(&self.words, self.pos);
         let generic = self.words[decl].1 == "<"
             || matches!(self.words[decl].1, "class" | "interface" | "record")
                 && self.words.get(decl + 2).is_some_and(|w| w.1 == "<");
         if generic {
             while self.peek() == "@"
-                && let Some(next) = after_annotation(self.words, self.pos)
+                && let Some(next) = after_annotation(&self.words, self.pos)
             {
                 annotations.deferred.push(self.pos);
                 self.pos = next;

@@ -623,7 +623,7 @@ impl Parser<'_> {
             .sort_by(|a, b| (a.key, &a.name).cmp(&(b.key, &b.name)));
         file.singles = exact(&mut file.singles);
         if file.singles.iter().any(|s| s.is_static) {
-            file.top_level = Source::scan_types(self.words, self.release, None, |_| {})
+            file.top_level = Source::scan_types(&self.words, self.release, None, |_| {})
                 .into_iter()
                 .filter(|d| d.owner.is_none())
                 .map(|d| d.name)

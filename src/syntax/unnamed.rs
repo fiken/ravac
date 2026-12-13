@@ -73,6 +73,10 @@ impl<'a> Source<'a> {
         );
         let eof = self.words.len() - 1;
         let end = self.words[eof].0;
+        // The closing brace takes no space: what javac reports after the last token stays there.
+        let (last, token) = self.words[eof - 1];
+        let last_end = self.token_ends.get(&last).copied().unwrap_or(last + token.len()).min(end);
+        self.token_ends.insert(end, last_end);
         self.words.list().insert(eof, (end, "}"));
         self.unnamed_sites = uses;
         self.invalid_unnamed_items = invalid;

@@ -1093,6 +1093,13 @@ impl<'a> Parser<'a> {
                 *offset = site;
             }
             expr
+        } else if self.annotation_declaration() {
+            // javac's `typeAnnotationsOpt` reads `@interface` as an annotation without a name, and
+            // `term3` rejects `interface`.
+            self.pos += 1;
+            self.accept("<identifier>");
+            illegal = true;
+            self.illegal_expression()
         } else if self.peek() == "@" {
             // Otherwise only a method reference can start with a type annotation.
             let target = TypeTarget::Reference { constructor: false };

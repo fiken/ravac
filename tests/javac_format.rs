@@ -31,6 +31,9 @@ class D { void m() { foo(); } }
         "class A { void m() { final int g; for (;;) { g = 1; } } }\n",
         "class A implements AutoCloseable { public void close() throws Exception {} void m() { try (A a = new A()) {} } }\n",
         "class A { void m() { var a = {1}; var f = () -> {};\nvar n = null; var x = new int[][] {{x}}; try (var r = A::m) {} } }\n",
+        // javac shows no source line for a position on an empty line.
+        "class A { void m() { if (true) return; else\n",
+        "class A {\n\n  int x = y +;\n\n void f() { int z = \n\n",
     ] {
         std::fs::write(w.0.join("A.java"), source).unwrap();
         let stderr = |mut command: std::process::Command| {

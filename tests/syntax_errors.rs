@@ -549,3 +549,64 @@ fn sealed_local_classes_are_reported_and_parsed() {
         &[],
     );
 }
+
+#[test]
+fn statements_cut_off_at_the_end_of_the_file_are_reported() {
+    let sources = [
+        "class F { void f() { if (true)",
+        "class F { void f() { for (",
+        "class F { void f() { x: ",
+        "class F { void f() { if (true) return; else\n",
+        "class F { Object o = (@",
+        "class F { void f() { try (",
+        "class F { void f() { do",
+        "class F { void f() { while (true)\n\n",
+        "class F { void f() { x = {} do",
+        "class F { void f() { a record finally",
+        "class F { void f() { if (x",
+        // javac goes on after the end of the file and reports each `try` without a `catch`.
+        "class F { void f() { try { while (true)",
+        "class F { void f() { try { try { g(",
+        "class F { void f() { try (A a = b) { try",
+    ];
+    for (i, source) in sources.iter().enumerate() {
+        compare(&format!("cut_off_{i}"), "F.java", source, &[]);
+    }
+}
+
+#[test]
+fn implicit_classes_cut_off_at_the_end_of_the_file_are_reported() {
+    let sources = ["void f() { int x = 1;\n", "class F { }\nvoid f() { if (true) {\n"];
+    for (i, source) in sources.iter().enumerate() {
+        let workspace = common::Workspace::new(&format!("implicit_cut_off_{i}"));
+        std::fs::write(workspace.0.join("F.java"), source).unwrap();
+        // javac reports the implicit class before the syntax error, ravac after it.
+        let lines = |mut compiler: std::process::Command| {
+            let output = compiler
+                .current_dir(&workspace.0)
+                .args(["--release", "21", "-XDrawDiagnostics", "-d", "out", "F.java"])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            let mut lines: Vec<_> = stderr.lines().map(str::to_owned).collect();
+            lines.sort();
+            (output.status.code(), lines)
+        };
+        assert_eq!(lines(common::ravac()), lines(common::jdk("javac")));
+    }
+}
+
+#[test]
+fn annotation_declarations_in_expressions_lack_a_name() {
+    let sources = [
+        "class B { int x = @interface T {} }\n",
+        "class B { int x = @ interface T {} }\n",
+        "class B { void f() { int x = 1 + @interface T {} } }\n",
+        "class B { void f() { g(@interface); } }\n",
+        "class B { void f() { g(@ interface); } }\n",
+        "class B { @Deprecated(since = \"1\" > @interface T {} int x; }\n",
+    ];
+    for (i, source) in sources.iter().enumerate() {
+        compare(&format!("nameless_annotation_{i}"), "B.java", source, &[]);
+    }
+}

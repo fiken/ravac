@@ -3,9 +3,54 @@
 //! allocations.
 
 use std::cell::RefCell;
-use std::ops::Deref;
+use std::ops::{Deref, Index, Range, RangeFrom};
 
 pub type Word<'a> = (usize, &'a str);
+
+/// The parser's view of a token list. Like javac's lexer, it yields the end-of-file token for any
+/// position past the end, so lookahead near the end of a truncated file needs no bounds checks.
+#[derive(Clone, Copy)]
+pub struct Tokens<'a>(pub &'a [Word<'a>]);
+
+const END_OF_FILE: Word<'static> = (0, "");
+
+impl<'a> Deref for Tokens<'a> {
+    type Target = [Word<'a>];
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl<'a> Index<usize> for Tokens<'a> {
+    type Output = Word<'a>;
+
+    #[inline]
+    fn index(&self, index: usize) -> &Word<'a> {
+        match self.0.get(index) {
+            Some(word) => word,
+            None => self.0.last().unwrap_or(&END_OF_FILE),
+        }
+    }
+}
+
+impl<'a> Index<Range<usize>> for Tokens<'a> {
+    type Output = [Word<'a>];
+
+    fn index(&self, range: Range<usize>) -> &[Word<'a>] {
+        let end = range.end.min(self.0.len());
+        &self.0[range.start.min(end)..end]
+    }
+}
+
+/// The tail from `range.start`, which always holds the end-of-file token.
+impl<'a> Index<RangeFrom<usize>> for Tokens<'a> {
+    type Output = [Word<'a>];
+
+    fn index(&self, range: RangeFrom<usize>) -> &[Word<'a>] {
+        &self.0[range.start.min(self.0.len().saturating_sub(1))..]
+    }
+}
 
 pub struct Words<'a> {
     list: Vec<Word<'a>>,

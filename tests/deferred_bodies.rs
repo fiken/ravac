@@ -258,6 +258,24 @@ fn syntax_error_in_deferred_body_reports_like_eager_parsing() {
 }
 
 #[test]
+fn statement_cut_off_in_deferred_body_reports_like_eager_parsing() {
+    for (i, extra) in [
+        "class Extra { int twice(int x) { if (x > 0) } int thrice(int x) { return 3 * x; } }",
+        "class Extra { int twice(int x) { return 2 * x; } void last() { x: } }",
+        "class Extra { int twice(int x) { do } }",
+        "class Extra { int twice(int x) { return 2 * x; } void last() { if (true)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (build, _) = run(&format!("deferred_cut_off_{i}"), extra);
+        assert_eq!(build.code, Some(1));
+        assert!(build.classes.is_empty());
+        assert!(build.stderr.contains("error:"), "{}", build.stderr);
+    }
+}
+
+#[test]
 fn missing_type_in_deferred_body_reports_like_eager_parsing() {
     let (build, stats) = run(
         "deferred_missing",

@@ -96,14 +96,17 @@ impl Layout {
             let (original, byte) = text.original_byte(byte);
             let before = original[..byte].rsplit(['\n', '\r']).next().unwrap();
             let after = original[byte..].split(['\n', '\r']).next().unwrap();
-            let mut source = format!("\n{before}{after}\n");
-            source.extend(
-                before
-                    .encode_utf16()
-                    .map(|c| if c == 9 { '\t' } else { ' ' }),
-            );
-            source.push('^');
-            result.insert_str(result.find('\n').unwrap_or(result.len()), &source);
+            // javac shows no source for an empty line.
+            if !before.is_empty() || !after.is_empty() {
+                let mut source = format!("\n{before}{after}\n");
+                source.extend(
+                    before
+                        .encode_utf16()
+                        .map(|c| if c == 9 { '\t' } else { ' ' }),
+                );
+                source.push('^');
+                result.insert_str(result.find('\n').unwrap_or(result.len()), &source);
+            }
         }
         result
     }

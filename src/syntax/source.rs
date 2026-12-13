@@ -547,7 +547,7 @@ impl<'a> Source<'a> {
             catch_writes: vec![],
             qualified_parents: None,
             index_local,
-            words: &self.words,
+            words: words::Tokens(&self.words),
             lookup,
             pos: 0,
             package: String::new(),
