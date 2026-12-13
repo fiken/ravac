@@ -1280,6 +1280,30 @@ fn merged_record_cases_read_components_as_their_inferred_types() {
 }
 
 #[test]
+fn record_components_are_tested_against_a_second_bound() {
+    let source = r#"package demo;
+        class Main {
+            interface M {}
+            static class X extends Exception implements M {}
+            record G<E>(E e) {}
+            static <T extends Exception & M> boolean first(G<T> g) { return g instanceof G<T>(Exception e); }
+            static <T extends Exception & M> boolean second(G<T> g) { return g instanceof G<T>(M e); }
+            static <T extends Exception & M> boolean inferred(G<T> g) { return g instanceof G(M e) && e != null; }
+            static <T extends Exception & M> String cases(G<T> g) {
+                return switch (g) { case G<T>(M e) -> "m" + (e != null); case G<T> x -> "other"; };
+            }
+            public static void main(String[] args) {
+                for (X x : new X[] {new X(), null}) {
+                    G<X> g = new G<>(x);
+                    System.out.println(first(g) + " " + second(g) + " " + inferred(g) + " " + cases(g));
+                }
+            }
+        }"#;
+    let output = compare_program("second-bound-component", source);
+    assert_eq!(output, b"true true true mtrue\ntrue false false other\n");
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;

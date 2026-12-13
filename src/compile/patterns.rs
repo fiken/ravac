@@ -780,7 +780,9 @@ impl<'a> Context<'a, '_> {
                         && *target != Type::Null
                         && !(ty.reference()
                             && target.reference()
-                            && types::assignable(self.classes, ty, target)?)
+                            && types::assignable(self.classes, ty, target)?
+                            // javac tests against the erasure, a variable's first bound.
+                            && types::assignable(self.classes, &ty.erased(), &target.erased())?)
                     {
                         let primitive = self.classes.compiler_level >= 23
                             && (!ty.reference() || !target.reference());
