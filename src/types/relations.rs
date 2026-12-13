@@ -200,7 +200,7 @@ impl<'c, 'p> Relations<'c, 'p> {
                 if let Some(known) = self.known_variable(ty) {
                     return known;
                 }
-                let upper = Upper::Declared(Rc::new(c.upper.clone()));
+                let upper = Upper::Declared(Rc::new(c.unfolded().upper.clone()));
                 let id = self.add(Node::Error);
                 self.variables.push((ty.clone(), id));
                 let formal = self.formal(&c.owner.as_str().into(), c.index);

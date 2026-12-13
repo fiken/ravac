@@ -2749,23 +2749,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 .map(|s| s.arms[usize::from(index)].value)
         };
         self.within_code(&mut right_code, |s| {
-            s.coerce_erased_read(no, &ty)?;
-            let right = types::capture_conversion(s.classes, right.clone(), no);
-            s.convert_assignment_at(&right, &ty, no, arm_site(!reverse))
+            let read = s.take_erased_read(no);
+            s.convert_arm(read, &right, &ty, no, arm_site(!reverse))
         })?;
         self.finals.merge(yes_state);
         if left_erased.is_some()
+            || left.intersection_bounds().is_some() && !self.needless_checkcast(&left, &ty)?
             || left != ty
                 && (left.reference() != ty.reference()
                     || left.numeric_kind() != ty.numeric_kind()
                     || !types::assignable(self.classes, &left, &ty)?)
         {
             self.within_code(&mut left_code, |s| {
-                if let Some(read) = left_erased {
-                    s.coerce_read(&read, &ty)?;
-                }
-                let left = types::capture_conversion(s.classes, left.clone(), yes);
-                s.convert_assignment_at(&left, &ty, yes, arm_site(reverse))
+                s.convert_arm(left_erased, &left, &ty, yes, arm_site(reverse))
             })?;
         }
         self.code.append_expression(left_code)?;
@@ -2776,6 +2772,22 @@ impl<'a, 'p> Context<'a, 'p> {
         wrap_errors(self);
         Ok(ty)
     }
+    /// Converts a conditional arm already on the stack to the conditional's type.
+    fn convert_arm(
+        &mut self,
+        read: Option<Box<erasure::ErasedRead>>,
+        actual: &Type,
+        ty: &Type,
+        expr: &Expr,
+        site: Option<usize>,
+    ) -> Result<()> {
+        if let Some(read) = read {
+            self.coerce_read(&read, ty)?;
+        }
+        let actual = types::capture_conversion(self.classes, actual.clone(), expr);
+        self.convert_assignment_at(&actual, ty, expr, site)
+    }
+
     /// javac's `genExpr(arm, pt)` for a conditional arm already on the stack.
     fn coerce_arm(&mut self, expr: &Expr, ty: &Type, pt: &Type) -> Result<()> {
         if self.constant(expr)?.is_some()
@@ -2882,7 +2894,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(ty),
         ) = (receiver, actual)
         {
-            let printed = printer.print(self.declared_variable_type(expr).unwrap_or(ty));
+            let ty = types::printed_receiver(ty);
+            let printed = printer.print(self.declared_variable_type(expr).unwrap_or(&ty));
             if !raw {
                 let variable = crate::messages::kind(false, "variable");
                 let location = msg!("compiler.misc.location.1", variable, var, printed);
@@ -3711,7 +3724,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 // javac's TransTypes coerces an intersection-typed selector to the member's owner.
                 if let Some(actual) = &receiver_type
                     && actual.intersection_bounds().is_some()
-                    && !self.needless_checkcast(actual, &Type::Object(owner.name.clone().into()))?
+                    && !self.needless_checkcast(
+                        &self.code.stack_type(actual),
+                        &Type::Object(owner.name.clone().into()),
+                    )?
                 {
                     self.checkcast(&Type::Object(owner.name.clone().into()))?;
                 }
@@ -4096,7 +4112,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.case_error(pos, BodyError::Invocation(message))?;
         }
         let ty = Type::Object(owner.name.clone().into());
-        self.checkcast(&ty)?;
+        if self.code.stack_type(receiver) != ty {
+            self.checkcast(&ty)?;
+        }
         Ok(Some(ty))
     }
 
@@ -5498,6 +5516,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(target.clone());
             }
             self.read_cast(&result, &method.ret, site.map(|s| s.arguments))?;
+        }
+        if own_result && result.reference() && self.code.read_type().is_none() {
+            self.code.set_read_type(result.erased());
         }
         Ok(result)
     }
@@ -7166,7 +7187,10 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(ty)
     }
     fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
-        self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+        // An inferred type is not validated.
+        if local.ty.is_some() {
+            self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+        }
         self.declare_checked_local(local, ty, initialized)
     }
     fn declare_checked_local(
@@ -7455,7 +7479,13 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
-    fn array_index(&mut self, base: &Expr, index: &Expr, site: usize) -> Result<Option<Type>> {
+    /// Pushes an array and an index. Returns the element's type and the array's on the stack.
+    fn array_index(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        site: usize,
+    ) -> Result<Option<(Type, Type)>> {
         self.array_address(base, index, site, None)
     }
     /// With `parts`, a boxed element's array and index become `LvalPart`s like javac's
@@ -7466,9 +7496,10 @@ impl<'a, 'p> Context<'a, 'p> {
         index: &Expr,
         site: usize,
         parts: Option<&mut Vec<updates::LvalPart>>,
-    ) -> Result<Option<Type>> {
+    ) -> Result<Option<(Type, Type)>> {
         let start = self.code.position();
         let array = self.expr(base)?;
+        let stack = self.code.stack_type(&array);
         let element = match &array {
             Type::Array(element, _) => element.as_ref(),
             Type::Error(_) => {
@@ -7500,19 +7531,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 array_part.load(self)?;
                 index_part.load(self)?;
                 parts.extend([array_part, index_part]);
-                return Ok(Some(element.clone()));
+                return Ok(Some((element.clone(), stack)));
             }
             return Err("index expression left no value".into());
         }
         if index.branches_on_stack() {
-            self.code.hold_below(vec![Held::Value(array.clone())])?;
+            self.code.hold_below(vec![Held::Value(stack.clone())])?;
             let value = self.checked_expr(index, &Type::Int);
             self.code.release(1);
             value?;
         } else {
             self.checked_expr(index, &Type::Int)?;
         }
-        Ok(Some(element.clone()))
+        Ok(Some((element.clone(), stack)))
     }
     fn class_literal_target(&mut self, lhs: &Expr, offset: usize) -> Result<Type> {
         let ty = self.expr(lhs)?;
@@ -7563,7 +7594,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let keep = site.is_some();
         if let Expr::Index(base, index, site) = lhs {
-            let Some(element) = self.array_index(base, index, *site)? else {
+            let Some((element, array)) = self.array_index(base, index, *site)? else {
                 self.check_erroneous_initializer(&rhs.expr)?;
                 if keep {
                     self.code.default_value(&Type::Null);
@@ -7571,7 +7602,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(Type::Null);
             };
             if rhs.expr.branches_on_stack() {
-                let array = element.clone().array_of(1);
                 self.code
                     .hold_below(vec![Held::Value(array), Held::Value(Type::Int)])?;
                 let value = self.located_assignment(rhs, &element);
@@ -8332,11 +8362,11 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// javac's `visitForeachLoop` attributes a `var` element type as a synthetic type tree, so an
     /// inaccessible class in it is reported (without a position before JDK 22).
-    fn check_foreach_var_access(&mut self, local: &LocalDecl, element: &Type) -> Result<()> {
+    fn check_foreach_var_access(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
         if local.ty.is_none()
             && self.pool.emitting
             && !self.probing_types
-            && let Some(error) = self.type_access_error(element, TypeAccess::Inferred)?
+            && let Some(error) = self.type_access_error(ty, TypeAccess::Inferred)?
         {
             let error = if self.classes.compiler_level <= 21 {
                 BodyError::ImplicitParameterType(Box::new(error))
@@ -8348,6 +8378,13 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
+    fn foreach_variable_type(&self, local: &LocalDecl, element: &Type) -> Type {
+        match &local.ty {
+            Some(ty) => ty.clone(),
+            None => types::upward(self.classes, element.clone()),
+        }
+    }
+
     fn for_each(
         &mut self,
         local: &LocalDecl,
@@ -8357,11 +8394,12 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         let scope = self.locals.len();
         let failed = self.failed_value_site;
-        let mut array = self.materialized_expr(&iterable.expr)?;
+        let array = self.materialized_expr(&iterable.expr)?;
+        let mut array = self.captured_value(array, &iterable.expr);
         if let Type::Capture(c) = &array
             && matches!(c.upper, Type::Array(..))
         {
-            array = c.upper.clone();
+            array = c.unfolded().upper.clone();
         }
         let mut erroneous = self.failed_since(&array, failed);
         // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.
@@ -8401,13 +8439,14 @@ impl<'a, 'p> Context<'a, 'p> {
         let Type::Array(element, _) = &array else {
             return self.for_each_iterable(&array, local, body, erroneous, iterable.offset);
         };
+        let ty = &self.foreach_variable_type(local, element);
         if !erroneous {
-            self.check_foreach_var_access(local, element)?;
+            self.check_foreach_var_access(local, ty)?;
         }
-        let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
-        let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
-        self.code.store(array_slot, &array)?;
+        let stack = self.code.stack_type(&array);
+        let array_slot = self.declare_validated(&format!("<array:{scope}>"), &stack)?;
+        self.code.store(array_slot, &stack)?;
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
         self.code.op(0xbe, 0);
@@ -8480,10 +8519,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        let ty = &self.foreach_variable_type(local, &element);
         if !erroneous {
-            self.check_foreach_var_access(local, &element)?;
+            self.check_foreach_var_access(local, ty)?;
         }
-        let ty = local.ty.as_ref().unwrap_or(&element);
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
         let slot = self.declare(&format!("<iterator:{scope}>"), &iterator)?;

@@ -1075,3 +1075,37 @@ fn cyclic_variables_have_erroneous_bounds() {
     let diagnostics = compare_diagnostics("cyclic-variables", &[("H.java", source)], &[]);
     assert_eq!(diagnostics.matches("compiler.err.cyclic.inheritance").count(), 2);
 }
+
+fn downcasts_and_case_labels_project_the_captured_source_like_javac() {
+    compare_diagnostics(
+        "captured-downcast-projection",
+        &[("F.java", r#"import java.util.*;
+class F {
+    interface P<A, B> {}
+    static class Same<T> implements P<T, T> {}
+    static class Half<T> implements P<T, String> {}
+    static class RawP<T> implements P {}
+    static final class Fix implements P<String, Integer> {}
+    sealed interface S<T> permits SA, SB {}
+    record SA<T>(T t) implements S<T> {}
+    record SB(String s) implements S<String> {}
+    void casts(P<Integer, String> a, P<String, String> b, P<? super Integer, ? extends CharSequence> d,
+               P<? extends Number, ? super Integer> e) {
+        Object o;
+        o = (Same<?>) a; o = (Same<Integer>) a; o = (Same<?>) b; o = (Half<?>) a; o = (RawP<?>) a;
+        o = (Same<?>) d; o = (Same<?>) e; o = (Fix) d; o = (Fix) e;
+    }
+    boolean tests(P<Integer, String> a, P<? extends Number, ? super Integer> e, Comparable<? super Integer> k,
+                  S<? super Integer> s) {
+        return a instanceof Same<?> || a instanceof RawP<?> || e instanceof Fix || k instanceof String
+            || k instanceof Integer || s instanceof SB || s instanceof SA<?>;
+    }
+    int labels(S<? super Integer> s, S<? extends Number> n) {
+        switch (s) { case SB b -> {} case SA<?> x -> {} }
+        return switch (n) { case SA<? extends Number> x -> 1; case SB b -> 2; };
+    }
+}
+"#)],
+        &["-Xlint:-unchecked"],
+    );
+}

@@ -65,6 +65,25 @@ fn declares_locals(body: &[Statement]) -> bool {
         .any(|stmt| matches!(stmt.kind, Stmt::Local(..) | Stmt::Locals(..)))
 }
 
+/// javac's `condType` before `lub`: the first type that takes all the others.
+pub(super) fn accepting_type<'t>(
+    classes: &Classes<'_>,
+    arms: &'t [Type],
+) -> Result<Option<&'t Type>> {
+    for ty in arms {
+        // javac unboxes an erroneous type to a number.
+        let mut takes_all = !ty.is_error() || !arms.iter().any(|t| types::unboxed(t).is_some());
+        for other in arms {
+            takes_all &= types::assignable(classes, other, ty)?
+                || types::unchecked_conversion(classes, other, ty)?;
+        }
+        if takes_all {
+            return Ok(Some(ty));
+        }
+    }
+    Ok(None)
+}
+
 fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
     let first = &exits
         .first()
@@ -110,6 +129,9 @@ fn switch_result(classes: &Classes<'_>, exits: &[YieldExit]) -> Result<Type> {
             types::wrapper(&e.ty).map_or_else(|| e.ty.clone(), |(n, _)| Type::Object(n.into()))
         })
         .collect();
+    if let Some(ty) = accepting_type(classes, &boxed)? {
+        return Ok(ty.clone());
+    }
     types::common_reference_type(classes, &boxed)
         .ok_or_else(|| "cannot determine switch result type".into())
 }
@@ -797,9 +819,9 @@ impl Context<'_, '_> {
         unresolved: bool,
         map_slot: Option<usize>,
         direct: Option<DirectSwitch>,
-        indy: bool,
+        indy: Option<&Type>,
     ) -> Result<Dispatch> {
-        let mut info = indy.then(IndyDispatch::default);
+        let mut info = indy.map(|_| IndyDispatch::default());
         let mut total_group = None;
         let mut seen = HashSet::default();
         let mut enum_counts = HashMap::default();
@@ -849,7 +871,7 @@ impl Context<'_, '_> {
         // Labels of a direct switch emit no code. Code for erroneous labels does not use the
         // selector on the stack.
         let selector_depth = direct.map(|_| self.code.set_depth(0));
-        if direct.is_some() || indy {
+        if direct.is_some() || indy.is_some() {
         } else if ty.reference() && handles_null {
             null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
         } else if ty.reference() && primitive.is_none() && (enum_selector.is_none() || enhanced) {
@@ -911,7 +933,7 @@ impl Context<'_, '_> {
                         Pattern::Bind(local, _) => local.ty.as_ref(),
                         Pattern::Record(record) => record.ty.declared(),
                     };
-                    if let Some(info) = &mut info
+                    if let (Some(info), Some(stored)) = (&mut info, indy)
                         && let Some(target) = principal_type
                     {
                         let erased = target.erased();
@@ -920,9 +942,9 @@ impl Context<'_, '_> {
                                 .primitive_label(PrimitiveLabel::Class(erased.descriptor()))?
                         } else {
                             let principal = if ty.reference()
-                                && types::assignable(self.classes, &ty.erased(), &erased)?
+                                && types::assignable(self.classes, stored, &erased)?
                             {
-                                ty.erased()
+                                stored.clone()
                             } else {
                                 erased
                             };
@@ -953,11 +975,17 @@ impl Context<'_, '_> {
                                 self.check_primitive_pattern_feature(at, false);
                             }
                             let error = if target.reference() || primitive {
-                                self.pattern_cast_error(ty, target, false)?
+                                let source =
+                                    types::capture_conversion(self.classes, ty.clone(), selector);
+                                self.pattern_cast_error(&source, target, false)?
                             } else {
                                 None
                             };
                             let misses = if let Some(error) = error {
+                                if target.reference() {
+                                    let site = TypeUseSite::At(local.name_offset);
+                                    self.check_declared_type(target, Some(site))?;
+                                }
                                 self.pattern_error(*pos, error)?;
                                 if local.name != "_" {
                                     if !primitive {
@@ -1014,7 +1042,7 @@ impl Context<'_, '_> {
                     let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
                         // A pattern switch from `typeSwitch` evaluates the guard in the case.
-                        if label_index + 1 == group.labels.len() && !indy {
+                        if label_index + 1 == group.labels.len() && indy.is_none() {
                             self.land_all(std::mem::take(&mut groups[index].jumps))?;
                             if let Some(ty) = guard.invalid_guard() {
                                 let error = BodyError::TypeMismatch(ty, Type::Boolean);
@@ -1226,7 +1254,7 @@ impl Context<'_, '_> {
                 } else if let Some(info) = &mut info {
                     info.keys.push((-1, index));
                 }
-                if indy {
+                if indy.is_some() {
                 } else if let Key::Enum(owner, name) = &key {
                     if enhanced {
                         enum_cases.push((
@@ -1343,7 +1371,7 @@ impl Context<'_, '_> {
             info.keys.retain(|&(key, _)| key != number);
             info.default = Some(group);
         }
-        let unmatched = if direct.is_some() || indy {
+        let unmatched = if direct.is_some() || indy.is_some() {
             None
         } else if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
@@ -1468,6 +1496,10 @@ impl Context<'_, '_> {
                 | YieldContext::Applicability(_)
                 | YieldContext::Coerce(..)
         );
+        let targeted = matches!(
+            entry.context,
+            YieldContext::Assignment(_) | YieldContext::Argument(_)
+        );
         let declared = match &entry.context {
             YieldContext::Assignment(t) | YieldContext::Argument(t) => Some(t.clone()),
             YieldContext::Standalone | YieldContext::AnonymousQualifier => {
@@ -1512,11 +1544,24 @@ impl Context<'_, '_> {
         // javac 25+ erases that type first.
         if let Some(declared) = &declared
             && self.classes.compiler_level < 25
-            && type_variable_element(declared)
+            && match declared {
+                Type::Intersection(bounds) => {
+                    let converted = targeted && self.code.read_type().is_none();
+                    let stack = self.code.stack_type(&ty);
+                    let mut all = true;
+                    for bound in bounds {
+                        all &= types::assignable(self.classes, &stack, &bound.erased())?;
+                    }
+                    // The own cast of a read with the erasure `Object` is already this one.
+                    ty.reference() && !converted && !all && !ty.variable_first()
+                }
+                _ => type_variable_element(declared),
+            }
             && !matches!(expr, Expr::Null)
             && self.pool.emitting
         {
             self.checkcast(&declared.erased())?;
+            self.code.set_read_type(declared.erased());
         }
         if ty == Type::Void {
             let entry = self.yields.last_mut().unwrap();
@@ -2795,6 +2840,9 @@ impl Context<'_, '_> {
         };
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
+        let read = ty
+            .intersection_bounds()
+            .map(|_| self.code.stack_type(&ty));
         let outer_string_result = std::mem::replace(&mut self.string_switch_result, deferred);
         let outer_string_declared = self.string_switch_declared.take();
         let erroneous = self.failed_since(&ty, failed);
@@ -2883,6 +2931,18 @@ impl Context<'_, '_> {
             self.code.store(slot, &ty)?;
             slot
         };
+        // javac's selector variable has the type that the read left on the stack.
+        let stored = match (&read, ty.intersection_bounds()) {
+            (Some(read), Some(bounds)) if indy && *read != ty.erased() => {
+                let mut bounds = bounds.to_vec();
+                bounds.retain(|b| !infer::is_object(b));
+                if bounds.first().map(Type::erased).as_ref() != Some(read) {
+                    bounds.insert(0, read.clone());
+                }
+                Some((self.locals.len() - 1, Type::from_bounds(bounds)))
+            }
+            _ => None,
+        };
         if !indy && trans_patterns {
             if let Some((slot, ty)) = &mut result {
                 stash = self.stash_operands()?;
@@ -2903,7 +2963,10 @@ impl Context<'_, '_> {
                 stash = self.stash_operands()?;
                 self.declare_switch_result(scope, &Type::Boolean, true)?;
             }
-            let locals = self.frame_locals();
+            let mut locals = self.frame_locals();
+            if let Some((local, stored)) = &stored {
+                locals[self.frame_index(*local)] = stored.clone();
+            }
             Some((index, self.code.mark(locals)))
         } else {
             None
@@ -2923,7 +2986,7 @@ impl Context<'_, '_> {
                 unresolved,
                 map_slot,
                 direct,
-                true,
+                Some(&stored.as_ref().map_or(&ty, |(_, ty)| ty).erased()),
             );
             self.hoist_disabled = hoisting;
             self.code = outer;
@@ -2968,7 +3031,7 @@ impl Context<'_, '_> {
             let (method, descriptor) = match enum_selector {
                 Some(_) => ("enumSwitch", ty.erased().descriptor()),
                 None if self.classes.compiler_level >= 23 && self.classes.target_level >= 23 => {
-                    ("typeSwitch", ty.erased().descriptor())
+                    ("typeSwitch", read.as_ref().unwrap_or(&ty).erased().descriptor())
                 }
                 None => ("typeSwitch", "Ljava/lang/Object;".into()),
             };
@@ -3002,11 +3065,15 @@ impl Context<'_, '_> {
                 unresolved,
                 map_slot,
                 direct,
-                false,
+                None,
             );
             self.hoist_disabled = hoisting;
             dispatch?
         };
+        if let Some((local, stored)) = stored {
+            self.locals[local].1 = stored.clone();
+            ty = stored;
+        }
         self.string_switch_result = outer_string_result;
         if let Some((stashed, slot)) =
             std::mem::replace(&mut self.string_switch_declared, outer_string_declared)
@@ -3598,7 +3665,7 @@ fn immediate(value: &Constant, pt: &Type) -> Option<Literal> {
 /// A type variable or an array of them, to which no erased type is assignable.
 fn type_variable_element(ty: &Type) -> bool {
     match ty {
-        Type::Variable(..) => true,
+        Type::Variable(..) | Type::Capture(_) => true,
         Type::Array(inner, _) => type_variable_element(inner),
         _ => false,
     }

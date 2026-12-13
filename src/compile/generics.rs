@@ -430,7 +430,7 @@ fn infer_diamond(
             let mut formal = rest;
             ty(&mut rest, &symbols)?;
             if *arg != Type::Null {
-                bind_argument(classes, &mut formal, arg.capture_upper_bound(), &mut vars);
+                bind_argument(classes, &mut formal, &arg.capture_upper_bound(), &mut vars);
             }
         }
     }
@@ -553,7 +553,7 @@ fn infer_argument<'a>(
                 .entry(name)
                 .or_default()
                 .push(boxed.unwrap_or_else(|| match arg {
-                    Type::Capture(capture) => capture.upper.clone(),
+                    Type::Capture(capture) => capture.unfolded().upper.clone(),
                     other => other.clone(),
                 }));
         }

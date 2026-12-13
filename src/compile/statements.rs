@@ -470,7 +470,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.initializing = None;
                 let ty;
                 (ty, erroneous) = inferred?;
-                self.check_declared_type(&ty, Some(TypeUseSite::At(local.name_offset)))?;
                 ty
             }
             (Some(ty), None) => ty.clone(),

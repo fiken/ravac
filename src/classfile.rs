@@ -86,6 +86,13 @@ pub struct DeserializeCase {
     pub order: usize,
 }
 
+fn intersects(ty: &Type) -> bool {
+    match ty {
+        Type::Array(element, _) => intersects(element),
+        _ => ty.intersection_bounds().is_some(),
+    }
+}
+
 fn frame_type(ty: &Type) -> Type {
     match ty {
         Type::Extends(bound) => frame_type(bound),
@@ -249,6 +256,9 @@ struct OuterStore {
 pub struct Code {
     debug: debug::DebugTables,
     folded: Vec<(usize, usize, bool)>,
+    /// The erased type of an intersection-typed read that ends at this position, where it
+    /// differs from the intersection's erasure.
+    read: Option<(usize, Type)>,
     helper_uses: Vec<(usize, synthetic::Use)>,
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
@@ -309,6 +319,22 @@ pub struct Code {
 }
 
 impl Code {
+    pub fn set_read_type(&mut self, ty: Type) {
+        self.read = Some((self.position(), ty));
+    }
+
+    /// The erased type of the read that left the value on the stack.
+    pub fn read_type(&self) -> Option<&Type> {
+        let (at, read) = self.read.as_ref()?;
+        (*at == self.position()).then_some(read)
+    }
+
+    /// The erased type of a value of type `ty` just emitted.
+    pub fn stack_type(&self, ty: &Type) -> Type {
+        let read = self.read_type().filter(|_| intersects(ty));
+        read.cloned().unwrap_or_else(|| ty.erased())
+    }
+
     pub fn store_outer_this(&mut self, pool: &ConstantPool, start: usize, previous_stack: i32) {
         self.indexed(0xb5, 0, -2);
         self.outer_this_store = Some(OuterStore {
@@ -319,6 +345,8 @@ impl Code {
         });
     }
     pub fn append_expression(&mut self, mut expression: Code) -> Result<()> {
+        let read = expression.read.take();
+        let read = read.filter(|(at, _)| *at == expression.position());
         if expression.switches {
             // Switch padding assumed the buffer's origin; re-pad, or realign with `nop`s.
             let origin = self.origin + self.position();
@@ -330,6 +358,9 @@ impl Code {
             self.switches = true;
         }
         let base = self.position();
+        if !expression.bytes.is_empty() {
+            self.read = read.map(|(_, ty)| (base + expression.position(), ty));
+        }
         let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
         self.handlers
             .extend(expression.handlers.into_iter().map(|h| Handler {
@@ -440,6 +471,7 @@ impl Code {
             self.dead = true;
         }
         self.last_op = Some(self.bytes.len());
+        self.read = None;
         self.bytes.push(opcode);
         self.depth += delta;
         debug_assert!(self.depth >= 0);
@@ -1091,6 +1123,7 @@ impl Code {
     }
     fn frame(&mut self, locals: Vec<Type>) -> &mut Frame {
         let pos = self.position();
+        self.read = None;
         self.frames
             .entry(pos)
             .and_modify(|frame| merge_frame_locals(&mut frame.locals, &locals))

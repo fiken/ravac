@@ -31,13 +31,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// ‹S → T› for a method argument. javac's `MethodResultInfo.U` checks a captured
     /// argument by its upper bound, unless it is the formal itself.
     pub(super) fn argument_compatible(&mut self, s: &Type, t: &Type) -> Outcome {
-        let mut s = s;
-        while s != t
-            && let Type::Capture(c) = s
-        {
-            s = &c.upper;
+        match s {
+            Type::Capture(c) if s != t => self.argument_compatible(&c.unfolded().upper, t),
+            _ => self.compatible(s, t),
         }
-        self.compatible(s, t)
     }
 
     /// ‹S → T› in a loose invocation context (JLS 18.2.2).
@@ -173,7 +170,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
             Type::Array(..) if matches!(s, Type::Capture(_)) => {
-                self.subtype(s.capture_upper_bound(), t)
+                self.subtype(&s.capture_upper_bound(), t)
             }
             Type::Array(te, _) => {
                 let se = match s {
@@ -616,7 +613,7 @@ impl<'e> Solver<'_, '_, 'e> {
         f: &Type,
     ) -> Option<()> {
         if matches!(actual, Type::Capture(_)) && &actual != f {
-            actual = actual.capture_upper_bound().clone();
+            actual = actual.capture_upper_bound();
         }
         if actual == Type::Null {
             return Some(());

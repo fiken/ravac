@@ -74,8 +74,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 continue;
             }
             let mut capture = c.clone();
-            capture.upper = upper;
-            capture.wildcard = wildcard;
+            let fresh = std::rc::Rc::make_mut(&mut capture);
+            fresh.upper = upper;
+            fresh.wildcard = wildcard;
             let capture = Type::Capture(capture);
             let mismatch = self
                 .vars
@@ -162,13 +163,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !proper(&upper) || !proper(&wildcard) {
                 return None;
             }
-            let captured = Type::Capture(Box::new(CapturedType {
+            let captured = Type::Capture(std::rc::Rc::new(CapturedType {
                 pass: c.pass,
                 upper: upper.clone(),
                 wildcard,
                 owner: c.owner.clone(),
                 site: c.site,
                 index: c.index,
+                link: c.link.clone(),
             }));
             if !self.infer_captures || self.dependent_declarations() {
                 return Some(captured);
@@ -219,8 +221,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if let Some(top) = lower
                 .iter()
                 .find(|t| lower.iter().all(|o| self.assignable(o, t)))
+                // javac's `lub` of different types orders the bounds of an intersection.
+                && (!matches!(top, Type::Intersection(_))
+                    || lower.iter().all(|o| self.assignable(top, o)))
             {
                 return Some(top.clone());
+            }
+            // javac's `MethodResultInfo` gives a captured argument's upper bound as lower bound.
+            let mut bounds = lower.iter().map(Type::capture_upper_bound);
+            let first = bounds.next().unwrap();
+            if bounds.all(|t| t == first) {
+                return Some(first);
             }
             return types::common_reference_type(self.classes, &lower);
         }

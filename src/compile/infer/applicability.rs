@@ -140,7 +140,7 @@ fn invocation(
             .all(|(a, p)| attempt.argument_compatible(a, p).is_ok())
             && actual[fixed.len()..]
                 .iter()
-                .all(|a| attempt.compatible(a, component).is_ok());
+                .all(|a| attempt.argument_compatible(a, component).is_ok());
         if ok {
             applicable = Some((attempt, true));
         }

@@ -8,6 +8,7 @@ mod glb;
 mod lub;
 mod members;
 mod relations;
+mod project;
 mod subtype;
 mod supers;
 
@@ -20,6 +21,7 @@ pub(crate) use glb::*;
 pub(crate) use lub::*;
 pub(crate) use members::*;
 pub(crate) use relations::*;
+pub(crate) use project::*;
 pub(crate) use subtype::*;
 pub(crate) use supers::*;
 

@@ -1543,6 +1543,8 @@ pub struct Classes<'a> {
     subtype_cache: Layered<HashMap<String, HashMap<String, bool>>>,
     /// `crate::types::as_super` by target and actual type, under the same conditions.
     pub(crate) super_cache: Layered<HashMap<String, HashMap<Type, Option<Type>>>>,
+    /// Captured variables whose bounds refer to each other, for `CapturedType::unfolded`.
+    pub(crate) linked_captures: RefCell<Vec<Rc<crate::syntax::CapturedType>>>,
     /// Offsets of each class formal's name and first bound in the class signature, by class
     /// address.
     pub(crate) class_formals: RefCell<HashMap<usize, Rc<[[u32; 4]]>>>,
@@ -1678,6 +1680,7 @@ impl<'a> Classes<'a> {
             member_type_cache: _,
             subtype_cache: _,
             super_cache: _,
+            linked_captures: _,
             adapted_signatures: _,
             parent_templates: _,
             class_formals: _,
@@ -1793,6 +1796,7 @@ impl<'a> Classes<'a> {
             member_type_cache: Layered::default(),
             subtype_cache: Layered::default(),
             super_cache: Layered::default(),
+            linked_captures: RefCell::default(),
             adapted_signatures: Default::default(),
             parent_templates: Default::default(),
             class_formals: Default::default(),

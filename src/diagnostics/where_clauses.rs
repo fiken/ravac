@@ -193,6 +193,7 @@ impl<'a> WhereClauses<'a> {
                 self.visit_in(classes, t, scope)
             }
             Type::Capture(c) if !self.captures.contains(c) => {
+                let c = c.unfolded();
                 self.captures.push(c.as_ref().clone());
                 self.visit_in(classes, &c.wildcard, scope);
                 self.visit_in(classes, &c.upper, scope);
@@ -418,7 +419,7 @@ impl<'a> WhereClauses<'a> {
         let captures: Vec<Type> = self
             .captures
             .iter()
-            .map(|c| Type::Capture(Box::new(c.clone())))
+            .map(|c| Type::Capture(c.clone().into()))
             .collect();
         let mut printer = self.plain_printer(classes);
         for capture in &captures {

@@ -19,7 +19,7 @@ pub enum Type {
     /// An inference variable (JLS 18.1.1), by index in its inference context. Behaves as a type
     /// variable bounded by `Object` outside inference.
     Inference(u32),
-    Capture(Box<CapturedType>),
+    Capture(Rc<CapturedType>),
     Intersection(Vec<Type>),
     Parameterized(ClassRef, Vec<Type>),
     Member(Box<Type>, Box<Type>),
@@ -474,6 +474,8 @@ pub enum CaptureSite {
     Part(usize, usize),
     /// A call's arguments, by source offset.
     Offset(usize),
+    /// A bound of an intersection-typed receiver, by the receiver's address.
+    Receiver(usize),
 }
 
 impl CaptureSite {
@@ -486,14 +488,55 @@ impl CaptureSite {
     }
 }
 
-#[derive(Clone, Eq)]
+#[derive(Clone)]
 pub struct CapturedType {
     pub pass: CapturePass,
     pub owner: String,
     pub site: CaptureSite,
     pub index: usize,
     pub wildcard: Type,
+    /// The bound. Captured variables inside it may carry a shorter bound than their own, see
+    /// `unfolded`.
     pub upper: Type,
+    pub(crate) link: CaptureLink,
+}
+
+/// The variable as its capture conversion made it, for the occurrences inside the bounds of
+/// variables that refer to each other. `Classes::linked_captures` keeps it alive.
+#[derive(Clone, Default)]
+pub(crate) struct CaptureLink(Option<Rc<std::cell::OnceCell<std::rc::Weak<CapturedType>>>>);
+
+impl CaptureLink {
+    pub(crate) fn pending() -> Self {
+        Self(Some(Rc::default()))
+    }
+}
+
+impl CapturedType {
+    /// The same variable with its whole bound. The bounds lead to each other without end.
+    pub(crate) fn unfolded(self: &Rc<Self>) -> Rc<Self> {
+        let link = self.link.0.as_ref().and_then(|link| link.get()?.upgrade());
+        link.unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether `unfolded` can lead back to a variable that it came from.
+    pub(crate) fn linked(&self) -> bool {
+        self.link.0.is_some()
+    }
+
+    pub(crate) fn link(self: &Rc<Self>) {
+        if let Some(link) = &self.link.0 {
+            let _ = link.set(Rc::downgrade(self));
+        }
+    }
+
+    /// The whole bound, to give this occurrence another one.
+    pub(crate) fn own_upper(this: &mut Rc<Self>) -> &mut Type {
+        *this = this.unfolded();
+        let this = Rc::make_mut(this);
+        this.link = CaptureLink::default();
+        &mut this.upper
+    }
 }
 
 // `site` can hold an address, left out for the same reason.
@@ -525,6 +568,8 @@ impl std::hash::Hash for Type {
         }
     }
 }
+
+impl Eq for CapturedType {}
 
 impl PartialEq for CapturedType {
     fn eq(&self, other: &Self) -> bool {
@@ -600,6 +645,13 @@ impl Type {
             Self::Capture(c) => c.upper.intersection_bounds(),
             _ => None,
         }
+    }
+
+    /// Whether the type is an intersection that javac's `makeIntersectionType` gives the erasure
+    /// `Object`, because a variable comes first.
+    pub(crate) fn variable_first(&self) -> bool {
+        let first = self.intersection_bounds().and_then(<[Type]>::first);
+        matches!(first, Some(Self::Variable(..) | Self::Capture(_)))
     }
 
     pub fn width(&self) -> i32 {
@@ -724,10 +776,10 @@ impl Type {
         }
     }
 
-    pub fn capture_upper_bound(&self) -> &Self {
+    pub fn capture_upper_bound(&self) -> Self {
         match self {
-            Self::Capture(c) => c.upper.capture_upper_bound(),
-            t => t,
+            Self::Capture(c) => c.unfolded().upper.capture_upper_bound(),
+            t => t.clone(),
         }
     }
 
@@ -758,97 +810,6 @@ impl Type {
         }
     }
 
-    pub fn upward_projection(&self) -> Option<Type> {
-        self.project(true, &mut Vec::new()).ok().flatten()
-    }
-
-    // An unchanged projection is None; a downward projection can also be undefined.
-    fn project(
-        &self,
-        upwards: bool,
-        visiting: &mut Vec<String>,
-    ) -> std::result::Result<Option<Type>, ()> {
-        let projected = match self {
-            Self::Variable(name, bound) if name.starts_with(FRESH_VARIABLE) => {
-                if !upwards {
-                    return Err(());
-                }
-                if visiting.iter().any(|v| **v == **name) {
-                    return Ok(Some(Self::Object("java/lang/Object".into())));
-                }
-                visiting.push(name.to_string());
-                let upper = bound.resolved();
-                let result = upper.project(true, visiting);
-                visiting.pop();
-                Some(result?.unwrap_or_else(|| (*upper).clone()))
-            }
-            Self::Capture(c) => {
-                let bound = if upwards {
-                    &c.upper
-                } else if let Self::Super(lower) = &c.wildcard {
-                    lower
-                } else {
-                    return Err(());
-                };
-                Some(
-                    bound
-                        .project(upwards, visiting)?
-                        .unwrap_or_else(|| bound.clone()),
-                )
-            }
-            Self::Member(outer, inner) => {
-                let owner = outer.project(upwards, visiting)?;
-                let local = inner.project(upwards, visiting)?;
-                (owner.is_some() || local.is_some()).then(|| {
-                    Self::Member(
-                        Box::new(owner.unwrap_or_else(|| (**outer).clone())),
-                        Box::new(local.unwrap_or_else(|| (**inner).clone())),
-                    )
-                })
-            }
-            Self::Intersection(bounds) => {
-                let mut projected = None;
-                for (i, bound) in bounds.iter().enumerate() {
-                    if let Some(value) = bound.project(upwards, visiting)? {
-                        projected.get_or_insert_with(|| bounds.clone())[i] = value;
-                    }
-                }
-                projected.map(Self::Intersection)
-            }
-            Self::Array(t, _) => t
-                .project(upwards, visiting)?
-                .map(|element| element.array_of(1)),
-            Self::Parameterized(name, args) => {
-                let mut projected = None;
-                for (i, arg) in args.iter().enumerate() {
-                    let replacement = match arg {
-                        Self::Variable(name, _) if visiting.iter().any(|v| **v == **name) => {
-                            Some(Self::Wildcard)
-                        }
-                        Self::Extends(t) => t
-                            .project(upwards, visiting)?
-                            .map(|ty| Self::Extends(ty.into())),
-                        Self::Super(t) => match t.project(!upwards, visiting) {
-                            Ok(t) => t.map(|ty| Self::Super(ty.into())),
-                            Err(()) => Some(Self::Wildcard),
-                        },
-                        Self::Capture(c) if upwards => Some(c.wildcard.clone()),
-                        t => match t.project(upwards, visiting)? {
-                            None => None,
-                            Some(t) if upwards => Some(Self::Extends(t.into())),
-                            Some(_) => return Err(()),
-                        },
-                    };
-                    if let Some(ty) = replacement {
-                        projected.get_or_insert_with(|| args.clone())[i] = ty;
-                    }
-                }
-                projected.map(|args| Self::Parameterized(name.clone(), args))
-            }
-            _ => None,
-        };
-        Ok(projected)
-    }
     pub(crate) fn contains_variable(&self, check: &impl Fn(&Type) -> bool) -> bool {
         match self {
             Self::Variable(..) | Self::Inference(_) => check(self),
