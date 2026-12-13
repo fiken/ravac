@@ -243,67 +243,16 @@ pub(crate) fn captured_as_super(
 }
 
 pub(crate) fn reference_cast(classes: &Classes<'_>, source: &Type, target: &Type) -> Result<bool> {
-    reference_cast_in(classes, source, target, None)
-}
-
-pub(crate) fn reference_cast_in(
-    classes: &Classes<'_>,
-    source: &Type,
-    target: &Type,
-    active: Option<&BoundCheck>,
-) -> Result<bool> {
-    if !source.reference() {
-        return Ok(false);
-    }
-    if let Type::Intersection(bounds) = target {
-        for bound in bounds {
-            if !reference_cast_in(classes, source, bound, active)? {
-                return Ok(false);
-            }
-        }
+    if let (Type::Object(a), Type::Object(b)) = (source, target)
+        && (classes.is_subtype(a, b)? || classes.is_subtype(b, a)?)
+    {
         return Ok(true);
     }
-    if cast_assignable(classes, source, target)? || cast_assignable(classes, target, source)? {
-        return Ok(true);
-    }
-    if let Some(upper) = source.variable_bound() {
-        return reference_cast_in(classes, &upper_bound(upper, source), target, active);
-    }
-    if let Type::Capture(capture) = source {
-        return reference_cast_in(classes, &capture.upper, target, active);
-    }
-    if let Some(upper) = target.variable_bound() {
-        return reference_cast_in(classes, source, &upper_bound(upper, target), active);
-    }
-    if let Type::Intersection(bounds) = source {
-        for bound in bounds {
-            if !reference_cast_in(classes, bound, target, active)? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-    if let (Type::Array(a, _), Type::Array(b, _)) = (source, target) {
-        return reference_cast_in(classes, a, b, active);
-    }
-    if matches!(
-        source,
-        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-    ) && matches!(
-        target,
-        Type::Object(_) | Type::Parameterized(..) | Type::Member(..)
-    ) {
-        let left = source.class_name().unwrap();
-        let right = target.class_name().unwrap();
-        if left == right {
-            return same_class_cast_arguments(classes, source, target, active);
-        }
-        if !may_share_subtype(classes, classes.get(&left)?, classes.get(&right)?)? {
-            return Ok(false);
-        }
-        return compatible_cast_arguments(classes, source, target, active);
-    }
-    Ok(false)
+    Ok(source.reference()
+        && target.reference()
+        && Relations::new(classes)
+            .cast(source, target, false)
+            .is_some())
 }
 
 /// Primitive widening (JLS 5.1.2) between distinct numeric types.

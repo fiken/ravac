@@ -867,3 +867,192 @@ class D<K, V> {
         &["-Xlint:-unchecked"],
     );
 }
+
+#[test]
+fn recursive_bounds_accept_lower_bounded_wildcards() {
+    let library = r#"package lib;
+        public class C<T extends Comparable<? super T>> {
+            public class In<U extends Comparable<? super U>> {}
+            public static <T extends Comparable<? super T>> void take(C<? super T> c) {}
+        }"#;
+    let valid = r#"import java.util.List;
+        import lib.C;
+        class Main extends P<C<? super Integer>> implements F<C<? super Integer>[], Integer> {
+            C<? super Integer> field;
+            C<Integer>.In<? super String> inner;
+            P<P<C<? super Integer>>[]> nested;
+            Both<? super Integer> both;
+            Pair<? super Integer, ? super Integer> pair;
+            Mutual<? super A, ? super B> mutual;
+            Rec<Single> rec;
+            public Integer apply(C<? super Integer>[] c) { return 0; }
+            <T extends C<? super Integer>> void variable(T t) {}
+            static <U, V extends F<? super U, List<Object>>> void bound(V v) {}
+            static <T> T id(T t) { return t; }
+            static Object locals(C<?>[] o, C<? super Integer> parameter) {
+                C<? super Integer> local = new C<Integer>();
+                P<C<? super Integer>> made = new P<C<? super Integer>>();
+                Main.<C<? super Integer>>id(local);
+                C.take(parameter);
+                F<C<? super Integer>, C<?>> lambda = (C<? super Integer> c) -> c;
+                return (C<? super Integer>[]) o;
+            }
+            public static void main(String[] args) {
+                System.out.println(locals(new C<?>[2], null));
+            }
+        }
+        class P<T> {}
+        interface F<T, R> { R apply(T t); }
+        class Both<T extends Number & Comparable<? super T>> {}
+        class Pair<T extends Comparable<? super T>, U extends T> {}
+        class Mutual<T extends F<? super T, ? super U>, U extends F<? super T, ? super U>> {}
+        class Rec<T extends Rec<? extends T>> {}
+        class Single extends Rec<Single> {}
+        abstract class A implements F<A, B> {}
+        abstract class B implements F<A, B> {}"#;
+    let invalid = r#"import java.util.List;
+        import lib.C;
+        class Main {
+            C<? super Runnable> field;
+            C<? super Number[]> array;
+            C<? extends Object[]> upper;
+            Both<? super String> both;
+            Pair<? super Integer, ? super Number> pair;
+            Pair<? extends String, ? super Cloneable> captured;
+            <T> void parameters(C<? super T> a, C<? super List<T>> b) {}
+            <T, O extends T> void unrelated(Sub<? extends T, ? super O> a) {}
+        }
+        class Both<T extends Number & Comparable<? super T>> {}
+        class Pair<T extends Comparable<? super T>, U extends T> {}
+        class Sub<T extends U, U> {}"#;
+    let binary = common::Workspace::new("recursive-bounds-library");
+    let file = binary.0.join("C.java");
+    std::fs::write(&file, library).unwrap();
+    common::success(
+        common::jdk("javac")
+            .args(["--release", "21", "-d"])
+            .arg(&binary.0)
+            .arg(&file),
+    );
+    std::fs::remove_file(file).unwrap();
+    let classpath = ["-Xlint:unchecked", "-classpath", binary.0.to_str().unwrap()];
+    for (name, source, errors) in [("valid", valid, 0), ("invalid", invalid, 8)] {
+        let sources = [("lib/C.java", library), ("Main.java", source)];
+        for (kind, sources, flags) in [
+            ("source", &sources[..], &classpath[..1]),
+            ("binary", &sources[1..], &classpath[..]),
+        ] {
+            let diagnostics =
+                compare_diagnostics(&format!("recursive-bounds-{name}-{kind}"), sources, flags);
+            let reported = diagnostics.matches("compiler.err.not.within.bounds").count();
+            assert_eq!(reported, errors);
+            assert_eq!(diagnostics.matches("compiler.err").count(), errors);
+        }
+    }
+    common::compare_class_files(
+        "recursive-bounds-classes",
+        &[
+            ("lib/C.java", library),
+            ("demo/Main.java", &format!("package demo; {valid}")),
+        ],
+        &["demo/Main"],
+    );
+}
+
+#[test]
+fn casts_compare_wildcards_like_javac() {
+    let source = r#"class Test {
+        interface K<T> {}
+        interface L<T> extends K<T> {}
+        static class KC<T> implements K<T> {}
+        static class Z<T> {}
+        static class CC {}
+        static class R<T extends K<?>> {}
+        static class S<T extends String> {}
+        static class G<T extends CC> {}
+        interface W<T extends CC> {}
+        Object unrelated(L<? super CC[]> x) { return (KC<Runnable>) x; }
+        Object interfaces(KC<? super Cloneable> x) { return (L<? extends Z<CC>>) x; }
+        <M, N extends M> Object variable(Z<N> x) { return (Z<? super CC>) x; }
+        <M, N extends M> Object array(Z<? extends M> x) { return (Z<CC[]>) x; }
+        Object erroneousArrays(W<? extends Integer[]> x) { return (W<? extends int[]>) x; }
+        Object lower(S<? super String> x) { return (S<? super Integer>) x; }
+        <M extends Runnable> Object bounded(Z<? extends M> x) { return (Z<CC[]>) x; }
+        Object component(Z<? extends int[]> x) { return (Z<? extends String[]>) x; }
+        <M> boolean same(G<M[]> x, G<M> y) { return x == y; }
+    }"#;
+    let diagnostics =
+        compare_diagnostics("wildcard-casts", &[("Test.java", source)], &["-Xlint:unchecked"]);
+    assert!(diagnostics.contains("compiler.misc.unchecked.cast.to.type"));
+    assert!(diagnostics.contains("compiler.misc.inconvertible.types"));
+}
+
+#[test]
+fn casts_between_sealed_hierarchies_follow_the_reference_compiler() {
+    let source = r#"sealed interface SI permits S1, S2 {}
+        final class S1 implements SI {}
+        non-sealed class S2 implements SI {}
+        sealed class SC permits D {}
+        non-sealed class D extends SC {}
+        class A {}
+        interface I {}
+        enum E { P }
+        class Z<T> {}
+        class ZA<T extends A & I> {}
+        class ZS<T extends SI> {}
+        class Test {
+            <M extends SI> void bounds(ZA<? extends M> a, ZS<? extends A> b, ZS<? extends I> c) {}
+            Object a(SI s) { return (A) s; }
+            Object b(SI s) { return (I) s; }
+            Object c(E s) { return (SI) s; }
+            Object d(SC s) { return (I) s; }
+            Object e(SC s) { return (SI) s; }
+            Object f(Z<? extends SI> s) { return (Z<? extends A>) s; }
+            boolean g(SI s, A a, E e, SC c) { return s == a || s == e || c == s; }
+        }"#;
+    let diagnostics =
+        compare_diagnostics("sealed-casts", &[("Test.java", source)], &["-Xlint:unchecked"]);
+    assert!(diagnostics.contains("compiler.misc.inconvertible.types: E, SI"));
+}
+
+#[test]
+fn inner_and_local_classes_compare_enclosing_variables() {
+    let source = r#"interface K<X> {}
+        class KA implements K<String> {}
+        enum EN { P }
+        class T<A extends B, B extends Comparable<B>> {
+            class In<V extends B> {}
+            class J<V extends Comparable<? super V>, W> {}
+            class Member extends J<A, KA> {}
+            class Generic<Y extends A> extends J<A, KA> {}
+            void inner(In<? super A> a, In<? extends A> b, In<String> c, In<? extends K<A>> d) {}
+            <N> void local(J<?, ? extends B> p, J<? super EN, ? extends B> q, J<? super EN, ?> r) {
+                class L0 extends J<A, KA> {}
+                class L1<Y extends A> extends J<A, KA> {}
+                class L2<Y extends N> {}
+                L2<? super N> l;
+                L2<A> m;
+                Object o = (L0) p;
+                o = (L1<?>) p;
+                o = (Member) p;
+                o = (Generic<?>) p;
+                o = (L0) q;
+                o = (L1<?>) q;
+                o = (Member) q;
+                o = (Generic<?>) q;
+                o = (L0) r;
+                o = (L1<?>) r;
+                o = (Member) r;
+            }
+            <A> void shadowed(Object o) {
+                class L3<Y extends A, Z extends B> {}
+                o = (L3<? extends A, ? super B>) o;
+                o = (L3<B, A>) o;
+            }
+        }"#;
+    let diagnostics =
+        compare_diagnostics("enclosing-variables", &[("T.java", source)], &["-Xlint:unchecked"]);
+    assert!(diagnostics.contains("compiler.err.not.within.bounds"));
+    assert!(diagnostics.contains("compiler.misc.inconvertible.types"));
+    assert!(diagnostics.contains("compiler.misc.unchecked.cast.to.type"));
+}

@@ -1148,14 +1148,7 @@ impl<'a> Context<'a, '_> {
             return Ok(false);
         }
         // Inference checks the bounds of its own variables (JLS 18.3).
-        if formals
-            .iter()
-            .all(|(_, bounds)| bounds.as_slice() == ["Ljava/lang/Object;"])
-            || !infer::proper(target)
-        {
-            return Ok(true);
-        }
-        Ok(invalid_type_bound(self.classes, target, class, &formals, args)?.is_none())
+        Ok(!infer::proper(target) || invalid_type_bound(self.classes, target, &formals).is_none())
     }
 
     fn descriptor_at(
@@ -1749,8 +1742,10 @@ impl<'a> Context<'a, '_> {
             inner.declare("this", &Type::Object(self.class.name.clone().into()))?;
         }
         for (i, (n, t)) in method.params.iter().enumerate() {
-            check_type(t, self.classes)?;
             let parameter = i.checked_sub(capture_count);
+            if parameter.is_some() {
+                check_type(t, self.classes)?;
+            }
             let offset = parameter.and_then(|i| lambda.parameter_offsets.get(i).copied());
             inner.declare_validated_at(n, t, offset)?;
             if parameter.is_some_and(|i| lambda.erroneous_parameters.contains(&i)) {

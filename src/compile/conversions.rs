@@ -1,56 +1,11 @@
 use super::*;
 
 pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> Result<bool> {
-    let classes = ctx.classes;
-    let to_type = generics::local_cast_type(classes, to)?;
-    let to = to_type.as_ref().unwrap_or(to);
-    if to.reifiable() {
-        return Ok(false);
-    }
-    let from_type = generics::local_cast_type(classes, from)?;
-    let from = from_type.as_ref().unwrap_or(from);
-    if from == to {
-        return Ok(false);
-    }
-    if let (Type::Array(element, _), Type::Array(target, _)) = (from, to) {
-        return unchecked_cast(ctx, element, target);
-    }
-    if !matches!(to, Type::Variable(..) | Type::Capture(_))
-        && let Some(last) = from.intersection_bounds().and_then(|bounds| bounds.last())
-    {
-        return match from {
-            Type::Variable(..) => unchecked_cast(ctx, &types::upper_bound(last, from), to),
-            _ => unchecked_cast(ctx, last, to),
-        };
-    }
-    if types::assignable(classes, from, to)? {
-        return Ok(false);
-    }
-    if to_type.is_some()
-        && let Some(name) = to.class_name()
-        && let Some(site) = generics::cast_supertype(classes, from, &name)?
-        && types::assignable(classes, &site, to)?
-    {
-        return Ok(false);
-    }
-    match (from, to) {
-        // javac resets the cast warning for each explicit bound.
-        (_, Type::Intersection(bounds)) => bounds
-            .last()
-            .map_or(Ok(false), |last| unchecked_cast(ctx, from, last)),
-        (Type::Variable(_, bound), _) => unchecked_cast(ctx, &types::upper_bound(bound, from), to),
-        (Type::Capture(c), _) => unchecked_cast(ctx, &c.upper, to),
-        (_, Type::Parameterized(..) | Type::Member(..)) => {
-            if let Some(warn) = types::side_cast_warning(classes, from, to)? {
-                return Ok(warn);
-            }
-            if let Some(inferred) = generics::narrowing_type(ctx, to, from)? {
-                return Ok(!types::assignable(classes, &inferred, to)?);
-            }
-            Ok(true)
-        }
-        _ => Ok(true),
-    }
+    let plain = matches!(to, Type::Object(name) if !name.contains('$'));
+    Ok(from.reference()
+        && to.reference()
+        && !plain
+        && types::Relations::new(ctx.classes).cast(from, to, false) == Some(true))
 }
 
 impl Context<'_, '_> {

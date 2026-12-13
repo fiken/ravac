@@ -278,6 +278,43 @@ pub(crate) fn instance_type(classes: &Classes<'_>, class: &Class) -> Result<Type
     instance_type_in(classes, class, None)
 }
 
+/// A local class in an instance of a generic type carries that instantiation even when unnamed in the source.
+pub(crate) fn local_cast_type(classes: &Classes<'_>, ty: &Type) -> Result<Option<Type>> {
+    match ty {
+        Type::Array(element, _) => {
+            return Ok(local_cast_type(classes, element)?.map(|ty| ty.array_of(1)));
+        }
+        Type::Member(outer, inner) => {
+            return Ok(local_cast_type(classes, outer)?
+                .map(|outer| Type::Member(outer.into(), inner.clone())));
+        }
+        Type::Object(name) | Type::Parameterized(name, _) if name.contains('$') => {}
+        _ => return Ok(None),
+    }
+    let name = ty.class_name().unwrap();
+    let Some(class) = classes.find(&name)? else {
+        return Ok(None);
+    };
+    let Some(parent) = class.outer_instance() else {
+        return Ok(None);
+    };
+    if matches!(ty, Type::Object(_)) && classes.class_parameters(&name)? != crate::syntax::ClassParameters::None {
+        return Ok(None);
+    }
+    let parent = classes.get(parent)?;
+    let declaration = instance_type_in(
+        classes,
+        parent,
+        Some(crate::diagnostics::where_clauses::Declaration(class, None)),
+    )?;
+    let outer = match local_cast_type(classes, &declaration)? {
+        Some(outer) => outer,
+        None if class.local.is_some() && !declaration.reifiable() => declaration,
+        None => return Ok(None),
+    };
+    Ok(Some(Type::Member(outer.into(), ty.clone().into())))
+}
+
 pub(crate) fn instance_type_in(
     classes: &Classes<'_>,
     class: &Class,

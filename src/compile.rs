@@ -174,18 +174,21 @@ fn validate_type(
         for arg in args {
             validate_type(arg, classes, sites, diagnostics)?;
         }
+        // javac does not check the type a static class is selected from.
+        if name.contains('$')
+            && let Some(skipped) = sites.clone().position(|application| application.ty == *ty)
+        {
+            sites.by_ref().take(skipped).for_each(drop);
+        }
         let site = sites.next_if(|application| application.ty == *ty);
-        if let Some((index, limit)) = invalid_type_bound(classes, ty, class, &formals, args)? {
+        if let Some(index) = invalid_type_bound(classes, ty, &formals) {
             let arg = &args[index];
+            let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
             let (Some(site), Some(errors)) = (site, diagnostics.as_deref_mut()) else {
-                return Err(format!(
-                    "expected {}, found {}",
-                    limit.signature(),
-                    arg.signature()
-                ));
+                let formal = formals[index].0;
+                return Err(msg!("compiler.err.not.within.bounds", printed, formal));
             };
             let before = errors.len();
-            let printed = crate::diagnostics::TypePrinter::new(classes).print(arg);
             for (i, ((formal, _), value)) in formals.iter().zip(args).enumerate() {
                 if i == index || matches!(arg, Type::Object(_) | Type::Variable(..)) && arg == value
                 {
@@ -244,56 +247,13 @@ fn outer_applications(ty: &Type, site: usize, out: &mut Vec<TypeApplication>) {
 fn invalid_type_bound(
     classes: &Classes<'_>,
     ty: &Type,
-    class: &Class,
     formals: &[(&str, Vec<&str>)],
-    args: &[Type],
-) -> Result<Option<(usize, Type)>> {
-    let bindings = types::bindings(classes, class, ty)?;
-    let erroneous = class.erroneous_formals(None);
-    for (index, ((name, bounds), arg)) in formals.iter().zip(args).enumerate() {
-        if *arg == Type::Wildcard || erroneous.contains(&(index as u8)) {
-            continue;
-        }
-        for (bound_index, sig) in bounds.iter().enumerate() {
-            let declared = |site: &Type, bindings: &crate::signature::Bindings<'_>| {
-                types::declared_class_bound(classes, class, name, bound_index, site, bindings)
-            };
-            let limit = match declared(ty, &bindings) {
-                Some(limit) => limit,
-                None => crate::signature::ty(&mut &**sig, &bindings)
-                    .ok_or("unsupported type parameter bound")?,
-            };
-            if classes.erroneous_type(&limit)? {
-                continue;
-            }
-            let captured_bound = || {
-                let mut captured = types::capture_at(classes, ty.clone(), CaptureSite::of(ty));
-                // Capture checks the inner formal against the enclosing declaration (Types.capture).
-                if let Type::Member(outer, _) = &mut captured {
-                    let enclosing =
-                        classes.get(&outer.class_name().ok_or("expected enclosing class")?)?;
-                    **outer = types::instance_type(classes, enclosing)?;
-                }
-                let bindings = types::bindings(classes, class, &captured)?;
-                if let Some(limit) = declared(&captured, &bindings) {
-                    return Ok(limit);
-                }
-                crate::signature::ty(&mut &**sig, &bindings)
-                    .ok_or_else(|| "unsupported captured parameter bound".into())
-            };
-            let valid = generics::argument_within_bound(
-                classes,
-                arg,
-                &limit,
-                matches!(ty, Type::Member(..)) && sig.starts_with('T'),
-                captured_bound,
-            )?;
-            if !valid {
-                return Ok(Some((index, limit)));
-            }
-        }
-    }
-    Ok(None)
+) -> Option<usize> {
+    let bounded = |(_, bounds): &(&str, Vec<&str>)| bounds.iter().any(|b| *b != "Ljava/lang/Object;");
+    formals
+        .iter()
+        .any(bounded)
+        .then(|| types::Relations::new(classes).first_incompatible(ty))?
 }
 
 /// An unresolved name or call gets the `null` type in place of javac's error type.
@@ -8655,7 +8615,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(None);
         }
         let legacy = if self.classes.source_level < 16
-            && !generics::local_cast_type(self.classes, ty)?
+            && !types::local_cast_type(self.classes, ty)?
                 .as_ref()
                 .unwrap_or(ty)
                 .reifiable()

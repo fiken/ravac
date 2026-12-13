@@ -363,7 +363,17 @@ impl<'a, 'p> Context<'a, 'p> {
             self.instruction_annotations(annotations)?;
             return Ok(ty.clone());
         }
-        if !types::reference_cast(self.classes, &actual, ty)? {
+        let capture = !matches!(value, Expr::Index(..));
+        let cast = match (&actual, &*ty) {
+            (Type::Object(a), Type::Object(b))
+                if !b.contains('$')
+                    && (self.classes.is_subtype(a, b)? || self.classes.is_subtype(b, a)?) =>
+            {
+                Some(false)
+            }
+            _ => types::Relations::new(self.classes).cast(&actual, ty, capture),
+        };
+        let Some(unchecked) = cast else {
             let captured = types::capture_value(self.classes, actual.clone(), value);
             if self.report_mismatch(&captured, ty, Some(site.operand)) {
                 // javac's failed cast has an erroneous type.
@@ -371,9 +381,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(ty.clone());
             }
             return Err(format!("invalid cast from {actual:?} to {ty:?}"));
-        }
+        };
         self.warn_unsafe_varargs_use(value, ty, false, Some(site.operand));
-        if self.pool.emitting && conversions::unchecked_cast(self, &actual, ty)? {
+        if self.pool.emitting && unchecked {
             let from = types::capture_value(self.classes, actual.clone(), value);
             self.classes
                 .warnings
