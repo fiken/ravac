@@ -45,7 +45,7 @@ With deferred bodies the parent validates declaration annotations (`annotation::
 
 - Type checking, flow analysis and code generation share a pass. Type checking an expression also generates code.
 - Names and types use owned strings (`Type::Object(String)`) without interning.
-- `Class` and `Classes` use `Rc` and `RefCell`. Parsing and hierarchy construction run on one thread. Body compilation uses fork. No other thread may be alive at fork (checked in debug builds), since a child could inherit a lock the thread holds. Any state the parent reads after the body loop must count as noise (`Noise` in `main.rs`, `Classes::noise`) or changes in children are lost. `Classes::noise` names every field, so a new field must be classified.
+- `Class` and `Classes` use `Rc` and `RefCell`. Parsing and hierarchy construction run on one thread. Body compilation uses fork. At fork no other thread may be alive except the main thread waiting for the compiler thread (checked in debug builds), since a child could inherit a lock the thread holds. Any state the parent reads after the body loop must count as noise (`Noise` in `main.rs`, `Classes::noise`) or changes in children are lost. `Classes::noise` names every field, so a new field must be classified.
 - Errors use `Result<T, String>` with a separate channel for positioned diagnostics (`BodyDiagnostic`).
 - Several functions are particularly long, including `Parser::members`, `compile_sources`, `Parser::expression` and `Context::statement`.
 
