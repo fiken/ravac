@@ -329,6 +329,11 @@ impl Parser<'_> {
                 signature.push(':');
                 signature.push_str(&bound.signature());
             }
+            let classes = bounds.iter().filter_map(Type::class_name);
+            let classes = classes.filter(|name| name != "java/lang/Object");
+            self.checks
+                .type_bounds
+                .extend(classes.map(|name| (offset, name.into_owned())));
             if bounds.len() > 1 && !bounds.iter().any(|b| matches!(b, Type::Variable(..))) {
                 let mut parents = bounds.clone();
                 if !interface {

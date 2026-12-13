@@ -157,6 +157,7 @@ fn sort_by_member(class: &Class, errors: &mut [BodyDiagnostic]) {
             BodyError::MissingReturn
             | BodyError::InitializerCompletion
             | BodyError::SwitchFlow(_)
+            | BodyError::FlowBadClass(_)
             | BodyError::UnreachableStatement => 1,
             BodyError::Assignment(..) => 2,
             BodyError::FlowException(_) => 3,

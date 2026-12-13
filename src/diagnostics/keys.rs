@@ -77,6 +77,8 @@ pub(crate) struct Message {
     pub key: Option<Box<str>>,
     pub source_feature: Option<SourceFeature>,
     pub attribution_order: Option<(usize, usize)>,
+    /// The class that cannot be loaded. javac reports it once.
+    pub bad_class: Option<Box<str>>,
 }
 
 impl Message {
@@ -116,6 +118,7 @@ impl From<String> for Message {
             key: None,
             source_feature: None,
             attribution_order: None,
+            bad_class: None,
         }
     }
 }

@@ -290,6 +290,9 @@ impl<'a, 'p> Context<'a, 'p> {
         if ty.reference() {
             self.check_declared_type(ty, Some(TypeUseSite::At(site.cast)))?;
             self.check_intersection_implementation(ty, site.cast, site.operand)?;
+            for bound in ty.intersection_bounds().unwrap_or_default() {
+                self.classes.pass_supertypes(&bound.class_name().unwrap_or_default())?;
+            }
         }
         if let Some(offset) = value.functional_site() {
             if matches!(ty, Type::Intersection(_))

@@ -575,12 +575,18 @@ impl<'c, 'd> Bodies<'c, 'd> {
             let mut attr = classes.plain_attr.take();
             attr.sort_by_key(|(order, _, _)| *order);
             for (order, offset, message) in attr {
+                if let Some(name) = &message.bad_class
+                    && !bad_classes.insert(name.to_string())
+                {
+                    continue;
+                }
                 flush(&mut diagnostics, &mut reported_positions, i, order, false);
                 if let Some(mut entry) =
                     body_entry(file, order, offset, message.text, &mut reported_positions)
                 {
                     entry.2.key = message.key;
                     entry.2.source_feature = message.source_feature;
+                    entry.2.bad_class = message.bad_class;
                     diagnostics.push(entry);
                 }
             }
@@ -603,7 +609,13 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     let (offset, message) = failure.unwrap();
                     let mut entry = located(file, offset, message.text);
                     entry.2.key = message.key;
-                    diagnostics.push(entry);
+                    if message.bad_class.as_deref().is_none_or(|name| {
+                        bad_classes.insert(name.to_owned())
+                            && reported_positions.insert((file, offset))
+                    }) {
+                        entry.2.bad_class = message.bad_class;
+                        diagnostics.push(entry);
+                    }
                 }
                 Err(err) if schedule.is_some() => {
                     let offset = class.hierarchy_sites.as_ref().map_or(0, |s| s.declaration);
@@ -646,7 +658,8 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 );
             }
             for (offset, message) in classes.plain_flow.take() {
-                let entry = located(file, offset, message);
+                let mut entry = located(file, offset, message.text);
+                entry.2.bad_class = message.bad_class;
                 if reported.insert((file, entry.2.clone())) {
                     flow_errors.push(entry);
                 }
@@ -723,6 +736,11 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     &mut reported_positions,
                 ) {
                     message.source_feature = error.kind.source_feature();
+                    if let diagnostics::BodyError::BadClass(name)
+                    | diagnostics::BodyError::FlowBadClass(name) = &error.kind
+                    {
+                        message.bad_class = Some(name.as_str().into());
+                    }
                     if rewrite_key {
                         message.key = Some("compiler.err.cant.apply.symbol".into());
                     }
@@ -820,6 +838,12 @@ impl<'c, 'd> Bodies<'c, 'd> {
                 let attr_failed =
                     !diagnostics.is_empty() || !errors.is_empty() || !header_errors.is_empty();
                 let flow_allowed = binary.stop.allows(Phase::Flow, attr_failed);
+                if flow_allowed || schedule.is_some() {
+                    flow_errors.retain(|(.., message): &(_, _, diagnostics::keys::Message)| {
+                        let bad = message.bad_class.as_deref();
+                        bad.is_none_or(|name| bad_classes.insert(name.to_owned()))
+                    });
+                }
                 if classes.this_escape.is_some()
                     && (schedule.is_some() || {
                         let flow_failed = !flow_errors.is_empty() || !capture_errors.is_empty();

@@ -172,6 +172,8 @@ struct Dispatch {
     direct_unmatched: bool,
     exhaustive: bool,
     enhanced: bool,
+    /// A supertype of the patterns that cannot be loaded.
+    bad_supertype: Option<String>,
     /// `pattern.dominated` positions, reported by javac after bodies and structural errors.
     dominated: Vec<usize>,
     /// Diagnostic count where each group's labels start.
@@ -288,9 +290,14 @@ impl Context<'_, '_> {
                 )
         {
             let message = error.kind.plain_message(self.classes);
-            Err(self
-                .classes
-                .plain_error(offset, message, || error.raw_message(self.classes)))
+            let raw = || error.raw_message(self.classes);
+            let message = self.classes.plain_error(offset, message, raw);
+            if let BodyError::BadClass(name) = &error.kind
+                && let Some((_, failure)) = self.classes.plain_failure.borrow_mut().as_mut()
+            {
+                failure.bad_class = Some(name.as_str().into());
+            }
+            Err(message)
         } else {
             Err(error.raw_message(self.classes))
         }
@@ -612,6 +619,8 @@ impl Context<'_, '_> {
                 .map(|(group, name)| (ordinals[name.as_str()], *group))
                 .collect());
         }
+        // A selector with an error has no map yet.
+        self.enum_map_field(owner)?;
         Ok(self
             .classes
             .synthetic_helpers
@@ -779,6 +788,7 @@ impl Context<'_, '_> {
             direct_unmatched: false,
             exhaustive: names || default,
             enhanced: null,
+            bad_supertype: None,
             dominated: vec![],
             label_marks: vec![],
         })
@@ -1324,10 +1334,12 @@ impl Context<'_, '_> {
                 prior_patterns.push(TypedPattern::binding(&Type::Object(owner.into())));
             }
         }
-        let exhaustive = default.is_some()
-            || total_pattern
-            || covered
-            || both_booleans(&seen)
+        let complete = default.is_some() || total_pattern || covered || both_booleans(&seen);
+        let bad_supertype = match complete {
+            true => None,
+            false => TypedPattern::bad_supertype(self.classes, ty, &prior_patterns)?,
+        };
+        let exhaustive = complete
             || TypedPattern::exhaustive(self.classes, ty, &prior_patterns)?
             || matches!(ty, Type::Object(owner) if { let class = self.classes.get(owner)?; class.flags & ENUM != 0 && class.fields.iter().all(|f| f.flags & ENUM == 0) });
         if let Some(info) = &mut info
@@ -1356,6 +1368,7 @@ impl Context<'_, '_> {
             direct_unmatched: direct.is_some() && default.is_none(),
             exhaustive,
             enhanced,
+            bad_supertype,
             dominated: dominated_labels,
             label_marks,
         })
@@ -3035,7 +3048,13 @@ impl Context<'_, '_> {
             });
         }
         dispatch.exhaustive |= unresolved && patterns;
-        if (expression || dispatch.enhanced) && !dispatch.exhaustive {
+        if (expression || dispatch.enhanced)
+            && let Some(name) = dispatch.bad_supertype.take()
+        {
+            let message = self.classes.bad_class_message(&name, false);
+            let kind = BodyError::FlowBadClass(name);
+            self.flow_issue(Some(switch.selector_offset), kind, || message)?;
+        } else if (expression || dispatch.enhanced) && !dispatch.exhaustive {
             self.case_error(
                 switch.offset,
                 BodyError::SwitchFlow(if expression {

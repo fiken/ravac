@@ -796,7 +796,7 @@ fn run() -> Result<ExitCode> {
     libraries.dump_lambda_deduplication = dump_lambda_deduplication;
     let mut graph = module::Report::default();
     let module_errors = match check_modules {
-        true => libraries.module_errors(add_modules, draw_diagnostics)?,
+        true => libraries.module_errors(add_modules || module.is_some(), draw_diagnostics)?,
         false => Vec::new(),
     };
     if !module_errors.is_empty() {
@@ -998,6 +998,18 @@ fn run() -> Result<ExitCode> {
         while !pending.is_empty() {
             let first_new = inputs.len();
             for (path, bytes) in pending {
+                let bytes = match bytes {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        let key = "compiler.err.error.reading.file";
+                        lint.expected.report(Some(key));
+                        let args: [&dyn std::fmt::Display; 2] = [&path.display(), &error];
+                        let line = messages::error_line(draw_diagnostics, key, &args);
+                        let status = module::Report::failure(line).print(&mut lint);
+                        lint.print_counts();
+                        return Ok(lint.expected.finish(status));
+                    }
+                };
                 if known_paths.insert(&path, inode(&path)) {
                     texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
                     inputs.push(path);
@@ -1032,12 +1044,37 @@ fn run() -> Result<ExitCode> {
 #[global_allocator]
 static GLOBAL: alloc::Allocator = alloc::Allocator;
 
+/// Like the JVM, uses as many file descriptors as the system permits. Every archive holds one.
+#[cfg(unix)]
+fn raise_file_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let mut max = limit.rlim_max;
+        // macOS refuses more than OPEN_MAX.
+        if cfg!(target_os = "macos") {
+            max = max.min(10240);
+        }
+        if limit.rlim_cur < max {
+            limit.rlim_cur = max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 /// Long call chains and deeply nested code recurse further than the main thread's 1 to 8 MiB
 /// allow. Only the pages a build reaches take memory.
 const STACK: usize = 256 << 20;
 
 fn main() -> ExitCode {
     console::phase("start");
+    #[cfg(unix)]
+    raise_file_limit();
     let compiler = thread::Builder::new().name("main".into()).stack_size(STACK);
     match compiler.spawn(compile_and_exit) {
         Ok(compiler) => {

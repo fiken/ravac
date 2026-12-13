@@ -618,6 +618,11 @@ impl<'a> Context<'a, '_> {
             return Ok(None);
         };
         let owner = self.object(declared.clone())?;
+        for component in owner.components.iter().flatten() {
+            if let Some(name) = self.classes.bad_signature_type(&component.ty)? {
+                self.case_error(offset, BodyError::BadClass(name))?;
+            }
+        }
         let mut inferred = Type::Object(owner.name.clone().into());
         for bound in source_bounds(source) {
             // A raw pattern's type arguments must satisfy the bounds (javac's `infer`).
@@ -1048,6 +1053,66 @@ impl TypedPattern {
             &rows,
             &mut Vec::new(),
         )
+    }
+
+    /// The first class that javac's `Flow.exhausts` fails to load when it climbs from the patterns
+    /// to the sealed types they cover.
+    pub fn bad_supertype(
+        classes: &Classes<'_>,
+        selector: &Type,
+        patterns: &[Self],
+    ) -> Result<Option<String>> {
+        // Since javac 25 the climb goes on from the type of the selector.
+        Self::climb(classes, selector, patterns, classes.compiler_level >= 25)
+    }
+
+    fn climb(
+        classes: &Classes<'_>,
+        selector: &Type,
+        patterns: &[Self],
+        beyond: bool,
+    ) -> Result<Option<String>> {
+        let bounds = source_bounds(selector);
+        let ends = |name: &str| {
+            !beyond && bounds.iter().any(|b| b.declared_name() == Some(name))
+        };
+        let mut pending = Vec::new();
+        for pattern in patterns {
+            for (ty, nested) in pattern.components.iter().flatten() {
+                let nested = std::slice::from_ref(nested);
+                if let Some(bad) = Self::climb(classes, ty, nested, false)? {
+                    return Ok(Some(bad));
+                }
+            }
+            let name = pattern.ty.declared_name();
+            pending.extend(name.filter(|n| pattern.components.is_none() || !ends(n)));
+        }
+        let mut seen = HashSet::default();
+        while let Some(name) = pending.pop() {
+            let Some(class) = classes.find(name)?.filter(|_| seen.insert(name)) else {
+                continue;
+            };
+            for parent in class.parent.iter().chain(&class.interfaces) {
+                let Some(class) = classes.find(parent)? else {
+                    continue;
+                };
+                if classes.is_bad_class(parent) {
+                    return Ok(Some(parent.clone()));
+                }
+                if class.flags & ABSTRACT != 0
+                    && matches!(class.sealing, Sealing::Sealed(_))
+                    && !ends(parent)
+                {
+                    for bound in bounds.iter().filter_map(Type::declared_name) {
+                        if classes.is_subtype(parent, bound)? {
+                            pending.push(parent);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 }
 

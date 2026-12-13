@@ -325,6 +325,13 @@ fn value_site(expr: &Expr) -> Option<usize> {
     }
 }
 
+fn bad_class_site(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Call(.., Some(site)) => Some(site.selector),
+        _ => value_site(expr),
+    }
+}
+
 fn erroneous_value(expr: &Expr, ty: &Type) -> bool {
     matches!(ty, Type::Error(_))
         || *ty == Type::Null
@@ -1737,7 +1744,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 || self.locals.iter().any(|(_, ty)| ty.is_error())
                 || self.classes.stop.defer_flow()
             {
-                self.classes.plain_flow.borrow_mut().push((offset, plain()));
+                let mut message = crate::diagnostics::keys::Message::from(plain());
+                if let BodyError::FlowBadClass(name) = kind {
+                    message.bad_class = Some(name.into());
+                }
+                self.classes.plain_flow.borrow_mut().push((offset, message));
                 return Ok(());
             }
         }
@@ -2082,9 +2093,19 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(errors) = &mut self.diagnostics {
             errors.push(BodyDiagnostic { offset, kind });
         } else if self.pool.emitting {
+            // javac reports a class it cannot load where attribution first needs it.
+            if let BodyError::BadClass(name) = &kind
+                && let attr = self.classes.plain_attr.borrow()
+                && attr.iter().any(|(.., m)| m.bad_class.as_deref() == Some(name))
+            {
+                return;
+            }
             let mut message =
                 crate::diagnostics::keys::Message::from(kind.plain_message(self.classes));
             message.source_feature = kind.source_feature();
+            if let BodyError::BadClass(name) = &kind {
+                message.bad_class = Some(name.as_str().into());
+            }
             if self.classes.track_keys {
                 message = message.with_raw(&kind.raw_message(self.classes));
             }
@@ -2317,7 +2338,8 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
-        self.field_assignment_value(value, ty, ty).map(drop)
+        self.field_assignment_value(value, ty, ty)?;
+        self.report_passed_bad_class(bad_class_site(&value.expr).or(value.offset))
     }
     fn initialize_field_value(&mut self, field: &'a Field, value: &LocatedExpr) -> Result<()> {
         let instance = field.flags & STATIC == 0;
@@ -5089,6 +5111,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if candidates.is_empty() {
             if let Some(site) = site
+                && let Some(bad) = self.classes.bad_member_owner(owner)?
+            {
+                self.case_error(site.selector, BodyError::BadClass(bad))?;
+                return Ok(self.failed_call_value(context, &Type::Null, Some(site), has_instance));
+            }
+            if let Some(site) = site
                 && (self.diagnostics.is_some() || self.pool.emitting && !self.probing_types)
                 && self.missing_call(
                     (owner, receiver_type.as_ref()),
@@ -7098,14 +7126,28 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
-        match self.typing_key(expr) {
+        let result = match self.typing_key(expr) {
             Some(key) => self.typed_once(key, |s| {
                 let ty = s.computed_expr(expr)?;
                 s.keep_conditions(expr, key);
                 Ok(ty)
             }),
             None => self.computed_expr(expr),
+        };
+        self.report_passed_bad_class(bad_class_site(expr))?;
+        result
+    }
+
+    /// javac's `attribTree` reports a class that cannot be completed at the innermost tree.
+    fn report_passed_bad_class(&mut self, site: Option<usize>) -> Result<()> {
+        if !self.probing_types
+            && self.pool.emitting
+            && let Some(site) = site.or(self.attribution_site)
+            && let Some(name) = self.classes.take_passed_bad_class()
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
         }
+        Ok(())
     }
 
     fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
@@ -8632,6 +8674,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        if let Some(site) = self.attribution_site
+            && let Some(name) = self.classes.bad_signature_type(&element)?
+        {
+            self.case_error(site, BodyError::BadClass(name))?;
+        }
         if !erroneous {
             self.check_foreach_var_access(local, &element)?;
         }
@@ -9825,7 +9872,7 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         let start = self.code.position();
         let records = self.wide_records.len();
-        let result = self.attribution_at(site, |ctx| {
+        let mut result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
                 return ctx.compile_statement(stmt);
             }
@@ -9835,6 +9882,18 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(falls_through)
         });
         self.wide_records.truncate(records);
+        let value = match &stmt.kind {
+            Stmt::Eval(expr) => bad_class_site(expr),
+            _ => None,
+        };
+        let failure = self.classes.plain_failure.borrow();
+        let bad_class = failure.as_ref().is_some_and(|(_, m)| m.bad_class.is_some());
+        drop(failure);
+        if value.is_none() && result.is_err() && bad_class {
+            self.classes.take_passed_bad_class();
+        } else if let Err(error) = self.report_passed_bad_class(value.or(site)) {
+            result = Err(error);
+        }
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
             let offset = stmt.offset.or_else(|| match &stmt.kind {
                 Stmt::Local(local, _) => Some(local.name_offset),

@@ -283,7 +283,7 @@ impl<'a> Compilation<'a> {
                 let mut emit = |_, offset, message: String| {
                     errors.push(self.unit.located(offset, &message, raw))
                 };
-                syntax::imports::check(checks, classes, raw, &mut emit)?;
+                syntax::imports::check(checks, classes, raw, &mut Default::default(), &mut emit)?;
                 crate::annotation::attribute(
                     checks,
                     hosts,

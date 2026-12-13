@@ -1173,6 +1173,8 @@ pub enum BodyError {
     NonGenericDiamond(Type),
     AnonymousDiamondSource(Type),
     BadClass(String),
+    /// A bad class that javac's Flow asks for.
+    FlowBadClass(String),
     MissingClassFile(String),
     BadSource(String),
     MissingReturn,
@@ -1253,6 +1255,7 @@ impl BodyDiagnostic {
             BodyError::MissingReturn
                 | BodyError::InitializerCompletion
                 | BodyError::SwitchFlow(_)
+                | BodyError::FlowBadClass(_)
                 | BodyError::UnreachableStatement
                 | BodyError::InvalidCapture(..)
                 | BodyError::FlowException(_)
@@ -1423,7 +1426,9 @@ impl BodyError {
                 completion_failure(name.rsplit('.').next().unwrap(), false)
             }
             Self::MissingClassFile(name) => missing_class_message(classes, name, false),
-            Self::BadClass(name) => classes.bad_class_message(name, false),
+            Self::BadClass(name) | Self::FlowBadClass(name) => {
+                classes.bad_class_message(name, false)
+            }
             Self::Operator(op, operands) => {
                 let mut printer = printer();
                 match operands.as_slice() {
@@ -1668,7 +1673,7 @@ impl BodyError {
             }
             Self::CompletionFailure(name) => return completion_failure(name, true),
             Self::MissingClassFile(name) => return missing_class_message(classes, name, true),
-            Self::BadClass(name) => {
+            Self::BadClass(name) | Self::FlowBadClass(name) => {
                 return classes.bad_class_message(name, true);
             }
             BodyError::BadSource(binary) => {
