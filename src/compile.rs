@@ -8803,6 +8803,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
+        // javac 21 compares a local variable's type before erasure, with all its bounds.
+        let unerased = self.classes.compiler_level < 22 && (source.is_some() || captured);
         let tested = match source {
             Some((slot, source)) => {
                 self.code.load(slot, &source)?;
@@ -8817,6 +8819,7 @@ impl<'a, 'p> Context<'a, 'p> {
         // TransPatterns tests null as an Object and casts only where the type is not a subtype.
         let from = match tested {
             Some(Type::Null) | None => Type::Object("java/lang/Object".into()),
+            Some(from) if unerased => from,
             Some(from) => from.erased(),
         };
         if !types::assignable(self.classes, &from, &ty.erased()).unwrap_or(false) {
