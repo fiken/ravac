@@ -76,8 +76,6 @@ impl Context<'_, '_> {
         right: &Expr,
         context: ConditionalContext<'_>,
     ) -> Result<Type> {
-        let x = types::wrapper_primitive(a).unwrap_or_else(|| a.clone());
-        let y = types::wrapper_primitive(b).unwrap_or_else(|| b.clone());
         // JLS 15.25 classifies a generic method operand by its type before
         // instantiation, which only matters where the conditional can be a poly
         // expression.
@@ -86,7 +84,20 @@ impl Context<'_, '_> {
             ConditionalContext::Assignment(_)
                 | ConditionalContext::Argument(_)
                 | ConditionalContext::PendingArgument
-        ) && (self.method_variable_result(left) || self.method_variable_result(right));
+        );
+        // `isBooleanOrNumeric` rejects type variables, which `condType` unboxes.
+        let unboxed = |t: &Type| {
+            match t {
+                Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) if !poly => {
+                    types::unboxed(t)
+                }
+                _ => types::wrapper_primitive(t),
+            }
+            .unwrap_or_else(|| t.clone())
+        };
+        let (x, y) = (unboxed(a), unboxed(b));
+        let poly = poly
+            && (self.method_variable_result(left) || self.method_variable_result(right));
         let primitive =
             (x.numeric() && y.numeric() || x == Type::Boolean && y == Type::Boolean) && !poly;
         let nullable_primitive = !poly

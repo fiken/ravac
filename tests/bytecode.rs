@@ -1764,3 +1764,55 @@ public class Main {
         &["log", "loop", "each", "exits", "otherwise", "handlers", "jumps", "arm"],
     );
 }
+
+#[test]
+fn conditionals_unbox_type_variables_bounded_by_boxes() {
+    compare_methods(
+        "conditionals-unbox-type-variables",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } T get() { return t; } }
+    static String read(boolean c, List<? extends Integer> l, Map<String, ? extends Integer> m) { return "x" + (c ? l.get(0) : m.get("k")); }
+    static Object inferred(boolean c, Box<? extends Boolean> a) { var o = c ? a.t : a.get(); return o; }
+    static Object promoted(boolean c, Box<? extends Character> a, Box<? extends Short> b) { var o = c ? a.t : b.t; return o; }
+    static Object constant(boolean c, Box<? extends Byte> a) { var o = c ? a.t : 1; return o; }
+    static Object nested(boolean c, Box<? extends Long> a, Box<? extends Integer> b) { var o = c ? (c ? a.t : b.t) : b.get(); return o; }
+    static <T extends Integer, U extends T> Object variables(boolean c, T a, U b) { var o = c ? a : b; return o; }
+    static <T extends Double & Comparable<Double>> Object bounds(boolean c, T a, Box<Double> b) { var o = c ? b.t : a; return o; }
+    static <T extends Integer> Object same(boolean c, T a, T b) { var o = c ? a : b; return o; }
+    static String compound(boolean c, Box<? extends Float> a) { String s = "q"; s += c ? a.t : a.get(); return s; }
+    static Object cast(boolean c, Box<? extends Integer> a) { return (Object) (c ? a.t : a.get()); }
+    static Object poly(boolean c, Box<? extends Integer> a) { Object o = c ? a.t : a.get(); return o; }
+    static Object argument(boolean c, Box<? extends Integer> a) { return Optional.ofNullable(c ? a.t : a.get()); }
+    static Object arm(int i, Box<? extends Integer> a) { var o = switch (i) { case 0 -> i > 1 ? a.t : a.get(); default -> a.t; }; return o; }
+    static void run(String name, Supplier<Object> value) {
+        try { System.out.println(name + value.get()); } catch (NullPointerException e) { System.out.println(name + "null"); }
+    }
+    public static void main(String[] args) {
+        var none = new Box<Object>(null);
+        for (boolean c : new boolean[] {true, false}) {
+            run("read ", () -> read(c, Arrays.asList((Integer) null), new HashMap<>()));
+            run("inferred ", () -> inferred(c, new Box<>(null)));
+            run("promoted ", () -> promoted(c, new Box<>('c'), new Box<>((short) 3)));
+            run("constant ", () -> constant(c, new Box<>((byte) 7)));
+            run("nested ", () -> nested(c, new Box<>(4L), new Box<>(5)));
+            run("variables ", () -> variables(c, null, null));
+            run("bounds ", () -> bounds(c, null, new Box<>(null)));
+            run("same ", () -> same(c, null, null));
+            run("compound ", () -> compound(c, new Box<>(null)));
+            run("cast ", () -> cast(c, new Box<>(null)));
+            run("poly ", () -> poly(c, new Box<>(null)));
+            run("argument ", () -> argument(c, new Box<>(null)));
+            run("arm ", () -> arm(c ? 0 : 1, new Box<>(null)));
+        }
+    }
+}
+"#,
+        &[
+            "read", "inferred", "promoted", "constant", "nested", "variables", "bounds", "same",
+            "compound", "cast", "poly", "argument", "arm",
+        ],
+    );
+}
