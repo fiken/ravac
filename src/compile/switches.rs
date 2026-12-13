@@ -2666,12 +2666,21 @@ impl Context<'_, '_> {
         } else {
             (Some(self.prepare_enum_map(switch)?), None)
         };
+        let open = (
+            self.scoped_locals.len(),
+            self.yields.len(),
+            self.breaks.len(),
+        );
         let result = self.switch_body_with_map(switch, context, map);
-        // Callers release the operands they hold before they look at the error.
-        if result.is_err()
-            && let Some(held) = held
-        {
-            self.code.restore_held(held);
+        if result.is_err() {
+            // Callers release the operands they hold before they look at the error. They may
+            // compile the switch again, in another buffer.
+            if let Some(held) = held {
+                self.code.restore_held(held);
+            }
+            self.scoped_locals.truncate(open.0);
+            self.yields.truncate(open.1);
+            self.breaks.truncate(open.2);
         }
         self.truncate_locals(scope);
         result

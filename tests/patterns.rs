@@ -785,6 +785,35 @@ fn record_cases_in_guards_of_tested_switches_compile() {
 }
 
 #[test]
+fn switches_retried_in_another_buffer_close_their_blank_locals() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            static int id(int i) { return i + 1; }
+            static long nested(int a, Object p, boolean c) {
+                long h = a;
+                h = Math.max(h, p instanceof Box b && c ? switch (a) {
+                    case 0 -> {
+                        h = Math.max(h, (c && p instanceof Box s ? (switch (a) {
+                            case 1: {}
+                            switch (a) { case 2: long z; h += b.v() + b.w(); }
+                            default: yield id(a);
+                        }) + s.v() : a));
+                        yield new Box(a, c ? -1L : 4L).v();
+                    }
+                    default -> 3;
+                } : a);
+                return h;
+            }
+            public static void main(String[] args) {
+                for (int a = 0; a < 3; a++)
+                    System.out.print(nested(a, new Box(2, 3), true) + " " + nested(a, new Box(2, 3), false) + " " + nested(a, "s", true) + ", ");
+            }
+        }"#;
+    compare_program("pattern-retried-switch", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {
