@@ -1039,6 +1039,34 @@ fn yielded_conditions_assign_variables_per_outcome() {
 }
 
 #[test]
+fn mistyped_conditional_yields_in_conditions_match_javac() {
+    compare_diagnostics(
+        "mistyped-conditional-yields",
+        &[(
+            "X.java",
+            r#"class X {
+    String str;
+    static <T> T id(T t) { return t; }
+    static void none() {}
+    void f(Object o, int i, boolean b, Boolean w, String t) {
+        if (switch (i) { default -> { yield o instanceof String s ? s : 1; } }) {}
+        if (switch (i) { default -> { yield b ? "s" : 1; } }) {}
+        if (switch (i) { default -> { yield (o instanceof String s) ? 1 : 2; } }) {}
+        if (switch (i) { default -> { yield o instanceof String s ? none() : true; } }) {}
+        if (switch (i) { default -> { yield o instanceof String s ? missing : 1; } }) {}
+        if (switch (i) { default -> { yield !(o instanceof String s ? s : true); } }) {}
+        if (switch (i) { default -> "s"; }) {}
+        if (b ? "s" : 1) {}
+        if (b ? (b ? this.str : 1) : id(true)) {}
+        while (o instanceof String s ? s : w) {}
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

@@ -1420,14 +1420,13 @@ impl Context<'_, '_> {
         if let YieldContext::Condition(when_true) = entry.context {
             // Like javac's `visitYield`, the value jumps when false and the true path comes first.
             let scope = self.locals.len();
+            let switch = entry.offset;
+            let first = self.diagnostic_count();
             let branch = match self.declared_condition(expr, false)? {
                 Some(branch) => branch,
-                None => self.condition_jumps_at(
-                    expr,
-                    false,
-                    value.offset.map(|p| (p, "switch.expression")),
-                )?,
+                None => self.condition_jumps_at(expr, false, value.offset)?,
             };
+            self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
             let index = self.yields.len() - 1;
             let stash = self.yields[index].stash.clone();
             // The finalizer of an enclosing `try` reads the position, which lands the false path.

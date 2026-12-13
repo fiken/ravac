@@ -607,6 +607,14 @@ impl<'a, 'p> Context<'a, 'p> {
         if !declares {
             return Ok(None);
         }
+        // `condition_jumps_at` reports an erroneous condition.
+        if self.diagnostics.is_some()
+            && !self
+                .condition_operand(expr)
+                .is_some_and(|ty| operators::boolean(&ty))
+        {
+            return Ok(None);
+        }
         let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
         self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
         let jumps = vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)];

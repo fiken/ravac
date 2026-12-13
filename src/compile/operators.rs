@@ -198,6 +198,11 @@ impl Context<'_, '_> {
         self.probe_value_type(value)
     }
 
+    /// Whether a condition to diagnose has another type than `boolean`.
+    pub(super) fn mistyped_condition(&self, value: &Expr) -> bool {
+        self.condition_operand(value).is_some_and(|ty| !boolean(&ty))
+    }
+
     pub(super) fn discard(&mut self, ty: &Type) {
         match ty.width() {
             _ if *ty == Type::Void => {}

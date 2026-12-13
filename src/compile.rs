@@ -8968,7 +8968,7 @@ impl<'a, 'p> Context<'a, 'p> {
         &mut self,
         expr: &Expr,
         when_true: bool,
-        arm: Option<(usize, &'static str)>,
+        offset: Option<usize>,
     ) -> Result<ConditionBranch> {
         let statement = std::mem::take(&mut self.lower_condition);
         if (statement || std::mem::take(&mut self.lower_conditional))
@@ -8977,7 +8977,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // javac's Lower drops the condition. In an `if`, it also drops the untaken branch.
             let start = self.code.position();
             let (alive, max_stack) = (self.code.alive(), self.code.max_stack);
-            let mut branch = self.condition_jumps_lowered(expr, when_true, arm)?;
+            let mut branch = self.condition_jumps_lowered(expr, when_true, offset)?;
             if self.code.discard_since(start) {
                 self.code.set_alive(alive);
                 self.code.max_stack = max_stack;
@@ -8988,13 +8988,13 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             return Ok(branch);
         }
-        self.condition_jumps_lowered(expr, when_true, arm)
+        self.condition_jumps_lowered(expr, when_true, offset)
     }
     fn condition_jumps_lowered(
         &mut self,
         expr: &Expr,
         when_true: bool,
-        arm: Option<(usize, &'static str)>,
+        offset: Option<usize>,
     ) -> Result<ConditionBranch> {
         let start = self.code.position();
         let mut value_jump = false;
@@ -9106,8 +9106,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             Expr::Conditional(condition, yes, no, offsets)
-                if !matches!(**yes, Expr::Null) && !matches!(**no, Expr::Null) =>
+                if !matches!(**yes, Expr::Null)
+                    && !matches!(**no, Expr::Null)
+                    && !(self.mistyped_condition(expr)
+                        && infer::standalone_conditional(self, yes, no)) =>
             {
+                let first = self.diagnostic_count();
                 let scope = self.locals.len();
                 let reverse = false;
                 let false_bindings = condition.recovered_bindings(false);
@@ -9116,11 +9120,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 let otherwise = self.condition_jumps(condition, reverse)?;
                 self.source_line(Some(offsets.arms[usize::from(reverse)].start));
                 let yes_branch = self.scoped(scope, |s| {
-                    s.condition_jumps_at(
-                        yes,
-                        when_true,
-                        Some((offsets.arms[usize::from(reverse)].value, "conditional")),
-                    )
+                    let offset = offsets.arms[usize::from(reverse)].value;
+                    s.condition_jumps_at(yes, when_true, Some(offset))
                 })?;
                 self.truncate_locals(scope);
                 let yes_falls = std::mem::replace(&mut self.finals, otherwise.taken);
@@ -9129,14 +9130,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.land_all(otherwise.jumps)?;
                 self.source_line(Some(offsets.arms[usize::from(!reverse)].start));
                 let mut result = self.scoped(scope, |s| {
-                    s.condition_jumps_at(
-                        no,
-                        when_true,
-                        Some((offsets.arms[usize::from(!reverse)].value, "conditional")),
-                    )
+                    let offset = offsets.arms[usize::from(!reverse)].value;
+                    s.condition_jumps_at(no, when_true, Some(offset))
                 })?;
                 self.truncate_locals(scope);
                 let (yes, no) = if reverse { (no, yes) } else { (yes, no) };
+                for (expr, arm) in [yes, no].into_iter().zip(offsets.arms) {
+                    let (at, parent) = (Some(arm.value), offsets.question);
+                    self.wrap_arm_mismatches(first, expr, at, parent, "conditional");
+                }
                 let clashed =
                     self.conditional_binding_clashes(condition, yes, no, offsets.question)?;
                 self.land(end)?;
@@ -9185,14 +9187,6 @@ impl<'a, 'p> Context<'a, 'p> {
             value => {
                 let ty = self.target_expr(value, &Type::Boolean)?;
                 if ty == Type::Void
-                    && let Some((pos, kind)) = arm
-                {
-                    self.report_body_error(
-                        pos,
-                        BodyError::ArmMismatch(kind, Type::Void, Type::Boolean),
-                    )?;
-                    self.code.default_value(&Type::Boolean);
-                } else if ty == Type::Void
                     && let Expr::Call(.., Some(site)) = value
                 {
                     if !self.report_mismatch(&Type::Void, &Type::Boolean, Some(site.arguments)) {
@@ -9201,7 +9195,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     }
                     self.failed_value_site = Some(site.arguments);
                 } else {
-                    let site = erasure::read_site(value).or(value_site(value));
+                    let site = erasure::read_site(value).or(value_site(value)).or(offset);
                     self.convert_at(&ty, &Type::Boolean, site, None)?;
                 }
                 value_jump = true;
