@@ -2000,9 +2000,19 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Some(errors) = &mut self.diagnostics {
             errors.push(BodyDiagnostic { offset, kind });
         } else if self.pool.emitting {
+            // javac reports a class it cannot load where attribution first needs it.
+            if let BodyError::BadClass(name) = &kind
+                && let attr = self.classes.plain_attr.borrow()
+                && attr.iter().any(|(.., m)| m.bad_class.as_deref() == Some(name))
+            {
+                return;
+            }
             let mut message =
                 crate::diagnostics::keys::Message::from(kind.plain_message(self.classes));
             message.source_feature = kind.source_feature();
+            if let BodyError::BadClass(name) = &kind {
+                message.bad_class = Some(name.as_str().into());
+            }
             if self.classes.track_keys {
                 message = message.with_raw(&kind.raw_message(self.classes));
             }
@@ -9673,7 +9683,12 @@ impl<'a, 'p> Context<'a, 'p> {
             Stmt::Eval(expr) => bad_class_site(expr),
             _ => None,
         };
-        if let Err(error) = self.report_passed_bad_class(value.or(site)) {
+        let failure = self.classes.plain_failure.borrow();
+        let bad_class = failure.as_ref().is_some_and(|(_, m)| m.bad_class.is_some());
+        drop(failure);
+        if value.is_none() && result.is_err() && bad_class {
+            self.classes.take_passed_bad_class();
+        } else if let Err(error) = self.report_passed_bad_class(value.or(site)) {
             result = Err(error);
         }
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {

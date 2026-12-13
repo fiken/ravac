@@ -668,13 +668,17 @@ impl<'u> Entered<'u> {
         classes.entered_with_errors = entered_issues > body_issues.len();
         let mut report = |file, offset, msg| diagnostics.push(located(file, offset, msg));
         let mut bound_errors = invalid_bounds(&classes);
+        let mut bad_bounds = HashSet::default();
         for (file, checks) in source_checks.iter().enumerate() {
             for (offset, bound) in &checks.type_bounds {
                 if let Some(bad) = classes.bad_supertype(bound)?
-                    && bad_classes.insert(bad.clone())
+                    && !bad_classes.contains(&bad)
+                    && bad_bounds.insert(bad.clone())
                 {
                     let msg = classes.bad_class_message(&bad, draw_diagnostics);
-                    bound_errors.push(located(file, *offset, msg));
+                    let mut entry = located(file, *offset, msg);
+                    entry.2.bad_class = Some(bad.into());
+                    bound_errors.push(entry);
                 }
             }
             for (span, bounds, package) in &checks.intersections {

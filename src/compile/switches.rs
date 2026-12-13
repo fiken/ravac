@@ -294,9 +294,14 @@ impl Context<'_, '_> {
                 )
         {
             let message = error.kind.plain_message(self.classes);
-            Err(self
-                .classes
-                .plain_error(offset, message, || error.raw_message(self.classes)))
+            let raw = || error.raw_message(self.classes);
+            let message = self.classes.plain_error(offset, message, raw);
+            if let BodyError::BadClass(name) = &error.kind
+                && let Some((_, failure)) = self.classes.plain_failure.borrow_mut().as_mut()
+            {
+                failure.bad_class = Some(name.as_str().into());
+            }
+            Err(message)
         } else {
             Err(error.raw_message(self.classes))
         }

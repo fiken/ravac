@@ -1578,6 +1578,7 @@ impl Lint {
                             crate::diagnostics::keys::Message {
                                 key,
                                 source_feature: None,
+                                bad_class: None,
                                 attribution_order: if sequence != usize::MAX {
                                     Some((sequence, pos))
                                 } else if matches!(event.kind, WarningKind::PrimitivePattern { .. })

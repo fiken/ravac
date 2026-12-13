@@ -391,6 +391,7 @@ impl<'a> Locate<'a> {
                 key,
                 source_feature: None,
                 attribution_order: None,
+                bad_class: None,
             },
         )
     }
