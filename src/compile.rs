@@ -9332,7 +9332,17 @@ impl<'a, 'p> Context<'a, 'p> {
             | Expr::Or(..)
             | Expr::Matches(..)
             | Expr::Unary(UnaryOp::Not, ..) => Type::Boolean,
-            _ => self.type_probe(&mut Pool::default()).expr(rhs)?,
+            _ => match self.type_probe(&mut Pool::default()).expr(rhs) {
+                Ok(right) => right,
+                Err(error) => {
+                    let reported = self.diagnostic_count();
+                    let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;
+                    if self.diagnostic_count() == reported {
+                        return Err(error);
+                    }
+                    return Ok((left, right));
+                }
+            },
         };
         let left = prepare_left(self, &left, &right)?;
         let right = self.with_saved_operand(&left, |ctx| ctx.expr(rhs))?;

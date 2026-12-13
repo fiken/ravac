@@ -505,6 +505,11 @@ impl Code {
         }
     }
 
+    pub fn restore_held(&mut self, held: Vec<Held>) {
+        self.held_width = held.iter().map(Held::width).sum();
+        self.held = held;
+    }
+
     /// An empty buffer for a subexpression that is appended later.
     pub fn nested(&self) -> Code {
         Code {

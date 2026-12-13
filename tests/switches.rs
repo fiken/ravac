@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use std::fs;
 
 #[test]
 fn primitive_switch_constants_patterns_and_preview_match_jdk25() {
@@ -1197,4 +1198,52 @@ fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
     assert_eq!(execute(&ours).stdout, b"3 0\n");
     // javac resolved the branch out of the monitor before the `break`: `k` stays in its frame.
     assert!(javap(&ours, "demo.Main").contains("locals = [ int, int, long, int ]\nstack = []"));
+}
+
+#[test]
+fn errors_in_switch_expressions_with_try_keep_the_operands_below() {
+    let switch = "switch (x) { case 1 -> { try { EXIT yield 2; } finally { x++; } } default -> 3; }";
+    let contexts = [
+        "acc += @;",
+        "acc = acc * @;",
+        "text = \"a\" + acc + @;",
+        "array[1] = @;",
+        "array[1] += @;",
+        "this.field = @;",
+        "this.field += @;",
+        "acc = sum(acc, @);",
+        "array = new int[] {1, @};",
+        "if (acc < @) acc++;",
+        "acc = 1 + (acc > 0 ? @ : 4);",
+    ];
+    let workspace = Workspace::new("switch-try-errors");
+    for (exit, key) in [
+        ("if (x > 5) return 1;", "return.outside.switch.expression"),
+        ("if (x > 5) break;", "break.outside.switch.expression"),
+        ("if (x > 5) continue;", "continue.outside.switch.expression"),
+        ("if (x > 5) break out;", "break.outside.switch.expression"),
+        ("missing();", "cant.resolve.location.args"),
+    ] {
+        let mut methods = String::new();
+        for (i, context) in contexts.iter().enumerate() {
+            let statement = context.replace('@', &switch.replace("EXIT", exit));
+            // Without raw diagnostics, the first error ends the method.
+            let source = format!(
+                "class C{i} {{ int field; int sum(int a, int b) {{ return a + b; }}
+                int m(int x, int acc, int[] array, String text) {{
+                    out: while (x < 9) {{ {statement} }}
+                    return acc;
+                }} }}\n"
+            );
+            let file = workspace.0.join(format!("C{i}.java"));
+            fs::write(&file, &source).unwrap();
+            let output = ravac().arg("-d").arg(&workspace.0).arg(&file).output();
+            let output = output.unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{statement}: {error}");
+            methods.push_str(&source);
+        }
+        let errors = compare_diagnostics("switch-try-exits", &[("Main.java", &methods)], &[]);
+        assert_eq!(errors.matches(key).count(), contexts.len(), "{errors}");
+    }
 }

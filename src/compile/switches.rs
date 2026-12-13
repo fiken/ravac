@@ -2625,12 +2625,18 @@ impl Context<'_, '_> {
             return Err("switch requires an empty operand stack".into());
         }
         // javac stashes the operand stack of a switch expression with `try` before the enum map.
-        let map = if context.is_some() && switch.has_try() {
-            None
+        let (map, held) = if context.is_some() && switch.has_try() {
+            (None, Some(self.code.held_items().to_vec()))
         } else {
-            Some(self.prepare_enum_map(switch)?)
+            (Some(self.prepare_enum_map(switch)?), None)
         };
         let result = self.switch_body_with_map(switch, context, map);
+        // Callers release the operands they hold before they look at the error.
+        if result.is_err()
+            && let Some(held) = held
+        {
+            self.code.restore_held(held);
+        }
         self.truncate_locals(scope);
         result
     }
