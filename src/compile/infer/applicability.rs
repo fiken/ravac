@@ -715,7 +715,12 @@ pub(in crate::compile) fn standalone_conditional(ctx: &Context<'_, '_>, yes: &Ex
         if poly(e) || ctx.method_variable_result(e) {
             return false;
         }
-        ctx.evidence(e).is_some_and(|t| {
+        // `isBooleanOrNumeric` attributes a switch without a target.
+        let ty = match e {
+            Expr::Switch(_) => ctx.probe_value_type(e),
+            _ => ctx.evidence(e),
+        };
+        ty.is_some_and(|t| {
             let t = types::wrapper_primitive(&t).unwrap_or(t);
             t.numeric() || t == Type::Boolean
         })

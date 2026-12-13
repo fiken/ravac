@@ -4521,6 +4521,9 @@ impl<'a, 'p> Context<'a, 'p> {
             (Expr::Conditional(c, y, n, offsets), CallContext::Infer) => {
                 self.conditional_value(c, y, n, Some(offsets), ConditionalContext::PendingArgument)
             }
+            (Expr::Switch(switch), CallContext::Evidence) => {
+                self.switch_value(switch, YieldContext::Evidence)
+            }
             (Expr::Conditional(c, y, n, offsets), CallContext::Evidence)
                 if !infer::standalone_conditional(self, y, n) =>
             {

@@ -1,6 +1,7 @@
 mod common;
 
-use common::compare_diagnostics;
+use common::{Workspace, compare_diagnostics, jdk, ravac};
+use std::fs;
 
 #[test]
 fn rejected_generic_methods_show_the_receiver_type_arguments() {
@@ -1250,4 +1251,31 @@ fn constructor_arguments_keep_poly_conditionals_of_type_variables() {
         &[],
     );
     assert_eq!(diagnostics.matches("cant.apply.symbol").count(), 3);
+}
+
+#[test]
+fn conditionals_below_switch_arguments_are_not_unboxed() {
+    let source = |body: &str| {
+        format!(
+            "class X {{
+    static class R {{ R(long a) {{}} }}
+    static Object m(boolean c, int i, java.util.List<? extends Integer> w, Character k) {{ return new R({body}); }}
+}}
+"
+        )
+    };
+    let arm = "switch (i) { case 0 -> null; default -> c ? w.get(0) : k; }";
+    let workspace = Workspace::new("switch-argument-conditional");
+    fs::write(workspace.0.join("X.java"), source(arm)).unwrap();
+    for mut compiler in [jdk("javac"), ravac()] {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "-d", "out", "X.java"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(text.contains("X.java:3:98: compiler.err.cant.apply.symbol: kindname.constructor, R"), "{text}");
+    }
+    let standalone = source(&format!("c ? null : {}", arm.replace("null", "k")));
+    assert_eq!(compare_diagnostics("switch-argument-standalone", &[("X.java", &standalone)], &[]), "");
 }
