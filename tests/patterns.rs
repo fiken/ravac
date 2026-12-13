@@ -615,6 +615,55 @@ public class U {
 }
 
 #[test]
+fn record_pattern_components_keep_the_bounds_of_the_record() {
+    compare_program(
+        "record-component-bounds",
+        r#"package demo;
+public class Main {
+    record E<X extends Enum<X>>(X e) {}
+    record C<T extends Comparable<T>>(T t) {}
+    static <Y extends Enum<Y>> String glb(E<? extends Y> e) {
+        return switch (e) { case E<? extends Y>(var x) -> { var y = x; yield y.name() + y.compareTo(y); } };
+    }
+    static <Y extends Comparable<Y>> int self(C<? extends Y> c) {
+        return c instanceof C<? extends Y>(var x) ? x.compareTo(x) : -1;
+    }
+    public static void main(String[] args) {
+        System.out.println(glb(new E<>(Thread.State.NEW)) + self(new C<>("c")));
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn record_pattern_component_types_report_like_javac() {
+    compare_diagnostics(
+        "record-component-types",
+        &[("T.java", r#"import java.util.*;
+public class T {
+    sealed interface I<T> permits C, U {}
+    record C<T extends Comparable<T>>(T t) implements I<T> {}
+    record E<X extends Enum<X>>(X e) {}
+    record U<T extends V, V>(T t, V v) implements I<T> {}
+    record B<T extends Number>(List<T> l, List<String> s) {}
+    static <Y extends Enum<Y>> void glb(E<? extends Y> e) {
+        if (e instanceof E<? extends Y>(var x)) { String s = x; int i = x; x.nope(); }
+    }
+    static <Y extends Comparable<Y>> void self(C<? extends Y> c) {
+        if (c instanceof C<? extends Y>(var x)) { Void v = x; }
+    }
+    static <X, Y> void bounds(I<? extends X> i, B b) {
+        if (i instanceof U<? extends X, ? extends Y>(var x, var y)) { System.out.println(y); }
+        switch (b) { case B<String>(var x, var y) -> { } }
+    }
+}
+"#)],
+        &["-Xlint:-rawtypes"],
+    );
+}
+
+#[test]
 fn raw_record_patterns_keep_recursive_bounds_for_the_unchecked_test() {
     compare_diagnostics(
         "record-recursive-bounds-unchecked",

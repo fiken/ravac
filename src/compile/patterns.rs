@@ -670,7 +670,8 @@ impl<'a> Context<'a, '_> {
         // javac types the components from the captured record type, projected upwards.
         let site = CaptureSite::part(record, 1);
         let captured = types::capture_at(self.classes, implied_bounds(self.classes, target)?, site);
-        let raw = matches!(target, Type::Object(_)) && owner.declaration_type() != *target;
+        let raw = matches!(target, Type::Object(_)) && owner.declaration_type() != *target
+            || unreported_error_bound(self.classes, &captured);
         for component in components {
             let descriptor = format!("(){}", component.ty.descriptor());
             let accessor = owner
@@ -760,7 +761,10 @@ impl<'a> Context<'a, '_> {
                     let target = binding.as_deref().unwrap_or(ty);
                     let unnamed = local.name == "_";
                     let mut on_stack = true;
-                    if local.erroneous_type || !self.classes.resolved_type(target)? {
+                    if local.erroneous_type
+                        || !self.classes.resolved_type(target)?
+                        || target != ty && matches!(ty, Type::Error(_))
+                    {
                         // javac already reported the type. Its error type matches anything.
                         self.discard(ty);
                         self.code.default_value(target);
@@ -875,6 +879,10 @@ impl<'a> Context<'a, '_> {
             );
             self.record_pattern_error(record.span.start, record.span.end, error)?;
         }
+        if let RecordPatternType::Named(declared) = &record.ty {
+            let site = TypeUseSite::At(record.open);
+            self.check_declared_type(declared, Some(site))?;
+        }
         if let Some(error) = input.mismatch {
             self.record_pattern_error(outer, record.span.end, error)?;
         }
@@ -900,7 +908,10 @@ impl<'a> Context<'a, '_> {
     ) -> Result<Option<String>> {
         // javac already reported the unresolved type. The error type can be tested against
         // anything.
-        if !self.classes.resolved_type(from)? || !self.classes.resolved_type(to)? {
+        if matches!(from, Type::Error(_))
+            || !self.classes.resolved_type(from)?
+            || !self.classes.resolved_type(to)?
+        {
             return Ok(None);
         }
         let castable = match (from.reference(), to.reference()) {
@@ -1202,6 +1213,26 @@ fn unbounded(classes: &Classes<'_>, ty: &Type) -> Result<bool> {
         Type::Parameterized(_, args) => args.iter().all(|arg| *arg == Type::Wildcard),
         _ => false,
     })
+}
+
+/// Whether the captured type `ty` has an error bound although its arguments pass the bounds check,
+/// which reports every other one.
+fn unreported_error_bound(classes: &Classes<'_>, ty: &Type) -> bool {
+    let Type::Parameterized(name, args) = ty else {
+        return false;
+    };
+    let erroneous =
+        |arg: &Type| matches!(arg, Type::Capture(c) if matches!(c.upper, Type::Error(_)));
+    let written = |arg: &Type| match arg {
+        Type::Capture(c) => c.wildcard.clone(),
+        arg => arg.clone(),
+    };
+    args.iter().any(erroneous)
+        && check_type(
+            &Type::Parameterized(name.clone(), args.iter().map(written).collect()),
+            classes,
+        )
+        .is_ok()
 }
 
 /// Bounds on a pattern's source type. Variables and captures contribute their upper bounds.
