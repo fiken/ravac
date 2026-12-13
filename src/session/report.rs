@@ -300,6 +300,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
             lint.preview.flush_imports(usize::MAX);
             lint.preview.flush_warnings();
+            lint.report_after_enter(entered);
             schedule.messages(
                 erasure_errors.into_iter().map(|(_, error)| error).collect(),
                 &warnings,
@@ -390,10 +391,18 @@ impl<'c, 'd> Bodies<'c, 'd> {
         }
         compile::resolution::merge_notes(&mut diagnostics, resolution_notes);
         let leading = lint.preview.leading_errors.min(entered_issues);
+        let entered = if count > 0 || has_bound_errors {
+            attr_start
+        } else {
+            before_attr.min(diagnostics.len())
+        };
         for (i, (_, _, message)) in diagnostics.iter().enumerate() {
             lint.preview.flush_imports(i);
             if i == leading {
                 lint.preview.flush_warnings();
+            }
+            if i == entered {
+                lint.report_after_enter(i);
             }
             if let Some(report) = module_report.filter(|_| i == module_position) {
                 let _ = report.print(lint);
@@ -402,6 +411,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
         }
         lint.preview.flush_imports(usize::MAX);
         lint.preview.flush_warnings();
+        lint.report_after_enter(diagnostics.len());
         if let Some(report) = module_report.filter(|_| module_position == diagnostics.len()) {
             let _ = report.print(lint);
         }

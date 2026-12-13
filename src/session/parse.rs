@@ -655,6 +655,16 @@ impl ParseState {
             let _ = report.print(lint);
             return Ok(ControlFlow::Break(Outcome::Done(std::process::ExitCode::FAILURE)));
         }
+        if let Some(error) = &binary.unusable
+            && !syntax_errors
+            && !syntax_failed
+            && !binary.discovering()
+        {
+            lint.expected.report(Some("compiler.err.error.reading.file"));
+            diagnosticln!("{}", lint.unpositioned(error, draw_diagnostics));
+            lint.error_count += 1;
+            return Ok(ControlFlow::Break(Outcome::Done(std::process::ExitCode::FAILURE)));
+        }
         let type_enter_count = if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
             reported_positions.extend(
                 enter_errors
@@ -734,6 +744,8 @@ impl ParseState {
                 ))));
             }
         }
+        // javac raises -Werror only while there is no error, and `after_enter` is one.
+        lint.werror &= lint.after_enter.is_none();
         Ok(ControlFlow::Continue(ParseChecks {
             after_parse_werror,
             type_enter_count,

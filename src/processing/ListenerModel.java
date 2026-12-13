@@ -69,6 +69,8 @@ final class ListenerModel extends MultiTaskListener {
         }
 
         @Override public void report(JCDiagnostic diagnostic) {
+            // The host always runs with -proc:only. javac warns only when the user asked for it.
+            if (diagnostic.getCode().equals("compiler.warn.proc.proc-only.requested.no.procs")) return;
             if (model == null || model.event == null) { super.report(diagnostic); return; }
             int errors = nsuppressederrors, warnings = nsuppressedwarns;
             super.report(diagnostic);
