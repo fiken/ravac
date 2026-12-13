@@ -49,18 +49,24 @@ impl BlankLocals {
     }
 }
 
+/// The slots of the entries in a frame's locals.
+fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
+    locals
+        .iter()
+        .scan(0, |next, ty| {
+            let slot = *next;
+            *next += ty.width() as usize;
+            Some(slot)
+        })
+        .collect()
+}
+
 /// Index of the entry at `slot` in a frame's locals. A wide hoisted binding takes two entries
 /// until it is assigned, so the index differs between frames.
-fn frame_entry(locals: &[super::Type], slot: usize) -> Option<usize> {
-    let mut at = 0;
-    for (index, ty) in locals.iter().enumerate() {
-        let width = ty.width() as usize;
-        if at == slot && width > 0 {
-            return Some(index);
-        }
-        at += width;
-    }
-    None
+fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) -> Option<usize> {
+    // Constants without a slot come before the local at theirs.
+    let index = slots.partition_point(|&at| at <= slot).checked_sub(1)?;
+    (slots[index] == slot && locals[index].width() > 0).then_some(index)
 }
 
 /// The frame and line entries at the start of code that may be discarded.
@@ -252,6 +258,7 @@ impl BlankLocals {
             return result;
         }
         let incoming = flow.incoming_bounds(reachable);
+        let mut slots: HashMap<usize, Vec<usize>> = HashMap::default();
         for &((start, end, slot), frame_slot) in &self.scopes {
             let range = start..end;
             let first = self.stores.partition_point(|&(pc, _)| pc < start);
@@ -272,7 +279,11 @@ impl BlankLocals {
             if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
                     if (pc == end || unassigned[pc - start] && !self.binds(pc, frame_slot))
-                        && let Some(local) = frame_entry(&frame.locals, frame_slot)
+                        && let Some(local) = frame_entry(
+                            &frame.locals,
+                            slots.entry(pc).or_insert_with(|| entry_slots(&frame.locals)),
+                            frame_slot,
+                        )
                         && !frame.uninitialized.iter().any(|(index, _)| *index == local)
                     {
                         frame.uninitialized.push((local, None));
@@ -387,10 +398,10 @@ impl Code {
         let start = default.end;
         let end = self.position();
         self.blanks.removed.push(default);
-        let frames = self
-            .frames
-            .range(start..=end)
-            .any(|(_, f)| frame_slot.is_none_or(|slot| frame_entry(&f.locals, slot).is_some()));
+        let frames = self.frames.range(start..=end).any(|(_, f)| {
+            frame_slot
+                .is_none_or(|slot| frame_entry(&f.locals, &entry_slots(&f.locals), slot).is_some())
+        });
         if metadata || frames {
             self.blanks
                 .scopes
