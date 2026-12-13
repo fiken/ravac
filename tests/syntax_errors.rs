@@ -568,6 +568,13 @@ fn statements_cut_off_at_the_end_of_the_file_are_reported() {
         "class F { void f() { try { while (true)",
         "class F { void f() { try { try { g(",
         "class F { void f() { try (A a = b) { try",
+        // An error found before the end of the file keeps its own message.
+        "class F { int x; :",
+        "class F { void f() { } ) ) )",
+        "class F {\n    int x;\n    = 5\n",
+        "enum F { A; :",
+        ";import",
+        "package p;;import",
     ];
     for (i, source) in sources.iter().enumerate() {
         compare(&format!("cut_off_{i}"), "F.java", source, &[]);

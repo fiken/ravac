@@ -117,7 +117,7 @@ impl<'a> Parser<'a> {
             && !self.source.lexer_suppresses(offset, lookahead)
         {
             // javac's `reportSyntaxError` names the end of the file instead of the error there.
-            let error = if self.peek().is_empty() {
+            let error = if self.words.last().is_some_and(|eof| lookahead >= eof.0) {
                 DeclarationError::PrematureEof
             } else {
                 error

@@ -822,11 +822,11 @@ impl Parser<'_> {
         while self.peek() == ";" {
             self.pos += 1;
         }
-        if !self.take("import") {
+        if self.peek() != "import" {
             self.pos = start;
             return false;
         }
-        if self.pos - 1 > start {
+        if self.pos > start {
             let offset = self.words[start].0;
             if self.release >= 21 {
                 self.report_syntax_error(offset, DeclarationError::ExtraneousSemicolon);
@@ -837,6 +837,7 @@ impl Parser<'_> {
                 });
             }
         }
+        self.pos += 1;
         true
     }
 }
