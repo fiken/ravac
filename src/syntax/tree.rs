@@ -111,13 +111,23 @@ pub struct Capture {
     pub readonly: bool,
     pub reads: std::cell::RefCell<crate::diagnostics::CaptureSites>,
     pub writes: std::cell::RefCell<crate::diagnostics::CaptureSites>,
-    pub uninitialized: std::cell::RefCell<Vec<usize>>,
+    pub uninitialized: std::cell::RefCell<Vec<UninitializedUse>>,
     /// The variable's name, or `variable` if the name means another variable in the class.
     pub local: String,
     /// The variable's name and the class whose method declares it, `name@Class`.
     pub variable: String,
     pub field: Field,
     pub used: std::cell::Cell<bool>,
+}
+
+/// A read of a captured variable before its assignment.
+#[derive(Clone)]
+pub struct UninitializedUse {
+    pub offset: usize,
+    /// The class containing it.
+    pub class: String,
+    /// Whether it is in a field initializer or initializer block.
+    pub initializer: bool,
 }
 
 impl Capture {
@@ -157,7 +167,7 @@ impl Capture {
         writes.extend(inner.writes.borrow().iter().copied());
         writes.sort_by_key(|(offset, _)| *offset);
         let mut uninitialized = self.uninitialized.borrow_mut();
-        uninitialized.extend(inner.uninitialized.borrow().iter().copied());
+        uninitialized.extend(inner.uninitialized.borrow().iter().cloned());
     }
 }
 

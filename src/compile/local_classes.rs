@@ -136,6 +136,31 @@ impl<'a> Context<'a, '_> {
                 binding.add_uses(copy);
             }
         }
+        for binding in host.bindings().into_iter().flatten() {
+            let mut reads = binding.uninitialized.borrow_mut();
+            if reads.len() > 1 {
+                let mut ordered = vec![];
+                let repeats = self.classes.compiler_level >= 24;
+                order_uninitialized(host, &group, &reads, repeats, &mut ordered);
+                *reads = ordered;
+            }
+        }
+        // Members of enclosing local classes read their fields directly in javac 21.
+        let mut scope = Some(self.class);
+        while let Some(class) = scope {
+            for binding in class.bindings().into_iter().flatten() {
+                for read in binding.uninitialized.borrow_mut().iter_mut() {
+                    if group.iter().any(|c| c.name == read.class) {
+                        read.class.clone_from(&self.class.name);
+                        read.initializer &= self.in_initializer();
+                    }
+                }
+            }
+            scope = match class.enclosing.as_deref() {
+                Some(outer) => Some(self.classes.get(outer)?),
+                None => None,
+            };
+        }
         Ok(anonymous)
     }
 
@@ -1220,6 +1245,54 @@ impl<'s> Liveness<'s> {
             _ => true,
         }
     }
+}
+
+/// Orders the reads as `AssignAnalyzer` finds them. javac 21 analyzes member classes among the
+/// initializers, and an error there hides those after it. Returns whether an initializer has one.
+fn order_uninitialized(
+    class: &Class,
+    group: &[&Class],
+    reads: &[UninitializedUse],
+    repeats: bool,
+    out: &mut Vec<UninitializedUse>,
+) -> bool {
+    let mut own: Vec<_> = reads.iter().filter(|r| r.class == class.name).collect();
+    own.sort_by_key(|r| (!r.initializer, r.offset));
+    let (initializers, methods) = own.split_at(own.partition_point(|r| r.initializer));
+    let start = |c: &Class| c.hierarchy_sites.as_ref().map_or(0, |s| s.start);
+    let mut members: Vec<&Class> = group
+        .iter()
+        .copied()
+        .filter(|c| c.enclosing.as_ref() == Some(&class.name))
+        .collect();
+    members.sort_by_key(|c| start(c));
+    if repeats {
+        out.extend(own.into_iter().cloned());
+        for member in members {
+            order_uninitialized(member, group, reads, repeats, out);
+        }
+        return false;
+    }
+    let mut members = members.into_iter().peekable();
+    let mut reads_before = |offset: usize, out: &mut Vec<_>| {
+        while let Some(member) = members.next_if(|c| start(c) < offset) {
+            if order_uninitialized(member, group, reads, repeats, out) {
+                return true;
+            }
+        }
+        false
+    };
+    if let Some(&first) = initializers.first() {
+        if !reads_before(first.offset, out) {
+            out.push(first.clone());
+        }
+        return true;
+    }
+    if reads_before(usize::MAX, out) {
+        return true;
+    }
+    out.extend(methods.iter().copied().cloned());
+    false
 }
 
 /// javac attributes the member classes of a local class as it reaches them in the class body.

@@ -786,6 +786,26 @@ public class Main {
 }
 
 #[test]
+fn unassigned_variables_in_member_classes_are_reported_like_assign_analyzer() {
+    let errors = common::compare_diagnostics(
+        "unassigned-in-member-classes",
+        &[(
+            "Main.java",
+            "class Main { static void p(Object o) { } void m() {
+                int a; new Object() { int z = a; void f() { p(a); } class I { int y = a; } };
+                int b; new Object() { void f() { p(b); } class I { int y = b; } int z = b; };
+                int c; class L { class I { void h() { p(c); } } int z = c; class J { int q = c; } }
+                int d; new Object() { class I { class J { int z = d; } int y = d; } void f() { p(d); } };
+                int e; new Object() { Object o = new Object() { int y = e; }; int z = e; };
+            } }",
+        )],
+        &[],
+    );
+    let count = if common::javac_major() >= 24 { "14 errors" } else { "6 errors" };
+    assert!(errors.contains(count), "{errors}");
+}
+
+#[test]
 fn initializers_do_not_see_the_parameters_of_the_constructor() {
     let output = common::compare_program(
         "initializer-local-named-like-parameter",

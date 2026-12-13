@@ -1067,11 +1067,15 @@ impl<'a> Context<'a, '_> {
         if self.slot(name).is_none()
             && let Some((_, outer)) = self.enclosing_capture(&c.variable)?
         {
+            for read in c.uninitialized.borrow_mut().iter_mut() {
+                read.class.clone_from(&self.class.name);
+                read.initializer &= self.in_initializer();
+            }
             outer.add_uses(c);
             return Ok(());
         }
-        for &offset in c.uninitialized.borrow().iter() {
-            self.assignment_error(AssignmentError::Uninitialized, name, Some(offset))?;
+        for read in c.uninitialized.borrow().iter() {
+            self.assignment_error(AssignmentError::Uninitialized, name, Some(read.offset))?;
         }
         let writes = c.writes.borrow();
         for &(offset, kind) in writes.iter() {
@@ -1106,7 +1110,11 @@ impl<'a> Context<'a, '_> {
             && capture.initially_unassigned
             && !self.finals.definite.contains(&capture.field.name)
         {
-            capture.uninitialized.borrow_mut().push(offset);
+            capture.uninitialized.borrow_mut().push(UninitializedUse {
+                offset,
+                class: self.class.name.clone(),
+                initializer: self.in_initializer(),
+            });
             self.finals.definite.insert(capture.field.name.clone());
         } else if write {
             capture

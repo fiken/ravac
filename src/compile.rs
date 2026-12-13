@@ -7362,10 +7362,14 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
+    /// Whether this is a field initializer or initializer block, outside lambdas.
+    fn in_initializer(&self) -> bool {
+        self.method.name == "<init>"
+            && (self.in_initializer_block || self.initializing_field.is_some())
+    }
     /// Initializers compile in a constructor, but its parameters are not in scope there.
     fn final_parameter(&self, name: &str) -> bool {
-        let initializer = self.in_initializer_block || self.initializing_field.is_some();
-        self.method.final_params.contains(name) && !(initializer && self.method.name == "<init>")
+        self.method.final_params.contains(name) && !self.in_initializer()
     }
     fn check_local_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         let name = &*self.local_key(name);
