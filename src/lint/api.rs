@@ -32,20 +32,21 @@ enum Symbol {
 impl Symbol {
     /// The symbol and its location.
     fn print(&self, classes: &Classes<'_>, raw: bool) -> Option<(String, String)> {
-        let mut names = crate::diagnostics::names::SimpleNames::new(!raw);
+        let simplify = crate::diagnostics::names::simplified(classes, raw);
+        let mut names = crate::diagnostics::names::SimpleNames::new(simplify);
         Some(match self {
             Self::Printed(symbol, owner) => (symbol.clone(), owner.clone()),
             Self::Class(name) => {
                 let class = classes.find(name).ok().flatten();
                 let owner = match class.and_then(|c| c.enclosing.as_deref()) {
-                    Some(outer) => names.display(classes, outer),
+                    Some(outer) => names.display_symbol(classes, outer),
                     None => name
                         .rsplit_once('/')
                         .map_or(String::new(), |(p, _)| p.replace('/', ".")),
                 };
-                (names.display(classes, name), owner)
+                (names.display_symbol(classes, name), owner)
             }
-            Self::Field(owner, name) => (name.clone(), names.display(classes, owner)),
+            Self::Field(owner, name) => (name.clone(), names.display_symbol(classes, owner)),
             Self::Method(owner, index, diamond) => {
                 let owner = classes.find(owner).ok()??;
                 let method = owner.methods.get(*index)?;
@@ -56,7 +57,7 @@ impl Symbol {
                     let symbol = crate::diagnostics::simple_method_symbol(
                         classes, owner, method, *diamond, &names,
                     );
-                    (symbol, names.display(classes, &owner.name))
+                    (symbol, names.display_symbol(classes, &owner.name))
                 }
             }
         })
@@ -601,9 +602,10 @@ pub(super) fn restricted_message(
 ) -> String {
     use crate::diagnostics::where_clauses::{Declaration, WhereClauses};
 
-    let mut names = crate::diagnostics::names::SimpleNames::new(!raw);
+    let simplify = crate::diagnostics::names::simplified(classes, raw);
+    let mut names = crate::diagnostics::names::SimpleNames::new(simplify);
     names.add_method(classes, owner, method);
-    let name = names.display(classes, &owner.name);
+    let name = names.display_symbol(classes, &owner.name);
     let symbol = if raw {
         crate::diagnostics::method_symbol(classes, method, &method.name)
     } else {

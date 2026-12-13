@@ -674,7 +674,7 @@ impl WarningKind {
                 owner,
                 ..
             } => {
-                names.add_class(classes, owner);
+                names.add_symbol(classes, owner);
                 for ty in formals.iter().chain(actuals) {
                     names.add(classes, ty);
                 }
@@ -695,9 +695,10 @@ impl WarningKind {
         };
         // javac's rich formatter prints a class by its simple name unless the message has another
         // class of that name.
-        let names = (!raw).then(|| self.names(classes));
+        let simplify = crate::diagnostics::names::simplified(classes, raw);
+        let names = simplify.then(|| self.names(classes));
         let class_name = |binary: &str| match &names {
-            Some(names) => names.display(classes, binary),
+            Some(names) => names.display_symbol(classes, binary),
             None => classes.qualified_name(binary),
         };
         let mut printer = TypePrinter::new(classes);
@@ -709,7 +710,7 @@ impl WarningKind {
             Self::Unchecked(rendered) => return Some(rendered.text.clone()),
             Self::Proprietary(name) => {
                 // javac's rich formatter prints a class symbol by its simple name.
-                let name = if raw { name } else { name.rsplit('.').next()? };
+                let name = if simplify { name.rsplit('.').next()? } else { name };
                 return Some(warn(raw, None, "compiler.warn.sun.proprietary", &[&name]));
             }
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
@@ -1013,7 +1014,11 @@ impl WarningKind {
                 varargs,
                 ..
             } => {
-                let owner = class_name(owner);
+                // The raw type is a type, which names an inner class after its outer class.
+                let owner = match &names {
+                    Some(names) => names.display(classes, owner),
+                    None => classes.qualified_name(owner),
+                };
                 let name = if name == "<init>" {
                     owner.as_str()
                 } else {
@@ -1436,6 +1441,11 @@ impl Lint {
                         continue;
                     };
                     let previous_round = matches!(&event.kind, WarningKind::Deprecated(usage) if usage.processing_order.is_some());
+                    // Two symbols can print alike by simple name. The raw text tells them apart.
+                    let identity = (!raw)
+                        .then(|| event.kind.message(classes, true))
+                        .flatten()
+                        .unwrap_or_else(|| message.clone());
                     if previous_round
                         || category == Category::ThisEscape
                         || seen.insert((
@@ -1453,7 +1463,7 @@ impl Lint {
                                         ..
                                     }
                                 ),
-                            message.clone(),
+                            identity,
                         ))
                     {
                         let key = self

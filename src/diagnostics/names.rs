@@ -172,7 +172,7 @@ impl SimpleNames {
         owner: &crate::syntax::Class,
         method: &crate::syntax::Method,
     ) {
-        self.add_class(classes, &owner.name);
+        self.add_symbol(classes, &owner.name);
         for ty in method.params.iter().map(|(_, t)| t).chain([&method.ret]) {
             self.add(classes, ty);
         }
@@ -182,12 +182,37 @@ impl SimpleNames {
         }
     }
 
+    /// A class type, which also counts the classes it is an inner class of.
     pub fn add_class(&mut self, classes: &Classes<'_>, binary: &str) {
-        let short = classes.display_name(binary, false);
-        self.record(short.rsplit('.').next().unwrap(), binary);
+        self.add_symbol(classes, binary);
         if let Some((owner, _)) = enclosing_instance(classes, binary) {
             self.add_class(classes, owner);
         }
+    }
+
+    /// A class symbol, of which javac counts only its own name.
+    pub fn add_symbol(&mut self, classes: &Classes<'_>, binary: &str) {
+        let short = classes.display_name(binary, false);
+        self.record(short.rsplit('.').next().unwrap(), binary);
+    }
+
+    /// A class symbol as javac prints it: qualified when the message has another class of its
+    /// name, else by its simple name after those of the classes it is an inner class of.
+    pub fn display_symbol(&self, classes: &Classes<'_>, binary: &str) -> String {
+        let short = classes.display_name(binary, false);
+        let simple = short.rsplit('.').next().unwrap();
+        let clash = |symbol: &Option<String>| symbol.as_deref() != Some(binary);
+        if !self.simplify || self.symbols.get(simple).is_some_and(clash) {
+            return classes.qualified_name(binary);
+        }
+        let mut name = simple.to_owned();
+        let mut class = binary;
+        while let Some((owner, _)) = enclosing_instance(classes, class) {
+            let short = classes.display_name(owner, false);
+            name = format!("{}.{name}", short.rsplit('.').next().unwrap());
+            class = owner;
+        }
+        name
     }
 
     pub fn display(&self, classes: &Classes<'_>, binary: &str) -> String {
@@ -217,6 +242,13 @@ fn enclosing_instance<'a>(classes: &'a Classes<'_>, binary: &str) -> Option<(&'a
         return None;
     }
     Some((class.enclosing.as_deref()?, class.member_name.as_deref()?))
+}
+
+/// Whether a warning names classes by simple name: javac's rich formatter does outside raw
+/// diagnostics unless `formatterOptions` says otherwise.
+pub(crate) fn simplified(classes: &Classes<'_>, raw: bool) -> bool {
+    let formatter = classes.simple_names.as_deref();
+    !raw && formatter.is_none_or(|names| names.borrow().simplify)
 }
 
 pub(crate) struct NameScope<'a> {

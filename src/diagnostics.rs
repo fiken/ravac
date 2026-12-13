@@ -1981,7 +1981,7 @@ pub(crate) fn simple_method_symbol(
             })
     };
     let name = if method.name == "<init>" {
-        names.display(classes, &owner.name)
+        names.display_symbol(classes, &owner.name)
     } else {
         method.name.clone()
     };

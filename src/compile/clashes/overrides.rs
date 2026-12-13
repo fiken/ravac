@@ -58,7 +58,8 @@ impl OverrideProblem {
                 self,
                 Self::Varargs | Self::UncheckedReturn | Self::UncheckedThrows(_)
             );
-        let mut names = crate::diagnostics::names::SimpleNames::new(plain);
+        let simplify = plain && crate::diagnostics::names::simplified(classes, raw);
+        let mut names = crate::diagnostics::names::SimpleNames::new(simplify);
         if plain {
             names.add_method(classes, m.owner, m.method);
             names.add_method(classes, p.owner, p.method);
@@ -90,11 +91,14 @@ impl OverrideProblem {
         };
         let owner = match label {
             Some(label) => label.to_owned(),
-            None if plain && m.owner.anonymous.is_none() => names.display(classes, &m.owner.name),
+            None if plain && m.owner.anonymous.is_some() => {
+                crate::diagnostics::anonymous_class_name(&m.owner.name, false)
+            }
+            None if plain => names.display_symbol(classes, &m.owner.name),
             None => class_label(classes, m.owner, raw),
         };
         let interface = label.is_none() && m.owner.flags & INTERFACE != 0;
-        let other = names.display(classes, &p.owner.name);
+        let other = names.display_symbol(classes, &p.owner.name);
         let name = symbol(m);
         if matches!(self, Self::DefaultObject) {
             return if raw {

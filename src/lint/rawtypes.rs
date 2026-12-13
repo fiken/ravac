@@ -51,7 +51,8 @@ pub(super) fn message(
     let mut generic = false;
     for (depth, class) in path.into_iter().rev().enumerate() {
         let part = if depth == 0 {
-            crate::diagnostics::names::SimpleNames::new(!raw).display(classes, &class.name)
+            let simplify = crate::diagnostics::names::simplified(classes, raw);
+            crate::diagnostics::names::SimpleNames::new(simplify).display(classes, &class.name)
         } else {
             usage.push('.');
             declaration.push('.');

@@ -241,10 +241,14 @@ impl<'a> Options<'a> {
                 .and_then(|s| s.strip_prefix("-XDoptimizeOuterThis="))
             {
                 optimize_outer_this = value == "true";
-            } else if arg == "--diags" || arg.to_str().is_some_and(|s| s.starts_with("--diags=")) {
+            } else if arg == "--diags"
+                || arg.to_str().is_some_and(|s| {
+                    s.starts_with("--diags=") || s.starts_with("-XDdiags.formatterOptions=")
+                })
+            {
                 let options = arg
                     .to_str()
-                    .and_then(|s| s.strip_prefix("--diags="))
+                    .and_then(|s| s.strip_prefix("--diags=").or(s.strip_prefix("-XDdiags.")))
                     .or_else(|| args.next().and_then(|a| a.to_str()))
                     .ok_or(USAGE)?;
                 for option in options.split(';') {

@@ -60,7 +60,8 @@ impl AccessScope {
     ) {
         self.check(classes, owner, method.flags, false, offset, || {
             if !raw {
-                let mut names = crate::diagnostics::names::SimpleNames::new(true);
+                let simplify = crate::diagnostics::names::simplified(classes, raw);
+                let mut names = crate::diagnostics::names::SimpleNames::new(simplify);
                 names.add_method(classes, owner, method);
                 return crate::diagnostics::simple_method_symbol(
                     classes, owner, method, false, &names,
@@ -244,11 +245,12 @@ enum Argument<'a> {
 
 impl Checker<'_> {
     fn warn_symbols(&mut self, key: &'static str, arguments: &[Argument<'_>]) {
-        let mut names = crate::diagnostics::names::SimpleNames::new(true);
+        let simplify = crate::diagnostics::names::simplified(self.classes, false);
+        let mut names = crate::diagnostics::names::SimpleNames::new(simplify);
         for argument in arguments {
             match argument {
                 Argument::Text(_) => {}
-                Argument::Class(class) => names.add_class(self.classes, class),
+                Argument::Class(class) => names.add_symbol(self.classes, class),
                 Argument::Type(ty) => names.add(self.classes, ty),
             }
         }
@@ -261,7 +263,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|argument| match argument {
                     Argument::Text(text) => (*text).to_owned(),
-                    Argument::Class(class) if plain => names.display(self.classes, class),
+                    Argument::Class(class) if plain => names.display_symbol(self.classes, class),
                     Argument::Class(class) => self.classes.qualified_name(class),
                     Argument::Type(ty) => printer.print(ty),
                 })

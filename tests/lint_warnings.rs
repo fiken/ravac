@@ -1175,3 +1175,146 @@ public class R {
         }
     }
 }
+
+#[test]
+fn plain_warnings_tell_symbols_of_one_name_apart() {
+    let listeners = compare_plain(
+        "plain_listeners",
+        &[
+            (
+                "T.java",
+                r#"class Foo { interface Listener { @Deprecated void on(); } }
+class Bar { interface Listener { @Deprecated void on(); } }
+class Adapter { public void on() {} }"#,
+            ),
+            (
+                "C.java",
+                r#"class C extends Adapter implements Foo.Listener, Bar.Listener { }"#,
+            ),
+        ],
+        &["-Xlint:deprecation"],
+    );
+    assert!(listeners.contains("\n2 warnings"), "{listeners}");
+
+    let interfaces = [
+        (
+            "p/I.java",
+            r#"package p;
+public interface I { @Deprecated void on(); java.util.List<String> g(); void v(String... s); }"#,
+        ),
+        (
+            "q/I.java",
+            r#"package q;
+public interface I { @Deprecated void on(); java.util.List<String> g(); void v(String... s); }"#,
+        ),
+        (
+            "Base.java",
+            r#"public class Base {
+    public void on() {}
+    @SuppressWarnings("rawtypes") public java.util.List g() { return null; }
+    public void v(String[] s) {}
+}"#,
+        ),
+        (
+            "C.java",
+            r#"class C extends Base implements p.I, q.I {}"#,
+        ),
+        (
+            "S.java",
+            r#"class S {
+    @SuppressWarnings("rawtypes")
+    Object anonymous() {
+        return new p.I() {
+            public void on() {}
+            public java.util.List g() { return null; }
+            public void v(String[] s) {}
+        };
+    }
+}"#,
+        ),
+    ];
+    let mut flags = vec!["-Xlint:deprecation", "-Xlint:unchecked"];
+    if common::javac_major() < 22 {
+        flags.push("-Xlint:overrides");
+    }
+    for flag in flags {
+        let diagnostics = compare_plain("plain_interfaces", &interfaces, &[flag]);
+        assert!(diagnostics.contains("\n3 warnings"), "{flag}\n{diagnostics}");
+        assert!(diagnostics.contains(" in <anonymous S$1>") || flag.ends_with("deprecation"));
+    }
+
+    let inner = compare_plain(
+        "plain_inner_symbols",
+        &[
+            (
+                "p/A.java",
+                r#"package p;
+public class A {
+    public class Inner {
+        @Deprecated public Inner(q.B.Inner x) {}
+        @Deprecated public void m(q.B.Inner o, Inner i) {}
+        @Deprecated public void n(q.A x) {}
+        @Deprecated public int field;
+    }
+    public static class Nested { public class Deep { @Deprecated public void z(q.A.Nested s) {} } }
+    @Deprecated public void t(Inner a, q.B.Inner b) {}
+    @Deprecated public void u(q.B b, q.B.Inner i) {}
+}"#,
+            ),
+            (
+                "q/A.java",
+                r#"package q;
+public class A { public static class Nested {} }"#,
+            ),
+            (
+                "q/B.java",
+                r#"package q;
+public class B { public class Inner {} }"#,
+            ),
+            (
+                "r/Use.java",
+                r#"package r;
+class Use {
+    void f(p.A a, p.A.Inner i, p.A.Nested.Deep d) {
+        a.new Inner(null);
+        i.m(null, null);
+        i.n(null);
+        i.field = 1;
+        d.z(null);
+        a.t(null, null);
+        a.u(null, null);
+    }
+}"#,
+            ),
+        ],
+        &["-Xlint:deprecation"],
+    );
+    for expected in [
+        "p.A.Inner(B.Inner) in p.A.Inner has",
+        "m(B.Inner,A.Inner) in p.A.Inner has",
+        "n(A) in A.Inner has",
+        "z(Nested) in Nested.Deep has",
+    ] {
+        assert!(inner.contains(expected), "{expected}\n{inner}");
+    }
+}
+
+#[test]
+fn plain_warnings_follow_the_formatter_options() {
+    let source = [(
+        "A.java",
+        r#"class A {
+    sun.misc.Unsafe u;
+    void f() { new java.util.Date(1, 2, 3); Object o = (String) ""; }
+}"#,
+    )];
+    for (option, date) in [
+        ("--diags=formatterOptions=-simpleNames", "java.util.Date(int,int,int) in java.util.Date"),
+        ("-XDdiags.formatterOptions=-simpleNames", "java.util.Date(int,int,int) in java.util.Date"),
+        ("--diags=formatterOptions=simpleNames", "Date(int,int,int) in Date"),
+    ] {
+        let flags = ["-Xlint:deprecation,cast", option];
+        let diagnostics = compare_plain("plain_formatter_options", &source, &flags);
+        assert!(diagnostics.contains(&format!("] {date} has")), "{option}\n{diagnostics}");
+    }
+}
