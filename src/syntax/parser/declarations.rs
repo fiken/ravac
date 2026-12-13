@@ -201,8 +201,7 @@ impl<'a> Parser<'a> {
             flags |= flag;
         }
         let word = self.peek();
-        if word.is_empty() && self.source.compiler_release == 21 {
-            // javac 21 leaves modifiers at the end of the file alone.
+        if word.is_empty() && self.source.eof_ends_modifiers() {
             return Ok(None);
         }
         if self.release == 21

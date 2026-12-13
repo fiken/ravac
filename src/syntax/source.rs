@@ -257,6 +257,11 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
+    /// javac 21 before 21.0.2 leaves modifiers and error tokens at the end of the file alone.
+    pub(super) fn eof_ends_modifiers(&self) -> bool {
+        self.compiler_release == 21 && !crate::versions::jdk21_update(self.compiler_release, 2)
+    }
+
     fn lexical_error_before(&self, lookahead: usize) -> Option<&(usize, usize, LexicalError)> {
         let end = self
             .lexical_errors

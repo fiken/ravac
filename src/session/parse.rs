@@ -139,7 +139,15 @@ impl<'s> Parsed<'s> {
             for (anchor, offset, issue) in &source.lexical_errors {
                 syntax_errors = true;
                 syntax_positions.insert((i, *offset));
-                recover_lexical &= matches!(issue, diagnostics::LexicalError::IllegalDot);
+                // javac keeps these literals; attribution reads them the same way.
+                recover_lexical &= matches!(
+                    issue,
+                    diagnostics::LexicalError::IllegalDot
+                        | diagnostics::LexicalError::Number(
+                            diagnostics::NumberError::Underscore
+                                | diagnostics::NumberError::InvalidHex
+                        )
+                );
                 let (_, _, mut message) = located(i, *offset, issue.message(draw_diagnostics));
                 if track_keys && !draw_diagnostics {
                     message = message.with_raw(&issue.message(true));
@@ -148,6 +156,8 @@ impl<'s> Parsed<'s> {
             }
             let unnamed = !source.unnamed_sites.is_empty();
             let mut reported = HashSet::default();
+            // javac prints the parser's errors in the order it finds them.
+            let mut emitted = 0;
             let lexical: Vec<_> = source.lexical_errors.iter().map(|e| e.1).collect();
             let package_info = path.file_name() == Some(std::ffi::OsStr::new("package-info.java"));
             let package = package_info.then(|| source.package_name()).flatten();
@@ -202,7 +212,13 @@ impl<'s> Parsed<'s> {
                             if track_keys && !draw_diagnostics {
                                 message = message.with_raw(&issue.message(true));
                             }
-                            diagnostics.push((i, anchor, message));
+                            let order = if has_lexical_errors && !issue.semantic() {
+                                emitted = anchor.max(emitted);
+                                emitted
+                            } else {
+                                anchor
+                            };
+                            diagnostics.push((i, order, message));
                         },
                     )
                     .map(|mut group| {

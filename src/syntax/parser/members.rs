@@ -136,10 +136,9 @@ impl<'a> Parser<'a> {
             if no_body || self.take("}") {
                 break;
             }
-            // javac 21 also stops at the end of the file after modifiers or an error token.
             if unnamed
                 && self.peek().is_empty()
-                && (self.pos + 2 == self.words.len() || self.source.compiler_release == 21)
+                && (self.pos + 2 == self.words.len() || self.source.eof_ends_modifiers())
             {
                 self.pos = self.words.len() - 1;
                 break;
@@ -246,7 +245,7 @@ impl<'a> Parser<'a> {
                 flags |= flag;
                 self.pos += 1;
             }
-            if unnamed && self.peek().is_empty() && self.source.compiler_release == 21 {
+            if unnamed && self.peek().is_empty() && self.source.eof_ends_modifiers() {
                 continue;
             }
             // javac reports uses in declaration annotations after the signature

@@ -798,3 +798,29 @@ fn members_of_an_implicit_class_meet_the_end_of_the_file() {
         compare_each("implicit-end", &[("H.java".into(), source.into())], flags, &[]);
     }
 }
+
+#[test]
+fn modifiers_at_the_end_of_the_file_follow_the_javac_update() {
+    // javac reports these from 21.0.2 on.
+    for source in ["class T {}\npublic", "class T {}\n@Deprecated\n", "class T {}\n#"] {
+        compare_each("eof-modifiers", &[("T.java".into(), source.into())], &[], &[]);
+    }
+}
+
+#[test]
+fn parser_errors_keep_their_order_beside_scanner_errors() {
+    for source in [
+        "class A {\n  int a = 1_;\n  void f() { g(1 x-); }\n}\n",
+        "class A {\n  int a = 1 #;\n  void f() { g(1 x-); }\n}\n",
+    ] {
+        compare_each("scanner-order", &[("A.java".into(), source.into())], &[], &[]);
+    }
+}
+
+#[test]
+fn literals_javac_keeps_reach_attribution_under_should_stop() {
+    for source in ["class A { void f() { g(1_); } }\n", "class A { int a = 0x; String s = 1; }\n"] {
+        let flags = &["-XDshould-stop.at=FLOW"];
+        compare_each("literal-recovery", &[("A.java".into(), source.into())], flags, &[]);
+    }
+}
