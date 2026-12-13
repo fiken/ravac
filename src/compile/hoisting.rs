@@ -607,12 +607,55 @@ impl<'a, 'p> Context<'a, 'p> {
         if !declares {
             return Ok(None);
         }
-        self.boolean_value(expr)?;
+        let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
+        self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
+        let jumps = vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)];
+        if when_true {
+            std::mem::swap(&mut self.finals, &mut taken);
+        }
         Ok(Some(ConditionBranch {
-            jumps: vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
-            taken: self.finals.clone(),
-            primitive_boolean: true,
+            jumps,
+            taken,
+            primitive_boolean: ty == Type::Boolean,
         }))
+    }
+
+    /// Compiles a value and returns the state when it is false. `finals` becomes the one when it
+    /// is true.
+    pub(super) fn value_outcomes(
+        &mut self,
+        expr: &Expr,
+        value: impl FnOnce(&mut Self) -> Result<Type>,
+    ) -> Result<(Type, FinalAssignments)> {
+        let root = match expr {
+            Expr::Conditional(condition, ..) => condition,
+            _ => expr,
+        };
+        let request = (std::ptr::from_ref(root) as usize, None);
+        let outer = self.false_outcome.replace(request);
+        let ty = value(self);
+        let outcome = std::mem::replace(&mut self.false_outcome, outer);
+        let ty = ty?;
+        let constant = match self.constant(expr)? {
+            Some(crate::constant::Constant::Bool(value)) => Some(value),
+            _ => None,
+        };
+        let mut no = match outcome {
+            Some((_, Some(no))) if constant.is_none() => no,
+            _ => self.enter_condition_arm(constant, false),
+        };
+        if ty != Type::Boolean {
+            self.finals.merge(no);
+            no = self.finals.clone();
+        }
+        Ok((ty, no))
+    }
+
+    /// Where `value_outcomes` wants the state when the value of `root` is false.
+    pub(super) fn false_outcome(&mut self, root: &Expr) -> Option<&mut Option<FinalAssignments>> {
+        let root = std::ptr::from_ref(root) as usize;
+        let (_, outcome) = self.false_outcome.as_mut().filter(|(at, _)| *at == root)?;
+        Some(outcome)
     }
 
     /// Renames case locals from `start` so they keep their slots until the switch ends. Hoisted

@@ -767,6 +767,8 @@ struct Context<'a, 'p> {
     lower_condition: bool,
     /// The next condition is a `?:` condition, which javac's `Lower` folds like an `if` one.
     lower_conditional: bool,
+    /// The value whose state when false is wanted, and that state.
+    false_outcome: Option<(usize, Option<FinalAssignments>)>,
     /// Checks the receiver of a constant field read by simple name without using it, as javac's
     /// `Gen.genExpr` loads only the value.
     constant_receiver: bool,
@@ -895,6 +897,7 @@ impl<'a, 'p> Context<'a, 'p> {
             dead_code: false,
             lower_condition: false,
             lower_conditional: false,
+            false_outcome: None,
             constant_receiver: false,
             early_lambda: false,
             discarded_catch: false,
@@ -2567,11 +2570,21 @@ impl<'a, 'p> Context<'a, 'p> {
         };
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
+        let split = self.false_outcome(condition).is_some();
+        let (mut yes_false, mut no_false) = (None, None);
         let (left, mut left_code) = self.arm_code(yes, dropped == Some(true), 0, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
-                s.deferring_read(yes, |s| s.conditional_arm(yes, context))
+                s.deferring_read(yes, |s| {
+                    if split {
+                        let (ty, state) =
+                            s.value_outcomes(yes, |s| s.conditional_arm(yes, context))?;
+                        yes_false = Some(state);
+                        return Ok(ty);
+                    }
+                    s.conditional_arm(yes, context)
+                })
             });
             s.truncate_locals(scope);
             left
@@ -2582,7 +2595,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let lambdas = self.pool.lambda_mark();
         let left = left?;
         let left_erased = self.take_erased_read(yes);
-        let yes_state = std::mem::replace(&mut self.finals, before);
+        let mut yes_state = std::mem::replace(&mut self.finals, before);
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
         let (right, mut right_code) = self.arm_code(no, dropped == Some(false), ahead, |s| {
@@ -2593,7 +2606,15 @@ impl<'a, 'p> Context<'a, 'p> {
             s.source_line(offsets.map(|o| o.arms[usize::from(!reverse)].start));
             s.push_outcome_bindings(&false_bindings, true);
             let right = s.scoped(scope, |s| {
-                s.deferring_read(no, |s| s.conditional_arm(no, context))
+                s.deferring_read(no, |s| {
+                    if split {
+                        let (ty, state) =
+                            s.value_outcomes(no, |s| s.conditional_arm(no, context))?;
+                        no_false = Some(state);
+                        return Ok(ty);
+                    }
+                    s.conditional_arm(no, context)
+                })
             });
             s.truncate_locals(scope);
             right
@@ -2602,6 +2623,15 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let right = right?;
+        if let (Some(yes_false), Some(mut no_false)) = (yes_false, no_false) {
+            if left == Type::Boolean && right == Type::Boolean {
+                no_false.merge(yes_false);
+                *self.false_outcome(condition).unwrap() = Some(no_false);
+            } else {
+                yes_state.merge(yes_false);
+                self.finals.merge(no_false);
+            }
+        }
         let context = match context {
             ConditionalContext::Applicability(target) => ConditionalContext::Argument(target),
             _ => context,
@@ -8826,7 +8856,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let scoped_start = self.scoped_locals.len();
         let taken = false;
         let branch = self.condition_jumps(expr, taken)?;
-        self.finals.merge(branch.taken);
+        if let Some(outcome) = self.false_outcome(expr) {
+            *outcome = Some(branch.taken);
+        } else {
+            self.finals.merge(branch.taken);
+        }
         self.code.op(if taken { 0x03 } else { 0x04 }, 1);
         let end = self.code.jump(0xa7, -1);
         self.finish_scoped_locals(scoped_start)?;

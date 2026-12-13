@@ -970,6 +970,75 @@ fn assigned_operands_keep_the_type_of_their_value_below_branches() {
 }
 
 #[test]
+fn yielded_conditions_load_their_value_like_javac() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object a, Object b) {}
+            static boolean f(Object o, int i, boolean b) {
+                return switch (i) {
+                    case 0 -> b;
+                    case 1 -> { yield (o instanceof String s) & b; }
+                    case 2 -> { yield (o instanceof String s) ^ (o instanceof P(String t, var u)); }
+                    case 3 -> { yield b | (o instanceof P(var t, Integer u)); }
+                    case 4 -> { yield o instanceof String s ? s.isEmpty() : b; }
+                    case 5 -> { yield !(o instanceof P(String s, var t) ? b : i > 2); }
+                    default -> { yield o instanceof String s && s.length() > 1; }
+                } ? b : !b;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { "", "abc", 1, new P("", 1), new P(1, "") })
+                    for (int i = 0; i < 7; i++)
+                        System.out.print(f(o, i, true) + " " + f(o, i, false) + ", ");
+            }
+        }"#;
+    compare_program("pattern-yielded-values", src);
+    let [ours, reference] = compiled_by_both("pattern-yielded-values-code", src, |classes| {
+        instructions(classes, "demo.Main")
+    });
+    assert_eq!(ours, reference);
+}
+
+#[test]
+fn yielded_conditions_assign_variables_per_outcome() {
+    let src = r#"package demo;
+        public class Main {
+            static int f(Object o, int i, boolean b) {
+                int x;
+                if (switch (i) { default -> { yield o instanceof String s && (x = s.length()) > 0; } }) return x;
+                if (!switch (i) { default -> { yield !(o instanceof Integer n) || (x = n) > 0; } }) return x;
+                if (switch (i) { default -> { yield o instanceof String s ? b && (x = i) > 1 : false; } }) return x;
+                if (switch (i) { default -> { yield o instanceof Long l ? b ? (x = i) > 0 : false : (x = 7) < i; } }) return x;
+                if (switch (i) { default -> { yield true && (o instanceof Long l && (x = 9) > i); } }) return x;
+                final int y;
+                if (switch (i) { default -> { yield o instanceof Long l && (y = i) > 1; } }) return y;
+                return -1;
+            }
+        }"#;
+    // The JVM rejects javac's code too, which forgets the assignments where it loads the value.
+    let [ours, reference] = compiled_by_both("pattern-yielded-assignments", src, |classes| {
+        instructions(classes, "demo.Main")
+    });
+    assert_eq!(ours, reference);
+    compare_diagnostics(
+        "pattern-yielded-assignment-errors",
+        &[(
+            "X.java",
+            r#"class X {
+    void f(Object o, int i, boolean b, Boolean w) {
+        int x;
+        if (switch (i) { default -> { yield o instanceof String s ? (x = 1) > 0 : w; } }) System.out.println(x);
+        int y;
+        if (switch (i) { default -> { yield o instanceof String s ? b || (y = 1) > 0 : false; } }) System.out.println(y);
+        int z;
+        if (switch (i) { default -> { yield o instanceof String s && (z = 1) > 0; } }) {} else System.out.println(z);
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {
