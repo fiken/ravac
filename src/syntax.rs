@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn captures_print_without_addresses() {
         let capture = |site, pass| {
-            Type::Capture(Box::new(CapturedType {
+            Type::Capture(std::rc::Rc::new(CapturedType {
                 pass,
                 owner: "java/util/List".into(),
                 site,

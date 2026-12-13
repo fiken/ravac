@@ -1285,3 +1285,154 @@ fn annotated_pattern_before_an_elided_jump_matches_javac() {
         }"#,
     );
 }
+
+#[test]
+fn exhaustiveness_counts_permitted_subtypes_with_recursive_bounds() {
+    compare_diagnostics(
+        "switch-exhaustive-recursive-bounds",
+        &[("Z.java", r#"import java.util.List;
+public class Z {
+    sealed interface I<T> permits A, C, E {}
+    record A<T>(T t) implements I<T> {}
+    record C<T extends Comparable<T>>(T t) implements I<T> {}
+    record E<X extends Enum<X>>(X e) implements I<X> {}
+    static String missing(I<? extends Enum<?>> i) {
+        return switch (i) { case A<?> a -> "A"; case C<?> c -> "C"; };
+    }
+    static String covered(I<? extends Enum<?>> i) {
+        return switch (i) { case A<?> a -> "A"; case C<?> c -> "C"; case E<?> e -> "E"; };
+    }
+    static int bound(I<? extends CharSequence> i) {
+        return switch (i) { case A<? extends CharSequence>(var a) -> 1; case C<? extends CharSequence>(var c) -> 2; case E<?> e -> 3; };
+    }
+}
+"#)],
+        &[],
+    );
+}
+
+#[test]
+fn exhaustiveness_fits_generic_permitted_subtypes_to_the_selector() {
+    compare_diagnostics(
+        "switch-exhaustive-generic-sealed",
+        &[(
+            "X.java",
+            r#"import java.util.List;
+public class X {
+    static boolean flag;
+    sealed interface J<T> permits JA, JN, JS, JE {}
+    record JA<T>(T t) implements J<T> {}
+    record JN<T extends Number>(T t) implements J<T> {}
+    static final class JS implements J<String> {}
+    record JE<T, U>(T t, U u) implements J<T> {}
+    sealed interface K<T, U> permits KA, KS, KD, KP {}
+    record KA<T, U>(T t, U u) implements K<T, U> {}
+    record KS<T, U>(T t, U u) implements K<U, T> {}
+    record KD<T>(T t) implements K<T, T> {}
+    record KP<T>(T t) implements K<T, String> {}
+    sealed interface L<T> permits LA, LM {}
+    record LA<T>(T t) implements L<T> {}
+    sealed interface LM<T> extends L<T> permits L1, L2 {}
+    record L1<T>(T t) implements LM<T> {}
+    record L2<T extends Number>(T t) implements LM<T> {}
+    sealed static abstract class P<T> permits PA, PN {}
+    static final class PA<T> extends P<T> {}
+    static final class PN<T extends Number> extends P<T> {}
+    sealed interface Q<T> permits QA, QR, QW {}
+    record QA<T>(T t) implements Q<T> {}
+    record QR<T>(T t) implements Q {}
+    record QW<T extends Number>(T t) implements Q<List<T>> {}
+    record R<T>(J<T> j, int n) {}
+    sealed interface V<T> permits VA, VR, VN {}
+    record VA<T>(T t) implements V<T> {}
+    record VR<T>(T t) implements V<T>, Runnable { public void run() {} }
+    record VN<T extends Number>(T t) implements V<T>, Runnable { public void run() {} }
+
+    static int fixed(J<Integer> j) {
+        return switch (j) { case JA<Integer> a -> 1; case JN<Integer> n -> 2; case JE<Integer, ?> e -> 3; };
+    }
+    static int bound(J<String> j) {
+        return switch (j) { case JA<String> a -> 1; case JS s -> 2; case JE<String, ?> e -> 3; };
+    }
+    static int boundMissing(J<String> j) {
+        return switch (j) { case JA<String> a -> 1; case JE<String, ?> e -> 3; };
+    }
+    static int guarded(J<String> j) {
+        return switch (j) { case JA<String> a -> 1; case JS s when flag -> 2; case JE<String, ?> e -> 3; };
+    }
+    static <X extends Number> int variable(J<X> j) {
+        return switch (j) { case JA<X> a -> 1; case JN<X> n -> 2; case JE<X, ?> e -> 3; };
+    }
+    static <X> int unbounded(J<X> j) {
+        return switch (j) { case JA<X> a -> 1; case JE<X, ?> e -> 3; };
+    }
+    static <X extends CharSequence> int other(J<X> j) {
+        return switch (j) { case JA<X> a -> 1; case JS s -> 2; case JE<X, ?> e -> 3; };
+    }
+    static int wildcard(J<?> j) {
+        return switch (j) { case JA<?> a -> 1; case JN<?> n -> 2; case JE<?, ?> e -> 3; };
+    }
+    static int upper(J<? extends Number> j) {
+        return switch (j) { case JA<? extends Number> a -> 1; case JN<?> n -> 2; case JE<? extends Number, ?> e -> 3; };
+    }
+    static int lower(J<? super Integer> j) {
+        return switch (j) { case JA<? super Integer> a -> 1; case JN<?> n -> 2; case JE<? super Integer, ?> e -> 3; };
+    }
+    static int raw(J j) {
+        int r = 0;
+        switch (j) { case JA a -> r = 1; case JN n -> r = 2; case JE e -> r = 3; }
+        return r;
+    }
+    static <Z extends V<String> & Runnable> int intersection(Z v) {
+        return switch (v) { case VR r -> 1; };
+    }
+    static <Z extends V<Integer> & Runnable> int intersectionMissing(Z v) {
+        return switch (v) { case VR r -> 1; };
+    }
+    static int swapped(K<Integer, String> k) {
+        return switch (k) { case KA<Integer, String> a -> 1; case KS<String, Integer> s -> 2; case KP<Integer> p -> 3; };
+    }
+    static int same(K<String, String> k) {
+        return switch (k) { case KA<String, String> a -> 1; case KS<String, String> s -> 2; case KP<String> p -> 3; };
+    }
+    static int partial(K<Integer, Integer> k) {
+        switch (k) { case KA<Integer, Integer> a -> { return 1; } case KS<Integer, Integer> s -> { return 2; } case KD<Integer> d -> { return 3; } }
+    }
+    static <X> int repeated(K<X, X> k) {
+        return switch (k) { case KA<X, X> a -> 1; case KS<X, X> s -> 2; case KD<X> d -> 3; };
+    }
+    static int nested(L<String> l) {
+        return switch (l) { case LA<String> a -> 1; case L1<String> b -> 2; };
+    }
+    static int nestedMissing(L<Integer> l) {
+        return switch (l) { case LA<Integer> a -> 1; case L1<Integer> b -> 2; };
+    }
+    static int abstractClass(P<String> p) {
+        return switch (p) { case PA<String> a -> 1; };
+    }
+    static int abstractClassMissing(P<Integer> p) {
+        int r = 0;
+        switch (p) { case PA<Integer> a -> r = 1; }
+        return r;
+    }
+    static int rawSupertype(Q<String> q) {
+        return switch (q) { case QA<String> a -> 1; };
+    }
+    static int wrapped(Q<List<Integer>> q) {
+        return switch (q) { case QA<List<Integer>> a -> 1; };
+    }
+    static int component(R<String> r) {
+        return switch (r) { case R(JA<String> a, int n) -> 1; case R(JS s, int n) -> 2; case R(JE<String, ?> e, int n) -> 3; };
+    }
+    static int componentMissing(R<String> r) {
+        return switch (r) { case R(JA<String> a, int n) -> 1; case R(JE<String, ?> e, int n) -> 3; };
+    }
+    static int componentOther(R<Integer> r) {
+        return switch (r) { case R(JA(var t), var n) -> 1; case R(JN(var t), var n) -> 2; case R(JE(var t, var u), var n) -> 3; };
+    }
+}
+"#,
+        )],
+        &[],
+    );
+}

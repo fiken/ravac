@@ -4812,9 +4812,13 @@ impl<'a> Context<'a, '_> {
                 )?;
                 cast_site = offset;
             }
+            let read = self.code.stack_type(&owner_type);
             let capture = self
                 .cast_intersection_receiver(&owner_type, method.qualifier, Some(cast_site))?
-                .unwrap_or(owner_type);
+                .unwrap_or(match owner_type {
+                    Type::Capture(_) | Type::Intersection(_) => read,
+                    _ => owner_type,
+                });
             // Whether javac 25's `TransTypes` makes the reference a lambda, before `Lower`.
             let early_lambda = self.classes.compiler_level >= 24
                 && (expand

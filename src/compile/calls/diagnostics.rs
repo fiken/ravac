@@ -35,6 +35,7 @@ impl Argument<'_> {
 fn speculative_captures(ty: &mut Type) {
     match ty {
         Type::Capture(c) => {
+            let c = std::rc::Rc::make_mut(c);
             c.pass = crate::syntax::CapturePass::Speculative;
             speculative_captures(&mut c.upper);
             speculative_captures(&mut c.wildcard);
@@ -361,9 +362,7 @@ impl Context<'_, '_> {
         fn rename(ty: &mut Type, chain: &[CapturedType], site: CaptureSite) {
             match ty {
                 Type::Capture(c) if chain.contains(c) => {
-                    let mut fresh = (**c).clone();
-                    fresh.site = site;
-                    *c = Box::new(fresh);
+                    std::rc::Rc::make_mut(c).site = site;
                 }
                 Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => rename(t, chain, site),
                 Type::Parameterized(_, args) | Type::Intersection(args) => {
@@ -1660,13 +1659,11 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(true);
         }
-        let ty = ty.cloned().unwrap_or_else(|| {
-            if receiver.is_some() {
-                Type::Object(owner.name.clone().into())
-            } else {
-                self.class.declaration_type()
-            }
-        });
+        let ty = match ty {
+            Some(ty) => types::printed_receiver(ty).into_owned(),
+            None if receiver.is_some() => Type::Object(owner.name.clone().into()),
+            None => self.class.declaration_type(),
+        };
         let (location_type, variable) = match receiver {
             Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => (None, None),
             Some(

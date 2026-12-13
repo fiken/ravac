@@ -346,6 +346,23 @@ fn as_sub_quantified(
     class: &Class,
     rewrite: bool,
 ) -> Result<Option<Vec<Type>>> {
+    let variables = if rewrite {
+        CastVariables::Rewrite
+    } else {
+        CastVariables::Preserve
+    };
+    let high = cast_projection(ty, true, variables);
+    // javac needs `asSub` of the low form too, which differs for a lower-bounded argument.
+    if let Some(low) = cast_projection(ty, false, variables)
+        && Some(&low) != high.as_ref()
+        && as_sub_form(classes, &low, class)?.is_none()
+    {
+        return Ok(None);
+    }
+    as_sub_form(classes, &high.unwrap_or_else(|| ty.clone()), class)
+}
+
+fn as_sub_form(classes: &Classes<'_>, ty: &Type, class: &Class) -> Result<Option<Vec<Type>>> {
     fn upper(t: &Type) -> Type {
         match t {
             Type::Extends(b) => (**b).clone(),
@@ -407,12 +424,6 @@ fn as_sub_quantified(
             _ => true,
         })
     }
-    let variables = if rewrite {
-        CastVariables::Rewrite
-    } else {
-        CastVariables::Preserve
-    };
-    let ty = cast_projection(ty, true, variables).unwrap_or_else(|| ty.clone());
     let Some(name) = ty.class_name() else {
         return Ok(None);
     };
@@ -432,14 +443,14 @@ fn as_sub_quantified(
         return Ok(None);
     };
     let mut vars = vec![None; formals.len()];
-    if !adapt(classes, &base, &ty, &mut vars)? {
+    if !adapt(classes, &base, ty, &mut vars)? {
         return Ok(None);
     }
     let res = crate::syntax::map_variables(&declared, &|n, _| {
         let i: usize = n.strip_prefix("#sub.")?.parse().ok()?;
         vars.get(i)?.clone()
     });
-    if !assignable(classes, &res, &ty)? {
+    if !assignable(classes, &res, ty)? {
         return Ok(None);
     }
     Ok(Some(
@@ -500,15 +511,25 @@ pub(crate) fn compatible_cast_arguments(
                 projected = as_sub_quantified(classes, sup, class, true)?;
             }
             let params = all_params(sub);
-            if let Some(projected) = projected
+            if let Some(projected) = &projected
                 && projected.len() == params.len()
             {
-                for (a, b) in params.into_iter().zip(&projected) {
+                for (a, b) in params.into_iter().zip(projected) {
                     if !cast_arguments_overlap(classes, a, b, active)? {
                         return Ok(false);
                     }
                 }
                 return Ok(true);
+            } else if projected.is_none()
+                && let (Type::Parameterized(..), Type::Parameterized(sup_name, sup_args)) =
+                    (sub, sup)
+                && !has_wildcard(sup_args)
+                && !sup_args.iter().any(|arg| matches!(arg, Type::Capture(_)))
+                && matches!(as_super(classes, sub, sup_name)?, Some(Type::Parameterized(..)))
+            {
+                // Without `asSub`, javac is left with unchecked subtyping, which needs a raw
+                // supertype here. Wildcard arguments are not projected the way javac does.
+                return Ok(false);
             }
         }
     }

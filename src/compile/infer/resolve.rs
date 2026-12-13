@@ -74,8 +74,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 continue;
             }
             let mut capture = c.clone();
-            capture.upper = upper;
-            capture.wildcard = wildcard;
+            let fresh = std::rc::Rc::make_mut(&mut capture);
+            fresh.upper = upper;
+            fresh.wildcard = wildcard;
             let capture = Type::Capture(capture);
             let mismatch = self
                 .vars
@@ -162,7 +163,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !proper(&upper) || !proper(&wildcard) {
                 return None;
             }
-            let captured = Type::Capture(Box::new(CapturedType {
+            let captured = Type::Capture(std::rc::Rc::new(CapturedType {
                 pass: c.pass,
                 upper: upper.clone(),
                 wildcard,
@@ -221,6 +222,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 .find(|t| lower.iter().all(|o| self.assignable(o, t)))
             {
                 return Some(top.clone());
+            }
+            // javac's `MethodResultInfo` gives a captured argument's upper bound as lower bound.
+            let mut bounds = lower.iter().map(|mut t| {
+                while let Type::Capture(c) = t {
+                    t = &c.upper;
+                }
+                t
+            });
+            let first = bounds.next().unwrap();
+            if bounds.all(|t| t == first) {
+                return Some(first.clone());
             }
             return types::common_reference_type(self.classes, &lower);
         }

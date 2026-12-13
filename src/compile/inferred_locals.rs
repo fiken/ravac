@@ -53,12 +53,12 @@ impl Context<'_, '_> {
                     Type::Null => Some("local.cant.infer.null"),
                     Type::Void => Some("local.cant.infer.void"),
                     _ => {
-                        let local = ty.upward_projection().map_or(ty, |projected| {
-                            // A standalone initializer has no target to constrain remaining evidence variables.
-                            crate::syntax::map_variables(&projected, &|name, upper| {
-                                name.starts_with('#').then(|| upper.clone())
-                            })
-                        });
+                        let ty = self.captured_value(ty, expr);
+                        // A standalone initializer has no target to constrain remaining evidence variables.
+                        let local = crate::syntax::map_variables(
+                            &types::upward(self.classes, ty),
+                            &|name, upper| name.starts_with('#').then(|| upper.clone()),
+                        );
                         return Ok((local, false));
                     }
                 };
@@ -76,6 +76,18 @@ impl Context<'_, '_> {
         self.cant_infer(local.name_offset, &local.name, reason)?;
         self.code.op(0x01, 1);
         Ok((erroneous_local(), true))
+    }
+
+    /// javac's type of `expr` as a value of type `ty`.
+    pub(super) fn captured_value(&self, ty: Type, expr: &Expr) -> Type {
+        match (expr, &ty) {
+            // Their arms are captured instead.
+            (Expr::Conditional(..) | Expr::Switch(_), _) => ty,
+            (_, Type::Parameterized(..) | Type::Member(..)) => {
+                types::capture_value(self.classes, ty, expr)
+            }
+            _ => ty,
+        }
     }
 
     pub(super) fn cant_infer(&mut self, offset: usize, name: &str, reason: &str) -> Result<()> {

@@ -953,11 +953,17 @@ impl Context<'_, '_> {
                                 self.check_primitive_pattern_feature(at, false);
                             }
                             let error = if target.reference() || primitive {
-                                self.pattern_cast_error(ty, target, false)?
+                                let source =
+                                    types::capture_conversion(self.classes, ty.clone(), selector);
+                                self.pattern_cast_error(&source, target, false)?
                             } else {
                                 None
                             };
                             let misses = if let Some(error) = error {
+                                if target.reference() {
+                                    let site = TypeUseSite::At(local.name_offset);
+                                    self.check_declared_type(target, Some(site))?;
+                                }
                                 self.pattern_error(*pos, error)?;
                                 if local.name != "_" {
                                     if !primitive {
@@ -2769,6 +2775,9 @@ impl Context<'_, '_> {
         };
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
+        let read = ty
+            .intersection_bounds()
+            .map(|_| self.code.stack_type(&ty).descriptor());
         let outer_string_result = std::mem::replace(&mut self.string_switch_result, deferred);
         let outer_string_declared = self.string_switch_declared.take();
         let erroneous = self.failed_since(&ty, failed);
@@ -2942,7 +2951,7 @@ impl Context<'_, '_> {
             let (method, descriptor) = match enum_selector {
                 Some(_) => ("enumSwitch", ty.erased().descriptor()),
                 None if self.classes.compiler_level >= 23 && self.classes.target_level >= 23 => {
-                    ("typeSwitch", ty.erased().descriptor())
+                    ("typeSwitch", read.unwrap_or_else(|| ty.erased().descriptor()))
                 }
                 None => ("typeSwitch", "Ljava/lang/Object;".into()),
             };
