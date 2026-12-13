@@ -479,16 +479,9 @@ fn hand_written_archives_are_accepted_and_rejected_like_javac() {
         };
         let reference = compile(jdk("javac"));
         let file = format!("{jar}(/lib/Choice.class)");
-        let cause = reference
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("unable to access file: "))
-            .unwrap_or_else(|| panic!("{jar}: {reference}"));
         assert!(reference.contains(&file), "{jar}: {reference}");
-        let ours = compile(ravac());
-        assert!(
-            ours.contains(&format!("{file}: unable to access file: {cause}")),
-            "{jar}: {ours}"
-        );
+        assert!(reference.contains("unable to access file: "), "{jar}: {reference}");
+        assert_eq!(compile(ravac()), reference, "{jar}");
     }
 }
 
@@ -750,4 +743,202 @@ fn a_broken_archive_precedes_discovered_processors() {
         assert_eq!(ours, compile(jdk("javac")), "{variable} {paths}");
         assert!(ours.1.starts_with("error: error reading broken.jar; "), "{}", ours.1);
     }
+}
+
+/// Changes a path in a workspace and changes it back, also when the test fails.
+struct Damaged {
+    path: std::path::PathBuf,
+    /// Permissions to restore, or `None` for a path replaced by a symbolic link.
+    mode: Option<fs::Permissions>,
+}
+
+impl Damaged {
+    fn mode(path: std::path::PathBuf, mode: u32) -> Self {
+        let before = fs::metadata(&path).unwrap().permissions();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(&path, mode).unwrap();
+        Self { path, mode: Some(before) }
+    }
+
+    fn link(path: std::path::PathBuf, target: &str) -> Self {
+        if path.exists() {
+            fs::rename(&path, path.with_extension("saved")).unwrap();
+        }
+        std::os::unix::fs::symlink(target, &path).unwrap();
+        Self { path, mode: None }
+    }
+}
+
+impl Drop for Damaged {
+    fn drop(&mut self) {
+        match self.mode.take() {
+            Some(mode) => drop(fs::set_permissions(&self.path, mode)),
+            None => {
+                let _ = fs::remove_file(&self.path);
+                let _ = fs::rename(self.path.with_extension("saved"), &self.path);
+            }
+        }
+    }
+}
+
+/// A directory that cannot be listed holds nothing. A file that cannot be read is an error only
+/// when a class needs it.
+#[test]
+fn unreadable_files_and_directories_are_treated_like_in_javac() {
+    let w = Workspace::new("classpath-permissions");
+    for (file, text) in [
+        ("src/p/A.java", "package p; public class A {}"),
+        ("src/p/q/B.java", "package p.q; public class B {}"),
+        ("module/module-info.java", "module lib { exports p; }"),
+        ("Plain.java", "class Plain { java.util.List<String> a; }"),
+        ("Star.java", "import p.*; class Star {}"),
+        ("Use.java", "class Use { p.A a; }"),
+        ("Nested.java", "class Nested { p.q.B b; }"),
+        ("named/module-info.java", "module named {}"),
+    ] {
+        let file = w.0.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let sources = ["src/p/A.java", "src/p/q/B.java"];
+    for out in ["cls", "good"] {
+        success(jdk("javac").current_dir(&w.0).args(["-d", out]).args(sources));
+    }
+    let module = ["-d", "mods/lib", "module/module-info.java"];
+    success(jdk("javac").current_dir(&w.0).args(module).args(sources));
+    fs::create_dir_all(w.0.join("target/p")).unwrap();
+    fs::write(w.0.join("target/module-info.class"), "").unwrap();
+    fs::write(w.0.join("target/Plain.class"), "").unwrap();
+    fs::create_dir(w.0.join("archives")).unwrap();
+    fs::write(w.0.join("archives/lib.jar"), hand_written(&[stored("x.txt", b"")])).unwrap();
+    {
+        let _hidden = Damaged::mode(w.0.join("Plain.java"), 0);
+        if fs::read(w.0.join("Plain.java")).is_ok() {
+            eprintln!("skipped: permissions do not apply to this user");
+            return;
+        }
+    }
+
+    let compile = |mut compiler: std::process::Command, args: &[&str]| {
+        compiler.current_dir(&w.0).env_remove("CLASSPATH");
+        let out = compiler.args(["-d", "out"]).args(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    // `bench/cargo_test.py` replays javac when the files and arguments are the same. It sees
+    // neither permissions nor links, so the arguments name the change.
+    let javac = |change: &str| {
+        let mut javac = jdk("javac");
+        javac.arg(format!("-J-Dravac.change={change}"));
+        javac
+    };
+    let check = |change: &str, args: &[&str], code: i32| {
+        let ours = compile(ravac(), args);
+        assert_eq!(ours, compile(javac(change), args), "{change}: {args:?}");
+        assert_eq!(ours.0, Some(code), "{change}: {args:?}: {}", ours.1);
+    };
+    // The exit codes are for programs that need `p` and `p.q`.
+    let changes = [
+        ("", 0, "", [1, 1]),
+        ("", 0o111, "", [0, 0]),
+        ("", 0o444, "", [1, 1]),
+        ("/p", 0, "", [1, 1]),
+        ("/p", 0o111, "", [1, 0]),
+        ("/p", 0, "nowhere", [1, 1]),
+        ("/p", 0, "p", [1, 1]),
+        ("/p/q", 0, "", [0, 1]),
+        ("/p/A", 0, "", [1, 0]),
+        ("/p/A", 0, "nowhere", [1, 0]),
+        ("/p/A", 0, "itself", [1, 0]),
+        ("/p/A", 0, "q", [1, 0]),
+    ];
+    for (option, root, kind) in [("-cp", "cls", "class"), ("-sourcepath", "src", "java")] {
+        for (path, mode, target, [code, nested]) in changes {
+            let file = path.ends_with('A');
+            let name = match file {
+                true => format!("{root}{path}.{kind}"),
+                false => format!("{root}{path}"),
+            };
+            let target = match target {
+                "itself" => format!("A.{kind}"),
+                _ => target.to_owned(),
+            };
+            let _damaged = match target.is_empty() {
+                true => Damaged::mode(w.0.join(&name), mode),
+                false => Damaged::link(w.0.join(&name), &target),
+            };
+            let change = format!("{name},{mode:o},{target}");
+            let paths = [option, root, "-implicit:none", "-Xlint:path"];
+            for (programs, code) in [
+                (&["Plain.java"][..], 0),
+                (&["Star.java", "Use.java"], code),
+                (&["Nested.java"], nested),
+            ] {
+                let args = [&paths, programs].concat();
+                if kind == "java" && file && code == 1 && target != "q" {
+                    // javac crashes after the error.
+                    let ours = compile(ravac(), &args);
+                    let reference = compile(javac(&change), &args);
+                    assert_eq!(ours.0, Some(1), "{change}");
+                    assert!(ours.1.ends_with("\n1 error\n"), "{change}: {}", ours.1);
+                    assert!(reference.1.starts_with(&ours.1), "{reference:?}\n{ours:?}");
+                } else {
+                    check(&change, &args, code);
+                }
+            }
+            // Another root provides the class. The first file found counts, readable or not.
+            let both = format!("{root}:good");
+            if kind == "class" {
+                let found = file && target != "q";
+                check(&change, &["-cp", &both, "Use.java"], found.into());
+            }
+        }
+    }
+    // The readable one of a class file and a source file is the newer one.
+    for damaged in ["cls/p/A.class", "src/p/A.java"] {
+        let _damaged = Damaged::link(w.0.join(damaged), "nowhere");
+        let paths = ["-cp", "cls", "-sourcepath", "src", "-implicit:none"];
+        check(damaged, &[&paths[..], &["Use.java"]].concat(), 0);
+    }
+    // The module path.
+    for (path, mode, direct, parent) in [
+        ("mods/lib", 0, 1, 0),
+        ("mods/lib", 0o111, 1, 0),
+        ("mods/lib", 0o444, 1, 0),
+        ("mods/lib/module-info.class", 0, 1, 0),
+        ("mods/lib/p", 0, 0, 0),
+        ("mods", 0, 0, 1),
+        ("mods", 0o111, 0, 1),
+    ] {
+        let _damaged = Damaged::mode(w.0.join(path), mode);
+        let change = format!("{path},{mode:o}");
+        check(&change, &["-p", "mods/lib", "Plain.java"], direct);
+        check(&change, &["-p", "mods", "named/module-info.java"], parent);
+    }
+    check("", &["-p", "archives", "Plain.java"], 0);
+    let damaged = Damaged::mode(w.0.join("archives/lib.jar"), 0);
+    check("lib.jar,0", &["-p", "archives", "Plain.java"], 1);
+    drop(damaged);
+    // The output directory.
+    let write = |compiler: std::process::Command| compile(compiler, &["-d", "target", "Plain.java"]);
+    for (path, mode, code) in [
+        ("target", 0, 1),
+        ("target", 0o333, 0),
+        ("target", 0o555, 0),
+        ("target/Plain.class", 0o444, 1),
+        ("target/p", 0, 0),
+    ] {
+        let descriptor = w.0.join("target/module-info.class");
+        let _ = fs::remove_file(&descriptor);
+        let _damaged = Damaged::mode(w.0.join(path), mode);
+        let change = format!("{path},{mode:o}");
+        assert_eq!(write(javac(&change)).0, Some(code), "{change}");
+        assert_eq!(write(ravac()).0, Some(code), "{change}");
+    }
+    fs::write(w.0.join("target/module-info.class"), "").unwrap();
+    let damaged = Damaged::mode(w.0.join("target/module-info.class"), 0);
+    let reference = write(javac("module-info,0"));
+    assert_eq!((write(ravac()), reference.0), (reference, Some(1)));
+    drop(damaged);
+    let _damaged = Damaged::link(w.0.join("target/module-info.class"), "module-info.class");
+    assert_eq!((write(ravac()).0, write(javac("module-info,loop")).0), (Some(0), Some(0)));
 }

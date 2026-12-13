@@ -22,7 +22,7 @@ pub use modules::ModuleImport;
 pub(crate) use modules::{ModuleOptions, SystemModules};
 use releases::Signatures;
 pub(crate) use source_path::BadSource;
-use source_path::SourcePath;
+use source_path::{SourceBytes, SourcePath};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fs;
@@ -159,12 +159,47 @@ impl PathProbe for Disk {
     }
 }
 
+/// Why `Entry::read` failed.
+enum ReadError {
+    /// The archive does not open.
+    Archive(String),
+    File(Unreadable),
+}
+
+/// A class or source file that is there but cannot be read. `cause` is the JDK's exception.
+struct Unreadable {
+    path: String,
+    cause: String,
+}
+
+impl From<Unreadable> for String {
+    fn from(Unreadable { path, cause }: Unreadable) -> Self {
+        format!("{path}: unable to access file: {cause}")
+    }
+}
+
+impl From<String> for ReadError {
+    fn from(message: String) -> Self {
+        Self::Archive(message)
+    }
+}
+
+impl From<ReadError> for String {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::Archive(message) => message,
+            ReadError::File(file) => file.into(),
+        }
+    }
+}
+
 struct Entry {
     path: PathBuf,
     module_path_name: Option<String>,
     kind: EntryKind,
     archive: Option<Archive>,
-    directories: HashMap<String, HashSet<String>>,
+    /// The files in each package of a directory. `None` if it cannot be listed.
+    directories: HashMap<String, Option<HashSet<String>>>,
     prefetched: HashMap<usize, Vec<u8>>,
     /// The equivalent for a directory, keyed by relative file name.
     prefetched_files: HashMap<String, Vec<u8>>,
@@ -228,9 +263,38 @@ impl Entry {
         }
     }
 
-    fn read(&mut self, class_file: &str, jmod_file: &str) -> Result<Option<Vec<u8>>> {
+    /// Why a file in this directory cannot be read, as `java.nio.file` words it.
+    fn unreadable(&self, file: &str, error: std::io::Error) -> Unreadable {
+        let root = self.path.canonicalize().unwrap_or_else(|_| self.path.clone());
+        let full = root.join(file).display().to_string();
+        let cause = match error.kind() {
+            ErrorKind::NotFound => format!("java.nio.file.NoSuchFileException: {full}"),
+            ErrorKind::PermissionDenied => format!("java.nio.file.AccessDeniedException: {full}"),
+            _ => {
+                let reason = error.to_string();
+                let reason = reason.split(" (os error").next().unwrap();
+                let detail = match reason.ends_with("symbolic links") {
+                    true => " or unable to access attributes of symbolic link",
+                    false => "",
+                };
+                format!("java.nio.file.FileSystemException: {full}: {reason}{detail}")
+            }
+        };
+        Unreadable {
+            path: self.classfile_path(file),
+            cause,
+        }
+    }
+
+    fn read(
+        &mut self,
+        class_file: &str,
+        jmod_file: &str,
+    ) -> std::result::Result<Option<Vec<u8>>, ReadError> {
         let member = match &self.kind {
-            EntryKind::Image { image, module, .. } => return image.read(module, class_file),
+            EntryKind::Image { image, module, .. } => {
+                return Ok(image.read(module, class_file)?);
+            }
             EntryKind::Jar(_) => class_file,
             EntryKind::Jmod => jmod_file,
             EntryKind::Directory => {
@@ -240,7 +304,7 @@ impl Entry {
                 return match fs::read(self.path.join(class_file)) {
                     Ok(data) => Ok(Some(data)),
                     Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(ReadError::File(self.unreadable(class_file, e))),
                 };
             }
         };
@@ -252,11 +316,12 @@ impl Entry {
             return Ok(Some(bytes));
         }
         let bytes = self.archive.as_ref().unwrap().read(index);
-        let unreadable = |e: String| {
-            let file = self.classfile_path(member);
-            format!("{file}: unable to access file: {e}")
-        };
-        bytes.map(Some).map_err(unreadable)
+        bytes.map(Some).map_err(|cause| {
+            ReadError::File(Unreadable {
+                path: self.classfile_path(member),
+                cause,
+            })
+        })
     }
 
     fn archive(&mut self) -> Result<&mut Archive> {
@@ -271,30 +336,36 @@ impl Entry {
         Ok(self.archive.as_mut().unwrap())
     }
 
-    fn directory(&mut self, package: &str) -> Result<&HashSet<String>> {
+    /// The files in a package of a directory. Like javac's `JavacFileManager`, a directory that
+    /// cannot be listed is empty, and its subdirectories are looked up all the same.
+    fn directory(&mut self, package: &str) -> &HashSet<String> {
+        static EMPTY: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(Default::default);
+        self.listing(package).as_ref().unwrap_or(&EMPTY)
+    }
+
+    fn listing(&mut self, package: &str) -> &Option<HashSet<String>> {
         if !self.directories.contains_key(package) {
-            let parent = package.rsplit_once('/').unwrap_or(("", package));
-            let exists = package.is_empty() || self.directory(parent.0)?.contains(parent.1);
-            let mut names = HashSet::default();
-            if exists {
-                let path = self.path.join(package);
-                match fs::read_dir(&path) {
-                    Ok(files) => {
-                        for file in files {
-                            let file = file.map_err(|e| e.to_string())?;
-                            if let Ok(name) = file.file_name().into_string() {
-                                names.insert(name);
-                            }
-                        }
-                    }
-                    Err(e)
-                        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-                    Err(e) => return Err(format!("{}: {e}", path.display())),
+            let (parent, name) = package.rsplit_once('/').unwrap_or(("", package));
+            let exists = package.is_empty()
+                || self
+                    .listing(parent)
+                    .as_ref()
+                    .is_none_or(|names| names.contains(name));
+            let names = match exists.then(|| fs::read_dir(self.path.join(package))) {
+                Some(Ok(files)) => {
+                    let files = files.flatten().filter_map(|file| {
+                        let name = file.file_name().into_string().ok()?;
+                        let member = name.ends_with(".class") || name.ends_with(".java");
+                        (!member || !is_directory(&file)).then_some(name)
+                    });
+                    Some(files.collect())
                 }
-            }
+                Some(Err(e)) if e.kind() == ErrorKind::PermissionDenied => None,
+                _ => Some(HashSet::default()),
+            };
             self.directories.insert(package.to_owned(), names);
         }
-        Ok(&self.directories[package])
+        &self.directories[package]
     }
 
     fn contains_class(&mut self, class_file: &str, jmod_file: &str) -> Result<bool> {
@@ -309,13 +380,19 @@ impl Entry {
             }
             EntryKind::Directory => {
                 let (package, file) = class_file.rsplit_once('/').unwrap_or(("", class_file));
-                return Ok(self.directory(package)?.contains(file));
+                return Ok(self.directory(package).contains(file));
             }
             EntryKind::Jmod => jmod_file,
             EntryKind::Jar(_) => class_file,
         };
         Ok(self.archive()?.index(member).is_some())
     }
+}
+
+/// Asks the file system only about symbolic links.
+fn is_directory(file: &fs::DirEntry) -> bool {
+    file.file_type()
+        .is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && file.path().is_dir())
 }
 
 /// Additional threads use more CPU and memory for little gain. Each thread mostly calls `open`.
@@ -434,6 +511,8 @@ struct SearchPath {
     index: Option<ArchiveIndex>,
 }
 
+type ClassBytes<'a> = std::result::Result<&'a [u8], Unreadable>;
+
 /// What decides whether a module or the class path provides a package that both hold.
 #[derive(Clone, Copy)]
 struct Platform<'a> {
@@ -536,7 +615,7 @@ impl SearchPath {
             held = held
                 || i >= from
                     && entries[i]
-                        .directory(package)?
+                        .directory(package)
                         .iter()
                         .any(|n| n.ends_with(".class"));
         }
@@ -566,7 +645,7 @@ impl SearchPath {
             }
         }
         for &i in index.directories.iter().filter(|&&i| i >= platform.class_path) {
-            if entries[i].directory(package)?.iter().any(|name| member(name)) {
+            if entries[i].directory(package).iter().any(|name| member(name)) {
                 return Ok(false);
             }
         }
@@ -597,7 +676,7 @@ impl SearchPath {
         name: &str,
         platform: Platform,
         decoded: bool,
-        read: impl FnOnce(&[u8], Option<&Entry>, bool) -> Result<T>,
+        read: impl FnOnce(ClassBytes, Option<&Entry>, bool) -> Result<T>,
     ) -> Result<Option<T>> {
         let mut signature = match &mut self.signatures {
             Some(signatures) => signatures.read(name)?,
@@ -621,7 +700,7 @@ impl SearchPath {
             }
         }
         if let Some(bytes) = signature {
-            return read(&bytes, None, true)
+            return read(Ok(&bytes), None, true)
                 .map(Some)
                 .map_err(|e| format!("ct.sym ({name}): {e}"));
         }
@@ -635,9 +714,17 @@ impl SearchPath {
         let header = entry.decoded.get_mut().get(name).map(|d| d.header.to_vec());
         let bytes = match header.filter(|_| decoded) {
             Some(header) => header,
-            None => entry
-                .read(class_file, &jmod_file)?
-                .ok_or_else(|| format!("missing {name} in {}", entry.path.display()))?,
+            None => match entry.read(class_file, &jmod_file).transpose().unwrap_or_else(|| {
+                // A symbolic link to nothing.
+                let missing = entry.unreadable(class_file, ErrorKind::NotFound.into());
+                Err(ReadError::File(missing))
+            }) {
+                Ok(bytes) => bytes,
+                Err(ReadError::File(file)) if i >= platform.system_count => {
+                    return read(Err(file), Some(entry), false).map(Some);
+                }
+                Err(e) => return Err(e.into()),
+            },
         };
         if bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe, 0xff, 0xff])
             && bytes.len() >= 8
@@ -650,7 +737,7 @@ impl SearchPath {
                 version: u16::from_be_bytes([bytes[6], bytes[7]]).saturating_sub(44),
             });
         }
-        read(&bytes, Some(entry), i < platform.system_count)
+        read(Ok(&bytes), Some(entry), i < platform.system_count)
             .map(Some)
             .map_err(|e| format!("{} ({name}): {e}", entry.path.display()))
     }
@@ -785,7 +872,7 @@ impl Libraries {
     ) -> Result<Option<T>> {
         self.path
             .borrow_mut()
-            .read_class(name, self.platform(), false, |bytes, _, _| read(bytes))
+            .read_class(name, self.platform(), false, |bytes, _, _| read(bytes?))
     }
 
     fn platform(&self) -> Platform<'_> {
@@ -1289,7 +1376,7 @@ impl Libraries {
         Ok(())
     }
 
-    pub fn take_sources(&self) -> Vec<(PathBuf, Vec<u8>)> {
+    pub fn take_sources(&self) -> Vec<(PathBuf, SourceBytes)> {
         std::mem::take(&mut self.path.borrow_mut().sources.pending)
     }
 
@@ -2531,7 +2618,7 @@ impl<'a> Classes<'a> {
         }
         for &i in &index.directories {
             if entries[i]
-                .directory(package)?
+                .directory(package)
                 .iter()
                 .any(|n| n.ends_with(".class"))
             {
@@ -3117,6 +3204,22 @@ impl<'a> Classes<'a> {
             self.platform(),
             !self.lint_classfile,
             |bytes, entry, platform| {
+                let bytes = match bytes {
+                    Ok(bytes) => bytes,
+                    Err(Unreadable { path, cause }) => {
+                        let member = BadMember::Unreadable(cause);
+                        let bad = BadClassFile::Malformed { member, path };
+                        self.bad_classes.insert(name.to_owned(), Box::new(bad));
+                        let object = Some("java/lang/Object".into());
+                        return Ok(Class::descriptor(
+                            name.into(),
+                            object,
+                            PUBLIC,
+                            vec![],
+                            Default::default(),
+                        ));
+                    }
+                };
                 let mut references = self
                     .lint_classfile
                     .then(annotation_members::References::default);
@@ -4105,11 +4208,12 @@ pub(crate) fn compiled_module(
                     None => CompiledModuleError::Read(format!("{}: {error}", path.display())),
                 },
             ),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(CompiledModuleError::Read(format!(
-            "{}: {e}",
-            path.display()
-        ))),
+        Err(_) if !path.exists() => Ok(None),
+        Err(e) => {
+            let file = Entry::of(output.to_owned(), true, 0).unreadable("module-info.class", e);
+            let message = module_error::unreadable(&file.path, &file.cause, raw);
+            Err(CompiledModuleError::Diagnostic(message))
+        }
     }
 }
 

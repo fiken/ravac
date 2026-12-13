@@ -905,6 +905,18 @@ fn run() -> Result<ExitCode> {
         while !pending.is_empty() {
             let first_new = inputs.len();
             for (path, bytes) in pending {
+                let bytes = match bytes {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        let key = "compiler.err.error.reading.file";
+                        lint.expected.report(Some(key));
+                        let args: [&dyn std::fmt::Display; 2] = [&path.display(), &error];
+                        let line = messages::error_line(draw_diagnostics, key, &args);
+                        let status = module::Report::failure(line).print(&mut lint);
+                        lint.print_counts();
+                        return Ok(lint.expected.finish(status));
+                    }
+                };
                 if known_paths.insert(&path, inode(&path)) {
                     texts.extend(append(&path, load(&path, bytes)?, &mut malformed));
                     inputs.push(path);

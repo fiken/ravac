@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const DESCRIPTOR: &str = "module-info.class";
+const CANT_READ: &str = "compiler.err.locn.cant.read.file";
 
 /// The modules on `paths`, in path order. Each element is a module or a directory of modules.
 ///
@@ -20,13 +21,22 @@ pub(super) fn locate(
 ) -> Result<Vec<(Descriptor, Entry)>> {
     let mut modules = Vec::new();
     for path in paths {
-        if let Some(module) = module(path, release, unusable)? {
-            modules.push(module);
-        } else if path.is_dir() {
-            let mut children = fs::read_dir(path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .map(|child| child.map(|c| c.path()).map_err(|e| e.to_string()))
-                .collect::<Result<Vec<_>>>()?;
+        if !path.is_dir() {
+            modules.extend(module(path, release, unusable)?);
+            continue;
+        }
+        let files = fs::read_dir(path).and_then(|files| files.collect::<std::io::Result<Vec<_>>>());
+        let Ok(files) = files else {
+            unusable.push(("compiler.err.locn.cant.read.directory", path.clone()));
+            continue;
+        };
+        if files.iter().any(|file| file.file_name() == DESCRIPTOR) {
+            match fs::File::open(path.join(DESCRIPTOR)) {
+                Ok(_) => modules.extend(module(path, release, unusable)?),
+                Err(_) => unusable.push((CANT_READ, path.clone())),
+            }
+        } else {
+            let mut children: Vec<_> = files.iter().map(fs::DirEntry::path).collect();
             let listed = children.clone();
             children.sort();
             let reported = unusable.len();
@@ -34,6 +44,10 @@ pub(super) fn locate(
                 // An exploded module in a directory of modules must be in a directory named after
                 // the module.
                 let exploded = child.is_dir();
+                // javac reads the descriptor only if a module requires this one.
+                if exploded && fs::File::open(child.join(DESCRIPTOR)).is_err() {
+                    continue;
+                }
                 modules.extend(module(&child, release, unusable)?.filter(|(descriptor, _)| {
                     !exploded || child.file_name().is_some_and(|n| *n == *descriptor.name)
                 }));
@@ -50,11 +64,7 @@ fn module(
     release: u8,
     unusable: &mut Vec<(&'static str, PathBuf)>,
 ) -> Result<Option<(Descriptor, Entry)>> {
-    // An archive that does not open already names its path.
-    let located = |e: String| match e.starts_with("error reading ") {
-        true => e,
-        false => format!("{}: {e}", path.display()),
-    };
+    let located = |e: String| format!("{}: {e}", path.display());
     let archive = path
         .extension()
         .is_some_and(|ext| ext == "jar" || ext == "jmod");
@@ -66,18 +76,21 @@ fn module(
         unusable.push((key, path.to_owned()));
         Ok(None)
     };
+    if !matches!(entry.kind, EntryKind::Directory) && entry.archive().is_err() {
+        return reject(CANT_READ);
+    }
     // javac opens a JAR with its manifest before looking for the descriptor.
     let manifest_name = match entry.kind {
         EntryKind::Jar(_) => match manifest_name(&mut entry).map_err(located)? {
             Ok(name) => name,
-            Err(_) => return reject("compiler.err.locn.cant.read.file"),
+            Err(_) => return reject(CANT_READ),
         },
         _ => None,
     };
     let packages = packages(&mut entry).map_err(located)?;
     let descriptor = match entry
         .read(DESCRIPTOR, "classes/module-info.class")
-        .map_err(located)?
+        .map_err(|e| located(e.into()))?
     {
         Some(bytes) => {
             let mut descriptor = Descriptor::decode(&bytes).map_err(located)?;
@@ -106,7 +119,7 @@ fn packages(entry: &mut Entry) -> Result<HashSet<String>> {
     let mut packages = HashSet::default();
     let prefix = match entry.kind {
         EntryKind::Directory => {
-            directory_packages(&entry.path, "", &mut packages)?;
+            directory_packages(&entry.path, "", &mut packages);
             return Ok(packages);
         }
         EntryKind::Jmod => "classes/",
@@ -128,9 +141,8 @@ fn directory_packages(
     directory: &Path,
     package: &str,
     packages: &mut HashSet<String>,
-) -> Result<()> {
-    for child in fs::read_dir(directory).map_err(|e| e.to_string())? {
-        let child = child.map_err(|e| e.to_string())?;
+) {
+    for child in fs::read_dir(directory).into_iter().flatten().flatten() {
         let name = child.file_name().to_string_lossy().into_owned();
         if child.path().is_dir() {
             let nested = if package.is_empty() {
@@ -138,12 +150,11 @@ fn directory_packages(
             } else {
                 format!("{package}/{name}")
             };
-            directory_packages(&child.path(), &nested, packages)?;
+            directory_packages(&child.path(), &nested, packages);
         } else if name.ends_with(".class") && !package.is_empty() {
             packages.insert(package.to_owned());
         }
     }
-    Ok(())
 }
 
 /// The `Automatic-Module-Name` attribute of the JAR manifest, or the error in the manifest.

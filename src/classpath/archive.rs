@@ -75,7 +75,7 @@ fn invalid(detail: &str) -> String {
 }
 
 /// What javac prints for an exception from `JarFile`: the message without the class.
-fn message(exception: String) -> String {
+pub(super) fn message(exception: String) -> String {
     match exception.split_once(": ") {
         Some((class, message)) if class.starts_with("java.") => message.to_owned(),
         _ => exception,

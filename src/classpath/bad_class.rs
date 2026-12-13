@@ -5,6 +5,7 @@ pub(super) enum BadMember {
     Method(usize),
     ConstantType(String),
     Version(u16, u16, u16),
+    Unreadable(String),
 }
 
 pub(super) enum BadClassFile {
@@ -117,6 +118,9 @@ impl Classes<'_> {
         let cause = match member {
             BadMember::Version(major, minor, max) => {
                 crate::messages::diag!(raw, "compiler.misc.wrong.version", major, minor, max, 0)
+            }
+            BadMember::Unreadable(cause) => {
+                crate::messages::diag!(raw, "compiler.misc.unable.to.access.file", cause)
             }
             BadMember::ConstantType(ty) => {
                 let ty = self.display_name(ty, raw);
