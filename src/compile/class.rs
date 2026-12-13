@@ -1056,11 +1056,8 @@ pub fn compile_shared<'a>(
         let lower = protected::enter_lower_member(classes, class, usize::MAX);
         protected::number_lambda_accesses(class, classes, &mut pool);
         drop(lower);
-        pool.order_lambdas(class);
-    } else {
-        // javac 23+ runs LambdaToMethod after Lower, over the members in source order.
-        pool.sort_lambdas();
     }
+    pool.order_lambdas(class);
     let deserialize = serialization::deserialize_method(&mut pool)?;
     pool.finish_lambda_methods(deserialize);
     let mut oversized = false;

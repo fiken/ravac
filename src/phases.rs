@@ -70,6 +70,13 @@ impl StopPolicy {
         phase <= limit
     }
 
+    /// Stops a compilation without errors where one with errors stops, and before it writes
+    /// classes. javac has then reported an error outside the sources.
+    pub fn fail(&mut self) {
+        let limit = self.at.unwrap_or(self.if_error);
+        self.if_ok = self.if_ok.min(limit.clamp(Phase::Attr, Phase::Lower));
+    }
+
     pub fn attributes_after_error(self) -> bool {
         self.at.is_none_or(|at| at >= Phase::Attr)
     }

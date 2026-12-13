@@ -320,6 +320,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.slot_at(self.locals.len())
     }
 
+    /// Whether the alias at `index` is in scope. A binding of an earlier case keeps its entry
+    /// but leaves its slot unassigned.
+    fn assigns_slot(&self, index: usize) -> bool {
+        index < self.locals.len() && !self.locals[index].0.starts_with("<case-slot:")
+    }
+
     /// Local types as recorded in stack map frames: aliases share their placeholder's entry, and
     /// an unassigned placeholder is `top`. A constant local without a slot is `void`.
     pub(super) fn frame_locals(&self) -> Vec<Type> {
@@ -348,7 +354,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let alias = self
                     .slot_aliases
                     .iter()
-                    .filter(|&(&i, &s)| s == slot && i < self.locals.len())
+                    .filter(|&(&i, &s)| s == slot && self.assigns_slot(i))
                     .map(|(&index, _)| index)
                     .max();
                 match alias {
@@ -379,11 +385,28 @@ impl<'a, 'p> Context<'a, 'p> {
                 && !self
                     .slot_aliases
                     .iter()
-                    .any(|(&i, &s)| s == slot && i < self.locals.len());
+                    .any(|(&i, &s)| s == slot && self.assigns_slot(i));
             position += if unassigned { ty.width() as usize } else { 1 };
             slot += self.local_width(i);
         }
         position + index - end
+    }
+
+    /// Slot at which frames record the local at `index`, whichever bindings are assigned. A
+    /// constant local without a slot has none.
+    pub(super) fn frame_slot(&self, index: usize) -> Option<usize> {
+        let end = index.min(self.locals.len());
+        if index < self.locals.len() && self.local_width(index) == 0 {
+            return None;
+        }
+        Some(self.slot_at(end) + index - end)
+    }
+
+    /// Whether the local at `index` only holds a slot: a hoisted binding's or a retired case
+    /// local's. Its name tells frames whether the slot is assigned.
+    pub(super) fn reserved_slot(&self, index: usize) -> bool {
+        let name = &self.locals[index].0;
+        name.starts_with(PLACEHOLDER) || name.starts_with("<case-slot:")
     }
 
     pub(super) fn forget_aliases_from(&mut self, len: usize) {

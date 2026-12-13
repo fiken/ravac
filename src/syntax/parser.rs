@@ -79,12 +79,24 @@ pub(super) enum ExpressionMode {
     Assignment,
     ArrayDimension,
     Conditional,
+    /// Case labels and guards, where javac's `NOLAMBDA` holds outside arguments.
     SwitchLabel,
+    /// The last operand of `?:` in a `SwitchLabel`.
+    SwitchConditional,
 }
 
 impl ExpressionMode {
     fn allows_assignment(self) -> bool {
-        matches!(self, Self::Assignment | Self::ArrayDimension)
+        matches!(self, Self::Assignment | Self::ArrayDimension | Self::SwitchLabel)
+    }
+
+    fn lambdas(self) -> bool {
+        !matches!(self, Self::SwitchLabel | Self::SwitchConditional)
+    }
+
+    /// Mode of a whole expression nested in this one without a new `parseExpression`.
+    fn nested(self) -> Self {
+        if self.lambdas() { Self::Assignment } else { Self::SwitchLabel }
     }
 }
 
@@ -189,6 +201,8 @@ pub(super) struct Parser<'a> {
     pub(super) body_names: Vec<String>,
     /// For members of a local or anonymous class: their attribution depth and the class body.
     pub(super) local_signatures: Option<(usize, usize)>,
+    /// Index in `generic_owners` of the innermost local or anonymous class.
+    pub(super) local_owner: usize,
     /// Duplicate record components by record, with the first component's type position.
     pub(super) record_duplicates: HashMap<String, Vec<(usize, RecordComponent)>>,
     /// Number of enclosing blocks where local variables may be visible.

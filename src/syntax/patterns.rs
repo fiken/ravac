@@ -23,34 +23,15 @@ pub(super) struct PatternModifiers {
 }
 
 impl Parser<'_> {
-    pub(super) fn modified_pattern(&self, first: usize) -> bool {
-        let word = self.words[first].1;
-        word == "@" || MODIFIERS.iter().any(|(m, _)| *m == word)
-    }
-    /// The first type argument list closing at depth 0 is followed by `.`.
-    pub(super) fn qualified_generic(&self, first: usize) -> bool {
-        let mut depth = 0i32;
-        for w in self.words[first..self.pos].windows(2) {
-            match w[0].1 {
-                "<" => depth += 1,
-                ">" => {
-                    depth -= 1;
-                    if depth <= 0 {
-                        return w[1].1 == ".";
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-    /// Whether a `case` label starts with a pattern.
+    /// Whether a `case` label starts with a pattern: modifiers, or javac's `analyzePattern`.
     pub(super) fn pattern_start(&self) -> bool {
         if self.peek() == "@" && !self.annotation_declaration()
             || MODIFIERS.iter().any(|(m, _)| *m == self.peek())
         {
             return true;
         }
+        let release = self.source.compiler_release;
+        let names_end = release >= 22 || crate::versions::jdk21_update(release, 1);
         let word = |pos| self.words.get(pos).map_or("", |&(_, w)| w);
         let name = |w| identifier(w) || matches!(w, "_" | "assert" | "enum");
         let mut pos = self.pos;
@@ -67,15 +48,23 @@ impl Parser<'_> {
                             return true;
                         }
                         pattern = true;
+                    } else if names_end
+                        && w != "_"
+                        && types == 0
+                        && parens == 0
+                        && matches!(next, "->" | ",")
+                    {
+                        return false;
                     }
                 }
                 "final" if parens > 0 && self.source.javac_21_0_3() => return true,
-                "," if parens == 0 && types == 0 => return pattern,
                 "." | "?" | "extends" | "super" | "," => {}
+                // `<<` is one token in javac.
+                "<" if self.words[pos + 1] == (self.words[pos].0 + 1, "<") => return pattern,
                 "<" => types += 1,
                 ">" => {
                     types -= 1;
-                    if types < 0 || types == 0 && next != "." {
+                    if types < 0 || types == 0 && (next != "." || release <= 21) {
                         return types == 0 && (name(next) || next == "(");
                     }
                 }
@@ -94,7 +83,12 @@ impl Parser<'_> {
                 }
                 "(" if next == ")" => return !(parens != 0 && word(pos + 2) == "->"),
                 "(" => parens += 1,
-                ")" => parens -= 1,
+                ")" => {
+                    parens -= 1;
+                    if release >= 24 && parens == 0 && types == 0 && next == "when" {
+                        return true;
+                    }
+                }
                 "->" => return parens <= 0 && pattern,
                 _ => return pattern,
             }
@@ -161,7 +155,7 @@ impl Parser<'_> {
                 let pattern = self.pattern_after_modifiers(modifiers, false)?;
                 return Ok(Expr::Matches(value, pattern, site));
             }
-            if let Some(end) = self.skip_type(type_start)
+            if let Some(end) = self.pattern_type_end(type_start)
                 && self.binding_start(end)
             {
                 if identifier(self.words[end].1) {
@@ -191,6 +185,13 @@ impl Parser<'_> {
         ))
     }
 
+    fn pattern_type_end(&self, pos: usize) -> Option<usize> {
+        if self.words[pos].1 == "void" {
+            return Some(pos + 1);
+        }
+        self.skip_type(pos)
+    }
+
     fn binding_start(&self, pos: usize) -> bool {
         matches!(self.words[pos].1, "(" | "_") || identifier(self.words[pos].1)
     }
@@ -212,7 +213,7 @@ impl Parser<'_> {
         }
         self.words[pos].1 == "("
             || self
-                .skip_type(pos)
+                .pattern_type_end(pos)
                 .is_some_and(|end| self.binding_start(end))
     }
 
@@ -260,6 +261,24 @@ impl Parser<'_> {
     /// Pattern after `instanceof` or in a `case` label.
     pub(super) fn pattern(&mut self) -> Result<Pattern> {
         let modifiers = self.pattern_modifiers()?;
+        // A `_` label is javac's `AnyPattern`, of the selector's type, at the next token.
+        if self.peek() == "_" && self.take_unnamed(self.pos + 1) {
+            let name_offset = self.words[self.pos].0;
+            return Ok(Pattern::Bind(
+                Box::new(LocalDecl {
+                    type_offset: name_offset,
+                    identity_span: None,
+                    erroneous_type: false,
+                    name_in_initializer: false,
+                    name_offset,
+                    annotations: vec![],
+                    name: "_".into(),
+                    ty: None,
+                    readonly: false,
+                }),
+                modifiers.start,
+            ));
+        }
         self.pattern_after_modifiers(modifiers, false)
     }
 
@@ -305,6 +324,7 @@ impl Parser<'_> {
                 self.pos += 2;
             }
         }
+        let void = self.peek() == "void";
         let missing_type =
             self.peek() == "(" || nested && !inferred && matches!(self.peek(), "," | ")");
         let ty = if missing_type {
@@ -323,11 +343,27 @@ impl Parser<'_> {
             }
             self.pos += 1;
             None
+        } else if self.take_void_parameter(self.words[self.pos].0) {
+            (!nested).then(|| Type::Object("java/lang/Object".into()))
         } else {
             self.allow_restricted_type = nested && self.peek() == "var";
-            Some(self.locate_type_arguments(None, |p| {
+            match self.locate_type_arguments(None, |p| {
                 p.positioned_type(&mut annotations, TypeTarget::Declared, false)
-            })?)
+            }) {
+                Ok(ty) => Some(ty),
+                // javac's `illegal()` takes no token, and the missing name is at the same one.
+                Err(_)
+                    if self.pos == type_start
+                        && matches!(
+                            self.syntax_error,
+                            Some((_, _, DeclarationError::IllegalStartOfType))
+                        )
+                        && self.recover_syntax_error() =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            }
         };
         if self.take("(") {
             let open = self.words[self.pos - 1].0;
@@ -416,11 +452,16 @@ impl Parser<'_> {
                 self.expected_after_token(DeclarationError::MissingBindingName);
             }
             error_name(self.pos)
+        } else if !identifier(self.peek()) && !matches!(self.peek(), "enum" | "assert" | "") {
+            self.missing(&["<identifier>"]);
+            error_name(self.pos)
         } else {
-            self.name()?
+            let name = self.name()?;
+            self.note_initializer_name(&name);
+            name
         };
         self.variable_annotations(&annotations, &name, "LOCAL_VARIABLE", ty.is_some());
-        let erroneous_type = self.recover_local_type(type_start, first_issue);
+        let erroneous_type = self.recover_local_type(type_start, first_issue) || void;
         Ok(Pattern::Bind(
             Box::new(LocalDecl {
                 type_offset: self.words[type_start].0,

@@ -302,7 +302,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // An unresolved variable each one depends on: until it is resolved, the
         // dependent one is not ready either.
         let mut blocker: Vec<Option<usize>> = vec![None; self.vars.len()];
-        while !remaining.is_empty() {
+        // The dependency graph node to solve next, when the one picked depends on it.
+        let mut node: Vec<usize> = vec![];
+        'nodes: while !remaining.is_empty() {
             // Pick the variables whose dependencies are resolved; otherwise the
             // smallest dependency cycle (approximated by all remaining variables
             // that the first one depends on transitively).
@@ -318,7 +320,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 })
                 .collect();
             let cyclic = ready.is_empty();
+            node.retain(|a| remaining.contains(a));
             let batch = if cyclic {
+                let remaining = if node.is_empty() { &remaining } else { &node };
                 let pick = remaining
                     .iter()
                     .copied()
@@ -445,23 +449,54 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                     } else {
                         let set = self.cycle(a, &remaining);
+                        // javac solves the nodes `a` depends on first.
+                        if let Some((solver, saved, rest)) = &before
+                            && let leaf = self.leaf_node(a, &set)
+                            && !leaf.contains(&a)
+                        {
+                            *self = solver.clone();
+                            values = saved.clone();
+                            remaining = rest.clone();
+                            node = leaf;
+                            continue 'nodes;
+                        }
+                        // javac rolls the failed node back and instantiates it with
+                        // `instantiateAsUninferredVars` before it gives up.
+                        // It rolls back the whole node, so one that is partly instantiated
+                        // already, other than to its own fresh variable, is left alone.
+                        let prefix = self.fresh_prefix.clone().unwrap_or_else(|| super::fresh_prefix(""));
+                        let fresh = (self.fresh_prefix.is_some() || self.uninferred_nodes)
+                            && !(0..self.vars.len()).any(|b| {
+                                values[b].as_ref().is_some_and(|value| {
+                                    !matches!(value, Type::Variable(n, _)
+                                        if **n == *format!("{prefix}{b}.{}", self.vars[b].name))
+                                }) && !set.contains(&b)
+                                    && set
+                                        .iter()
+                                        .any(|&s| self.node_edge(s, b) && self.node_edge(b, s))
+                            });
                         let (solver, saved) =
-                            match self.clone().uninferred_cycle(&set, values.clone(), false) {
+                            match self.clone().uninferred_cycle(&set, values.clone(), fresh, true) {
                                 Ok(solved) => solved,
-                                Err(_) => {
-                                    // javac rolls the failed node back and instantiates it with
-                                    // `instantiateAsUninferredVars` before it gives up.
-                                    match self.clone().uninferred_cycle(&set, values, true) {
-                                        Err(Uninferred::Eq(value, bound)) => {
+                                Err(mut error) => {
+                                    if !fresh {
+                                        error = self
+                                            .clone()
+                                            .uninferred_cycle(&set, values, true, false)
+                                            .err()
+                                            .unwrap_or(Uninferred::Other);
+                                    }
+                                    match error {
+                                        Uninferred::Eq(value, bound) => {
                                             self.uninferred_failure =
                                                 Some(Box::new((value, bound)));
                                         }
                                         // `reportBoundError` for a fresh variable's bound.
-                                        Err(Uninferred::Upper(b)) => {
+                                        Uninferred::Upper(b) => {
                                             self.failure = Some((b, Bound::Upper, Bound::Upper));
                                             self.uninferred_upper = true;
                                         }
-                                        _ => {}
+                                        Uninferred::Other => {}
                                     }
                                     return None;
                                 }
@@ -480,7 +515,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 // with `instantiateAsUninferredVars`.
                 if let Some((solver, saved, mut rest)) = before
                     && let set = solver.cycle(batch[0], &rest)
-                    && let Ok((solver, saved)) = solver.uninferred_cycle(&set, saved, true)
+                    && let Ok((solver, saved)) = solver.uninferred_cycle(&set, saved, true, false)
                 {
                     *self = solver;
                     values = saved;
@@ -555,6 +590,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         set: &[usize],
         mut values: Vec<Option<Type>>,
         fresh: bool,
+        node: bool,
     ) -> std::result::Result<(Self, Vec<Option<Type>>), Uninferred> {
         if set.iter().any(|&a| self.vars[a].capture.is_some()) {
             return Err(Uninferred::Other);
@@ -603,7 +639,11 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if prefix.is_none() {
                 self.fresh_prefix = Some(super::fresh_prefix(""));
             }
-            let fresh = self.fresh_variables_checked(&mentioning);
+            let fresh = if node {
+                self.fresh_variables_checked(&self.node_order(&mentioning), true)
+            } else {
+                self.fresh_variables_checked(&mentioning, false)
+            };
             self.fresh_prefix = prefix;
             for ((&a, lower), eq) in mentioning.iter().zip(saved_lower).zip(saved_eq) {
                 self.vars[a].lower = lower;
@@ -633,10 +673,81 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 }
             }
         }
+        if node {
+            // javac's incorporation also checks a fresh variable against its upper bounds,
+            // with `isSubtypeUnchecked`.
+            for &a in &mentioning {
+                let value = values[a].clone().ok_or(Uninferred::Other)?;
+                let upper: Vec<Type> = self.vars[a].upper.iter().cloned().collect();
+                for u in upper {
+                    let u = substitute(&u, &values);
+                    if self.subtype(&value, &u).is_err() {
+                        let sup = u.class_name().and_then(|name| self.supertype(&value, &name));
+                        if !matches!(sup, Some(Type::Object(_))) {
+                            return Err(Uninferred::Other);
+                        }
+                    }
+                }
+            }
+        }
         if self.upper_glb_violation(&values).is_some() {
             return Err(Uninferred::Other);
         }
         Ok((self, values))
+    }
+
+    /// The discovery order of javac's dependency graph over `set`, whose reverse is the order
+    /// of a merged node.
+    fn node_order(&self, set: &[usize]) -> Vec<usize> {
+        let mut sorted = set.to_vec();
+        sorted.sort_unstable();
+        let mut order = Vec::with_capacity(sorted.len());
+        for &v in &sorted {
+            if !order.contains(&v) {
+                self.discover(v, &sorted, &mut order);
+            }
+        }
+        order
+    }
+
+    fn discover(&self, v: usize, set: &[usize], order: &mut Vec<usize>) {
+        order.push(v);
+        for &n in set {
+            if !order.contains(&n) && self.node_edge(v, n) {
+                self.discover(n, set, order);
+            }
+        }
+    }
+
+    /// A node of javac's dependency graph that depends on no other, reached from `a`.
+    fn leaf_node(&self, a: usize, set: &[usize]) -> Vec<usize> {
+        let reach = |v: usize| {
+            let mut order = vec![];
+            self.discover(v, set, &mut order);
+            order
+        };
+        let mut node = reach(a);
+        while let Some(next) = node.iter().map(|&n| reach(n)).find(|r| r.len() < node.len()) {
+            node = next;
+        }
+        node
+    }
+
+    /// Whether `v` depends on `n` in javac's dependency graph.
+    fn node_edge(&self, v: usize, n: usize) -> bool {
+        let (from, to) = (&self.vars[v], &self.vars[n]);
+        let mut depends = false;
+        for t in from.eq.iter().chain(&from.upper).chain(&from.lower) {
+            visit(t, &mut |i| depends |= i == n);
+        }
+        // javac records a bound between two variables on both of them.
+        depends
+            || to
+                .eq
+                .iter()
+                .chain(&to.upper)
+                .chain(&to.lower)
+                .any(|t| ivar(t) == Some(v))
     }
 
     /// A fresh type variable for `a` when its only bounds are upper bounds that mention it.
@@ -655,13 +766,14 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
     /// JLS 18.4: fresh type variables for `set`, whose only bounds are upper bounds, each
     /// bounded by its upper bounds with the set replaced by the fresh variables.
     pub(super) fn fresh_variables(&self, set: &[usize]) -> Option<Vec<(usize, Type)>> {
-        self.fresh_variables_checked(set).ok()
+        self.fresh_variables_checked(set, false).ok()
     }
 
     /// `fresh_variables`, failing with the variable whose bound has no glb.
     fn fresh_variables_checked(
         &self,
         set: &[usize],
+        node: bool,
     ) -> std::result::Result<Vec<(usize, Type)>, Option<usize>> {
         let prefix = self.fresh_prefix.as_deref().ok_or(None)?;
         if set.iter().any(|&a| {
@@ -671,6 +783,16 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             return Err(None);
         }
         let name = |a: usize| format!("{prefix}{a}.{}", self.vars[a].name);
+        // A fresh variable of another call with the same name would become its own bound.
+        if set.iter().any(|&a| {
+            let own = name(a);
+            self.vars[a]
+                .upper
+                .iter()
+                .any(|u| matches!(u, Type::Variable(n, _) if **n == *own))
+        }) {
+            return Err(None);
+        }
         // Bounds recorded before other variables were instantiated still mention them.
         let mut inner: Vec<Option<Type>> = self
             .vars
@@ -694,6 +816,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         }
         // javac's `replaceTypeVarsInBounds` takes the merged node in reverse discovery order,
         // so later bounds see the earlier fresh variables complete.
+        let mut complete = vec![];
         let mut fresh = set
             .iter()
             .zip(links)
@@ -707,6 +830,28 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 if !upper.iter().all(proper) {
                     return Err(None);
                 }
+                // javac's glb knows nothing of a variable of the node whose own bound is
+                // pending: beside it, another such variable or a class has no glb.
+                let pending = |t: &Type| {
+                    matches!(t, Type::Variable(n, _) if set.iter().any(|&b| {
+                        b != a && !complete.contains(&b) && **n == *name(b)
+                    }))
+                };
+                let mut classes: Vec<&Type> = vec![];
+                for t in &upper {
+                    let class = pending(t)
+                        || !is_object(t)
+                            && t.class_name()
+                                .and_then(|n| self.classes.get(&n).ok())
+                                .is_some_and(|c| c.flags & crate::syntax::INTERFACE == 0);
+                    if class && !classes.contains(&t) {
+                        classes.push(t);
+                    }
+                }
+                if node && classes.len() > 1 && classes.iter().any(|t| pending(t)) {
+                    return Err(Some(a));
+                }
+                complete.push(a);
                 let upper = if upper.is_empty() {
                     object()
                 } else {
@@ -722,6 +867,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         fresh.reverse();
+        crate::syntax::VariableBound::group(fresh.iter_mut().filter_map(|(_, t)| match t {
+            Type::Variable(_, bound) if set.len() > 1 => Some(bound),
+            _ => None,
+        }));
         Ok(fresh)
     }
 

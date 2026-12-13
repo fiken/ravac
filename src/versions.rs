@@ -24,6 +24,8 @@ pub(crate) struct VersionOptions<'a> {
     source: Option<(u8, &'a str)>,
     target: Option<(u8, &'a str)>,
     release: Option<u8>,
+    /// `--release` was given, but a bad option value kept javac from applying it.
+    pub unapplied_release: bool,
     pub preview: bool,
 }
 
@@ -53,6 +55,7 @@ impl<'a> VersionOptions<'a> {
             source: None,
             target: None,
             release: None,
+            unapplied_release: false,
             preview: false,
         }
     }
@@ -177,6 +180,7 @@ impl<'a> VersionOptions<'a> {
             lint.warning_count += 1;
         };
         if self.release.is_none()
+            && !self.unapplied_release
             && !from_provider
             && source < self.latest
             && (source <= 8 || !system)

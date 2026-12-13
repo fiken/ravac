@@ -68,8 +68,8 @@ impl<'a> Parser<'a> {
         if self.unnamed_member
             && let Some(offset) = self.source.package_offset()
         {
-            self.declaration_errors
-                .push((offset, DeclarationError::UnnamedClassPackage));
+            let error = DeclarationError::UnnamedClassPackage(self.source.compiler_release);
+            self.declaration_errors.push((offset, error));
         }
         imports
             .file
@@ -204,16 +204,18 @@ impl<'a> Parser<'a> {
         if word.is_empty() && self.source.eof_ends_modifiers() {
             return Ok(None);
         }
-        if self.release == 21
-            && self.source.compiler_release < 25
+        let compiler = self.source.compiler_release;
+        if (self.release == 21 || compiler >= 25)
             && self.source.unnamed_sites.is_empty()
             && !matches!(word, "class" | "interface" | "enum")
             && !(word == "record" && identifier_token(self.words[self.pos + 1].1))
             && self.top_level_member_start()
         {
-            // javac 21 parses the member into an unnamed class. Without one from the start, an
+            // javac parses the member into an unnamed class. Without one from the start, an
             // earlier syntax error has ended the class early, so the member is only checked.
-            if !self.source.preview && !self.unnamed_member {
+            if compiler >= 25 {
+                self.require_feature("implicit.classes", self.pos, 25);
+            } else if !self.source.preview && !self.unnamed_member {
                 self.declaration_errors.push((
                     self.words[self.pos].0,
                     DeclarationError::UnnamedClassPreview,
@@ -230,7 +232,10 @@ impl<'a> Parser<'a> {
             );
             member.local = None;
             self.single_member = true;
+            // The scope lets the member declare classes, which are dropped with it.
+            self.imports.lexical_owners.push(member.name.clone());
             self.class_members(member, "<unnamed>")?;
+            self.generated.clear();
             return Ok(None);
         }
         if !matches!(word, "class" | "interface" | "enum" | "@")
@@ -878,6 +883,7 @@ impl<'a> Parser<'a> {
                 } else {
                     enclosing_member
                 },
+                in_lambda: self.lambda_names.len() > self.class_lambdas,
                 new_annotations,
                 ..Default::default()
             })),

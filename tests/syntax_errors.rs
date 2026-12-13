@@ -824,3 +824,113 @@ fn literals_javac_keeps_reach_attribution_under_should_stop() {
         compare_each("literal-recovery", &[("A.java".into(), source.into())], flags, &[]);
     }
 }
+
+#[test]
+fn labels_after_an_early_switch_end_match_javac() {
+    let errors = compare_diagnostics(
+        "orphaned-labels",
+        &[(
+            "T.java",
+            "class T {
+    void f(int n) { case 1: f(2); default -> f(3); }
+    void g(int n) {
+        switch (n) { case 1 -> n when (n > 1) -> {} default -> {} }
+    }
+    static void h(int n) { f(n); }
+}",
+        )],
+        &[],
+    );
+    assert!(errors.contains("compiler.err.orphaned: case"));
+    assert!(errors.contains("compiler.err.orphaned: default"));
+}
+
+#[test]
+fn statements_after_a_missing_semicolon_match_javac() {
+    let statements = [
+        "String s : 1;",
+        "String s t;",
+        "int x f(int n);",
+        "f(1) : f(2);",
+        "f(1) String s;",
+        "return 1 : 2;",
+        "int n = 1 int m = 2;",
+        "f(int);",
+        "int x = (b ? y -> y : 1) z;",
+        "if (b) f(1) else f(2);",
+    ];
+    let sources: Vec<_> = statements
+        .iter()
+        .enumerate()
+        .map(|(i, statement)| {
+            let source = format!(
+                "class S{i} {{\n    int f(int b) {{\n        {statement} f(3);\n        int q = 1;\n    }}\n}}"
+            );
+            (format!("S{i}.java"), source)
+        })
+        .collect();
+    let sources: Vec<_> = sources.iter().map(|(p, s)| (&**p, &**s)).collect();
+    compare_diagnostics("missing-semicolons", &sources, &["-Xmaxerrs", "1000"]);
+}
+
+#[test]
+fn members_after_a_class_that_ended_early_match_javac() {
+    let members = [
+        "int y() { return 1; }",
+        "int y(int a) { assert a > 0; return 1; }",
+        "Object y() { return new Object() { int z = 1; }; }",
+        "Object y() { class L { class M { } } record R(int a) { } return new L().new M() { }; } int z() { return 1; }",
+        "Object y = new Object() { }; Runnable r = () -> { assert true; enum E { A { } } };",
+        "<X> Object y(X x) { class L<Y extends X> { Y y; } return new L<X>() { }; } class U { Object o = new Object() { }; }",
+    ];
+    let mut sources = vec![];
+    for member in members {
+        for package in ["", "package p;\n"] {
+            let source = format!("{package}class T {{ int f( {{ }} }} {member} }}\nclass V {{ }}");
+            sources.push((format!("M{}.java", sources.len()), source));
+        }
+    }
+    compare_each("early-class-end", &sources, &[], &[]);
+}
+
+#[test]
+fn malformed_primitive_array_expressions_match_javac() {
+    let sources: Vec<_> = [
+        "Object x = int[0];",
+        "f(int[0]);",
+        "f(b, int[b] c);",
+        "f(int[ 0 ]);",
+        "f(int[0][1]);",
+        "Object x = int[0].class;",
+        "x = b ? int[0] : 1;",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, statement)| {
+        let source = format!("class S{i} {{\n    void f(int b) {{\n        {statement}\n        f(3);\n    }}\n}}");
+        (format!("S{i}.java"), source)
+    })
+    .collect();
+    compare_each("primitive-array-expressions", &sources, &[], &[]);
+}
+
+#[test]
+fn missing_controlled_statements_match_javac() {
+    let sources: Vec<_> = [
+        "if (b) case 1: f(1);",
+        "if (b) f(1); else default: f(2);",
+        "while (b) }",
+        "x: case 1: f(1);",
+        "switch (n) { case 1: if (b) case 2: f(2); default: f(3); }",
+        "switch (n) { case 1 -> case 2 -> f(2); default -> f(3); }",
+        "switch (n) { case 1 -> }",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, statement)| {
+        let source = format!("class S{i} {{\n    void f(int n, boolean b) {{\n        {statement}\n        f(3);\n    }}\n}}");
+        (format!("S{i}.java"), source)
+    })
+    .collect();
+    compare_each("missing-statements", &sources, &[], &[]);
+}

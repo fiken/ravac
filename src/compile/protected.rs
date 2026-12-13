@@ -596,6 +596,7 @@ impl<'a> Context<'a, '_> {
 
     /// Ends the innermost receiver frame: its access methods join the enclosing receiver's, or
     /// get their numbers.
+    #[inline(never)]
     pub(super) fn number_receiver_accesses(&mut self) {
         let Some(frame) = self.access_frames.pop() else {
             return;

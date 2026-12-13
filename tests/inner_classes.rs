@@ -770,6 +770,95 @@ public class Main {
 }
 
 #[test]
+fn enclosing_methods_have_the_constructors_binary_descriptor() {
+    common::compare_class_files(
+        "enclosing-constructors",
+        &[(
+            "Main.java",
+            r#"package demo;
+public class Main {
+    static void show(Object o) {
+        Class<?> c = o.getClass();
+        System.out.println(c + " " + c.getEnclosingConstructor() + " " + c.getEnclosingMethod());
+    }
+    enum E {
+        A(1), B("s", 2);
+        E(int i) {
+            class L { }
+            show(new L());
+            show(new Object() { });
+            Runnable r = () -> new Object() { };
+            r.run();
+        }
+        E(String s, int i) { show(new Object() { }); }
+    }
+    enum Arguments {
+        A((java.util.concurrent.Callable<?>) () -> new Object() { }),
+        B(switch (E.A) { default -> { class L { } yield new L(); } });
+        Arguments(Object o) { }
+    }
+    class Inner {
+        Inner() { show(new Object() { }); }
+        Inner(Main m) { class L { } show(new L()); }
+    }
+    record R(int i, String s) {
+        R { show(new Object() { }); }
+        R(int i) { this(i, ""); show(new Object() { }); }
+    }
+    static void local(Object z) {
+        class K {
+            K(int i) {
+                class L { }
+                show(new L());
+                Runnable r = () -> new Object() { };
+                r.run();
+                System.out.println(z);
+            }
+        }
+        new K(1);
+    }
+    Object field = switch (1) { default -> { class F { } yield new F(); } };
+    public static void main(String[] args) {
+        E.A.name();
+        Arguments.A.name();
+        Main main = new Main();
+        main.new Inner();
+        main.new Inner(main);
+        new R(1);
+        local("z");
+        show(main.field);
+    }
+}
+"#,
+        )],
+        &[
+            "demo.Main$E$1L",
+            "demo.Main$E$1",
+            "demo.Main$E$2",
+            "demo.Main$E$3",
+            "demo.Main$Arguments$1",
+            "demo.Main$Arguments$1L",
+            "demo.Main$Inner$1",
+            "demo.Main$Inner$1L",
+            "demo.Main$R$1",
+            "demo.Main$R$2",
+            "demo.Main$1K$1L",
+            "demo.Main$1K$1",
+            "demo.Main$1F",
+        ],
+    );
+    let errors = common::compare_diagnostics(
+        "duplicate-local-class-in-enum-constant",
+        &[(
+            "Main.java",
+            "enum Main { A(switch (1) { default -> { class L {} class L {} yield 1; } }); Main(int i) {} }",
+        )],
+        &[],
+    );
+    assert!(errors.contains("kindname.variable, A"), "{errors}");
+}
+
+#[test]
 fn outer_instance_fields_count_the_enclosing_types() {
     compare_classes(
         "inner-outer-this",
@@ -871,6 +960,214 @@ fn subclasses_of_local_types_keep_their_enclosing_type_arguments() {
         Some("Ldemo/Main$1Local;Ljava/io/Serializable;")
     );
     assert_eq!(signatures(ravac(), "ours"), expected);
+}
+
+#[test]
+fn local_class_bounds_name_enclosing_type_variables() {
+    let w = Workspace::new("local-bounds-enclosing-variables");
+    let file = w.0.join("Main.java");
+    fs::write(
+        &file,
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main<C extends Number> {
+    C c;
+    static <T extends Comparable<T>> T max(List<T> xs) {
+        class Best<U extends T> {
+            U v;
+            void see(U u) { if (v == null || u.compareTo(v) > 0) v = u; }
+        }
+        Best<T> b = new Best<>();
+        for (T x : xs) b.see(x);
+        Best<T> e = new Best<T>();
+        e.see(b.v);
+        Best<? extends T> w = e;
+        T first = w.v;
+        Best<?> any = b;
+        Comparable<T> c = any.v;
+        return first.compareTo(b.v) == 0 && c != null ? first : null;
+    }
+    String inClass() {
+        class L<U extends C, V extends List<? extends U>> {
+            U u; V v;
+            L(U u, V v) { this.u = u; this.v = v; }
+            int sum() { int s = u.intValue(); for (U x : v) s += x.intValue(); return s; }
+        }
+        L<C, List<C>> l = new L<>(c, List.of(c));
+        L<C, List<C>> k = new L<C, List<C>>(c, List.of(c, c)) {};
+        Function<C, L<C, List<C>>> f = x -> new L<>(x, List.of());
+        return l.sum() + ":" + k.sum() + ":" + f.apply(c).sum();
+    }
+    static <T extends Number> String nested(T t) {
+        class A<S extends T> {
+            S s;
+            String m() {
+                class B<U extends S, V extends T> { U u; V v; }
+                B<S, T> b = new B<>();
+                b.u = s; b.v = t;
+                return "" + b.u.intValue() + b.v.intValue();
+            }
+            class M<W extends S> { W w; }
+        }
+        A<T> a = new A<>();
+        a.s = t;
+        A<T>.M<T> m = a.new M<>();
+        m.w = t;
+        Supplier<A<T>> make = A<T>::new;
+        return a.m() + m.w + (make.get().s == null);
+    }
+    public static void main(String[] args) {
+        System.out.println(max(List.of(3, 9, 4)));
+        Main<Integer> m = new Main<>();
+        m.c = 5;
+        System.out.println(m.inClass());
+        System.out.println(nested(7));
+    }
+}"#,
+    )
+    .unwrap();
+    let compiled = |mut compiler: std::process::Command, out: &str| {
+        let out = w.0.join(out);
+        success(
+            compiler
+                .args(["--release", "21", "-d"])
+                .arg(&out)
+                .arg(&file),
+        );
+        let signatures = ["1Best", "1L", "1A", "1A$1B", "1A$M"].map(|suffix| {
+            javap(&out, &format!("demo.Main${suffix}"))
+                .lines()
+                .filter(|line| line.starts_with("Signature: "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        (execute(&out).stdout, signatures)
+    };
+    let expected = compiled(jdk("javac"), "reference");
+    assert_eq!(expected.0, b"9\n10:15:5\n777true\n");
+    assert!(expected.1[0].contains(&"Signature: // <U:TT;>Ljava/lang/Object;".to_owned()));
+    assert_eq!(compiled(ravac(), "ours"), expected);
+}
+
+/// The enclosing variables are those in scope at the declaration: a member of a local class takes
+/// its owner's arguments, and a constructor's variables are found despite captures and an enum's
+/// name and ordinal.
+#[test]
+fn local_class_bounds_bind_the_variables_in_scope() {
+    let output = common::compare_program(
+        "local-bounds-variables-in-scope",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static <T extends Comparable<? super T>> T nested(List<T> l) {
+        class Box<S> {
+            class Cell<W extends S> {
+                W w; T best;
+                void see(T x) { if (best == null || x.compareTo(best) > 0) best = x; }
+            }
+        }
+        Box<Object>.Cell<String> c = new Box<Object>().new Cell<>();
+        for (T x : l) c.see(x);
+        return c.best;
+    }
+    static <T extends Comparable<? super T>> T max(List<? extends T> ts) {
+        class Best<U extends T> { U v; void see(U u) { if (v == null || u.compareTo(v) > 0) v = u; } }
+        Best<T> b = new Best<>();
+        for (T x : ts) b.see(x);
+        return b.v;
+    }
+    static <T extends Number> String captured(T t, int k) {
+        int cap = k + 1;
+        class A {
+            String s;
+            <Q extends T> A(Q q) {
+                class L<U extends Q> { U u; L(U u) { this.u = u; } <R extends Q> R id(R r) { return r; } }
+                L<Q> l = new L<>(q);
+                s = "" + l.u.intValue() + l.id(q).intValue() + cap;
+            }
+        }
+        return new A(t).s;
+    }
+    enum E {
+        A(1), B("two");
+        final String s;
+        <X extends Comparable<X>> E(X x) {
+            class L<U extends X> { U u; L(U u) { this.u = u; } <R extends X> int cmp(R r) { return r.compareTo(x); } }
+            L<X> w = new L<>(x);
+            s = "" + w.u.compareTo(x) + w.cmp(x);
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(nested(List.of(3, 9, 4)) + " " + max(List.of(3, 9, 4)) + " " + captured(3, 4) + " " + E.A.s + E.B.s);
+    }
+}"#,
+    );
+    assert_eq!(output, b"9 9 335 0000\n");
+}
+
+/// The variables of the enclosing types are not those of the wildcard's type: `Box<String>.Cell<?>`
+/// has no argument within `S`.
+#[test]
+fn local_class_wildcards_are_not_within_the_owners_variables() {
+    common::compare_diagnostics(
+        "local-bounds-owner-variables",
+        &[(
+            "Main.java",
+            r#"import java.util.*;
+public class Main {
+    static <T, N extends Number> void m() {
+        class Box<S> {
+            class Cell<W extends S> { W w; }
+            class Other<W extends T> { W w; }
+            void f(List<Cell<?>> l, List<Box<String>.Cell<?>> k, List<Other<?>> o) {
+                List<? extends Cell<? extends S>> a = l;
+                List<? extends Box<String>.Cell<? extends S>> b = k;
+                Box<String>.Cell<? extends S>[] c = (Box<String>.Cell<?>[]) null;
+                List<? extends Other<? extends T>> d = o;
+            }
+        }
+        class Num<S extends N> {
+            class Cell<W extends S> { W w; }
+            void f(List<Cell<?>> l) {
+                List<? extends Cell<? extends N>> a = l;
+                List<? extends Cell<? extends Number>> b = l;
+                List<? extends Cell<? extends S>> d = l;
+            }
+        }
+    }
+}"#,
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn local_class_bounds_on_enclosing_type_variables_are_checked() {
+    common::compare_diagnostics(
+        "local-bounds-enclosing-variables-errors",
+        &[(
+            "Main.java",
+            r#"public class Main<C> {
+    static <T extends Number> void f(T t) {
+        class G<U extends T> { U u; }
+        G<T> a = new G<String>();
+        G<Object> b = null;
+        G<Integer> c = new G<>();
+        String s = new G<T>().u;
+        G<?> w = new G<T>();
+        String r = w.u;
+        record P<U extends T>(U u) {}
+    }
+    void g() {
+        class L<U extends C> { U u; }
+        L<String> l = new L<>();
+        interface I<U extends C> {}
+    }
+}"#,
+        )],
+        &[],
+    );
 }
 
 #[test]

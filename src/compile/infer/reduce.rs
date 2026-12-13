@@ -768,7 +768,7 @@ impl<'e> Solver<'_, '_, 'e> {
                 if self.node_failure.is_none() {
                     self.node_failure = attempt.failure_message();
                 }
-                if pertinent(ctx, node.expr, &formal) {
+                if pertinent(ctx, node.expr, &node.formal) {
                     return None;
                 }
                 failed.push(std::ptr::from_ref(node.expr));

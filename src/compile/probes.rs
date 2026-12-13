@@ -10,6 +10,10 @@ pub(super) type Shared = OnceCell<Rc<RefCell<LambdaProbes>>>;
 pub(super) struct AnonymousParents<'a>(Vec<(&'a Anonymous, Option<Type>)>);
 
 impl<'a> AnonymousParents<'a> {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(super) fn bind(&mut self, class: &'a Anonymous, parent: Type) {
         self.0
             .push((class, class.probed_parent.replace(Some(parent))));
@@ -84,6 +88,7 @@ pub(super) struct LambdaProbes {
     pub(super) covered: HashSet<(usize, u64)>,
     pub(super) applicable: HashMap<(usize, u64), Option<bool>>,
     pub(super) typed: HashMap<(usize, u64), Result<Type>>,
+    pub(super) operations: memo::Operations,
 }
 
 impl<'a> Context<'a, '_> {

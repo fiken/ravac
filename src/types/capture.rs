@@ -127,9 +127,8 @@ pub(crate) fn capture_arguments(
     if !has_wildcard(args) {
         return;
     }
-    let parameters = classes
-        .get(name)
-        .ok()
+    let class = classes.get(name).ok();
+    let parameters = class
         .and_then(|class| class.signature.as_deref())
         .and_then(formals)
         .map(|(parameters, _)| parameters)
@@ -140,6 +139,9 @@ pub(crate) fn capture_arguments(
             bindings(classes, class, outer).ok()
         })
         .unwrap_or_default();
+    if let Some(class) = class {
+        bind_local_scope(class, &mut vars);
+    }
     bind_formals(&mut vars, &parameters, args);
     let bounds = |index: usize| parameters.get(index).map_or(&[][..], |p| p.1.as_slice());
     let mut order: Vec<(usize, usize)> = (0..args.len())

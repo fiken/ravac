@@ -235,6 +235,7 @@ impl<'s> Headers<'s> {
                 found
             },
             check_package: &|p| libraries.check_package(p),
+            check_import: &|p| libraries.check_import(p),
             package_type: &|n, mode| declared.package_type(libraries, n, mode),
             project: &|ty, owner, entering| match entering {
                 Some((decl, _)) => Ok(note_projection(&direct_projections, decl, ty)),
@@ -365,6 +366,7 @@ impl<'s> Headers<'s> {
                     parameters: &|_| Ok(syntax::ClassParameters::None),
                     has_package: &|p| libraries.has_package(p, true),
                     check_package: &|p| libraries.check_package(p),
+                    check_import: &|p| libraries.check_import(p),
                     package_type: &|n, mode| declared.package_type(libraries, n, mode),
                     project: &|ty, owner, entering| {
                         if let Some((decl, _)) = entering

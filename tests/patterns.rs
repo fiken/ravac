@@ -241,6 +241,504 @@ fn bindings_after_loops_and_in_conditions_match_javac() {
 }
 
 #[test]
+fn unassigned_bindings_stay_top_in_finalizer_copies() {
+    let work = Workspace::new("pattern-finalizer-frames");
+    let source = r#"package demo;
+        class Main {
+            record Box(Object value) {}
+            static final java.util.concurrent.locks.Lock lock = new java.util.concurrent.locks.ReentrantLock();
+            static int count;
+            static int returns(Object o) {
+                lock.lock();
+                try { if (!(o instanceof String s)) return -1; return s.length(); }
+                finally { if (count++ > 100) count = 0; lock.unlock(); }
+            }
+            static long loops(Object o, int x) {
+                long h = 17;
+                try {
+                    if (!(o instanceof String s) || s.isEmpty()) return -1;
+                    h += s.length();
+                } finally {
+                    for (int i = 0; i < 2; i++) h++;
+                }
+                return h;
+            }
+            static long either(Object o, int x) {
+                long h = 17;
+                try {
+                    if (o instanceof String s && s.length() > x || x > 5) return -1;
+                } finally {
+                    if (x > 0) h++;
+                }
+                return h;
+            }
+            static long exits(Object o, int x) {
+                long h = 0;
+                outer:
+                for (int k = 0; k < 3; k++) {
+                    try {
+                        try {
+                            if (!(o instanceof Box(String t))) {
+                                if (k == 0) continue;
+                                if (k == 1) break outer;
+                                throw new IllegalStateException();
+                            }
+                            while (!(o instanceof Integer i)) {
+                                o = t.length();
+                                if (x > 2) break outer;
+                            }
+                            h += i;
+                        } finally {
+                            h += x > 0 ? 10 : 20;
+                        }
+                    } catch (IllegalStateException e) {
+                        h += 1000;
+                    } finally {
+                        synchronized (lock) { if (x > 1) h += 100; }
+                    }
+                }
+                return h;
+            }
+            static int yields(Object o, int x) {
+                return switch (o) {
+                    case String s when s.length() > x -> {
+                        try (java.io.StringReader r = new java.io.StringReader(s)) {
+                            if (!(o instanceof CharSequence c) || c.isEmpty()) yield 1;
+                            yield c.length();
+                        } finally {
+                            if (x > 0) count++;
+                        }
+                    }
+                    case Box(Integer i) -> {
+                        try { if (i > x) yield i; } finally { count += x > 0 ? 1 : 2; }
+                        yield 2;
+                    }
+                    default -> 3;
+                };
+            }
+            static int groups(Object o, int x) {
+                try {
+                    switch (x) {
+                        case 1:
+                            if (!(o instanceof String s) || s.length() > x) break;
+                            long v = s.length() + x;
+                            count += v;
+                        case 2:
+                            return x + count;
+                    }
+                } finally {
+                    for (int w = 0; w < 2; w++) if (x > w) count++;
+                }
+                return -x;
+            }
+            public static void main(String[] args) {
+                System.out.println(returns("abc") + " " + returns(1));
+                System.out.println(loops("a", 1) + " " + loops(null, 2) + " " + either("ab", 1) + " " + either(null, 0));
+                for (Object o : new Object[]{"s", new Box("abc"), new Box(1)})
+                    for (int x = 0; x < 4; x++) System.out.print(exits(o, x) + " ");
+                System.out.println();
+                for (Object o : new Object[]{"", "ab", new Box(5), new Box(""), 1})
+                    System.out.print(yields(o, 1) + " ");
+                System.out.println(count);
+                for (int x = 0; x < 4; x++) System.out.print(groups(x == 3 ? 1 : "s", x) + " ");
+                System.out.println();
+            }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    for debug in ["-g", "-g:none"] {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            let out = format!("{out}{debug}").replace(':', "-");
+            success(compiler.current_dir(&work.0).args([
+                "--release",
+                "21",
+                debug,
+                "-d",
+                &out,
+                "Main.java",
+            ]));
+            execute(&work.0.join(out)).stdout
+        };
+        let ours = run(ravac(), "ours");
+        assert_eq!(ours, run(jdk("javac"), "reference"));
+        assert!(ours.starts_with(b"3 -1\n20 -1 -1 17\n"));
+    }
+}
+
+#[test]
+fn bindings_of_earlier_case_groups_leave_their_slots_unassigned() {
+    let src = r#"package demo;
+        class Main {
+            static boolean t(boolean b) { return b; }
+            static int loops(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    case 5:
+                        Object on = o;
+                        for (int i = 0; !(on instanceof String s) || s.isEmpty(); i++) on = "f" + i;
+                        int u;
+                        if (a <= 3 ? t(false) : z) u = 1; else u = s.length();
+                        h += u;
+                    case 1:
+                        while (!(o instanceof Integer n)) o = h;
+                        long w;
+                        if (z ? t(true) : a > 1) w = n; else w = 2;
+                        h += w;
+                        break;
+                    default:
+                        int v = 3;
+                        if (z) v++;
+                        h += v;
+                }
+                return h;
+            }
+            static int exits(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    case 5:
+                        if (!(o instanceof String s)) break;
+                        int u = s.length();
+                        h += u;
+                    case 1:
+                        if (z) h++;
+                        double d = h;
+                        h += 2;
+                        if (!(o instanceof CharSequence c) || c.isEmpty()) return h;
+                        long q;
+                        try { if (z) return h + c.length(); q = (long) d; } finally { if (a > 1) h++; }
+                        h += q;
+                    default:
+                        int v;
+                        if (z ? t(false) : a > 5) v = 1; else v = 2;
+                        h += v;
+                }
+                return h;
+            }
+            record Rec(Object o, int n) {}
+            static int records(int a, boolean z, Object o) {
+                int h = 0;
+                switch (o) {
+                    case Rec(String s, int n):
+                        int u = s.length();
+                        h += u + n;
+                        break;
+                    case Rec(Object q, int n) when n > 1:
+                        if (z) h++;
+                        int w = 3;
+                        if (!(q instanceof Integer i)) break;
+                        long y;
+                        if (z ? t(true) : a > 1) y = i; else y = w;
+                        h += y;
+                        break;
+                    case null:
+                    default:
+                        h--;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[]{new Rec("abc", 1), new Rec(4, 2), new Rec(4, 1), new Rec(null, 5), "s"})
+                    System.out.print(records(2, true, o) + records(1, false, o) + " ");
+                for (Object o : new Object[]{"", "ab", 7, null})
+                    for (int a : new int[]{5, 1, 0})
+                        System.out.print(loops(a, a > 1, o) + loops(a, a < 1, o) + " " + exits(a, a > 1, o) + exits(a, a < 5, o) + " ");
+                System.out.println();
+            }
+        }"#;
+    assert!(compare_program("pattern-case-group-frames", src).starts_with(b"8 8 -2 1 -2 6 32 "));
+}
+
+#[test]
+fn bindings_assigned_on_one_path_are_unassigned_after_a_dropped_goto() {
+    let src = r#"package demo;
+        class Main {
+            record Rec(Object o, int n) {}
+            static int breaks(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    default:
+                        if (z) h++;
+                    case 1:
+                        if (!(o instanceof String s)) {
+                            h += 2;
+                            break;
+                        }
+                }
+                Object v = null;
+                switch (a + "") {
+                    default:
+                        if (!(o instanceof Rec(Object q, int n))) {
+                            h += 4;
+                            break;
+                        }
+                }
+                long w = a > 2 ? 8 : 16;
+                return h + (int) w + (v == null ? 0 : 1);
+            }
+            static int continues(int a, boolean z, Object o) {
+                int h = 0;
+                for (int i = 0; i < a; i++)
+                    switch (i) {
+                        default:
+                            if (!(o instanceof String s)) {
+                                h += z ? 1 : 2;
+                                continue;
+                            }
+                    }
+                return h;
+            }
+            public static void main(String[] args) {
+                Object[] values = {"x", 2, new Rec("r", 3), null};
+                for (int a : new int[] {0, 1, 3})
+                    for (Object o : values)
+                        System.out.print(breaks(a, a > 1, o) + " " + continues(a, a < 1, o) + " ");
+                System.out.println();
+            }
+        }"#;
+    assert!(compare_program("pattern-dropped-goto-frames", src).starts_with(b"20 0 22 0 18 0 "));
+}
+
+#[test]
+fn blank_locals_after_wide_bindings_are_unassigned_at_their_slots() {
+    let src = r#"package demo;
+        class Main {
+            record W(long l, Object q) {}
+            static int blank(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    case 5:
+                        if (!(o instanceof W(long l, Object q))) break;
+                        int u;
+                        if (z) u = 1; else u = 2;
+                        h += u + l;
+                }
+                return h;
+            }
+            static int earlier(int a, Object o, Object p) {
+                int h = 0;
+                switch (p) {
+                    case Long n:
+                        break;
+                    default:
+                        if (!(o instanceof W(long l, Object q))) break;
+                        int k = 0;
+                        h += a > 1 ? a : (int) l;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                System.out.println(blank(5, true, new W(3, "q")) + " " + blank(5, false, "x") + " "
+                    + earlier(1, new W(3, "q"), "p") + " " + earlier(1, "x", 2L));
+            }
+        }"#;
+    assert_eq!(compare_program("pattern-wide-binding-blank-frames", src), b"4 0 3 0\n");
+}
+
+#[test]
+fn case_bindings_in_slots_of_blank_case_locals_stay_assigned() {
+    let src = r#"package demo;
+        class Main {
+            record P(Object a, Integer b) {}
+            record Dd(double d, String s) {}
+            record W(long l, double d, Object q) {}
+            record R(int a) {}
+            static long blank(Object o, Object p) {
+                long h = 0;
+                switch (o) {
+                    case P(Object a, Integer i):
+                        Object z;
+                        if (h > 0) z = p; else z = o;
+                        h++;
+                        break;
+                    case Dd(double d, String s):
+                        h += s.length();
+                        break;
+                    default:
+                        h += 7;
+                }
+                return h;
+            }
+            static long wide(Object o) {
+                long h = 0;
+                switch (o) {
+                    case W(long l, double d, Object q):
+                        int b = 3;
+                        h += b + l;
+                        break;
+                    case Long n:
+                        h += n;
+                        break;
+                    case String s:
+                        h += s.length();
+                        break;
+                    default:
+                        h += 7;
+                }
+                return h;
+            }
+            static int nested(int k, Object o) {
+                int h = k;
+                switch (k) {
+                    case 6:
+                        int a = 1;
+                    case 9:
+                        switch (o) {
+                            case Integer p:
+                                long b;
+                                break;
+                            case R(int p) when p > 2:
+                                h += p;
+                                break;
+                            case R(int p):
+                                int c = 4;
+                            case null, default:
+                                h++;
+                        }
+                }
+                return h;
+            }
+            static int argument(int k, Object o) {
+                return Math.max(k, switch (k) { case 1 -> 2; default -> 3; }) + switch (o) {
+                    case W(long l, double d, Object q):
+                        int b;
+                        if (k > 1) b = 3; else b = 4;
+                        yield b + (int) l;
+                    case Long n:
+                        yield (int) (long) n;
+                    case String s:
+                        yield s.length();
+                    default:
+                        yield 7;
+                };
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { new P(1, 2), new Dd(1, "xy"), new W(4, 2, "q"), 5L, "abc", 'c', 8, new R(1), new R(3) })
+                    System.out.print(blank(o, o) + " " + wide(o) + " " + nested(6, o) + " " + nested(9, o) + " "
+                        + argument(1, o) + " " + argument(2, o) + ", ");
+            }
+        }"#;
+    compare_program("pattern-bindings-in-blank-slots", src);
+}
+
+#[test]
+fn conditional_arms_keep_the_slots_of_negated_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object l, Object r) {}
+            static Object box(int i) { return i; }
+            static Object pair(int a, int b) { return a > b ? new P(a, b) : (Object) a; }
+            static long widened(int a) {
+                long l = !(box(a) instanceof Integer b) ? a : b;
+                return l;
+            }
+            static long record(int a, int e) {
+                long l = !(pair(a, e) instanceof P(Integer f, Integer b)) ? e : b;
+                return l;
+            }
+            static int nested(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : (a > 3 ? b : f) + b;
+            }
+            static int arm(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : switch (a) {
+                    case 1 -> { int q = 5; int r = 6; yield q + r; }
+                    case 2 -> { long q = b + 5; long r = 6; yield (int) (q + r); }
+                    default -> b;
+                } + b * 100;
+            }
+            static boolean condition(int a, int e) {
+                boolean z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? box(e) instanceof Integer c && c > 2 : (a > 3 ? b : f) + b > 3;
+                return z;
+            }
+            static double twice(int a, int e) {
+                double z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c && c > 2 ? c : 4L) : (a > 3 ? b : f) + b;
+                return z + (!(pair(e, a) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? c : a) : f);
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 6; i++)
+                    for (int j = 0; j < 5; j++)
+                        System.out.print(widened(i) + " " + record(i, j) + " " + nested(i, j) + " " + arm(i, j) + " "
+                            + condition(i, j) + " " + twice(i, j) + ", ");
+            }
+        }"#;
+    compare_program("pattern-conditional-arm-bindings", src);
+}
+
+#[test]
+fn joins_align_assigned_and_blank_wide_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            static int either(Object o, Object p, boolean c) {
+                int h = 0;
+                switch (o) {
+                    case Integer i:
+                        int k = 0;
+                        if (!(p instanceof Box(int x, var y)) || !(o.equals(x) && c)) h += c ? k + 1 : 3;
+                        else h += (int) y + k;
+                    default:
+                        h++;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                System.out.println(either(1, new Box(1, 5), true) + " " + either(1, new Box(2, 5), true) + " "
+                    + either(1, "s", false) + " " + either("s", "s", true));
+            }
+        }"#;
+    compare_program("pattern-join-wide-bindings", src);
+}
+
+#[test]
+fn merged_record_cases_compile_under_held_operands() {
+    let src = r#"package demo;
+        public class Main {
+            record A(int x) {}
+            record B(A a, String s) {}
+            static int operand(int k, Object o) {
+                int h = k + switch (o) {
+                    case B(A(int x), String s) when s.length() > 1 -> x * 2;
+                    case B(A(int x), String s) -> x - 1;
+                    default -> 7;
+                };
+                return Math.max(h, switch (o) {
+                    case B(A(int x), String s) when s.isEmpty() -> 100;
+                    case B(A(int x), String s) -> x;
+                    default -> 0;
+                });
+            }
+            public static void main(String[] args) {
+                System.out.println(operand(1, new B(new A(4), "xy")) + " " + operand(1, new B(new A(4), "")) + " "
+                    + operand(1, new B(new A(4), "x")) + " " + operand(1, "s"));
+            }
+        }"#;
+    compare_program("merged-cases-held-operand", src);
+}
+
+#[test]
+fn decided_conditions_drop_their_record_accessors() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            record Pair(Object a, Object b) {}
+            static int decided(Object o) {
+                int h = 0;
+                if (1 < 2 || !(o instanceof Pair(Box(int x, long y), String s))) h++;
+                if (o instanceof Box(int v, long w)) h += v;
+                return h;
+            }
+            static int skipped(Object o) {
+                int h = o.hashCode() & 1;
+                for (; false && o instanceof Pair(Box(int x, long y), String s); ) h += x;
+                return h;
+            }
+            public static void main(String[] args) {
+                Object box = new Box(3, 4);
+                System.out.println(decided(new Pair(box, "s")) + " " + decided(box) + " " + skipped(box));
+            }
+        }"#;
+    compare_program("pattern-decided-condition", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
@@ -991,6 +1489,121 @@ fn instructions(classes: &std::path::Path, class: &str) -> Vec<String> {
 }
 
 #[test]
+fn merged_record_cases_read_components_as_their_inferred_types() {
+    let work = Workspace::new("merged-component-types");
+    let source = r#"package demo;
+        import java.io.*;
+        import java.util.function.*;
+        class Main {
+            sealed interface R<T, E> {}
+            record Ok<T, E>(T v) implements R<T, E> {}
+            record Er<T, E>(E e) implements R<T, E> {}
+            sealed interface S<E extends Throwable, T> {}
+            record Two<E extends Throwable, T>(T t, E e) implements S<E, T> {}
+            sealed interface H<B> {}
+            record Box<B>(B b) implements H<B> {}
+            static String wildcard(R<? extends Number, ? extends Throwable> r) {
+                return switch (r) {
+                    case Ok<?, ?> o -> "ok";
+                    case Er(RuntimeException x) -> "rt" + x.getMessage();
+                    case Er(var e) -> "e" + e.getMessage();
+                };
+            }
+            static String typed(R<Integer, Exception> r) {
+                return switch (r) {
+                    case Ok(var v) -> "ok" + v.intValue();
+                    case Er(RuntimeException x) when x.getMessage() != null -> "rt" + x.getMessage();
+                    case Er<Integer, Exception>(IOException x) -> "io" + x.getMessage();
+                    case Er(Exception e) -> "e" + e;
+                };
+            }
+            static <N extends Number & Comparable<N>> void statement(R<N, ?> r) {
+                switch (r) {
+                    case Ok(Integer i) -> System.out.println(i + 1);
+                    case Ok(Long l) -> System.out.println(l + 2);
+                    case Ok(var n) -> System.out.println(n == null ? 0 : n.intValue() + n.compareTo(n));
+                    case Er<N, ?> e -> System.out.println("e");
+                }
+            }
+            static String two(S<Exception, Integer> s) {
+                return switch (s) {
+                    case Two(Integer i, RuntimeException x) when i > 1 -> "rt" + i;
+                    case Two(Integer i, IOException x) -> "io" + i;
+                    case Two(var i, var x) -> "x" + (i == null ? 0 : i.intValue()) + x.getMessage();
+                };
+            }
+            static String last(S<Exception, Box<Object>> s) {
+                return switch (s) {
+                    case Two(Box(String t), IOException x) -> "io" + t;
+                    case Two(Box(var t), RuntimeException x) -> "rt" + t;
+                    case Two(var b, var x) -> "last" + b + x.getMessage();
+                };
+            }
+            static String nested(H<Box<? extends Exception>> b) {
+                Supplier<String> s = () -> switch (b) {
+                    case Box(Box(RuntimeException x)) -> "rt" + x.getMessage();
+                    case Box(Box(IOException x)) -> "io" + x.getMessage();
+                    case Box(Box(var x)) -> "x" + x.getMessage();
+                    case Box(var x) -> "box" + x;
+                };
+                return s.get();
+            }
+            public static void main(String[] args) {
+                for (Exception e : new Exception[] {new Exception("a"), new RuntimeException("b"),
+                        new RuntimeException(), new IOException("c")}) {
+                    System.out.println(wildcard(new Er<>(e)) + " " + typed(new Er<>(e)) + " "
+                            + two(new Two<>(1, e)) + " " + two(new Two<>(2, e)) + " "
+                            + nested(new Box<>(new Box<>(e))));
+                }
+                System.out.println(typed(new Er<>(null)) + typed(new Ok<>(4)) + nested(new Box<>(null))
+                        + two(new Two<>(null, new IOException("n"))));
+                System.out.println(last(new Two<>(null, new IOException("l"))) + last(new Two<>(new Box<>("s"), new IOException()))
+                        + last(new Two<>(new Box<>(1), new RuntimeException())) + last(new Two<>(new Box<>(1), new IOException("m"))));
+                statement(new Ok<>(1));
+                statement(new Ok<>(1L));
+                statement(new Ok<>(1.5));
+                statement(new Ok<Integer, String>(null));
+                statement(new Er<Integer, String>(null));
+            }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, out: &str| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(compiler.current_dir(&work.0).args(args));
+        let classes = work.0.join(out);
+        (
+            execute(&classes).stdout,
+            instructions(&classes, "demo.Main"),
+        )
+    };
+    assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
+}
+
+#[test]
+fn record_components_are_tested_against_a_second_bound() {
+    let source = r#"package demo;
+        class Main {
+            interface M {}
+            static class X extends Exception implements M {}
+            record G<E>(E e) {}
+            static <T extends Exception & M> boolean first(G<T> g) { return g instanceof G<T>(Exception e); }
+            static <T extends Exception & M> boolean second(G<T> g) { return g instanceof G<T>(M e); }
+            static <T extends Exception & M> boolean inferred(G<T> g) { return g instanceof G(M e) && e != null; }
+            static <T extends Exception & M> String cases(G<T> g) {
+                return switch (g) { case G<T>(M e) -> "m" + (e != null); case G<T> x -> "other"; };
+            }
+            public static void main(String[] args) {
+                for (X x : new X[] {new X(), null}) {
+                    G<X> g = new G<>(x);
+                    System.out.println(first(g) + " " + second(g) + " " + inferred(g) + " " + cases(g));
+                }
+            }
+        }"#;
+    let output = compare_program("second-bound-component", source);
+    assert_eq!(output, b"true true true mtrue\ntrue false false other\n");
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;
@@ -1205,4 +1818,134 @@ class Main {
         let reference = format!("reference{debug}").replace(':', "-");
         assert_eq!(run(ravac(), &ours), run(jdk("javac"), &reference), "{debug}");
     }
+}
+
+#[test]
+fn parenthesized_guards_after_record_patterns_match_javac() {
+    // javac 24 and newer take `R(..) when (` as a pattern, older ones as a call.
+    let source = r#"package demo;
+class Main {
+    record R(long x, double y) {}
+    record P(Object a, Object b) {}
+    static String test(Object o, boolean b) {
+        return switch (o) {
+            case R(long x, double y) when (x > 1) -> "R" + x;
+            case R(long x, var y) when (x < 0) && b -> "neg" + y;
+            case P(R(var x, double y), String s) when (Object) s != null && (b ? x > 5 : y > 5) -> s + x;
+            case P(var a, P(var c, final Object d)) when ((a == c)) -> "P" + d;
+            case String when when (when.length() > 1) -> when;
+            default -> "none";
+        };
+    }
+    public static void main(String[] args) {
+        Object r = new R(2, 7);
+        Object[] values = { r, new R(1, 1), new R(-1, 2), new P(r, "s"), new P(new R(9, 1), "t"), new P(1, new P(1, 2)), "a", "ab" };
+        for (Object o : values) System.out.print(test(o, true) + test(o, false) + " ");
+    }
+}"#;
+    if common::javac_major() >= 24 {
+        assert!(!compare_program("parenthesized-guards", source).is_empty());
+    } else {
+        let errors = compare_diagnostics("parenthesized-guards", &[("Main.java", source)], &[]);
+        assert!(errors.contains("compiler.err.dot.class.expected"));
+    }
+}
+
+#[test]
+fn ambiguous_case_labels_match_javac() {
+    let compare = |name: &str, labels: &[&str]| {
+        let mut sources = vec![];
+        for label in labels {
+            for (selector, end) in [("Object o", "->"), ("Object o", ":"), ("int o", "->")] {
+                let class = format!("L{}", sources.len());
+                let source = format!(
+                    "class {class} {{
+    record R(Object x, double y) {{}}
+    record Z() {{}}
+    record G<T>(T x) {{ class In {{}} }}
+    static final int X = 1;
+    static int f(int n) {{ return n; }}
+    static boolean when(int n) {{ return n > 1; }}
+    static void test({selector}, int n, boolean b) {{
+        switch (o) {{
+            case {label} {end} {{ }}
+            default {end} {{ }}
+        }}
+    }}
+}}"
+                );
+                sources.push((format!("{class}.java"), source));
+            }
+        }
+        let sources: Vec<_> = sources.iter().map(|(p, s)| (&**p, &**s)).collect();
+        compare_diagnostics(name, &sources, &["-Xmaxerrs", "10000"]);
+    };
+    compare(
+        "ambiguous-label-syntax",
+        &[
+            "R(x) when (x > 1)",
+            "R(x, y)",
+            "1 when (n > 1)",
+            "null when b",
+            "R(int x[], double y)",
+            "R(int, double y)",
+            "R(String)",
+            "G<String>(var x) when (b)",
+            "G<String>.In(var x)",
+            "G<String>.In i when (b)",
+            "G<G<String>> g when (b)",
+            "(G<String>.In i)",
+            "(String s) when b",
+            "String s when x -> x",
+            "String s when b ? x -> x : b",
+            "String s when ((Object) x -> x) == null",
+            "x -> x when (b)",
+            "String... s",
+            "X when b",
+            "f(n) when b",
+            "int when b",
+        ],
+    );
+    compare(
+        "ambiguous-label-attribution",
+        &[
+            "f(n)",
+            "(X)",
+            "L0::f",
+            "L0::new",
+            "Z() when b",
+            "R(var x, var y) when b",
+            "void v",
+            "String s when b ? b : b",
+            "String s when ((Object) n) == null",
+            "String s when when(n)",
+            "String s when 1",
+            "String s when \"s\"",
+            "String s when null",
+            "String[] s[] when b",
+            "String when",
+            "n << 1",
+            "true ? X : X",
+        ],
+    );
+}
+
+#[test]
+fn bindings_named_like_the_declared_variable_match_javac() {
+    let errors = compare_diagnostics(
+        "binding-in-initializer",
+        &[(
+            "T.java",
+            "class T {
+    record P(Object a, Object b) {}
+    void test(Object o) {
+        boolean x = o instanceof String x;
+        boolean y = o instanceof P(var y, var z);
+        Object z = new Object() { boolean f() { return o instanceof P(var z, P(var y, var w)); } };
+    }
+}",
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
 }

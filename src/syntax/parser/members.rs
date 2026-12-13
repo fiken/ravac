@@ -13,17 +13,20 @@ impl<'a> Parser<'a> {
             self.class_lambdas,
             self.in_local_class,
             self.local_signatures,
+            self.local_owner,
         );
         self.class_lambdas = self.lambda_names.len();
         self.in_local_class |= class.local.is_some() || class.anonymous.is_some();
         if class.local.is_some() || class.anonymous.is_some() {
             self.local_signatures = Some((self.attribution_depth(), self.words[self.pos].0));
+            self.local_owner = self.generic_owners.len();
         }
         let class = self.with_annotation_anchor(None, |p| p.class_members(class, simple));
         (
             self.class_lambdas,
             self.in_local_class,
             self.local_signatures,
+            self.local_owner,
         ) = outer;
         class
     }
@@ -37,6 +40,34 @@ impl<'a> Parser<'a> {
             .hierarchy_sites
             .as_ref()
             .map_or(self.words[self.pos].0, |sites| sites.declaration);
+        let declared = class.declaration_type_in(self.generic_owners.last(), &self.type_variables);
+        if let Some(local) = &class.local
+            && let Type::Parameterized(..) = &declared
+            && !matches!(class.declaration_type(), Type::Parameterized(..))
+        {
+            let _ = local.declaration.set(declared.clone());
+        }
+        if self.in_local_class
+            && let Some((formals, _)) = class.signature.as_deref().and_then(crate::signature::formals)
+            && let Some(sites) = &mut class.hierarchy_sites
+        {
+            let own = |name: &str| formals.iter().any(|(formal, _)| *formal == name);
+            for bound in formals.iter().flat_map(|(_, bounds)| bounds) {
+                let Some(ty) = crate::signature::read_placeholders(&mut &**bound) else {
+                    continue;
+                };
+                map_variable_bounds(&ty, &mut |name, _| {
+                    if !own(name)
+                        && !sites.enclosing_variables.iter().any(|(known, _)| known == name)
+                        && let Some(variable) = self.type_variables.get(name)
+                    {
+                        let ty = Type::Variable(name.into(), variable.bound.clone());
+                        sites.enclosing_variables.push((name.to_owned(), ty));
+                    }
+                    None
+                });
+            }
+        }
         if class.local.is_some() || class.anonymous.is_some() {
             let members = Source::scan_types(
                 &self.words[self.pos + 1..],
@@ -46,7 +77,6 @@ impl<'a> Parser<'a> {
             );
             (self.index_local)(&class, members)?;
         }
-        let declared = class.declaration_type_in(self.generic_owners.last(), &self.type_variables);
         let inner = if class.local.is_some() || class.anonymous.is_some() {
             class.flags & (ENUM | INTERFACE) == 0
                 && class.components.is_none()
@@ -63,6 +93,20 @@ impl<'a> Parser<'a> {
         if let Some(sites) = &mut class.hierarchy_sites {
             sites.inner_depth = depth;
             sites.static_boundary = self.static_boundary;
+            let generic = |owner: &Type| !matches!(owner, Type::Object(_));
+            if !sites.enclosing_variables.is_empty()
+                && self.generic_owners[self.local_owner..].iter().any(generic)
+            {
+                let first = self.generic_owners.len().saturating_sub(depth);
+                for mut owner in &self.generic_owners[first..] {
+                    if let Type::Member(_, inner) = owner {
+                        owner = inner;
+                    }
+                    if let Type::Parameterized(_, formals) = owner {
+                        sites.outer_parameters.extend_from_slice(formals);
+                    }
+                }
+            }
         }
         let enclosing_boundary = self.static_boundary;
         self.generic_owners.push(declared);
@@ -1363,12 +1407,6 @@ impl<'a> Parser<'a> {
                         .collect::<String>(),
                     ty.descriptor()
                 );
-                let mut descriptor = descriptor;
-                if name == "<init>"
-                    && let Some(outer) = class.outer_instance()
-                {
-                    descriptor.insert_str(1, &format!("L{outer};"));
-                }
                 let previous = self.enclosing_method.replace((name.clone(), descriptor));
                 let outer_names = self.body_names.len();
                 self.body_names

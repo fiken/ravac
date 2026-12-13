@@ -214,6 +214,11 @@ pub enum DeclarationError {
     RepeatedModifier,
     RecordPatternAnnotation,
     DefaultLabelNotAllowed,
+    GuardNotAllowed,
+    DotClassExpected,
+    IllegalStartOfStatement,
+    /// `case` or `default` outside a `switch`.
+    OrphanedLabel(&'static str),
     SwitchCaseUnexpectedStatement,
     NativeBody,
     StaticReceiver,
@@ -273,7 +278,8 @@ pub enum DeclarationError {
     UnderscoreBrackets,
     UnnamedPreviewDisabled,
     UnnamedClassPreview,
-    UnnamedClassPackage,
+    /// Holds the compiler release.
+    UnnamedClassPackage(u8),
     MissingUnnamedInitializer,
     KeywordAsIdentifier(&'static str),
 }
@@ -344,7 +350,7 @@ impl DeclarationError {
                 | Self::UnderscoreNotVariable
                 | Self::UnnamedPreviewDisabled
                 | Self::UnnamedClassPreview
-                | Self::UnnamedClassPackage
+                | Self::UnnamedClassPackage(_)
                 | Self::MissingUnnamedInitializer
                 | Self::UnderscoreBrackets
                 | Self::MissingSemicolon
@@ -378,6 +384,10 @@ impl DeclarationError {
                 | Self::MissingBindingName
                 | Self::ConditionEnd
                 | Self::CaseLabelEnd
+                | Self::GuardNotAllowed
+                | Self::DotClassExpected
+                | Self::IllegalStartOfStatement
+                | Self::OrphanedLabel(_)
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
                 | Self::CatchWithoutTry
@@ -621,6 +631,10 @@ impl DeclarationError {
             (Self::DefaultLabelNotAllowed, _) => {
                 diag!(raw, "compiler.err.default.label.not.allowed")
             }
+            (Self::GuardNotAllowed, _) => diag!(raw, "compiler.err.guard.not.allowed"),
+            (Self::OrphanedLabel(label), _) => diag!(raw, "compiler.err.orphaned", label),
+            (Self::DotClassExpected, _) => diag!(raw, "compiler.err.dot.class.expected"),
+            (Self::IllegalStartOfStatement, _) => diag!(raw, "compiler.err.illegal.start.of.stmt"),
             (Self::SwitchCaseUnexpectedStatement, _) => {
                 diag!(raw, "compiler.err.switch.case.unexpected.statement")
             }
@@ -717,7 +731,11 @@ impl DeclarationError {
                 "compiler.err.preview.feature.disabled.plural",
                 frag!(raw, "compiler.misc.feature.unnamed.classes")
             ),
-            (Self::UnnamedClassPackage, _) => diag!(
+            (Self::UnnamedClassPackage(25..), _) => diag!(
+                raw,
+                "compiler.err.implicit.class.should.not.have.package.declaration"
+            ),
+            (Self::UnnamedClassPackage(_), _) => diag!(
                 raw,
                 "compiler.err.unnamed.class.should.not.have.package.declaration"
             ),
@@ -945,6 +963,8 @@ fn missing_class_message(classes: &Classes<'_>, binary: &str, raw: bool) -> Stri
 pub enum MissingQualifier {
     Variable { name: String, owner: String },
     Type { name: String, package: String },
+    /// Package of a class that its module hides from the sources.
+    Package(String),
 }
 
 impl MissingQualifier {
@@ -956,6 +976,11 @@ impl MissingQualifier {
             }
             Self::Variable { name, owner } => match classes.get(owner) {
                 Ok(owner) => missing_lexical_variable(classes, owner, name, raw),
+                Err(error) => error,
+            },
+            Self::Package(package) => match classes.invisible_package(package, raw) {
+                Ok(Some(message)) => message,
+                Ok(None) => diag!(raw, "compiler.err.doesnt.exist", package.replace('/', ".")),
                 Err(error) => error,
             },
         }
@@ -974,12 +999,8 @@ fn local_beyond_static_class(classes: &Classes<'_>, owner: &Class, name: &str) -
         if c.local.is_some()
             && c.flags & STATIC != 0
             && let Some(outer) = enclosing
-            && let Some((method, descriptor)) = c.declaring_method()
             && let Some(sites) = &c.hierarchy_sites
-            && let Some(m) = outer
-                .methods
-                .iter()
-                .find(|m| m.name == *method && m.descriptor() == *descriptor)
+            && let Some(m) = c.declaring_method_in(outer)
         {
             let mut locals: Vec<&str> = m.params.iter().map(|(n, _)| n.as_str()).collect();
             visible_locals(&m.body, sites.declaration, &mut locals);

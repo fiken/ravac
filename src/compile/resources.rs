@@ -257,9 +257,13 @@ impl Context<'_, '_> {
         let yields = self.yields.split_off(scope.yields);
         let catches = self.catches.split_off(scope.catches);
         let depth = self.locals.len();
-        let hidden: Vec<_> = (scope.locals..depth)
-            .map(|i| self.rename_local(i, format!("<hidden:{i}>")))
-            .collect();
+        // Reserved slots keep their names: frames record unassigned bindings as `top`.
+        let mut hidden = vec![];
+        for i in scope.locals..depth {
+            if !self.reserved_slot(i) {
+                hidden.push((i, self.rename_local(i, format!("<hidden:{i}>"))));
+            }
+        }
         let result = if silent {
             let finals = self.finals.clone();
             let flow = (
@@ -324,8 +328,8 @@ impl Context<'_, '_> {
         if self.locals.len() > depth {
             self.truncate_locals(depth);
         }
-        for (i, name) in hidden.into_iter().enumerate() {
-            self.rename_local(scope.locals + i, name);
+        for (i, name) in hidden {
+            self.rename_local(i, name);
         }
         self.catches.extend(catches);
         self.yields.extend(yields);

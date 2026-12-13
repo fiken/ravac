@@ -387,8 +387,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
         }
         self.instruction_annotations(annotations)?;
-        let stack = erased.unwrap_or_else(|| self.code.stack_type(&actual));
+        let mut stack = erased.unwrap_or_else(|| self.code.stack_type(&actual));
         if let Type::Intersection(bounds) = ty {
+            // TransTypes keeps its cast to the erasure inside a parenthesized operand, but casts no
+            // compound assignment.
+            if site.grouped
+                && stack != Type::Null
+                && !matches!(
+                    value,
+                    Expr::Compound(..) | Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+                )
+                && !self.needless_checkcast(&stack, ty)?
+            {
+                self.code.indexed(0xc0, self.pool.class(&name), 0);
+                stack = ty.erased();
+            }
             self.intersection_casts(&stack, bounds, target.as_ref())?;
         } else if !self.needless_checkcast(&stack, ty)? {
             self.code.indexed(0xc0, self.pool.class(&name), 0);
