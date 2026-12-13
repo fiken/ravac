@@ -81,11 +81,11 @@ fn overloads_failing_after_uninferred_variables_match_javac() {
 #[test]
 fn unpositioned_errors_start_with_error() {
     let w = Workspace::new("javac-format-unpositioned");
-    std::fs::write(w.0.join("A.java"), "/*").unwrap();
+    std::fs::write(w.0.join("A.java"), "class A { default void f() {} }").unwrap();
     let output = ravac().current_dir(&w.0).arg("A.java").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "error: ravac: A.java: unterminated comment\n"
+        "error: ravac: A.java: line 1: invalid default modifier\n"
     );
 }

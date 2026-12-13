@@ -309,12 +309,15 @@ impl<'s> Parsed<'s> {
                     ));
                 }
                 for &offset in &source.invalid_unnamed_items {
-                    diagnostics.push(located(
-                        i,
-                        offset,
+                    if lexical.contains(&offset) {
+                        continue;
+                    }
+                    let issue = if release >= 25 && source.package_offset().is_none() {
+                        diagnostics::DeclarationError::ExpectedTypeOrMember
+                    } else {
                         diagnostics::DeclarationError::ExpectedTopLevel(binary.source_level)
-                            .message(draw_diagnostics),
-                    ));
+                    };
+                    diagnostics.push(located(i, offset, issue.message(draw_diagnostics)));
                 }
                 if let Some(offset) = source.package_offset() {
                     let key = if compiler_release >= 25 {
@@ -584,7 +587,16 @@ impl ParseState {
             if binary.discovering() {
                 return Ok(ControlFlow::Break(Outcome::Restart(Reason::Sources)));
             }
+            // As after syntax errors below, javac does not reach most attribution errors.
+            let mut after_parse = vec![];
+            for (index, report) in std::mem::take(checked).into_iter().rev() {
+                let diagnostic = diagnostics.remove(index);
+                if report {
+                    after_parse.push(diagnostic);
+                }
+            }
             diagnostics.sort_by_key(|(file, offset, _)| (*file, *offset));
+            diagnostics.extend(after_parse.into_iter().rev());
             return Ok(ControlFlow::Break(Outcome::Done(print_diagnostics(
                 &diagnostics,
                 &[],

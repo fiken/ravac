@@ -116,12 +116,6 @@ impl<'a> Parser<'a> {
                 "" | "@" | "class" | "enum" | "interface" | "public" | "final" | "abstract" => {
                     return;
                 }
-                // The closing brace of an unnamed class.
-                "}" if self.pos + 2 == self.words.len()
-                    && !self.source.unnamed_sites.is_empty() =>
-                {
-                    return;
-                }
                 "import" if before_types => return,
                 _ => self.pos += 1,
             }
@@ -179,6 +173,12 @@ impl<'a> Parser<'a> {
             if self.sealing_modifier(&mut sealing)? {
                 continue;
             }
+            if self.peek() == ILLEGAL_TOKEN {
+                // javac's `modifiersOpt` takes an error token together with the token after it.
+                self.pos += 1;
+                self.pos += usize::from(!self.peek().is_empty());
+                continue;
+            }
             let flag = match self.peek() {
                 "abstract" => ABSTRACT,
                 "strictfp" => STRICTFP,
@@ -201,6 +201,10 @@ impl<'a> Parser<'a> {
             flags |= flag;
         }
         let word = self.peek();
+        if word.is_empty() && self.source.compiler_release == 21 {
+            // javac 21 leaves modifiers at the end of the file alone.
+            return Ok(None);
+        }
         if self.release == 21
             && self.source.compiler_release < 25
             && self.source.unnamed_sites.is_empty()

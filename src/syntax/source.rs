@@ -278,6 +278,12 @@ impl<'a> Source<'a> {
     }
 
     fn diagnostic_anchor(&self, offset: usize, issue: &DeclarationError) -> usize {
+        // javac's lexer has reported every lexical error by the time the parser sees EOF.
+        if let DeclarationError::PrematureEof = issue
+            && let Some((anchor, _, _)) = self.lexical_errors.last()
+        {
+            return offset.max(*anchor);
+        }
         if let DeclarationError::NotStatement(lookahead) = issue
             && let Some((anchor, _, _)) = self.lexical_error_before(*lookahead)
         {

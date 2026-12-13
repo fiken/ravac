@@ -1185,18 +1185,6 @@ impl<'a> Parser<'a> {
         } else if self.take("this") {
             self.variable_use("this");
             Expr::This(self.words[self.pos - 1].0)
-        } else if matches!(self.peek(), "0x." | "0X.") {
-            // javac's lexer makes a hexadecimal fraction without digits an error token, which
-            // `term3` rejects without taking it.
-            self.declaration_errors.push((
-                start,
-                DeclarationError::Number(crate::diagnostics::NumberError::InvalidHex),
-            ));
-            if self.syntax_error_end.is_none_or(|end| end < start) {
-                self.syntax_error_end = Some(start);
-            }
-            illegal = true;
-            Expr::erroneous(start)
         } else if numbers::is_literal(self.peek()) {
             self.number(false)
         } else if !identifier(self.peek()) {

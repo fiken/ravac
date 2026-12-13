@@ -1096,7 +1096,8 @@ impl<'a> Parser<'a> {
             Err(err) => return Err(err),
         };
         if matches!(stmt, Stmt::Local(..) | Stmt::Locals(_)) && self.peek() != ";" {
-            self.report_syntax_error(self.previous_end(), DeclarationError::MissingSemicolon);
+            let error = self.missing_semicolon();
+            self.report_syntax_error(self.previous_end(), error);
             self.skip_to_statement();
         } else {
             self.end_statement();
@@ -1781,12 +1782,17 @@ impl<'a> Parser<'a> {
         if !self.take(";") {
             let here = self.words[self.pos].0;
             self.set_error_end(here);
-            self.report_syntax_error_at(
-                self.previous_end(),
-                here,
-                DeclarationError::MissingSemicolon,
-            );
+            let error = self.missing_semicolon();
+            self.report_syntax_error_at(self.previous_end(), here, error);
             self.take(":");
+        }
+    }
+    /// javac's `accept(SEMI)` reports a premature EOF instead of the missing token.
+    fn missing_semicolon(&self) -> DeclarationError {
+        if self.peek().is_empty() {
+            DeclarationError::PrematureEof
+        } else {
+            DeclarationError::MissingSemicolon
         }
     }
 

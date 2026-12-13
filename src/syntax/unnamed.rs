@@ -19,30 +19,7 @@ impl<'a> Source<'a> {
             if matches!(word, "class" | "interface" | "enum" | "record" | "@") {
                 return;
             }
-            let next = self.words[pos + 1].1;
-            if self.compiler_release < 25 {
-                if member_start(&self.words, pos) {
-                    uses.push(self.words[pos].0);
-                } else {
-                    invalid.push(self.words[pos].0);
-                }
-            } else if (identifier(word)
-                || matches!(
-                    word,
-                    "boolean"
-                        | "byte"
-                        | "char"
-                        | "double"
-                        | "float"
-                        | "int"
-                        | "long"
-                        | "short"
-                        | "void"
-                ))
-                && (identifier(next) || matches!(next, "[" | "<" | "."))
-                || self.compiler_release >= 25 && identifier(word) && next == "("
-                || word == "<"
-            {
+            if member_start(&self.words, pos, self.compiler_release >= 25) {
                 uses.push(self.words[pos].0);
             } else {
                 invalid.push(self.words[pos].0);
@@ -73,11 +50,9 @@ impl<'a> Source<'a> {
         );
         let eof = self.words.len() - 1;
         let end = self.words[eof].0;
-        // The closing brace takes no space: what javac reports after the last token stays there.
-        let (last, token) = self.words[eof - 1];
-        let last_end = self.token_ends.get(&last).copied().unwrap_or(last + token.len()).min(end);
-        self.token_ends.insert(end, last_end);
-        self.words.list().insert(eof, (end, "}"));
+        // A second end marker closes the class, so that its members still meet the end of the
+        // file where javac does.
+        self.words.list().insert(eof, (end, ""));
         self.unnamed_sites = uses;
         self.invalid_unnamed_items = invalid;
         let mut declarations = self.scan_declarations(|_| {});
@@ -128,9 +103,9 @@ impl<'a> Source<'a> {
     }
 }
 
-/// Whether javac 21's speculative `topLevelMethodOrFieldDeclaration` parses a method or field
-/// at `pos`, after the modifiers.
-fn member_start(words: &[(usize, &str)], mut pos: usize) -> bool {
+/// Whether javac's speculative `topLevelMethodOrFieldDeclaration` parses a method or field
+/// at `pos`, after the modifiers. `untyped` is javac 25's method without a return type.
+fn member_start(words: &[(usize, &str)], mut pos: usize, untyped: bool) -> bool {
     let word = |i: usize| words.get(i).map_or("", |w| w.1);
     let skip_angles = |mut i: usize| {
         let mut depth = 0usize;
@@ -155,6 +130,9 @@ fn member_start(words: &[(usize, &str)], mut pos: usize) -> bool {
             return false;
         };
         pos = super::annotations::after_modifiers(words, end);
+    }
+    if untyped && identifier(word(pos)) && word(pos + 1) == "(" {
+        return true;
     }
     let void = word(pos) == "void";
     if void || super::primitive_keyword(word(pos)) {

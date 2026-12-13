@@ -123,19 +123,25 @@ impl<'a> Parser<'a> {
                 }
                 parsed_member = true;
             }
-            if self.peek() == "}"
-                && self.pos + 2 != self.words.len()
-                && class.enclosing.is_none()
+            let unnamed = class.enclosing.is_none()
                 && class.local.is_none()
                 && class.anonymous.is_none()
-                && !self.source.unnamed_sites.is_empty()
-            {
+                && !self.source.unnamed_sites.is_empty();
+            if unnamed && self.peek() == "}" {
                 // A `}` that closes nothing in a file with an unnamed class, reported with the
                 // other invalid top-level items.
                 self.pos += 1;
                 continue;
             }
             if no_body || self.take("}") {
+                break;
+            }
+            // javac 21 also stops at the end of the file after modifiers or an error token.
+            if unnamed
+                && self.peek().is_empty()
+                && (self.pos + 2 == self.words.len() || self.source.compiler_release == 21)
+            {
+                self.pos = self.words.len() - 1;
                 break;
             }
             if self.peek().is_empty() {
@@ -239,6 +245,9 @@ impl<'a> Parser<'a> {
                 }
                 flags |= flag;
                 self.pos += 1;
+            }
+            if unnamed && self.peek().is_empty() && self.source.compiler_release == 21 {
+                continue;
             }
             // javac reports uses in declaration annotations after the signature
             // (`deferredLintHandler`).

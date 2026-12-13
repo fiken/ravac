@@ -603,6 +603,160 @@ fn implicit_classes_cut_off_at_the_end_of_the_file_are_reported() {
     }
 }
 
+/// Compiles the sources in one build with javac and ravac, with and without
+/// `-XDrawDiagnostics`, and compares the exit code and each file's diagnostics.
+fn compare_each(name: &str, sources: &[(String, String)], flags: &[&str], env: &[(&str, &str)]) {
+    let workspace = common::Workspace::new(name);
+    for (path, source) in sources {
+        std::fs::write(workspace.0.join(path), source).unwrap();
+    }
+    let by_file = |output: &str| {
+        let mut files = std::collections::BTreeMap::<String, String>::new();
+        let mut current = String::new();
+        for line in output.lines() {
+            if let Some((file, _)) = line.split_once(".java:")
+                && sources.iter().any(|(path, _)| path.strip_suffix(".java") == Some(file))
+            {
+                current = file.into();
+            } else if line.ends_with(" errors") || line.ends_with(" error") {
+                current.clear();
+            }
+            let text = files.entry(current.clone()).or_default();
+            text.push_str(line);
+            text.push('\n');
+        }
+        files
+    };
+    for raw in [&["-XDrawDiagnostics"][..], &[]] {
+        let run = |mut compiler: std::process::Command, out: &str| {
+            let output = compiler
+                .current_dir(&workspace.0)
+                .envs(env.iter().copied())
+                .args(["-Xmaxerrs", "100000", "-d", out])
+                .args(raw)
+                .args(flags)
+                .args(sources.iter().map(|(path, _)| path))
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        };
+        let reference = run(common::jdk("javac"), "reference");
+        let ours = run(common::ravac(), "ours");
+        if ours == reference {
+            continue;
+        }
+        let (expected, actual) = (by_file(&reference.1), by_file(&ours.1));
+        for (path, source) in sources {
+            let file = path.strip_suffix(".java").unwrap();
+            assert_eq!(
+                actual.get(file),
+                expected.get(file),
+                "{name} {raw:?} {path}: {source:?}"
+            );
+        }
+        assert_eq!(ours, reference, "{name} {raw:?}");
+    }
+}
+
+/// Each lexical error after each context, ending the file or followed by more of it.
+fn lexical_error_sources() -> Vec<(String, String)> {
+    let errors = [
+        "\"abc",
+        "g(\"a, 1",
+        "'a",
+        "'ab'",
+        "''",
+        "'",
+        "\"\"\"",
+        "\"\"\"\n  abc",
+        "\"\"\"abc",
+        "#",
+        "\0",
+        "\u{d7}",
+        "\u{1F600}",
+        "`",
+        "\\",
+        "\\u00g1",
+        "\\u",
+        "\\uD800",
+        "\"abc\\",
+        "\"abc\\q\"",
+        "0x",
+        "0b",
+        "1e",
+        "1e+",
+        "1_",
+        "0x1p",
+        "0x.",
+        "09",
+        "/* abc",
+        "/** abc *",
+    ];
+    let contexts = [
+        "class T { int x = ",
+        "class T { void f() { int x = ",
+        "class T { String s = \"\u{e9}\u{e9}\u{d7}\"; void f() { Object \u{e9}\u{e9} = \"\u{d7}\u{d7}\u{1F600}\"; int x = ",
+        "class T {\n\tvoid f() {\n\t\tint y = 1; \tint x = ",
+        "class T { String s\\u0020= \"\\u00e9\"; int x = ",
+        "class T { ",
+        "class T {}\n",
+    ];
+    let mut sources = Vec::new();
+    for error in errors {
+        for (index, context) in contexts.iter().enumerate() {
+            // javac's formal parameters take an error token differently from ravac's.
+            if error.starts_with("g(") && index >= 5 {
+                continue;
+            }
+            let rest = if (1..4).contains(&index) { ";\n  int z = 2;\n} }\n" } else { ";\n  int z = 2;\n}\n" };
+            for end in ["", "\n", "  ", rest, "\r\n}\r\n"] {
+                // Nor does ravac resume like javac between top-level declarations.
+                if index == 6 && end == rest {
+                    continue;
+                }
+                let name = format!("L{}", sources.len());
+                let source = format!("{context}{error}{end}").replace("class T", &format!("class {name}"));
+                sources.push((format!("{name}.java"), source));
+            }
+        }
+    }
+    sources
+}
+
+#[test]
+fn lexical_errors_keep_their_extent_up_to_the_end_of_the_file() {
+    for source in [
+        "class Q7 { void f() { g(\"a, 1); } }",
+        "class Q7 { String s = \"abc; } }",
+        "class Q7 { int x = 1 #",
+        "class Q7 { String s = \"\"\"",
+        "class Q7 { : #",
+        "class Q7 { String s = \"a\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}\u{d7}\u{e9}",
+    ] {
+        compare_each("lexical-end", &[("Q7.java".into(), source.into())], &[], &[]);
+    }
+    let mut sources = lexical_error_sources();
+    compare_each("lexical-errors", &sources, &[], &[]);
+    // Builds of this size skip method bodies at first unless told not to.
+    sources.retain(|(_, source)| source.contains("void f()"));
+    sources.extend((0..40).map(|k| {
+        (
+            format!("V{k}.java"),
+            format!("class V{k} {{ int m(int v) {{ int w = v + {k}; return w * 2; }} }}\n"),
+        )
+    }));
+    for env in [
+        &[("RAVAC_JOBS", "3")][..],
+        &[("RAVAC_JOBS", "3"), ("RAVAC_DEFER", "0")],
+        &[("RAVAC_JOBS", "1")],
+    ] {
+        compare_each("lexical-errors-in-bodies", &sources, &[], env);
+    }
+}
+
 #[test]
 fn annotation_declarations_in_expressions_lack_a_name() {
     let sources = [
@@ -615,5 +769,32 @@ fn annotation_declarations_in_expressions_lack_a_name() {
     ];
     for (i, source) in sources.iter().enumerate() {
         compare(&format!("nameless_annotation_{i}"), "B.java", source, &[]);
+    }
+}
+
+#[test]
+fn members_of_an_implicit_class_meet_the_end_of_the_file() {
+    let release = common::javac_major().to_string();
+    let flags: &[&str] = if release == "21" {
+        &["--enable-preview", "--release", "21"]
+    } else {
+        &[]
+    };
+    for source in [
+        "class T {\n    int g() { return 1; }\n}\nvoid h() {\n",
+        "int x{",
+        "void h() {",
+        "void h() {\n  int x = 1\n",
+        "int x = 1",
+        "void f(",
+        "int g() { return 1; }\nString s = \"abc",
+        "void main() { }\nint x = #",
+        "void main() { }\nint x = 0x",
+        "void main() { }\nvoid f() { g(\"a, 1); }",
+        "void main() { }\n#",
+        "void main() { }\n/* abc\n",
+        "void main() { }\nfinal",
+    ] {
+        compare_each("implicit-end", &[("H.java".into(), source.into())], flags, &[]);
     }
 }

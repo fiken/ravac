@@ -92,10 +92,18 @@ pub(super) fn length(s: &str, compiler_release: u8) -> usize {
     if float_suffix {
         return i + 1;
     }
-    if !hex && !point && !exponent && b[0] == b'0' {
+    if !hex && !point && !exponent && b[0] == b'0' && compiler_release < 23 {
         i = digits(0, 8);
     }
     i + usize::from(!point && !exponent && matches!(b.get(i), Some(b'l' | b'L')))
+}
+
+/// A hexadecimal fraction without digits, which javac's scanner leaves as an error token.
+pub(super) fn empty_hex_fraction(token: &str) -> bool {
+    let b = token.as_bytes();
+    matches!(b, [b'0', b'x' | b'X', ..])
+        && b.contains(&b'.')
+        && b[2..].iter().all(|c| matches!(c, b'_' | b'.'))
 }
 
 pub(super) fn decimal_integer(text: &str) -> bool {
@@ -182,6 +190,15 @@ pub(super) fn literal(
         && let Some(offset) = digits.find(|c: char| matches!(c, '2'..='9'))
     {
         report(offset, NumberError::BinaryDigit);
+        return Expr::Int(0);
+    }
+    if prefix == 0
+        && !float
+        && compiler_release >= 23
+        && digits.starts_with('0')
+        && let Some(offset) = digits.find(['8', '9'])
+    {
+        report(offset, NumberError::OctalDigit);
         return Expr::Int(0);
     }
     let value = if float {

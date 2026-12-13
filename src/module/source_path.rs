@@ -137,7 +137,12 @@ impl ModuleSourcePath {
             let text = &texts[&path];
             let names = elsa::sync::FrozenVec::new();
             let source = Source::new(text, release, &names)?;
-            if let Some((_, offset, issue)) = source.lexical_errors.first() {
+            // Malformed numbers leave a token to parse, so the file's other errors follow.
+            let lexical = source
+                .lexical_errors
+                .iter()
+                .find(|e| !matches!(e.2, crate::diagnostics::LexicalError::Number(_)));
+            if let Some((_, offset, issue)) = lexical {
                 report.errors.push(super::located(
                     &path,
                     text,

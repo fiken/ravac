@@ -91,12 +91,15 @@ pub enum LexicalError {
     TextBlockOpen,
     UnclosedTextBlock,
     IllegalUnicodeEscape,
+    UnclosedComment,
+    Number(NumberError),
 }
 
 impl LexicalError {
     pub fn message(&self, raw: bool) -> String {
         let key = match self {
             Self::IllegalChar(ch) => return diag!(raw, "compiler.err.illegal.char", ch),
+            Self::Number(error) => return error.message(raw),
             Self::IllegalDot => "illegal.dot",
             Self::NonasciiDigit => "illegal.nonascii.digit",
             Self::IllegalEscape => "illegal.esc.char",
@@ -111,6 +114,7 @@ impl LexicalError {
             Self::TextBlockOpen => "illegal.text.block.open",
             Self::UnclosedTextBlock => "unclosed.text.block",
             Self::IllegalUnicodeEscape => "illegal.unicode.esc",
+            Self::UnclosedComment => "unclosed.comment",
         };
         diag!(raw, &format!("compiler.err.{key}"))
     }
@@ -120,6 +124,7 @@ pub enum NumberError {
     Underscore,
     InvalidBinary,
     BinaryDigit,
+    OctalDigit,
     InvalidHex,
     MalformedFloat,
     FloatOverflow,
@@ -128,10 +133,19 @@ pub enum NumberError {
 }
 
 impl NumberError {
+    /// Whether javac's scanner reports the error, rather than its parser.
+    pub fn lexical(&self) -> bool {
+        matches!(
+            self,
+            Self::Underscore | Self::InvalidBinary | Self::InvalidHex | Self::MalformedFloat
+        )
+    }
+
     fn message(&self, raw: bool) -> String {
         let key = match self {
             Self::Underscore => "illegal.underscore",
             Self::BinaryDigit => "illegal.digit.in.binary.literal",
+            Self::OctalDigit => "illegal.digit.in.octal.literal",
             Self::InvalidBinary => "invalid.binary.number",
             Self::InvalidHex => "invalid.hex.number",
             Self::MalformedFloat => "malformed.fp.lit",

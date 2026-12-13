@@ -166,7 +166,13 @@ impl<'a> Source<'a> {
                 continue;
             }
             if let Some(comment) = tail.strip_prefix("/*") {
-                let end = comment.find("*/").ok_or("unterminated comment")?;
+                let Some(end) = comment.find("*/") else {
+                    self.lexical_errors.push((i, i, LexicalError::UnclosedComment));
+                    self.token_ends.insert(i, source.len());
+                    self.words.push((i, ILLEGAL_TOKEN));
+                    i = source.len();
+                    break;
+                };
                 if doc_comments.is_some() && comment.starts_with('*') {
                     self.doc_comments.push(doc_comments::Comment::at(i));
                 }
@@ -237,6 +243,7 @@ impl<'a> Source<'a> {
                     ));
                 }
                 if self.lexical_errors.len() != before {
+                    self.token_ends.insert(i, i + len);
                     self.words.push((i, ILLEGAL_TOKEN));
                     i += len;
                     continue;
@@ -245,16 +252,47 @@ impl<'a> Source<'a> {
             } else if numbers::is_literal(tail) {
                 let len = numbers::length(tail, self.compiler_release);
                 let token = &tail[..len];
+                let first = self.lexical_errors.len();
                 if !token.is_ascii() {
                     for (offset, ch) in token.char_indices() {
                         if !ch.is_ascii() {
-                            self.lexical_errors.push((
-                                i + offset,
-                                i + offset,
-                                LexicalError::NonasciiDigit,
-                            ));
+                            self.lexical_errors
+                                .push((i, i + offset, LexicalError::NonasciiDigit));
                         }
                     }
+                }
+                // javac's scanner reports these wherever the literal stands.
+                if token.bytes().any(|b| b == b'_' || b.is_ascii_alphabetic()) {
+                    numbers::literal(token, false, self.compiler_release, |offset, error| {
+                        if error.lexical() {
+                            self.lexical_errors
+                                .push((i, i + offset, LexicalError::Number(error)));
+                        }
+                    });
+                }
+                if !token.is_ascii() {
+                    // javac's scanner reports the digits in order before the literal as a
+                    // whole, and its log keeps one error for each position.
+                    let mut errors = self.lexical_errors.split_off(first);
+                    errors.sort_by_key(|(_, pos, error)| {
+                        let whole = !matches!(
+                            error,
+                            LexicalError::NonasciiDigit
+                                | LexicalError::Number(crate::diagnostics::NumberError::Underscore)
+                        );
+                        (whole, *pos)
+                    });
+                    for error in errors {
+                        if self.lexical_errors[first..].iter().all(|e| e.1 != error.1) {
+                            self.lexical_errors.push(error);
+                        }
+                    }
+                }
+                if numbers::empty_hex_fraction(token) {
+                    self.token_ends.insert(i, i + len);
+                    self.words.push((i, ILLEGAL_TOKEN));
+                    i += len;
+                    continue;
                 }
                 len
             } else if identifiers::start(tail.chars().next().unwrap()) {
@@ -297,6 +335,7 @@ impl<'a> Source<'a> {
                 };
                 self.lexical_errors
                     .push((i, i, LexicalError::IllegalChar(label)));
+                self.token_ends.insert(i, i + ch.len_utf8());
                 self.words.push((i, ILLEGAL_TOKEN));
                 i += ch.len_utf8();
                 continue;

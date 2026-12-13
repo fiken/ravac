@@ -63,16 +63,14 @@ fn large_source_batches_report_the_first_bad_file_in_argument_order() {
     let mut paths = vec![&empty; 128];
     paths[31] = &first;
     paths[96] = &last;
-    let result = Command::new(env!("CARGO_BIN_EXE_ravac"))
-        .current_dir(&w.0)
-        .args(paths)
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert_eq!(
-        String::from_utf8(result.stderr).unwrap(),
-        format!("error: ravac: {}: unterminated comment\n", first.display())
-    );
+    let run = |mut compiler: Command| {
+        let result = compiler.current_dir(&w.0).args(&paths).output().unwrap();
+        assert!(!result.status.success());
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let ours = run(Command::new(env!("CARGO_BIN_EXE_ravac")));
+    assert_eq!(ours, run(jdk("javac")));
+    assert!(ours.find("First.java") < ours.find("Last.java"));
 }
 
 #[test]
