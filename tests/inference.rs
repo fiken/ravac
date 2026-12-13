@@ -3367,3 +3367,36 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn variables_are_solved_before_those_that_depend_on_them() {
+    for (index, statement) in [
+        "var l = List.of(Arrays.asList(any(), \"a\"), \"b\"); System.out.println(l);",
+        "var m = Map.of(\"k\", Arrays.asList(attr(row, \"age\"), \"a\"), \"n\", 1); System.out.println(m.get(\"k\"));",
+        "var l = List.of(Box.of(attr(row, \"name\"), \"a\"), Box.of(1, 2)); Comparable<?>[] c = l.get(0).a(); System.out.println(c.getClass());",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        compare_class_files(
+            &format!("inference-dependency-order-{index}"),
+            &[(
+                "demo/Main.java",
+                &format!(
+                    r#"package demo;
+import java.util.*;
+public class Main {{
+    static Map<String, Object> row = Map.of("age", "1", "name", "n");
+    static <T> T any() {{ return null; }}
+    @SuppressWarnings("unchecked")
+    static <V> V attr(Map<String, ?> m, String k) {{ return (V) m.get(k); }}
+    record Box<T>(T[] a) {{ @SafeVarargs static <T> Box<T> of(T... a) {{ return new Box<>(a); }} }}
+    public static void main(String[] args) {{ {statement} }}
+}}
+"#
+                ),
+            )],
+            &["demo.Main"],
+        );
+    }
+}

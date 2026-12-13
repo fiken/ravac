@@ -291,7 +291,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
         // An unresolved variable each one depends on: until it is resolved, the
         // dependent one is not ready either.
         let mut blocker: Vec<Option<usize>> = vec![None; self.vars.len()];
-        while !remaining.is_empty() {
+        // The dependency graph node to solve next, when the one picked depends on it.
+        let mut node: Vec<usize> = vec![];
+        'nodes: while !remaining.is_empty() {
             // Pick the variables whose dependencies are resolved; otherwise the
             // smallest dependency cycle (approximated by all remaining variables
             // that the first one depends on transitively).
@@ -307,7 +309,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 })
                 .collect();
             let cyclic = ready.is_empty();
+            node.retain(|a| remaining.contains(a));
             let batch = if cyclic {
+                let remaining = if node.is_empty() { &remaining } else { &node };
                 let pick = remaining
                     .iter()
                     .copied()
@@ -434,6 +438,17 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                         }
                     } else {
                         let set = self.cycle(a, &remaining);
+                        // javac solves the nodes `a` depends on first.
+                        if let Some((solver, saved, rest)) = &before
+                            && let leaf = self.leaf_node(a, &set)
+                            && !leaf.contains(&a)
+                        {
+                            *self = solver.clone();
+                            values = saved.clone();
+                            remaining = rest.clone();
+                            node = leaf;
+                            continue 'nodes;
+                        }
                         // javac rolls the failed node back and instantiates it with
                         // `instantiateAsUninferredVars` before it gives up.
                         // It rolls back the whole node, so one that is partly instantiated
@@ -691,6 +706,20 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 self.discover(n, set, order);
             }
         }
+    }
+
+    /// A node of javac's dependency graph that depends on no other, reached from `a`.
+    fn leaf_node(&self, a: usize, set: &[usize]) -> Vec<usize> {
+        let reach = |v: usize| {
+            let mut order = vec![];
+            self.discover(v, set, &mut order);
+            order
+        };
+        let mut node = reach(a);
+        while let Some(next) = node.iter().map(|&n| reach(n)).find(|r| r.len() < node.len()) {
+            node = next;
+        }
+        node
     }
 
     /// Whether `v` depends on `n` in javac's dependency graph.
