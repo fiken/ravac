@@ -6917,7 +6917,12 @@ impl<'a, 'p> Context<'a, 'p> {
         annotations: &[Annotation],
     ) -> Result<(Type, Option<Type>)> {
         let operand = CastOperand::default();
-        let source = self.invocation_expr(expr, CallContext::Cast(target, &operand))?;
+        let context = CallContext::Cast(target, &operand);
+        let source = if target.reference() {
+            self.deferring_read(expr, |s| s.invocation_expr(expr, context))?
+        } else {
+            self.invocation_expr(expr, context)?
+        };
         if self.pool.emitting
             && self.classes.lint_cast
             && annotations.is_empty()
@@ -8573,10 +8578,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn type_test_value(&mut self, value: &Expr, site: usize) -> Result<Option<Type>> {
-        let read = match value {
-            Expr::Call(_, _, _, _, call) => call.map(|s| s.arguments),
-            _ => value.member_offset(),
-        };
+        let read = erasure::read_site(value);
         let saved = std::mem::replace(&mut self.type_test_read, read);
         self.type_test_declared = None;
         let source = self.expr(value);
@@ -8812,10 +8814,12 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.type_test_source.take()
             }
         };
-        // Gen drops TransPatterns' cast where the tested type is already a subtype.
-        if !tested.is_some_and(|from| {
-            from.class_name().is_some() && self.needless_checkcast(&from, ty).unwrap_or(false)
-        }) {
+        // TransPatterns tests null as an Object and casts only where the type is not a subtype.
+        let from = match tested {
+            Some(Type::Null) | None => Type::Object("java/lang/Object".into()),
+            Some(from) => from.erased(),
+        };
+        if !types::assignable(self.classes, &from, &ty.erased()).unwrap_or(false) {
             self.checkcast(ty)?;
         }
         self.store_binding(local, ty)?;
