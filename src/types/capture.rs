@@ -20,7 +20,10 @@ pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: 
         match base {
             Type::Inference(_) => return receiver,
             Type::Variable(_, bound) => match &**bound {
-                Type::Variable(..) | Type::Capture(_) | Type::Member(..) => base = bound,
+                Type::Variable(..)
+                | Type::Capture(_)
+                | Type::Member(..)
+                | Type::Intersection(_) => base = bound,
                 Type::Parameterized(_, args) if has_wildcard(args) => base = bound,
                 _ => return receiver,
             },
@@ -28,8 +31,62 @@ pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: 
             _ => break,
         }
     }
-    capture_arguments(classes, base, CaptureSite::of(expr), None);
+    if let Type::Intersection(bounds) = base {
+        let site = CaptureSite::Receiver(std::ptr::from_ref(expr) as usize);
+        for bound in bounds {
+            capture_arguments(classes, bound, site, None);
+        }
+    } else {
+        capture_arguments(classes, base, CaptureSite::of(expr), None);
+    }
     receiver
+}
+
+/// The receiver that `capture_receiver` captured, as javac prints it: an intersection uncaptured.
+pub(crate) fn printed_receiver(receiver: &Type) -> std::borrow::Cow<'_, Type> {
+    match receiver {
+        Type::Intersection(bounds) if bounds.iter().any(|b| captured_bound(b).is_some()) => {
+            let declared = bounds
+                .iter()
+                .map(|b| captured_bound(b).map_or_else(|| b.clone(), |(_, declared)| declared));
+            std::borrow::Cow::Owned(Type::Intersection(declared.collect()))
+        }
+        _ => std::borrow::Cow::Borrowed(receiver),
+    }
+}
+
+/// What `capture_receiver` captured `bound` of an intersection from, and where.
+pub(crate) fn captured_bound(bound: &Type) -> Option<(CaptureSite, Type)> {
+    match bound {
+        Type::Parameterized(name, args) => {
+            let mut site = None;
+            let declared = args.iter().enumerate().map(|(i, arg)| match arg {
+                Type::Capture(c)
+                    if matches!(c.site, CaptureSite::Receiver(_))
+                        && c.index == i
+                        && **name == *c.owner =>
+                {
+                    site = Some(c.site);
+                    c.wildcard.clone()
+                }
+                _ => arg.clone(),
+            });
+            let declared = declared.collect();
+            Some((site?, Type::Parameterized(name.clone(), declared)))
+        }
+        Type::Member(outer, inner) => {
+            let (owner, member) = (captured_bound(outer), captured_bound(inner));
+            let site = owner.as_ref().or(member.as_ref())?.0;
+            let declared = |bound: Option<(_, Type)>, kept: &Type| {
+                Box::new(bound.map_or_else(|| kept.clone(), |(_, declared)| declared))
+            };
+            Some((
+                site,
+                Type::Member(declared(owner, outer), declared(member, inner)),
+            ))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn capture_at(classes: &Classes<'_>, mut actual: Type, site: CaptureSite) -> Type {

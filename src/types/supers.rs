@@ -390,6 +390,25 @@ pub(crate) fn as_super_uncached(
             pending.push((upper_bound(bound, &t), erased));
             continue;
         }
+        if let Type::Intersection(bounds) = &t
+            && !erased
+            && bounds.iter().any(|b| captured_bound(b).is_some())
+        {
+            // javac's `memberType` captures the supertype of an intersection, not its bounds.
+            for bound in bounds {
+                let found = match captured_bound(bound) {
+                    Some((site, declared)) if bound.class_name().as_deref() != Some(target) => {
+                        as_super_in_header(classes, &declared, target, entering)?
+                            .map(|found| capture_at(classes, found, site))
+                    }
+                    _ => as_super_in_header(classes, bound, target, entering)?,
+                };
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+            continue;
+        }
         if let Type::Intersection(bounds) = t {
             pending.extend(bounds.into_iter().rev().map(|b| (b, erased)));
             continue;

@@ -2886,7 +2886,8 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(ty),
         ) = (receiver, actual)
         {
-            let printed = printer.print(self.declared_variable_type(expr).unwrap_or(ty));
+            let ty = types::printed_receiver(ty);
+            let printed = printer.print(self.declared_variable_type(expr).unwrap_or(&ty));
             if !raw {
                 let variable = crate::messages::kind(false, "variable");
                 let location = msg!("compiler.misc.location.1", variable, var, printed);

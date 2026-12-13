@@ -440,6 +440,8 @@ pub enum CaptureSite {
     Part(usize, usize),
     /// A call's arguments, by source offset.
     Offset(usize),
+    /// A bound of an intersection-typed receiver, by the receiver's address.
+    Receiver(usize),
 }
 
 impl CaptureSite {

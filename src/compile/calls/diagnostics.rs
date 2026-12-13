@@ -1659,13 +1659,11 @@ impl<'a> Context<'a, '_> {
         {
             return Ok(true);
         }
-        let ty = ty.cloned().unwrap_or_else(|| {
-            if receiver.is_some() {
-                Type::Object(owner.name.clone().into())
-            } else {
-                self.class.declaration_type()
-            }
-        });
+        let ty = match ty {
+            Some(ty) => types::printed_receiver(ty).into_owned(),
+            None if receiver.is_some() => Type::Object(owner.name.clone().into()),
+            None => self.class.declaration_type(),
+        };
         let (location_type, variable) = match receiver {
             Some(Expr::This(_) | Expr::Super(..) | Expr::EnclosingThis(..)) => (None, None),
             Some(

@@ -634,3 +634,72 @@ fn mutually_bounded_type_variables_compile_quickly() {
     };
     assert!(status.success());
 }
+
+#[test]
+fn members_of_projected_intersections_see_captured_supertypes() {
+    compare_program(
+        "var-intersection-members",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        class Main {
+            interface Named { default String name() { return "n"; } }
+            static class Node<T extends Node<T>> {
+                T self = (T) this;
+                T next() { return (T) this; }
+                List<T> list() { return List.of(next()); }
+                int id() { return 2; }
+            }
+            static class Mid<T extends Node<T>> extends Node<T> { }
+            static class Leaf extends Mid<Leaf> implements Named { }
+            static class Tree<T extends Node<? extends T>> {
+                T v;
+                Tree(T v) { this.v = v; }
+                List<T> nodes() { return List.of(v); }
+            }
+            static class Sub<T extends Mid<? extends T>> {
+                T v;
+                Sub(T v) { this.v = v; }
+            }
+            static void tree(Tree<? extends Named> t) {
+                for (var x : t.nodes()) System.out.println(x.next().id() + x.name());
+                var x = t.v;
+                System.out.println(x.next().id() + x.self.id() + x.self.next().self.id());
+                System.out.println(x.list().get(0).next().id());
+                var l = t.nodes();
+                System.out.println(l.get(0).next().id());
+                IntSupplier s = x.next()::id;
+                System.out.println(s.getAsInt());
+            }
+            static void sub(Sub<? extends Named> t) {
+                var x = t.v;
+                System.out.println(x.next().id() + x.self.id() + x.name());
+            }
+            public static void main(String[] args) {
+                tree(new Tree<>(new Leaf()));
+                sub(new Sub<>(new Leaf()));
+            }
+        }"#,
+    );
+    compare_diagnostics(
+        "var-intersection-errors",
+        &[(
+            "Main.java",
+            r#"class Main {
+                interface Named { }
+                static class Node<T extends Node<T>> { T next() { return null; } }
+                static class Tree<T extends Node<? extends T>> { T v; }
+                static class Both<T extends Comparable<?> & Named> { T v; }
+                static void m(Tree<? extends Named> t, Both<?> b) {
+                    var x = t.v;
+                    x.missing();
+                    x.missing = 1;
+                    Void v = x.next();
+                    var y = b.v;
+                    y.missing();
+                }
+            }"#,
+        )],
+        &[],
+    );
+}
