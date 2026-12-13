@@ -1235,17 +1235,7 @@ impl<'a> Context<'a, '_> {
     }
 
     pub(super) fn load_lexical_this(&mut self, owner: &Class) -> Result<()> {
-        self.load_lexical_this_at(owner, None)
-    }
-
-    fn load_lexical_this_at(&mut self, owner: &Class, site: Option<usize>) -> Result<()> {
-        if self.try_load_lexical_this(owner, site)? {
-            Ok(())
-        } else if site.is_some()
-            && (self.method.flags & STATIC != 0 || self.lexically_encloses(&owner.name)?)
-        {
-            self.non_static_variable("this", site)?;
-            self.code.op(0x01, 1);
+        if self.try_load_lexical_this(owner, None)? {
             Ok(())
         } else if self.method.flags & STATIC != 0 {
             Err("this requires an instance".into())
@@ -1356,11 +1346,13 @@ impl<'a> Context<'a, '_> {
         class: &Class,
         site: Option<usize>,
     ) -> Result<()> {
+        let outer = class.outer_instance().unwrap_or_default();
         let Some(scope) = self.enclosing_instance(class)? else {
-            let outer = class.outer_instance().unwrap_or_default();
             // The enclosing class is in scope only from a static context.
-            if site.is_some() && self.lexically_encloses(outer)? {
-                self.non_static_variable("this", site)?;
+            if let Some(site) = site
+                && self.lexically_encloses(outer)?
+            {
+                self.missing_instance(class, outer, site)?;
                 self.code.op(0x01, 1);
                 return Ok(());
             }
@@ -1378,7 +1370,39 @@ impl<'a> Context<'a, '_> {
             }
             return Err(format!("{outer} needs an enclosing instance"));
         };
-        self.load_lexical_this_at(scope, site)
+        if self.try_load_lexical_this(scope, site)? {
+            return Ok(());
+        }
+        if let Some(site) = site
+            && (self.method.flags & STATIC != 0 || self.lexically_encloses(&scope.name)?)
+        {
+            self.missing_instance(class, outer, site)?;
+            self.code.op(0x01, 1);
+            return Ok(());
+        }
+        self.load_lexical_this(scope)
+    }
+
+    /// Reports an enclosing instance that is out of reach in a static context. javac 25 misses
+    /// that of a local class until `Lower`.
+    pub(super) fn missing_instance(
+        &mut self,
+        class: &Class,
+        outer: &str,
+        site: usize,
+    ) -> Result<()> {
+        if class.local.is_none() || self.classes.compiler_level < 24 {
+            return self.non_static_variable("this", Some(site));
+        }
+        self.lower_error(site, BodyError::NoEnclosingInstance(outer.into()));
+        Ok(())
+    }
+
+    pub(super) fn lower_error(&mut self, offset: usize, kind: BodyError) {
+        if self.pool.emitting && !self.probing_types {
+            let mut errors = self.classes.lower_errors.borrow_mut();
+            errors.push(BodyDiagnostic { offset, kind });
+        }
     }
 
     pub(super) fn lexically_encloses(&self, name: &str) -> Result<bool> {
@@ -1461,7 +1485,10 @@ impl<'a> Context<'a, '_> {
                 .filter(|_| scope.outer_instance().is_none())
                 .and_then(|a| a.binding("<outer>"))
                 .and_then(|b| b.field.ty.declared_name());
-            if (!skip_self || scope.name != self.class.name || precise || scope.local.is_some())
+            if (!skip_self
+                || scope.name != self.class.name
+                || class.local.is_some()
+                || scope.local.is_some())
                 && captured.is_none()
                 && scope.outer_instance().is_none()
             {

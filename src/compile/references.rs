@@ -2790,7 +2790,8 @@ impl<'a> Context<'a, '_> {
             ));
         }
         let outer = owner.outer_instance()?;
-        if self.uninitialized_enclosing_instance(owner).ok()?
+        if self.classes.compiler_level >= 24 && owner.local.is_some()
+            || self.uninitialized_enclosing_instance(owner).ok()?
             || self
                 .type_probe(&mut Pool::default())
                 .load_enclosing_instance(owner)
@@ -2804,7 +2805,7 @@ impl<'a> Context<'a, '_> {
         let qualified = self.classes.qualified_name(&owner.name);
         let name = qualified.rsplit('.').next().unwrap_or(&qualified);
         let args = crate::diagnostics::print_types(self.classes, params);
-        let outer = self.classes.qualified_name(outer);
+        let outer = crate::diagnostics::print_types(self.classes, &[Type::Object(outer.into())]);
         Some(format!(
             "compiler.err.invalid.mref: kindname.constructor, (compiler.misc.cant.access.inner.cls.constr: {name}, {args}, {outer})"
         ))
@@ -3932,7 +3933,7 @@ impl<'a> Context<'a, '_> {
             inner.code.indexed(0xbb, inner.pool.class(owner), 1);
             inner.code.op(0x59, 1);
             if from_this && outer {
-                inner.load_enclosing_instance(target.qualifier)?;
+                inner.load_enclosing_instance_at(target.qualifier, Some(offset))?;
             } else if outer {
                 inner.code.load(0, &inputs[0])?;
                 if self.classes.compiler_level < 24 {

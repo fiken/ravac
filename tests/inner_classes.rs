@@ -719,18 +719,34 @@ fn local_records_cannot_create_inner_classes_of_the_enclosing_body() {
     }
     let current = common::javac_major() >= 24;
     for (name, source) in &cases {
-        // javac 25 reports the missing instance in `Lower`, or crashes.
-        if current {
+        // javac 25 crashes after reporting these, or reports another kind of static context.
+        let differs = ["subclass", "nested", "member"];
+        if current && differs.iter().any(|kind| name.ends_with(kind)) {
             let workspace = Workspace::new(name);
             let file = workspace.0.join("Main.java");
             fs::write(&file, source).unwrap();
             let output = ravac().arg("-d").arg(&workspace.0).arg(&file).output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{name}");
-        } else {
-            let errors = common::compare_diagnostics(name, &[("Main.java", source)], &[]);
-            assert!(errors.contains("non-static.cant.be.ref"), "{errors}");
+            continue;
         }
+        let errors = common::compare_diagnostics(name, &[("Main.java", source)], &[]);
+        let key = if current { "no.encl.instance.of.type.in.scope" } else { "non-static.cant.be.ref" };
+        assert!(errors.contains(key), "{errors}");
+        // `Lower` does not run after other errors.
+        let source = format!("{source} class Other {{ int i = \"\"; }}");
+        let name = format!("{name}-other-error");
+        common::compare_diagnostics(&name, &[("Main.java", &source)], &[]);
     }
+    common::compare_diagnostics(
+        "static-member-extends-outer-in-anonymous-class",
+        &[(
+            "Main.java",
+            "class Main { int i = \"\"; static void m(int p) {
+                new Object() { class A { int q = p; static class B extends A { } } };
+            } }",
+        )],
+        &[],
+    );
     let errors = common::compare_diagnostics(
         "local-record-error-order",
         &[(

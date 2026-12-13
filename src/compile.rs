@@ -1354,7 +1354,7 @@ impl<'a, 'p> Context<'a, 'p> {
                                 return Ok(None);
                             }
                             Some((_, true)) => {
-                                self.non_static_variable("this", Some(site))?;
+                                self.missing_instance(owner, required, site)?;
                                 return Ok(None);
                             }
                             Some(_) if self.class.flags & STATIC != 0 => {

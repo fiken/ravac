@@ -396,15 +396,47 @@ impl<'a> Context<'a, '_> {
         Ok(unused)
     }
 
+    /// Whether a static class separates this method from the variable, or from `holder`, the class
+    /// with a field for it.
+    fn captured_in_static_class(&self, capture: &Capture, holder: Option<&Class>) -> Result<bool> {
+        let owner = match holder {
+            Some(holder) => &holder.name,
+            None => capture.variable.split_once('@').map_or("", |(_, c)| c),
+        };
+        let mut scope = self.class;
+        while scope.name != owner {
+            if scope.flags & (STATIC | INTERFACE) != 0 {
+                return Ok(true);
+            }
+            let Some(outer) = scope.enclosing.as_deref() else {
+                break;
+            };
+            scope = self.classes.get(outer)?;
+        }
+        Ok(false)
+    }
+
     pub(super) fn load_captured(&mut self, capture: &Capture) -> Result<()> {
         for key in [self.capture_key(capture)?, &capture.variable] {
             if let Some((slot, ty)) = self.slot(key) {
                 return self.code.load(slot, &ty);
             }
         }
+        let found = self.enclosing_capture(&capture.variable)?;
+        if self.captured_in_static_class(capture, found.map(|(class, _)| class))? {
+            // javac 25 passes a default value, and `Lower` crashes in javac 21.
+            if self.classes.compiler_level < 24 {
+                let declaration = self.class.hierarchy_sites.as_ref().map(|s| s.declaration);
+                let site = self.attribution_site.or(declaration).unwrap_or_default();
+                let name = variable_name(&capture.variable).to_owned();
+                self.lower_error(site, BodyError::NonStaticVariable(name));
+            }
+            self.code.default_value(&capture.field.ty);
+            return Ok(());
+        }
         // Creating a class in a static context it cannot reach is an error reported earlier.
         let reported = self.diagnostic_count() + self.classes.plain_attr.borrow().len() > 0;
-        let Some((scope, capture)) = self.enclosing_capture(&capture.variable)? else {
+        let Some((scope, capture)) = found else {
             if reported {
                 self.code.default_value(&capture.field.ty);
                 return Ok(());
