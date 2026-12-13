@@ -99,6 +99,7 @@ pub struct Options<'a> {
     pub source_roots: Option<Vec<PathBuf>>,
     /// Index of the first class path option. Path checks follow the option order.
     pub class_path_pos: Option<usize>,
+    pub module_path_pos: Option<usize>,
     pub source_path_pos: Option<usize>,
     pub emit_implicit: bool,
     pub prefer_source: bool,
@@ -152,6 +153,7 @@ impl<'a> Options<'a> {
         let mut paths: Vec<_> = env::split_paths(&arguments::default_class_path()).collect();
         let mut source_roots = None;
         let mut class_path_pos = None;
+        let mut module_path_pos = None;
         let mut source_path_pos = None;
         let mut emit_implicit = true;
         let mut prefer_source = false;
@@ -467,7 +469,12 @@ impl<'a> Options<'a> {
                         }
                         module_version = Some(value.to_owned());
                     }
-                    _ => module_options.set_graph_option(option, value)?,
+                    _ => {
+                        if matches!(option, "-p" | "--module-path") {
+                            module_path_pos.get_or_insert(start);
+                        }
+                        module_options.set_graph_option(option, value)?
+                    }
                 }
             } else if arg.to_str().is_some_and(|s| {
                 s == "-Xdoclint"
@@ -547,6 +554,7 @@ impl<'a> Options<'a> {
             paths,
             source_roots,
             class_path_pos,
+            module_path_pos,
             source_path_pos,
             emit_implicit,
             prefer_source,

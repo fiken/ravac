@@ -595,7 +595,9 @@ pub struct Libraries {
     pub optimize_outer_this: bool,
     modules: OnceCell<SystemModules>,
     /// JARs on the module path that javac rejects, with the key of its error.
-    pub unusable_modules: Vec<(&'static str, PathBuf)>,
+    unusable_modules: Vec<(&'static str, PathBuf)>,
+    /// The errors that make javac stop once it has resolved the modules.
+    pub module_failure: Option<crate::module::Report>,
     system_count: usize,
     platform_level: u8,
     missing: Layered<HashSet<String>>,
@@ -724,6 +726,7 @@ impl Libraries {
             platform_level,
             modules,
             unusable_modules,
+            module_failure: None,
             emit_parameters: output.0,
             debug: output.1,
             concat_mode: output.2,
@@ -1028,6 +1031,21 @@ impl Libraries {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
     }
 
+    /// javac's errors for the module path and, with `roots`, for the modules of `--add-modules`,
+    /// each with its key.
+    pub fn module_errors(&self, roots: bool, raw: bool) -> Result<Vec<(&'static str, String)>> {
+        let unusable = self.unusable_modules.iter().map(|(key, path)| {
+            (*key, crate::messages::error_line(raw, key, &[&path.display()]))
+        });
+        let mut errors: Vec<_> = unusable.collect();
+        if roots {
+            let key = "compiler.err.module.not.found";
+            let missing = &self.system_modules()?.errors;
+            errors.extend(missing.iter().map(|line| (key, line.clone())));
+        }
+        Ok(errors)
+    }
+
     pub fn report_class_versions(
         &self,
         raw: bool,
@@ -1119,6 +1137,7 @@ impl Libraries {
             optimize_outer_this: _,
             modules: _,
             unusable_modules: _,
+            module_failure: _,
             system_count: _,
             platform_level: _,
             missing: _,

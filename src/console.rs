@@ -113,7 +113,31 @@ pub fn release(print: bool) {
     }
 }
 
+static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps diagnostics back until the next one is printed or `deferred` takes them.
+pub fn defer(lines: Vec<String>) {
+    DEFERRED.lock().unwrap().extend(lines);
+}
+
+/// Takes the deferred diagnostics, for what has to be printed before them.
+pub fn deferred() -> Vec<String> {
+    std::mem::take(&mut *DEFERRED.lock().unwrap())
+}
+
+/// Prints the deferred diagnostics.
+pub fn flush() {
+    for line in deferred() {
+        print(format_args!("{line}"));
+    }
+}
+
 pub fn diagnostic(args: fmt::Arguments<'_>) {
+    flush();
+    print(args);
+}
+
+fn print(args: fmt::Arguments<'_>) {
     PRINTED.fetch_add(1, Ordering::Relaxed);
     if let Some(held) = &mut *HELD.lock().unwrap() {
         held.push(args.to_string());

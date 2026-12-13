@@ -194,6 +194,12 @@ impl Report {
         }
     }
 
+    /// Puts `errors`, each with its key, before the other errors.
+    pub fn lead(&mut self, errors: Vec<(&'static str, String)>) {
+        self.keys.extend(errors.iter().map(|(key, _)| Box::from(*key)));
+        self.errors.splice(0..0, errors.into_iter().map(|(_, error)| error));
+    }
+
     /// Prints the diagnostics and adds them to the counts of `lint`.
     pub fn print(&self, lint: &mut crate::lint::Lint) -> ExitCode {
         self.report_keys(&lint.expected);

@@ -1,11 +1,17 @@
 //! JAR manifests, read as `java.util.jar.Manifest` reads them.
 
+use std::borrow::Cow;
+
 /// The longest line `Manifest` reads, with its line ending.
 const LINE: usize = 512;
+/// The size of the buffer `Manifest` reads lines from.
+const BUFFER: usize = 8192;
 
 struct Lines<'a> {
     rest: &'a [u8],
     number: usize,
+    /// Offset of `rest` in the manifest.
+    offset: usize,
 }
 
 impl<'a> Lines<'a> {
@@ -13,7 +19,7 @@ impl<'a> Lines<'a> {
     /// is dropped.
     fn next(&mut self, too_long: &str) -> Result<Option<&'a [u8]>, String> {
         let window = &self.rest[..self.rest.len().min(LINE)];
-        let Some(end) = window.iter().position(|b| matches!(b, b'\r' | b'\n')) else {
+        let Some(end) = window.iter().position(|&b| b == b'\n' || b == b'\r') else {
             if window.len() < LINE {
                 self.rest = &[];
                 return Ok(None);
@@ -21,9 +27,14 @@ impl<'a> Lines<'a> {
             return Err(format!("{too_long} (line {})", self.number + 1));
         };
         self.number += 1;
-        let ending = if window[end..].starts_with(b"\r\n") { 2 } else { 1 };
+        // A CR that fills the line takes its LF only if it also ends the buffer.
+        let crlf = window[end] == b'\r'
+            && self.rest.get(end + 1) == Some(&b'\n')
+            && (end + 1 < LINE || (self.offset + LINE) % BUFFER == 0);
         let line = &self.rest[..end];
-        self.rest = &self.rest[end + ending..];
+        let taken = end + 1 + usize::from(crlf);
+        self.rest = &self.rest[taken..];
+        self.offset += taken;
         Ok(Some(line))
     }
 
@@ -31,9 +42,15 @@ impl<'a> Lines<'a> {
         self.rest.first() == Some(&b' ')
     }
 
-    /// Reads a section up to its blank line and gives `put` each attribute.
-    fn section(&mut self, mut put: impl FnMut(&str, &[u8])) -> Result<(), String> {
-        let mut name = None;
+    /// Reads a section up to its blank line and stores the values of the attributes `names`.
+    fn section<const N: usize>(
+        &mut self,
+        names: [&str; N],
+        values: &mut [Option<String>; N],
+    ) -> Result<(), String> {
+        let mut name: Option<&[u8]> = None;
+        // The index in `names` of the attribute being read, and its value so far.
+        let mut wanted = None;
         let mut value = Vec::new();
         while let Some(line) = self.next("line too long")? {
             if line.is_empty() {
@@ -44,30 +61,69 @@ impl<'a> Lines<'a> {
                 if name.is_none() {
                     return Err(format!("misplaced continuation line (line {at})"));
                 }
-                value.extend_from_slice(more);
+                if wanted.is_some() {
+                    value.extend_from_slice(more);
+                }
             } else {
                 let colon = line.iter().position(|&b| b == b':');
                 let Some(colon) = colon.filter(|&colon| line.get(colon + 1) == Some(&b' ')) else {
                     return Err(format!("invalid header field (line {at})"));
                 };
-                name = Some(String::from_utf8_lossy(&line[..colon]));
-                value.clear();
-                value.extend_from_slice(&line[colon + 2..]);
+                let header = &line[..colon];
+                name = Some(header);
+                wanted = names
+                    .iter()
+                    .position(|name| name.as_bytes().eq_ignore_ascii_case(header));
+                if wanted.is_some() {
+                    value.clear();
+                    value.extend_from_slice(&line[colon + 2..]);
+                }
             }
             if self.continues() {
                 continue;
             }
-            let name = name.as_deref().unwrap_or_default();
+            let name = name.unwrap_or_default();
             let valid = (1..=70).contains(&name.len())
                 && name
-                    .bytes()
+                    .iter()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
             if !valid {
+                let name = decode(name);
                 return Err(format!("invalid header field name: {name} (line {at})"));
             }
-            put(name, &value);
+            if let Some(index) = wanted {
+                values[index] = Some(decode(&value).into_owned());
+            }
         }
         Ok(())
+    }
+}
+
+/// Decodes UTF-8 like `new String(bytes, UTF_8)`, which replaces an encoded surrogate as a whole.
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    let Err(mut error) = std::str::from_utf8(bytes) else {
+        return String::from_utf8_lossy(bytes);
+    };
+    let mut text = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    loop {
+        let (valid, invalid) = rest.split_at(error.valid_up_to());
+        text.push_str(&String::from_utf8_lossy(valid));
+        text.push(char::REPLACEMENT_CHARACTER);
+        let surrogate = matches!(invalid, [0xed, 0xa0..=0xbf, ..]);
+        let length = match (surrogate, invalid.get(2)) {
+            (true, Some(0x80..=0xbf)) => 3,
+            (true, _) => 2,
+            (false, _) => error.error_len().unwrap_or(invalid.len()),
+        };
+        rest = &invalid[length..];
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                return text.into();
+            }
+            Err(next) => error = next,
+        }
     }
 }
 
@@ -81,13 +137,10 @@ pub(super) fn main_attributes<const N: usize>(
     let mut lines = Lines {
         rest: manifest,
         number: 0,
+        offset: 0,
     };
     let mut values = [const { None }; N];
-    lines.section(|name, value| {
-        if let Some(index) = names.iter().position(|n| n.eq_ignore_ascii_case(name)) {
-            values[index] = Some(String::from_utf8_lossy(value).into_owned());
-        }
-    })?;
+    lines.section(names, &mut values)?;
     loop {
         let Some(line) = lines.next("manifest line too long")? else {
             return Ok(values);
@@ -100,7 +153,7 @@ pub(super) fn main_attributes<const N: usize>(
             return Err(format!("invalid manifest format (line {})", lines.number));
         }
         while lines.continues() && lines.next("manifest line too long")?.is_some() {}
-        lines.section(|_, _| {})?;
+        lines.section([], &mut [])?;
     }
 }
 
@@ -128,4 +181,13 @@ fn main_attributes_follow_java_util_jar_manifest() {
     assert_eq!(error(&long(512, "\n")), "line too long (line 1)");
     assert_eq!(error(&long(511, "\r\nClass-Path: a\n")), "invalid manifest format (line 3)");
     assert_eq!(error(&[b"\n\n".to_vec(), long(512, "\n")].concat()), "manifest line too long (line 3)");
+    // The LF after a CR that fills the line belongs to it only at the end of an 8192-byte buffer.
+    let filler = |length: usize| b"P: ppppp\r\n".repeat(length / 10);
+    let at_end = [filler(BUFFER - LINE), long(511, "\r\nClass-Path: a\n")].concat();
+    assert_eq!(class_path(&at_end), found("a"));
+    let before_end = [filler(BUFFER - LINE - 10), long(511, "\r\nClass-Path: a\n")].concat();
+    assert_eq!(error(&before_end), "invalid manifest format (line 770)");
+    // An encoded surrogate becomes one replacement character, other bytes one each.
+    assert_eq!(decode(b"a\xed\xa0\x80b\xed\xa0c\xff\xe0\x80"), "a\u{fffd}b\u{fffd}c\u{fffd}\u{fffd}\u{fffd}");
+    assert_eq!(error(b"\xed\xa0\x80: x\n"), "invalid header field name: \u{fffd} (line 1)");
 }

@@ -640,11 +640,16 @@ fn class_path_manifests_are_read_as_javac_reads_them() {
         ("blank-first", manifest, "\nClass-Path: dep.jar\n".to_owned(), 2),
         ("bad-section", manifest, "Class-Path: dep.jar\n\nName: p\n q\n: r\n".to_owned(), 2),
     ];
-    let compare = |name: &str, cp: &str, expected: i32| {
+    let compare_with = |name: &str, class_path: Option<&str>, arguments: &[&str], expected| {
         let run = |mut compiler: std::process::Command, out: &str| {
+            match class_path {
+                Some(class_path) => compiler.env("CLASSPATH", class_path),
+                None => compiler.env_remove("CLASSPATH"),
+            };
             let output = compiler
                 .current_dir(&w.0)
-                .args(["-cp", cp, "-d", &format!("{name}-{out}"), "Main.java"])
+                .args(["-d", &format!("{name}-{out}")])
+                .args(arguments)
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -653,14 +658,47 @@ fn class_path_manifests_are_read_as_javac_reads_them() {
         let reference = run(jdk("javac"), "reference");
         assert_eq!(run(ravac(), "ours"), reference, "{name}");
         assert_eq!(reference.0, Some(expected), "{name}: {}", reference.1);
+        reference.1
+    };
+    let compare = |name: &str, cp: &str, expected: i32| {
+        compare_with(name, None, &["-cp", cp, "Main.java"], expected);
     };
     for (name, entry, text, expected) in &cases {
         let path = format!("{name}.jar");
         jar(&path, entry, text.as_bytes());
         compare(name, &path, *expected);
     }
+    // `Manifest` takes the LF after a CR that ends both its 512-byte line and its 8192-byte
+    // buffer, and leaves it as a blank line elsewhere.
+    let filler = |lines: usize| (0..lines).map(|i| format!("P{i:03}: pp\r\n")).collect::<String>();
+    let full_line = format!("X: {}\r\nClass-Path: dep.jar\r\n", "y".repeat(508));
+    jar("buffer-end.jar", manifest, (filler(768) + &full_line).as_bytes());
+    compare("buffer-end", "buffer-end.jar", 0);
+    jar("buffer-middle.jar", manifest, (filler(767) + &full_line).as_bytes());
+    compare("buffer-middle", "buffer-middle.jar", 2);
     // Every rejected manifest is reported once, in class path order, also behind `Class-Path`.
     jar("link.jar", manifest, b"Class-Path: no-space.jar dep.jar\n");
-    let cp = "blank-first.jar:link.jar:upper.jar:no-space.jar:blank-first.jar";
+    let cp = "blank-first.jar:link.jar:upper.jar:no-space.jar:blank-first.jar:./no-space.jar";
     compare("several", cp, 2);
+    // The errors precede those of later options and what javac reports once it has read them all.
+    fs::write(w.0.join("text.txt"), "").unwrap();
+    let ordered = [
+        (&["-cp", "none.jar:no-space.jar:dep.jar:gone.jar", "-Xlint:path", "Main.java"][..], 1),
+        (&["-cp", "no-space.jar", "--release", "8", "Main.java"], 0),
+        (&["-cp", "no-space.jar", "-p", "text.txt", "Main.java"], 0),
+        (&["-p", "text.txt", "-cp", "no-space.jar", "Main.java"], 1),
+        (&["-cp", "no-space.jar", "-proc:full", "Main.java"], 0),
+        (&["-cp", "no-space.jar"], 0),
+        (&["-cp", "no-space.jar", "module-info.java"], 0),
+    ];
+    fs::write(w.0.join("module-info.java"), "module m {}").unwrap();
+    for (index, (arguments, line)) in ordered.iter().enumerate() {
+        let output = compare_with(&format!("ordered{index}"), None, arguments, 2);
+        let error = output.lines().nth(*line).unwrap_or_default();
+        assert!(error.starts_with("error: error reading no-space.jar;"), "{output}");
+    }
+    // The class path of `CLASSPATH` is read when it is first needed. Its errors are counted.
+    let output = compare_with("environment", Some("no-space.jar:long-line.jar"), &["Main.java"], 1);
+    assert!(output.ends_with("2 errors\n"), "{output}");
+    compare_with("environment-unused", Some("no-space.jar"), &["-cp", "dep.jar", "Main.java"], 0);
 }

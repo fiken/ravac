@@ -724,6 +724,17 @@ fn automatic_module_names_come_from_the_manifest_or_the_file_name() {
     jar("several/upper.JAR", None);
     let output = rejected(&w, "file", &["-p", "several/upper.JAR", "app/p/Use.java"]);
     assert!(output.contains("compiler.err.illegal.argument.for.option: --module-path"));
+    let arguments = ["-p", "several/upper.JAR", "--release", "8", "app/p/Use.java"];
+    let output = rejected(&w, "file-release", &arguments);
+    assert!(output.starts_with("- compiler.err.illegal.argument.for.option: --module-path"));
+    // The other errors of the modules follow, after any syntax error.
+    let arguments = ["-p", "several", "--add-modules", "nope", "app/p/Use.java"];
+    let output = rejected(&w, "missing-root", &arguments);
+    assert!(output.ends_with("- compiler.err.module.not.found: nope\n2 errors\n"), "{output}");
+    write(&w.0, "Broken.java", "class Broken { int x = ; Missing y; }");
+    let output = rejected(&w, "syntax", &["-p", "several", "Broken.java"]);
+    assert!(output.starts_with("Broken.java:1:24: compiler.err.illegal.start.of.expr"), "{output}");
+    assert!(output.ends_with("several/bad.jar\n2 errors\n"), "{output}");
 }
 
 #[test]

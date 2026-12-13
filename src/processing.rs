@@ -306,6 +306,7 @@ pub fn provider_path_available(vm: &[OsString]) -> bool {
 }
 
 fn host_status(command: &mut Command) -> Result<ExitCode> {
+    crate::console::flush();
     let status = command
         .status()
         .map_err(|e| format!("cannot launch compiler extension host: {e}"))?;

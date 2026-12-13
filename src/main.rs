@@ -174,6 +174,7 @@ fn run() -> Result<ExitCode> {
         mut paths,
         mut source_roots,
         class_path_pos,
+        module_path_pos,
         source_path_pos,
         emit_implicit,
         prefer_source,
@@ -217,7 +218,55 @@ fn run() -> Result<ExitCode> {
         }
         processing.options.extend(&arguments[range.clone()]);
     }
+    // javac accepts directories, JARs and JMOD files on the module path.
+    let misplaced = module_options.module_path.iter().find(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let archive = name
+            .rfind('.')
+            .is_some_and(|dot| dot > 0 && matches!(&name[dot..], ".jar" | ".jmod"));
+        !archive && path.metadata().is_ok_and(|found| !found.is_dir())
+    });
+    let misplaced = misplaced.map(|path| {
+        let key = "compiler.err.illegal.argument.for.option";
+        let arguments: [&dyn std::fmt::Display; 2] = [&"--module-path", &path.display()];
+        messages::error_line(draw_diagnostics, key, &arguments)
+    });
+    let module_path_first =
+        module_path_pos.unwrap_or(usize::MAX) < class_path_pos.unwrap_or(usize::MAX);
+    let latest = versions.latest;
+    // javac reads an explicit class path and checks the module path while it handles the options,
+    // before it validates them. Returns the class path it opened, unless that fails.
+    let option_errors = |paths: &[PathBuf], target: u8, lint: &lint::Lint| {
+        let mut lines = Vec::new();
+        let mut broken = false;
+        let mut opened = None;
+        if class_path_pos.is_some() {
+            let warn = !lint.quiet && lint.enabled(lint::Category::Path, false);
+            let expected = &lint.expected;
+            classpath::mimic_jdk(latest);
+            let mut class_path = classpath::ClassPath::spawn(paths.to_vec(), target).join();
+            class_path.check(&mut |paths, probe| {
+                // The path is checked again where it is used.
+                let (mut paths, raw) = (paths.clone(), draw_diagnostics);
+                broken |= classpath::check_search_path(&mut paths, warn, raw, expected, &mut lines, probe);
+            });
+            opened = Some((paths.to_vec(), class_path));
+        }
+        if !broken && misplaced.is_none() {
+            return Ok(opened);
+        }
+        let at = if module_path_first { 0 } else { lines.len() };
+        lines.splice(at..at, misplaced.clone());
+        print_path_lines(&lines, lint, draw_diagnostics);
+        Err(())
+    };
     if inputs.is_empty() {
+        let illegal = |first: bool| {
+            if let Some(line) = misplaced.as_ref().filter(|_| first == module_path_first) {
+                diagnosticln!("{}", lint.unpositioned(line, draw_diagnostics));
+            }
+        };
+        illegal(true);
         // javac reads a class path option first.
         if class_path_pos.is_some() {
             classpath::mimic_jdk(versions.latest);
@@ -229,6 +278,7 @@ fn run() -> Result<ExitCode> {
             });
             print_path_lines(&lines, &lint, draw_diagnostics);
         }
+        illegal(false);
         let key = if processing.accepts_class_names() {
             "compiler.err.no.source.files.classes"
         } else {
@@ -262,10 +312,20 @@ fn run() -> Result<ExitCode> {
         &mut lint,
         &mut messages,
     );
-    if resolved.is_err() || !processing.only() || !processing.plugins.is_empty() {
-        for message in messages {
-            diagnosticln!("{message}");
-        }
+    // Reading the class path before these messages matters only if javac stops there, or if the
+    // processors would read it again.
+    let early = misplaced.is_some()
+        || class_path_pos.is_some() && (resolved.is_err() || processing.enabled());
+    let target = resolved.as_ref().map_or(latest, |versions| versions.target);
+    let opened = if early {
+        option_errors(&paths, target, &lint)
+    } else {
+        Ok(None)
+    };
+    let failed = opened.is_err();
+    if failed || resolved.is_err() || !processing.only() || !processing.plugins.is_empty() {
+        // The errors of a class path that is read later precede these.
+        console::defer(messages);
     }
     let versions = match resolved {
         Ok(v) => v,
@@ -318,7 +378,7 @@ fn run() -> Result<ExitCode> {
         diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
         invalid = true;
     }
-    if invalid {
+    if invalid || failed {
         return Ok(ExitCode::from(2));
     }
     let concat_mode = match (versions.target, concat_mode) {
@@ -378,10 +438,14 @@ fn run() -> Result<ExitCode> {
     }
     let scratch;
     classpath::mimic_jdk(versions.latest);
-    let mut scanned = processing.discover(versions.latest)
-        .then(|| classpath::ClassPath::new(paths.clone(), versions.target));
-    if processing.enabled() || scanned.as_ref().is_some_and(|cp| cp.has_processor()) {
-        scanned = None;
+    let mut opened = opened.ok().flatten().filter(|(early, _)| *early == paths);
+    let discover = processing.discover(versions.latest);
+    if discover && opened.is_none() {
+        let class_path = classpath::ClassPath::new(paths.clone(), versions.target);
+        opened = Some((paths.clone(), class_path));
+    }
+    let found = || opened.as_ref().is_some_and(|(_, class_path)| class_path.has_processor());
+    if processing.enabled() || discover && found() {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         scratch = processing::Scratch::new()?;
         let status = processing.run(&inputs, &dest, &scratch)?;
@@ -547,8 +611,10 @@ fn run() -> Result<ExitCode> {
         }
         source_roots.get_or_insert_with(Vec::new);
     }
-    let scanned = scanned.filter(|_| module.is_none());
-    let opening = scanned.is_none().then(|| classpath::ClassPath::spawn(paths, versions.target));
+    let opening = match opened {
+        Some((early, class_path)) if early == paths => class_path.opened(),
+        _ => classpath::ClassPath::spawn(paths, versions.target),
+    };
     let warn = !lint.quiet && lint.enabled(lint::Category::Path, false);
     let check = |paths: &mut Vec<PathBuf>,
                  probe: &dyn classpath::PathProbe,
@@ -556,15 +622,6 @@ fn run() -> Result<ExitCode> {
         let expected = &lint.expected;
         classpath::check_search_path(paths, warn, draw_diagnostics, expected, warnings, probe)
     };
-    // javac accepts directories, JARs and JMOD files on the module path.
-    let misplaced = module_options.module_path.iter().find(|path| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let archive = name
-            .rfind('.')
-            .is_some_and(|dot| dot > 0 && matches!(&name[dot..], ".jar" | ".jmod"));
-        !archive && path.metadata().is_ok_and(|found| !found.is_dir())
-    });
-    let misplaced = misplaced.cloned();
     let mut module_path_warnings = Vec::new();
     check(
         &mut module_options.module_path,
@@ -574,10 +631,12 @@ fn run() -> Result<ExitCode> {
     console::phase("args");
     let mut path_warnings = Vec::new();
     let mut broken_archive = false;
+    let mut read_with_options = false;
+    let add_modules = !module_options.roots.is_empty();
     let roots = std::cell::OnceCell::new();
     // The JARs open while the platform is set up.
     let class_path = || {
-        let mut class_path = scanned.unwrap_or_else(|| opening.unwrap().join());
+        let mut class_path = opening.join();
         let mut check = |paths: &mut Vec<PathBuf>, probe: &dyn classpath::PathProbe| {
             broken_archive |= check(paths, probe, &mut path_warnings);
         };
@@ -593,6 +652,7 @@ fn run() -> Result<ExitCode> {
             }
         }
         class_path.paths.truncate(visible_paths);
+        read_with_options = broken_archive && class_path_pos.is_some();
         // Then zipfs opens the archives javac can see and fails on the first one it rejects.
         if !broken_archive && let Some((path, error)) = class_path.unusable() {
             let key = "compiler.err.error.reading.file";
@@ -612,22 +672,31 @@ fn run() -> Result<ExitCode> {
         (emit_parameters, debug, concat_mode),
     );
     // Like javac, stop before compiling when a class path archive cannot be read.
-    if broken_archive || misplaced.is_some() {
+    if broken_archive {
+        // javac reads a class path option before it reports on the other options.
+        let held = match read_with_options {
+            true => console::deferred(),
+            false => Vec::new(),
+        };
         let (errors, warnings) = print_path_lines(&path_warnings, &lint, draw_diagnostics);
-        if let Some(path) = &misplaced {
-            let key = "compiler.err.illegal.argument.for.option";
-            let arguments: [&dyn std::fmt::Display; 2] = [&"--module-path", &path.display()];
-            diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &arguments));
-        }
-        if class_path_pos.is_some() || misplaced.is_some() {
+        console::defer(held);
+        if class_path_pos.is_some() {
             return Ok(ExitCode::from(2));
         }
         // javac reads a class path from the environment only when it starts compiling.
         lint.error_count = errors;
         lint.warning_count = warnings;
+        if let Ok(libraries) = &libraries {
+            for (key, error) in libraries.module_errors(false, draw_diagnostics)? {
+                lint.expected.report(Some(key));
+                diagnosticln!("{error}");
+                lint.error_count += 1;
+            }
+        }
         lint.print_counts();
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
+    console::flush();
     let mut libraries = libraries?;
     path_warnings.extend(module_path_warnings);
     let source_roots = roots.into_inner().expect("class path");
@@ -650,22 +719,16 @@ fn run() -> Result<ExitCode> {
     libraries.deduplicate_lambdas = deduplicate_lambdas && !debug.lines && !debug.vars;
     libraries.dump_lambda_deduplication = dump_lambda_deduplication;
     let mut graph = module::Report::default();
-    if !libraries.unusable_modules.is_empty() {
-        // javac stops once the modules are resolved.
+    let module_errors = libraries.module_errors(add_modules, draw_diagnostics)?;
+    if !module_errors.is_empty() {
+        // javac stops once the modules are resolved, after it has parsed the sources.
         let mut report = match &module {
             Some(unit) => unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics),
             None => module::Report::default(),
         };
-        let unusable = libraries.unusable_modules.iter().map(|(key, path)| {
-            lint.expected.report(Some(key));
-            messages::error_line(draw_diagnostics, key, &[&path.display()])
-        });
-        report.errors.splice(0..0, unusable);
-        let status = report.print(&mut lint);
-        lint.print_counts();
-        return Ok(lint.expected.finish(status));
-    }
-    if let Some(unit) = &module {
+        report.lead(module_errors);
+        libraries.module_failure = Some(report);
+    } else if let Some(unit) = &module {
         let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
@@ -879,7 +942,10 @@ fn main() -> ExitCode {
         }
     }));
     let code = match run() {
-        Ok(code) => code,
+        Ok(code) => {
+            console::flush();
+            code
+        }
         Err(error) => {
             diagnosticln!("{}", console::ravac_error(&error));
             ExitCode::FAILURE

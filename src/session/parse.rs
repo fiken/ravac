@@ -644,6 +644,17 @@ impl ParseState {
             }
             semantic_errors = checked.len();
         }
+        if let Some(report) = &binary.module_failure
+            && !binary.discovering()
+        {
+            // Only syntax errors precede the errors of the modules.
+            if !syntax_errors && !syntax_failed {
+                diagnostics.clear();
+            }
+            let _ = print_diagnostics(diagnostics, &[], &[], lint);
+            let _ = report.print(lint);
+            return Ok(ControlFlow::Break(Outcome::Done(std::process::ExitCode::FAILURE)));
+        }
         let type_enter_count = if semantic_errors == diagnostics.len() && !enter_errors.is_empty() {
             reported_positions.extend(
                 enter_errors

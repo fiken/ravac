@@ -1,7 +1,7 @@
 use super::Entry;
 use crate::classformat::{Reader, Slot, pool, text};
 use crate::hash::{HashMap, HashSet};
-use crate::messages::{self, diag, frag, msg};
+use crate::messages::{self, diag, frag};
 use crate::syntax::Result;
 use std::collections::BTreeSet;
 
@@ -199,6 +199,8 @@ pub(crate) struct SystemModules {
     internal_annotation_readers: HashSet<String>,
     pub base_exports: Option<std::sync::Arc<[String]>>,
     pub warnings: BTreeSet<String>,
+    /// javac's errors for the modules of `--add-modules` that do not exist.
+    pub errors: Vec<String>,
     /// The named module the sources belong to. Without one they are in the unnamed module.
     reader: Option<String>,
     hidden: HashMap<String, (String, Hidden)>,
@@ -247,6 +249,7 @@ impl SystemModules {
                     .map(|d| d.name.clone()),
             ),
         }
+        let mut missing = Vec::new();
         for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
             match root {
                 "" => continue,
@@ -255,7 +258,10 @@ impl SystemModules {
                 _ if system.iter().chain(&located).any(|d| d.name == root) => {
                     pending.push(root.into())
                 }
-                _ => return Err(msg!("compiler.err.module.not.found", root)),
+                _ => {
+                    let key = "compiler.err.module.not.found";
+                    missing.push(messages::error_line(raw, key, &[&root]));
+                }
             }
         }
         let mut descriptors: HashMap<_, _> =
@@ -440,6 +446,7 @@ impl SystemModules {
             hidden,
             patch_exports,
             warnings,
+            errors: missing,
             observable,
             resolved,
             owners,

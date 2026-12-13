@@ -171,6 +171,10 @@ impl ClassPath {
         })
     }
 
+    pub fn opened(self) -> Opening {
+        Opening::Ready(self)
+    }
+
     /// Runs `check` on the paths with what opening them found.
     pub fn check(&mut self, check: &mut dyn FnMut(&mut Vec<PathBuf>, &dyn PathProbe)) {
         check(&mut self.paths, &self.files);
