@@ -159,7 +159,11 @@ impl<'a, 'p> Context<'a, 'p> {
                         .probe_value_type(b)
                         .is_some_and(|t| operators::boolean(&t)) =>
             {
-                let ty = self.target_expr(b, &Type::Boolean)?;
+                let (ty, no) = self.value_outcomes(b, |s| s.target_expr(b, &Type::Boolean))?;
+                match self.false_outcome(expr) {
+                    Some(outcome) => *outcome = Some(no),
+                    None => self.finals.merge(no),
+                }
                 self.convert(&ty, &Type::Boolean)?;
                 Ok(Type::Boolean)
             }

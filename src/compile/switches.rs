@@ -1416,11 +1416,14 @@ impl Context<'_, '_> {
         let slot = entry.slot;
         if let YieldContext::Condition(when_true) = entry.context {
             // Like javac's `visitYield`, the value jumps when false and the true path comes first.
-            let branch = self.condition_jumps_at(
-                expr,
-                false,
-                value.offset.map(|p| (p, "switch.expression")),
-            )?;
+            let scope = self.locals.len();
+            let switch = entry.offset;
+            let first = self.diagnostic_count();
+            let branch = match self.declared_condition(expr, false)? {
+                Some(branch) => branch,
+                None => self.condition_jumps_at(expr, false, value.offset)?,
+            };
+            self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
             let index = self.yields.len() - 1;
             let stash = self.yields[index].stash.clone();
             // The finalizer of an enclosing `try` reads the position, which lands the false path.
@@ -1442,6 +1445,8 @@ impl Context<'_, '_> {
                 );
             }
             let fall_state = std::mem::replace(&mut self.finals, branch.taken);
+            self.code.close_locals(scope);
+            self.hide_bindings(scope);
             self.land_all(branch.jumps)?;
             if enclosed {
                 self.code.resolve_pending();
@@ -2159,7 +2164,9 @@ impl Context<'_, '_> {
                     }
                     CaseLabel::Pattern(Pattern::Record(record), _) => {
                         count += 1;
-                        if !group.arrow && declares_locals(&group.body)
+                        // Guards of a switch that ravac lowers itself reserve no hoisted slots.
+                        if self.hoist_disabled
+                            || !group.arrow && declares_locals(&group.body)
                             || !self.indy_record(record)?
                         {
                             return Ok(false);
@@ -3362,7 +3369,7 @@ impl Context<'_, '_> {
         self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
-            if target.exits.is_empty() {
+            if target.exits.is_empty() && target.taken.is_empty() {
                 let code = if switch.groups.is_empty() {
                     "compiler.err.switch.expression.empty"
                 } else {
@@ -3391,10 +3398,17 @@ impl Context<'_, '_> {
                     self.code.fix_position();
                 }
                 self.land_all(target.exits.into_iter().map(|e| e.jump).collect())?;
-                self.finals = target.state.unwrap();
+                // No `yield` reaches an outcome that their constants rule out.
+                let (state, taken) = match (target.state, target.taken_state) {
+                    (Some(state), Some(taken)) => (state, taken),
+                    (Some(state), None) => (state.clone(), self.unreachable_state(state)),
+                    (None, Some(taken)) => (self.unreachable_state(taken.clone()), taken),
+                    (None, None) => return Err("yield without an exit".into()),
+                };
+                self.finals = state;
                 return Ok(SwitchOutcome::Condition(ConditionBranch {
                     jumps: target.taken,
-                    taken: target.taken_state.unwrap(),
+                    taken,
                     primitive_boolean: true,
                 }));
             }

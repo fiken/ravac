@@ -431,13 +431,13 @@ impl<'a, 'p> Context<'a, 'p> {
                                 .any_operand(&|e| matches!(e, Expr::MethodReference(..))))
                 {
                     let depth = self.locals.len();
-                    let frame_depth = self.frame_index(depth);
+                    let slot = self.slot_at(depth);
                     let start = self.code.position();
                     self.locals.push(("<initializer>".into(), ty.clone()));
                     let result = self.located_assignment(expr, ty);
                     self.truncate_locals(depth);
                     result?;
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 } else {
                     self.located_assignment(expr, ty)?;
                 }
@@ -457,7 +457,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     _ => None,
                 };
                 let depth = self.locals.len();
-                let frame_depth = self.frame_index(depth);
+                let slot = self.slot_at(depth);
                 let start = self.code.position();
                 if let Some(ty) = &probed {
                     self.locals.push(("<initializer>".into(), ty.clone()));
@@ -465,7 +465,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let inferred = self.inferred_local_type(local, init.as_ref());
                 if probed.is_some() {
                     self.truncate_locals(depth);
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 }
                 self.initializing = None;
                 let ty;
@@ -942,7 +942,7 @@ impl<'a, 'p> Context<'a, 'p> {
             (yes_continues && !no.is_empty() && lowered.is_none()).then(|| self.code.jump(0xa7, 0))
         });
         // Where the `then` branch falls through, it joins without the bindings.
-        if end.is_some() && !no.is_empty() || !yes_continues {
+        if !no.is_empty() || !yes_continues {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;

@@ -1213,8 +1213,6 @@ pub enum BodyError {
     FunctionalTarget(String),
     IncompatibleLambdaParameters(usize),
     IncompatibleLambdaBlock,
-    /// Type mismatch in a poly expression branch (`conditional` or `switch.expression`).
-    ArmMismatch(&'static str, Type, Type),
     Incomparable(Type, Type),
     EnumStaticReference,
     InitializerReference(InitializerReference),
@@ -1809,8 +1807,7 @@ impl BodyError {
                 );
             }
             BodyError::TypeMismatch(from, to)
-            | BodyError::LambdaReturn(from, to, _)
-            | BodyError::ArmMismatch(_, from, to) => (from, to),
+            | BodyError::LambdaReturn(from, to, _) => (from, to),
         };
         format!(
             "compiler.err.prob.found.req: {}",
@@ -1834,9 +1831,7 @@ impl BodyError {
             printer.print(from),
             printer.print(to)
         );
-        if let BodyError::ArmMismatch(kind, ..) = self {
-            format!("(compiler.misc.incompatible.type.in.{kind}: {mismatch})")
-        } else if matches!(self, BodyError::LambdaReturn(..)) {
+        if matches!(self, BodyError::LambdaReturn(..)) {
             format!("(compiler.misc.incompatible.ret.type.in.lambda: {mismatch})")
         } else {
             mismatch
