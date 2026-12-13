@@ -619,17 +619,45 @@ fn record_pattern_components_keep_the_bounds_of_the_record() {
     compare_program(
         "record-component-bounds",
         r#"package demo;
+import java.util.*;
 public class Main {
     record E<X extends Enum<X>>(X e) {}
     record C<T extends Comparable<T>>(T t) {}
+    record B<T extends Number>(List<T> l) {}
+    record M<K extends Comparable<K>, V>(Map<K, ? super V> m) {}
+    record S<T extends Number>(Map<String, T> m) {}
+    static class G<T> { class In { T v; In(T v) { this.v = v; } } In in(T v) { return new In(v); } }
+    record N<T extends Number>(G<T>.In in) {}
+    record K<T extends Comparable<T>>(List<T> l) {}
+    static String ov(Object o) { return "O"; }
+    static String ov(Number n) { return "N"; }
     static <Y extends Enum<Y>> String glb(E<? extends Y> e) {
         return switch (e) { case E<? extends Y>(var x) -> { var y = x; yield y.name() + y.compareTo(y); } };
     }
     static <Y extends Comparable<Y>> int self(C<? extends Y> c) {
         return c instanceof C<? extends Y>(var x) ? x.compareTo(x) : -1;
     }
+    static int object(Object o) { return o instanceof B(var l) ? l.get(0).intValue() : -1; }
+    static int typed(Object o) { return o instanceof B(List<? extends Number> l) ? l.get(0).intValue() : -1; }
+    static String overload(B<?> b) { return switch (b) { case B<?>(var l) -> ov(l.get(0)); }; }
+    static String lower(B<? super Integer> b) { return b instanceof B(var l) ? ov(l.get(0)) : "-"; }
+    static int map(M<?, ?> m) { return m instanceof M(var x) ? x.keySet().iterator().next().compareTo(null) : -1; }
+    static double sum(S<?> s) { return switch (s) { case S<?>(var m) -> { double d = 0; for (var v : m.values()) d += v.doubleValue(); yield d; } }; }
+    static int member(N<?> n) { return n instanceof N<?>(var in) ? in.v.intValue() : -1; }
+    static int keys(K<?> k) { return k instanceof K<?>(var l) ? l.get(0).compareTo(null) : 0; }
+    static <Q extends B<? extends Comparable<?>>> int bounded(Q q) { return q instanceof B(var l) ? l.size() : -1; }
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static String erased(B b, Map m) {
+        try { keys(new K<>(List.of("a"))); } catch (NullPointerException e) { m.put("npe", 1); }
+        return b instanceof B(var l) ? ov(l.get(0)) + m.size() : "-";
+    }
     public static void main(String[] args) {
-        System.out.println(glb(new E<>(Thread.State.NEW)) + self(new C<>("c")));
+        var b = new B<>(List.of(7));
+        var e = new E<>(Thread.State.NEW);
+        System.out.println(glb(e) + self(new C<>("c")) + object(b) + typed(b) + overload(b) + lower(b) + bounded(b));
+        try { map(new M<>(new HashMap<>(Map.of("k", 1)))); } catch (NullPointerException x) { System.out.println("npe"); }
+        System.out.println(sum(new S<>(Map.of("a", 2))) + member(new N<>(new G<Integer>().in(4))));
+        System.out.println(erased(b, new HashMap<>()));
     }
 }
 "#,
@@ -653,12 +681,64 @@ public class T {
     static <Y extends Comparable<Y>> void self(C<? extends Y> c) {
         if (c instanceof C<? extends Y>(var x)) { Void v = x; }
     }
+    static void projected(Object o, B<? super Integer> b) {
+        if (o instanceof B(var x, var y)) { Void v = x; }
+        if (b instanceof B(var x, var y)) { Void v = x; }
+    }
     static <X, Y> void bounds(I<? extends X> i, B b) {
         if (i instanceof U<? extends X, ? extends Y>(var x, var y)) { System.out.println(y); }
         switch (b) { case B<String>(var x, var y) -> { } }
     }
 }
 "#)],
+        &["-Xlint:-rawtypes"],
+    );
+}
+
+#[test]
+fn record_patterns_with_implied_wildcards_keep_the_declared_bounds() {
+    compare_diagnostics(
+        "record-implied-wildcards",
+        &[
+            ("Im.java", r#"import java.util.*;
+public class Im {
+    record L<T extends Number>(List<T> l, T t, Map<String, List<T>> m) {}
+    record C<T extends Comparable<T>>(List<T> l, T t) {}
+    record E<T extends Enum<T>>(List<T> l, T t) {}
+    record O<T>(List<T> l, T t) {}
+    record NC<T extends Number & Comparable<T>>(List<T> l, T t) {}
+    record D<T extends List<? extends Number>>(List<T> l, T t) {}
+    static <Z> Z pick(Z a, Z b) { return a; }
+    static void f(Object o, L<?> l, C<?> c, E<?> e, NC<?> n, D<?> d, O<?> q) {
+        if (l instanceof L<? extends Number>(var x, var y, var z)) { Void a = x; Void b = y; Void g = z; Void h = x.get(0); x.add(y); }
+        if (l instanceof L<? extends Object>(var x, var y, var z)) { Void a = x; Void b = y; Void g = z; Void h = x.get(0); }
+        if (l instanceof L<? extends java.io.Serializable>(var x, var y, var z)) { Void a = x; Void b = y; Void g = z; Void h = x.get(0); }
+        if (c instanceof C<? extends Comparable<?>>(var x, var y)) { Void a = x; Void b = y; Void h = x.get(0); }
+        if (c instanceof C<? extends Object>(var x, var y)) { Void a = x; Void b = y; }
+        if (e instanceof E<? extends Enum<?>>(var x, var y)) { Void a = x; Void b = y; Void h = pick(x.get(0), y); }
+        if (e instanceof E<? extends Comparable<?>>(var x, var y)) { Void a = x; Void b = y; }
+        if (n instanceof NC<? extends Number>(var x, var y)) { Void a = x; Void b = y; }
+        if (n instanceof NC<? extends Comparable<?>>(var x, var y)) { Void a = x; Void b = y; }
+        if (d instanceof D<? extends List<?>>(var x, var y)) { Void a = x; Void b = y; Void h = y.get(0); }
+        if (d instanceof D<? extends Collection<? extends Number>>(var x, var y)) { Void a = x; Void b = y; }
+        if (q instanceof O<? extends Object>(var x, var y)) { Void a = x; Void b = y; }
+        if (o instanceof L(var x, var y, var z)) { Void a = x; Void b = y; Void g = z; }
+        if (o instanceof D(var x, var y)) { Void a = x; Void b = y; }
+        if (o instanceof NC(var x, var y)) { Void a = x; Void b = y; }
+    }
+}
+"#),
+            ("Cycle.java", r#"import java.util.*;
+public class Cycle {
+    // Expanding these bounds must not take exponential time.
+    record R<T0 extends Map<T1, T2>, T1 extends Map<T2, T3>, T2 extends Map<T3, T4>, T3 extends Map<T4, T5>, T4 extends Map<T5, T6>, T5 extends Map<T6, T7>, T6 extends Map<T7, T8>, T7 extends Map<T8, T9>, T8 extends Map<T9, T0>, T9 extends Map<T0, T1>>(
+            T0 c0, T1 c1, T2 c2, T3 c3, T4 c4, T5 c5, T6 c6, T7 c7, T8 c8, T9 c9) {}
+    static boolean f(Object o) {
+        return o instanceof R(var v0, var v1, var v2, var v3, var v4, var v5, var v6, var v7, var v8, var v9);
+    }
+}
+"#),
+        ],
         &["-Xlint:-rawtypes"],
     );
 }
