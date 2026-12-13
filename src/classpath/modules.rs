@@ -1,4 +1,4 @@
-use super::Entry;
+use super::{Entry, Unreadable, module_error};
 use crate::classformat::{Reader, Slot, pool, text};
 use crate::hash::{HashMap, HashSet};
 use crate::messages::{self, diag, frag};
@@ -68,9 +68,19 @@ pub(super) struct Descriptor {
     resolution: u16,
     /// A plain JAR on the module path: exports every package and reads every module.
     pub automatic: bool,
+    /// Why the descriptor cannot be read.
+    unreadable: Option<Unreadable>,
 }
 
 impl Descriptor {
+    pub(super) fn unreadable(name: String, file: Unreadable) -> Self {
+        Self {
+            name,
+            unreadable: Some(file),
+            ..Self::default()
+        }
+    }
+
     fn read(entry: &mut Entry) -> Result<Self> {
         let bytes = entry
             .read("module-info.class", "classes/module-info.class")?
@@ -201,8 +211,9 @@ pub(crate) struct SystemModules {
     internal_annotation_readers: HashSet<String>,
     pub base_exports: Option<std::sync::Arc<[String]>>,
     pub warnings: BTreeSet<String>,
-    /// javac's errors for the modules of `--add-modules` that do not exist.
-    pub errors: Vec<String>,
+    /// javac's errors, with their keys, for the modules of `--add-modules` that do not exist and
+    /// the resolved modules that cannot be read.
+    pub errors: Vec<(&'static str, String)>,
     /// The named module the sources belong to. Without one they are in the unnamed module.
     reader: Option<String>,
     hidden: HashMap<String, (String, Hidden)>,
@@ -258,7 +269,7 @@ impl SystemModules {
                 pending.extend(roots.map(|d| d.name.clone()));
             }
         }
-        let mut missing = Vec::new();
+        let mut errors = Vec::new();
         for root in options.roots.iter().flat_map(|arg| arg.split(',')) {
             match root {
                 "" => continue,
@@ -269,7 +280,7 @@ impl SystemModules {
                 }
                 _ => {
                     let key = "compiler.err.module.not.found";
-                    missing.push(messages::error_line(raw, key, &[&root]));
+                    errors.push((key, messages::error_line(raw, key, &[&root])));
                 }
             }
         }
@@ -279,16 +290,21 @@ impl SystemModules {
             // As with classes, the first occurrence of a module wins.
             descriptors.entry(desc.name.clone()).or_insert(desc);
         }
-        let automatic = |name: &String| descriptors.get(name).is_some_and(|d| d.automatic);
-        let all_automatic = || descriptors.values().filter(|d| d.automatic);
         let mut resolved = HashSet::default();
         while let Some(name) = pending.pop() {
             if resolved.insert(name.clone())
                 && let Some(desc) = descriptors.get(&name)
             {
+                if let Some(file) = &desc.unreadable {
+                    let message = module_error::unreadable(&name, file, raw);
+                    errors.push(("compiler.err.cant.access", message));
+                }
                 pending.extend(desc.requires.iter().cloned());
             }
         }
+        descriptors.retain(|_, d| d.unreadable.is_none());
+        let automatic = |name: &String| descriptors.get(name).is_some_and(|d| d.automatic);
+        let all_automatic = || descriptors.values().filter(|d| d.automatic);
         // One automatic module in the graph pulls in all other automatic modules.
         if resolved.iter().any(automatic) {
             resolved.extend(all_automatic().map(|d| d.name.clone()));
@@ -455,7 +471,7 @@ impl SystemModules {
             hidden,
             patch_exports,
             warnings,
-            errors: missing,
+            errors,
             observable,
             resolved,
             owners,

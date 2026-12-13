@@ -44,10 +44,22 @@ pub(super) fn locate(
                 // An exploded module in a directory of modules must be in a directory named after
                 // the module.
                 let exploded = child.is_dir();
-                // javac reads the descriptor only if a module requires this one.
                 if exploded && let Err(error) = fs::File::open(child.join(DESCRIPTOR)) {
                     if !file_problem(&error) {
                         return Err(format!("{}: {error}", child.join(DESCRIPTOR).display()));
+                    }
+                    // javac takes the name from the directory and reads the descriptor only if a
+                    // module requires this one.
+                    if child.join(DESCRIPTOR).exists()
+                        && let Some(name) = child.file_name()
+                    {
+                        let name = name.to_string_lossy().into_owned();
+                        if !crate::syntax::valid_qualified_name(&name) {
+                            continue;
+                        }
+                        let entry = Entry::new(child, release);
+                        let file = entry.unreadable(DESCRIPTOR, error);
+                        modules.push((Descriptor::unreadable(name, file), entry));
                     }
                     continue;
                 }

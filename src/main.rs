@@ -724,7 +724,8 @@ fn run() -> Result<ExitCode> {
     libraries.deduplicate_lambdas = deduplicate_lambdas && !debug.lines && !debug.vars;
     libraries.dump_lambda_deduplication = dump_lambda_deduplication;
     let mut graph = module::Report::default();
-    let module_errors = libraries.module_errors(add_modules, draw_diagnostics)?;
+    let resolves = add_modules || module.is_some();
+    let module_errors = libraries.module_errors(resolves, draw_diagnostics)?;
     if !module_errors.is_empty() {
         // javac stops once the modules are resolved, after it has parsed the sources.
         let mut report = match &module {

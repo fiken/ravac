@@ -1342,17 +1342,15 @@ impl Libraries {
         self.modules.get().into_iter().flat_map(|m| &m.warnings)
     }
 
-    /// javac's errors for the module path and, with `roots`, for the modules of `--add-modules`,
-    /// each with its key.
-    pub fn module_errors(&self, roots: bool, raw: bool) -> Result<Vec<(&'static str, String)>> {
+    /// javac's errors for the module path and, with `graph`, for the modules it resolves, each
+    /// with its key.
+    pub fn module_errors(&self, graph: bool, raw: bool) -> Result<Vec<(&'static str, String)>> {
         let unusable = self.unusable_modules.iter().map(|(key, path)| {
             (*key, crate::messages::error_line(raw, key, &[&path.display()]))
         });
         let mut errors: Vec<_> = unusable.collect();
-        if roots {
-            let key = "compiler.err.module.not.found";
-            let missing = &self.system_modules()?.errors;
-            errors.extend(missing.iter().map(|line| (key, line.clone())));
+        if graph {
+            errors.extend(self.system_modules()?.errors.iter().cloned());
         }
         Ok(errors)
     }
@@ -4242,7 +4240,7 @@ pub(crate) fn compiled_module(
         Err(_) if !path.exists() => Ok(None),
         Err(e) => {
             let file = Entry::of(output.to_owned(), true, 0).unreadable("module-info.class", e);
-            let message = module_error::unreadable(&file.path, &file.cause, raw);
+            let message = module_error::unreadable("<error>", &file, raw);
             Err(CompiledModuleError::Diagnostic(message))
         }
     }

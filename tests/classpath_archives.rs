@@ -795,6 +795,7 @@ fn unreadable_files_and_directories_are_treated_like_in_javac() {
         ("Use.java", "class Use { p.A a; }"),
         ("Nested.java", "class Nested { p.q.B b; }"),
         ("named/module-info.java", "module named {}"),
+        ("needs/module-info.java", "module needs { requires lib; }"),
     ] {
         let file = w.0.join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -914,6 +915,35 @@ fn unreadable_files_and_directories_are_treated_like_in_javac() {
         check(&change, &["-p", "mods/lib", "Plain.java"], direct);
         check(&change, &["-p", "mods", "named/module-info.java"], parent);
     }
+    // A module that cannot be read is an error when it is resolved, also when another root has it.
+    let class = |name: &str| fs::read(w.0.join("mods/lib").join(name)).unwrap();
+    let [info, a] = ["module-info.class", "p/A.class"].map(|name| (name, class(name)));
+    let jar = hand_written(&[stored(info.0, &info.1), stored(a.0, &a.1)]);
+    fs::create_dir(w.0.join("jars")).unwrap();
+    fs::write(w.0.join("jars/lib.jar"), jar).unwrap();
+    let damaged = Damaged::mode(w.0.join("mods/lib/module-info.class"), 0);
+    for (path, needed) in [("mods", 1), ("mods:jars", 1), ("jars:mods", 0)] {
+        for (args, code) in [
+            (&["needs/module-info.java"][..], needed),
+            (&["--add-modules", "lib", "Plain.java"], needed),
+            (&["--add-modules", "ALL-MODULE-PATH", "Plain.java"], needed),
+            (&["named/module-info.java"], 0),
+            (&["Plain.java"], 0),
+        ] {
+            let raw = if path == "mods" { "-nowarn" } else { "-XDrawDiagnostics" };
+            let args = [&[raw, "-p", path], args].concat();
+            let [ours, reference] = [ravac(), javac("module-info,0")].map(|compiler| {
+                // javac would take an earlier output for the module it compiles.
+                let _ = fs::remove_dir_all(w.0.join("out"));
+                let (code, text) = compile(compiler, &args);
+                // It then misses the module at `module`, not at its name.
+                (code, text.split("module-info.java:").next().unwrap().to_owned())
+            });
+            assert_eq!(ours, reference, "{args:?}");
+            assert_eq!(ours.0, Some(code), "{args:?}: {}", ours.1);
+        }
+    }
+    drop(damaged);
     check("", &["-p", "archives", "Plain.java"], 0);
     let damaged = Damaged::mode(w.0.join("archives/lib.jar"), 0);
     check("lib.jar,0", &["-p", "archives", "Plain.java"], 1);
