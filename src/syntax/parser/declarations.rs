@@ -764,14 +764,13 @@ impl<'a> Parser<'a> {
             .class_name()
             .ok_or("expected anonymous superclass")?
             .into_owned();
+        // A local type enters the class table after the file is parsed. Until then a lookup
+        // finds only a class file with its binary name.
+        let local = self.imports.local_types.iter().find(|t| t.binary == name);
         let interface = !enum_constant
-            && match (self.lookup.flags)(&name)? {
-                Some(flags) => flags & INTERFACE != 0,
-                // A local interface enters the class table after the file is parsed.
-                None => {
-                    let mut locals = self.imports.local_types.iter();
-                    locals.find(|t| t.binary == name).is_some_and(|t| t.interface)
-                }
+            && match local {
+                Some(local) => local.interface,
+                None => (self.lookup.flags)(&name)?.is_some_and(|f| f & INTERFACE != 0),
             };
         let leaf = vec![
             [1, 0];

@@ -979,9 +979,9 @@ public class Main {
         Object anonymous = new Object() {
             public String toString() {
                 I outer = new I() {
-                    public String m() { return "outer" + new I() { public String m() { return "inner" + k; } }.m(); }
+                    public String m() { return "outer" + new I() { public String m() { return "inner"; } }.m(); }
                 };
-                return outer.m();
+                return outer.m() + k;
             }
         };
         return lambda.get() + new Local().f() + anonymous;
@@ -998,6 +998,47 @@ public class Main {
         ],
         &[],
     );
+}
+
+#[test]
+fn local_types_precede_class_files_with_their_binary_name() {
+    let class = r#"class I { String m() { return "class"; } }"#;
+    let interface = r#"interface I { default String m() { return "interface"; } }"#;
+    for (name, stale, current) in [
+        ("class-to-interface", class, interface),
+        ("interface-to-class", interface, class),
+    ] {
+        let w = Workspace::new(&format!("stale-local-{name}"));
+        let file = w.0.join("Main.java");
+        let source = |local: &str| {
+            format!(
+                r#"package demo;
+public class Main {{
+    static String f() {{ {local} return new I() {{}}.m(); }}
+    public static void main(String[] args) {{ System.out.println(f()); }}
+}}"#
+            )
+        };
+        let old = w.0.join("stale");
+        fs::write(&file, source(stale)).unwrap();
+        success(jdk("javac").args(["--release", "21", "-d"]).arg(&old).arg(&file));
+        fs::write(&file, source(current)).unwrap();
+        let (ours, reference) = (w.0.join("ours"), w.0.join("reference"));
+        for (mut compiler, out) in [(jdk("javac"), &reference), (ravac(), &ours)] {
+            success(
+                compiler
+                    .args(["--release", "21", "-cp"])
+                    .arg(&old)
+                    .arg("-d")
+                    .arg(out)
+                    .arg(&file),
+            );
+        }
+        assert_eq!(execute(&ours).stdout, execute(&reference).stdout, "{name}");
+        for class in ["demo.Main$1", "demo.Main$1I"] {
+            assert_eq!(javap(&ours, class), javap(&reference, class), "{name} {class}");
+        }
+    }
 }
 
 #[test]
