@@ -7241,7 +7241,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.blank_scope(
                     default..local.start,
                     local.slot,
-                    self.frame_index(local.depth - 1),
+                    self.frame_slot(local.depth - 1),
                     self.classes.debug.vars || !local.declaration.annotations.is_empty(),
                 );
                 if self.classes.debug.vars {

@@ -392,6 +392,16 @@ impl<'a, 'p> Context<'a, 'p> {
         position + index - end
     }
 
+    /// Slot at which frames record the local at `index`, whichever bindings are assigned. A
+    /// constant local without a slot has none.
+    pub(super) fn frame_slot(&self, index: usize) -> Option<usize> {
+        let end = index.min(self.locals.len());
+        if index < self.locals.len() && self.local_width(index) == 0 {
+            return None;
+        }
+        Some(self.slot_at(end) + index - end)
+    }
+
     /// Whether the local at `index` only holds a slot: a hoisted binding's or a retired case
     /// local's. Its name tells frames whether the slot is assigned.
     pub(super) fn reserved_slot(&self, index: usize) -> bool {

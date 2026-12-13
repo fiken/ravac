@@ -498,6 +498,42 @@ fn bindings_assigned_on_one_path_are_unassigned_after_a_dropped_goto() {
 }
 
 #[test]
+fn blank_locals_after_wide_bindings_are_unassigned_at_their_slots() {
+    let src = r#"package demo;
+        class Main {
+            record W(long l, Object q) {}
+            static int blank(int a, boolean z, Object o) {
+                int h = 0;
+                switch (a) {
+                    case 5:
+                        if (!(o instanceof W(long l, Object q))) break;
+                        int u;
+                        if (z) u = 1; else u = 2;
+                        h += u + l;
+                }
+                return h;
+            }
+            static int earlier(int a, Object o, Object p) {
+                int h = 0;
+                switch (p) {
+                    case Long n:
+                        break;
+                    default:
+                        if (!(o instanceof W(long l, Object q))) break;
+                        int k = 0;
+                        h += a > 1 ? a : (int) l;
+                }
+                return h;
+            }
+            public static void main(String[] args) {
+                System.out.println(blank(5, true, new W(3, "q")) + " " + blank(5, false, "x") + " "
+                    + earlier(1, new W(3, "q"), "p") + " " + earlier(1, "x", 2L));
+            }
+        }"#;
+    assert_eq!(compare_program("pattern-wide-binding-blank-frames", src), b"4 0 3 0\n");
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (

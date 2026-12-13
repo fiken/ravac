@@ -1000,9 +1000,14 @@ impl Code {
         self.frame(locals);
         self.position()
     }
-    /// javac's `Code.resolve` joins the state at a dropped `goto` with the branches landing here.
+    /// javac's `Code.resolve` joins the state at a dropped `goto` with the branches that are
+    /// pending here. Branches it resolved before the `goto` keep their frame.
     pub fn join(&mut self, locals: &[Type]) {
-        if let Some(frame) = self.frames.get_mut(&self.bytes.len()) {
+        let pos = self.bytes.len();
+        if self.landing.0 == pos
+            && !self.landing.1.is_empty()
+            && let Some(frame) = self.frames.get_mut(&pos)
+        {
             merge_frame_locals(&mut frame.locals, locals);
         }
     }

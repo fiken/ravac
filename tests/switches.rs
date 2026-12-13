@@ -1110,3 +1110,33 @@ fn many_case_locals_and_guarded_patterns_run_like_javac() {
     );
     compare_program("many-case-locals", &src);
 }
+
+#[test]
+fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
+    let work = Workspace::new("switch-dropped-break-frame");
+    let source = r#"package demo;
+        class Main {
+            static long m(int a, boolean c) {
+                long h = a;
+                switch (a) {
+                    default:
+                        int k = 0;
+                        synchronized (Main.class) { if (c) h++; }
+                        break;
+                }
+                h ^= a;
+                return h;
+            }
+            public static void main(String[] args) { System.out.println(m(1, true) + " " + m(2, false)); }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    success(
+        ravac()
+            .current_dir(&work.0)
+            .args(["--release", "21", "-d", "ours", "Main.java"]),
+    );
+    let ours = work.0.join("ours");
+    assert_eq!(execute(&ours).stdout, b"3 0\n");
+    // javac resolved the branch out of the monitor before the `break`: `k` stays in its frame.
+    assert!(javap(&ours, "demo.Main").contains("locals = [ int, int, long, int ]\nstack = []"));
+}

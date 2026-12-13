@@ -44,6 +44,20 @@ impl BlankLocals {
     }
 }
 
+/// Index of the entry at `slot` in a frame's locals. A wide hoisted binding takes two entries
+/// until it is assigned, so the index differs between frames.
+fn frame_entry(locals: &[super::Type], slot: usize) -> Option<usize> {
+    let mut at = 0;
+    for (index, ty) in locals.iter().enumerate() {
+        let width = ty.width() as usize;
+        if at == slot && width > 0 {
+            return Some(index);
+        }
+        at += width;
+    }
+    None
+}
+
 /// The frame and line entries at the start of code that may be discarded.
 pub struct BeforeDiscard {
     frame: Option<super::Frame>,
@@ -224,7 +238,7 @@ impl BlankLocals {
             return result;
         }
         let incoming = flow.incoming_bounds(reachable);
-        for &((start, end, slot), local) in &self.scopes {
+        for &((start, end, slot), frame_slot) in &self.scopes {
             let range = start..end;
             let first = self.stores.partition_point(|&(pc, _)| pc < start);
             let stores: HashSet<_> = self.stores[first..]
@@ -241,10 +255,10 @@ impl BlankLocals {
                 reachable[pc] && (pc == 0 || min < start || max >= end)
             });
             let (unassigned, _) = flow.trace(roots, range, |pc| stores.contains(&pc));
-            if let Some(local) = local {
+            if let Some(frame_slot) = frame_slot {
                 for (&pc, frame) in frames.range_mut(start..=end) {
                     if (pc == end || unassigned[pc - start])
-                        && local < frame.locals.len()
+                        && let Some(local) = frame_entry(&frame.locals, frame_slot)
                         && !frame.uninitialized.iter().any(|(index, _)| *index == local)
                     {
                         frame.uninitialized.push((local, None));
@@ -351,7 +365,7 @@ impl Code {
         &mut self,
         default: std::ops::Range<usize>,
         slot: usize,
-        local: usize,
+        frame_slot: Option<usize>,
         metadata: bool,
     ) {
         let start = default.end;
@@ -360,11 +374,11 @@ impl Code {
         let frames = self
             .frames
             .range(start..=end)
-            .any(|(_, f)| f.locals.len() > local);
+            .any(|(_, f)| frame_slot.is_none_or(|slot| frame_entry(&f.locals, slot).is_some()));
         if metadata || frames {
             self.blanks
                 .scopes
-                .push(((start, end, slot), frames.then_some(local)));
+                .push(((start, end, slot), frame_slot.filter(|_| frames)));
         }
     }
 
