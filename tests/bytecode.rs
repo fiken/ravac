@@ -1912,3 +1912,38 @@ class Main {
         &["branches", "switched", "reads", "variable", "numeric"],
     );
 }
+
+#[test]
+fn compound_concatenation_casts_fields_updated_by_its_operand() {
+    compare_methods(
+        "compound-concat-dependency",
+        r#"package demo;
+class Main {
+    static class Box<T> { T t; Box(T t) { this.t = t; } Box<T> self() { return this; } }
+    static class Other<T> { T t; }
+    static <X extends String> Object variable(Box<X> b, Box<String> d) { return b.t += (d.t += "y"); }
+    static Object exact(Box<String> b, Box<String> d) { return b.self().t += "x" + (d.t += "y"); }
+    static Object bounded(Box<? extends CharSequence> b, Box<String> d) { return b.t += "x" + (d.t += "y"); }
+    static Object object(Box<? super String> b, Box<String> d) { return b.t += (d.t += "y"); }
+    static Object unrelated(Box<String> b, Other<String> d) { return b.t += (d.t += "y"); }
+    static Object increment(Box<String> b, Box<Integer> d) { return b.t += d.t++; }
+    interface Body { Object run(Box b, Box d); }
+    static void run(Body body, Object d) {
+        for (Object t : new Object[] {7, "s", null}) {
+            try { System.out.println(body.run(new Box(t), new Box(d))); } catch (ClassCastException e) { System.out.println("cast"); }
+        }
+    }
+    @SuppressWarnings("unchecked")
+    public static void main(String[] args) {
+        run((b, d) -> variable(b, d), "d");
+        run((b, d) -> exact(b, d), "d");
+        run((b, d) -> bounded(b, d), "d");
+        run((b, d) -> object(b, d), "d");
+        run((b, d) -> unrelated(b, new Other()), "d");
+        run((b, d) -> increment(b, d), 1);
+    }
+}
+"#,
+        &["variable", "exact", "bounded", "object", "unrelated", "increment"],
+    );
+}
