@@ -373,10 +373,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             let var = self.vars.get(i as usize)?;
             Some(match &var.capture {
                 Some(capture) => {
-                    let mut capture = capture.clone();
+                    let mut capture = CapturedType::clone(capture);
                     capture.wildcard = self.named(&capture.wildcard);
                     capture.upper = self.named(&capture.upper);
-                    Type::Capture(capture)
+                    Type::Capture(capture.into())
                 }
                 None => Type::Variable(var.name.clone().into(), object().into()),
             })
@@ -1624,9 +1624,10 @@ pub(in crate::compile) fn nested_capture_error(
             .map(|i| check.named(&inference(i)))
             .collect::<Vec<_>>();
         for c in check.vars.iter_mut().skip(captures.start).take(captures.len()) {
-            c.capture.as_mut()?.pass = crate::syntax::CapturePass::Applicability(
-                std::ptr::from_ref::<Method>(method) as usize,
-            );
+            std::rc::Rc::make_mut(c.capture.as_mut()?).pass =
+                crate::syntax::CapturePass::Applicability(
+                    std::ptr::from_ref::<Method>(method) as usize,
+                );
         }
         let actual = check.named(&actual);
         let mut printer = crate::diagnostics::TypePrinter::new(ctx.classes);
@@ -1744,7 +1745,7 @@ fn capture_mismatch_at_arity(
         crate::syntax::CapturePass::Applicability(std::ptr::from_ref::<Method>(method) as usize);
     for v in solver.vars.iter_mut() {
         if let Some(c) = &mut v.capture {
-            c.pass = pass;
+            std::rc::Rc::make_mut(c).pass = pass;
         }
     }
     let variables = variables

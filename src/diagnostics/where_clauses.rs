@@ -424,7 +424,7 @@ impl<'a> WhereClauses<'a> {
         let captures: Vec<Type> = self
             .captures
             .iter()
-            .map(|c| Type::Capture(Box::new(c.clone())))
+            .map(|c| Type::Capture(c.clone().into()))
             .collect();
         let mut printer = self.plain_printer(classes);
         for capture in &captures {

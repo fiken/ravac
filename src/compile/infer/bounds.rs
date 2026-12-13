@@ -12,7 +12,7 @@ pub(super) struct Var {
     pub(super) lower: Bounds,
     pub(super) throws: bool,
     /// The capture variable this variable stands for (JLS 18.5.2.1).
-    pub(super) capture: Option<Box<CapturedType>>,
+    pub(super) capture: Option<std::rc::Rc<CapturedType>>,
 }
 
 /// The bounds of one kind on a variable, with the plain inference variables among them

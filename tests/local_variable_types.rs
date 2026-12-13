@@ -585,3 +585,52 @@ fn values_derived_from_uninferable_var_locals_are_erroneous() {
     let out = compare_diagnostics("lvti-derived", &[("Main.java", src)], &[]);
     assert_eq!(out.matches("compiler.err.").count(), 6);
 }
+
+#[test]
+fn mutually_bounded_type_variables_compile_quickly() {
+    const N: usize = 7;
+    let list = |f: &dyn Fn(usize) -> String| (0..N).map(f).collect::<Vec<_>>().join(", ");
+    let all = list(&|i| format!("T{i}"));
+    let parameters = list(&|i| format!("T{i} extends N{i}<{all}>"));
+    let interfaces: String = (0..N)
+        .map(|i| {
+            let next = (i + 1) % N;
+            format!("interface N{i}<{parameters}> {{ T{i} me(); T{next} next(); List<T{next}> all(); }}\n")
+        })
+        .collect();
+    let wild = list(&|_| "?".into());
+    let components = list(&|i| format!("T{i} c{i}"));
+    let bindings = list(&|i| format!("var b{i}"));
+    let source = format!(
+        "import java.util.*;
+        class Main {{
+            {interfaces}
+            record G<{parameters}>({components}) {{}}
+            static Object call(N0<{wild}> n) {{ return n.me(); }}
+            static Object var(N0<{wild}> n) {{ var x = n.me(); return x.next(); }}
+            static void loop(N0<{wild}> n) {{ for (N1<{wild}> t : n.all()) t.next(); }}
+            static Object typed(G<{wild}> g) {{ return g instanceof G<{wild}>({bindings}) ? b0 : g; }}
+            static Object raw(Object o) {{ return o instanceof G({bindings}) ? b0 : o; }}
+        }}"
+    );
+    let workspace = Workspace::new("mutually-bounded");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut compiler = ravac()
+        .current_dir(&workspace.0)
+        .args(["-d", "ours", "Main.java"])
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = compiler.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed().as_secs() >= 10 {
+            compiler.kill().unwrap();
+            compiler.wait().unwrap();
+            panic!("the capture of {N} mutually bounded type variables takes too long");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(status.success());
+}

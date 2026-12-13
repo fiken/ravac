@@ -74,8 +74,9 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 continue;
             }
             let mut capture = c.clone();
-            capture.upper = upper;
-            capture.wildcard = wildcard;
+            let fresh = std::rc::Rc::make_mut(&mut capture);
+            fresh.upper = upper;
+            fresh.wildcard = wildcard;
             let capture = Type::Capture(capture);
             let mismatch = self
                 .vars
@@ -162,7 +163,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             if !proper(&upper) || !proper(&wildcard) {
                 return None;
             }
-            let captured = Type::Capture(Box::new(CapturedType {
+            let captured = Type::Capture(std::rc::Rc::new(CapturedType {
                 pass: c.pass,
                 upper: upper.clone(),
                 wildcard,

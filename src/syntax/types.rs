@@ -19,7 +19,7 @@ pub enum Type {
     /// An inference variable (JLS 18.1.1), by index in its inference context. Behaves as a type
     /// variable bounded by `Object` outside inference.
     Inference(u32),
-    Capture(Box<CapturedType>),
+    Capture(Rc<CapturedType>),
     Intersection(Vec<Type>),
     Parameterized(ClassRef, Vec<Type>),
     Member(Box<Type>, Box<Type>),

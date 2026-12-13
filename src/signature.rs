@@ -18,6 +18,14 @@ pub(crate) fn read_placeholders(s: &mut &str) -> Option<Type> {
     })
 }
 
+/// Calls `visit` with the name of each type variable in `signature`.
+pub(crate) fn visit_variables(signature: &str, visit: &mut dyn FnMut(&str)) {
+    read_type(&mut &*signature, &mut |name| {
+        visit(name);
+        Some(Type::Wildcard)
+    });
+}
+
 fn read_type(s: &mut &str, resolve: &mut dyn FnMut(&str) -> Option<Type>) -> Option<Type> {
     if let Some(rest) = s.strip_prefix(['+', '-']) {
         let extends = s.starts_with('+');

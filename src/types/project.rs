@@ -7,6 +7,8 @@ pub(crate) fn upward(classes: &Classes<'_>, ty: Type) -> Type {
     }
     let mut projection = TypeProjection {
         classes,
+        captures: unfolded_captures(&ty),
+        bounds: HashMap::default(),
         visiting: vec![],
     };
     projection.map(&ty, true).unwrap_or(ty)
@@ -32,9 +34,41 @@ fn mentions_projected(ty: &Type) -> bool {
     }
 }
 
+/// The captured variables that `ty` leads to, each where its bound is unfolded the most.
+fn unfolded_captures(ty: &Type) -> Vec<&CapturedType> {
+    fn visit<'t>(ty: &'t Type, found: &mut Vec<&'t CapturedType>, next: &mut Vec<&'t Type>) {
+        match ty {
+            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => visit(t, found, next),
+            Type::Parameterized(_, args) | Type::Intersection(args) => {
+                args.iter().for_each(|t| visit(t, found, next));
+            }
+            Type::Member(outer, inner) => {
+                visit(outer, found, next);
+                visit(inner, found, next);
+            }
+            Type::Capture(c) if !found.contains(&&**c) => {
+                found.push(c);
+                next.extend([&c.wildcard, &c.upper]);
+            }
+            _ => {}
+        }
+    }
+    let mut found = vec![];
+    let mut level = vec![ty];
+    while !level.is_empty() {
+        let mut next = vec![];
+        level.iter().for_each(|t| visit(t, &mut found, &mut next));
+        level = next;
+    }
+    found
+}
+
 /// javac's `TypeProjection`.
 struct TypeProjection<'a, 'c> {
     classes: &'a Classes<'c>,
+    captures: Vec<&'a CapturedType>,
+    /// The formals' bounds of each class, without those that mention the formals.
+    bounds: HashMap<ClassRef, Vec<Option<Type>>>,
     /// The variables whose bounds are being projected.
     visiting: Vec<Type>,
 }
@@ -85,7 +119,10 @@ impl TypeProjection<'_, '_> {
         }
         let resolved;
         let bound = match variable {
-            Type::Capture(c) if upwards => &c.upper,
+            Type::Capture(c) if upwards => {
+                let unfolded = self.captures.iter().find(|known| ***known == **c);
+                unfolded.map_or(&c.upper, |c| &c.upper)
+            }
             Type::Capture(c) => match &c.wildcard {
                 Type::Super(lower) => lower,
                 _ => return None,
@@ -103,7 +140,7 @@ impl TypeProjection<'_, '_> {
     }
 
     /// Argument `i` of class `site`.
-    fn argument(&mut self, site: &str, i: usize, arg: &Type, upwards: bool) -> Option<Type> {
+    fn argument(&mut self, site: &ClassRef, i: usize, arg: &Type, upwards: bool) -> Option<Type> {
         if !mentions_projected(arg) {
             return Some(arg.clone());
         }
@@ -129,24 +166,37 @@ impl TypeProjection<'_, '_> {
 
     /// Whether the bound of parameter `i` of class `site` is a subtype of `upper`. One that
     /// mentions the parameters of `site` never counts.
-    fn implied(&self, site: &str, i: usize, upper: &Type) -> bool {
-        let Ok(class) = self.classes.get(site) else {
-            return false;
-        };
-        let Type::Parameterized(_, formals) = class.declaration_type() else {
-            return false;
-        };
-        let Some(Type::Variable(_, bound)) = formals.get(i) else {
-            return false;
-        };
-        let bound = bound.resolved();
-        let formal = |v: &Type| {
-            let named = |f: &Type| matches!((f, v), (Type::Variable(a, _), Type::Variable(b, _)) if a == b);
-            formals.iter().any(named)
-        };
-        !bound.contains_variable(&formal)
-            && subtype_check(self.classes, &bound, upper, None, false, true).unwrap_or(false)
+    fn implied(&mut self, site: &ClassRef, i: usize, upper: &Type) -> bool {
+        let classes = self.classes;
+        let bounds = self
+            .bounds
+            .entry(site.clone())
+            .or_insert_with(|| independent_bounds(classes, site));
+        bounds.get(i).and_then(Option::as_ref).is_some_and(|bound| {
+            subtype_check(classes, bound, upper, None, false, true).unwrap_or(false)
+        })
     }
+}
+
+fn independent_bounds(classes: &Classes<'_>, site: &str) -> Vec<Option<Type>> {
+    let Ok(class) = classes.get(site) else {
+        return vec![];
+    };
+    let Type::Parameterized(_, formals) = class.declaration_type() else {
+        return vec![];
+    };
+    let formal = |v: &Type| {
+        let named = |f: &Type| matches!((f, v), (Type::Variable(a, _), Type::Variable(b, _)) if a == b);
+        formals.iter().any(named)
+    };
+    let bound = |v: &Type| match v {
+        Type::Variable(_, bound) => {
+            let bound = bound.resolved();
+            (!bound.contains_variable(&formal)).then(|| (*bound).clone())
+        }
+        _ => None,
+    };
+    formals.iter().map(bound).collect()
 }
 
 fn object() -> Type {

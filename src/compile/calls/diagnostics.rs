@@ -35,6 +35,7 @@ impl Argument<'_> {
 fn speculative_captures(ty: &mut Type) {
     match ty {
         Type::Capture(c) => {
+            let c = std::rc::Rc::make_mut(c);
             c.pass = crate::syntax::CapturePass::Speculative;
             speculative_captures(&mut c.upper);
             speculative_captures(&mut c.wildcard);
@@ -361,9 +362,7 @@ impl Context<'_, '_> {
         fn rename(ty: &mut Type, chain: &[CapturedType], site: CaptureSite) {
             match ty {
                 Type::Capture(c) if chain.contains(c) => {
-                    let mut fresh = (**c).clone();
-                    fresh.site = site;
-                    *c = Box::new(fresh);
+                    std::rc::Rc::make_mut(c).site = site;
                 }
                 Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => rename(t, chain, site),
                 Type::Parameterized(_, args) | Type::Intersection(args) => {
