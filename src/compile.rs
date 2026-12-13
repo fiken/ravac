@@ -2228,7 +2228,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn located_assignment(&mut self, value: &LocatedExpr, ty: &Type) -> Result<()> {
-        self.field_assignment_value(value, ty, ty)
+        self.field_assignment_value(value, ty, ty).map(drop)
     }
     fn initialize_field_value(&mut self, field: &'a Field, value: &LocatedExpr) -> Result<()> {
         let instance = field.flags & STATIC == 0;
@@ -2261,14 +2261,19 @@ impl<'a, 'p> Context<'a, 'p> {
         value: &LocatedExpr,
         ty: &Type,
         erased_target: &Type,
-    ) -> Result<()> {
+    ) -> Result<Type> {
         let saved = std::mem::replace(&mut self.assignment_value_site, value.expr.member_offset());
         let actual = self.deferring_read(&value.expr, |s| s.target_expr(&value.expr, ty));
         self.assignment_value_site = saved;
         let actual = actual?;
-        self.coerce_erased_read(&value.expr, erased_target)?;
+        let stacked = match self.take_erased_read(&value.expr) {
+            Some(read) => self.coerce_read(&read, erased_target)?,
+            None if actual.reference() && actual != Type::Null => actual.erased(),
+            None => ty.erased(),
+        };
         let actual = types::capture_value(self.classes, actual, &value.expr);
-        self.convert_assignment_at(&actual, ty, &value.expr, value.offset)
+        self.convert_assignment_at(&actual, ty, &value.expr, value.offset)?;
+        Ok(stacked)
     }
 
     fn target_expr(&mut self, expr: &Expr, ty: &Type) -> Result<Type> {
@@ -7725,20 +7730,21 @@ impl<'a, 'p> Context<'a, 'p> {
                 ctx.field_access_index(index, field, true);
             });
         }
-        if early_instance && rhs.expr.branches() {
+        let stacked = if early_instance && rhs.expr.branches() {
             self.code.op(0x57, -1);
-            self.field_assignment_value(rhs, &value_type, &field.ty)?;
+            let stacked = self.field_assignment_value(rhs, &value_type, &field.ty)?;
             self.code.op(0x2a, 1);
             self.code.move_receiver_below(&field.ty);
+            stacked
         } else if field.flags & STATIC == 0 && rhs.expr.branches_on_stack() {
             self.code
                 .hold_below(vec![Held::Value(Type::Object(owner.name.clone().into()))])?;
             let value = self.field_assignment_value(rhs, &value_type, &field.ty);
             self.code.release(1);
-            value?;
+            value?
         } else {
-            self.field_assignment_value(rhs, &value_type, &field.ty)?;
-        }
+            self.field_assignment_value(rhs, &value_type, &field.ty)?
+        };
         if field.flags & FINAL != 0 {
             if blank_final {
                 self.check_blank_field_write(name, offset)?;
@@ -7767,6 +7773,11 @@ impl<'a, 'p> Context<'a, 'p> {
         let result = value_type.read_type();
         if keep && result.descriptor() != field.ty.descriptor() {
             self.read_cast(&result, &field.ty, site)?;
+            if !bridged
+                && let Some(read) = self.erased_read.as_mut().filter(|r| Some(r.offset) == site)
+            {
+                read.stacked = stacked;
+            }
         }
         Ok(result)
     }
@@ -9453,7 +9464,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     } else if !failed_left {
                         // javac leaves the read uncast below the right operand.
                         erased = true;
-                        return Ok(read.descriptor);
+                        return Ok(read.stacked);
                     }
                 }
                 if failed_left {

@@ -938,6 +938,38 @@ fn erased_reference_operands_keep_their_type_below_branches() {
 }
 
 #[test]
+fn assigned_operands_keep_the_type_of_their_value_below_branches() {
+    let src = r#"package demo;
+        public class Main {
+            static class Box<T> {
+                T v;
+                T get() { return v; }
+            }
+            static <T> T id(T t) { return t; }
+            static String test(Box<String> b, Box<Integer> i, Object o, int n) {
+                boolean concat = (b.v = "q" + n) == (n > 0 ? b.v : "x");
+                boolean read = (b.v = b.get()) == (n > 0 ? b.v : "x");
+                boolean nested = (b.v = b.v = id(b.v)) != (n > 1 ? b.v : "x");
+                boolean cast = (b.v = (String) o) == (n > 0 ? b.v : "x");
+                boolean chosen = (b.v = n > 0 ? "a" : b.v) == (n > 0 ? b.v : "x");
+                boolean boxed = (i.v = id(5)) != (n > 0 ? i.v : null);
+                return concat + " " + read + " " + nested + " " + cast + " " + chosen + " " + boxed;
+            }
+            public static void main(String[] args) {
+                for (int n = 0; n < 3; n++)
+                    System.out.println(test(new Box<>(), new Box<>(), "o", n));
+            }
+        }"#;
+    compare_program("assigned-held-operand", src);
+    let [ours, reference] = compiled_by_both("assigned-held-operand-frames", src, |classes| {
+        let stacks = javap(classes, "demo.Main");
+        let stacks = stacks.lines().filter(|l| l.contains("stack = [ "));
+        stacks.map(str::to_owned).collect::<Vec<_>>()
+    });
+    assert_eq!(ours, reference);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {
@@ -1398,6 +1430,17 @@ fn primitive_instanceof_checks_the_boxed_type_for_unchecked_casts() {
         )],
         &["--release", "25", "--enable-preview"],
     );
+}
+
+/// What `view` sees in the classes of `demo.Main` from ravac and from javac.
+fn compiled_by_both<T>(name: &str, source: &str, view: impl Fn(&std::path::Path) -> T) -> [T; 2] {
+    let work = Workspace::new(name);
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    [(ravac(), "ours"), (jdk("javac"), "reference")].map(|(mut compiler, out)| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(compiler.current_dir(&work.0).args(args));
+        view(&work.0.join(out))
+    })
 }
 
 /// Instruction lines of `javap` for `class`.
