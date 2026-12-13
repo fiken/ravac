@@ -79,12 +79,24 @@ pub(super) enum ExpressionMode {
     Assignment,
     ArrayDimension,
     Conditional,
+    /// Case labels and guards, where javac's `NOLAMBDA` holds outside arguments.
     SwitchLabel,
+    /// The last operand of `?:` in a `SwitchLabel`.
+    SwitchConditional,
 }
 
 impl ExpressionMode {
     fn allows_assignment(self) -> bool {
-        matches!(self, Self::Assignment | Self::ArrayDimension)
+        matches!(self, Self::Assignment | Self::ArrayDimension | Self::SwitchLabel)
+    }
+
+    fn lambdas(self) -> bool {
+        !matches!(self, Self::SwitchLabel | Self::SwitchConditional)
+    }
+
+    /// Mode of a whole expression nested in this one without a new `parseExpression`.
+    fn nested(self) -> Self {
+        if self.lambdas() { Self::Assignment } else { Self::SwitchLabel }
     }
 }
 

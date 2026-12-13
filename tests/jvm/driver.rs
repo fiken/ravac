@@ -1097,6 +1097,26 @@ public class Gen extends AbstractProcessor {
         assert_eq!(result.status.success(), auto, "{}", String::from_utf8_lossy(&result.stderr));
         assert_eq!(w.0.join(dest).join("result.txt").is_file(), auto);
     }
+    fs::write(w.0.join("Plain.java"), "package p; class Plain {}").unwrap();
+    for mut cmd in [jdk("javac"), crate::common::ravac()] {
+        // Rejected class names keep a discovered processor from running.
+        let args = ["-cp", "processors", "-Alabel=ran", "-d", ".", "Nope", "Plain.java"];
+        let result = cmd.current_dir(&w.0).args(args).output().unwrap();
+        let errors = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{errors}");
+        assert!(errors.contains("error: Class names, 'Nope', are only accepted"), "{errors}");
+        assert!(!w.0.join("result.txt").exists());
+    }
+    for (dir, mut cmd) in [("named-javac", jdk("javac")), ("named-ravac", crate::common::ravac())] {
+        // With processing, class names and sources compile without a destination.
+        fs::create_dir_all(w.0.join(dir).join("sub")).unwrap();
+        fs::write(w.0.join(dir).join("sub/Plain.java"), "package p; class Plain {}").unwrap();
+        success(cmd.current_dir(w.0.join(dir)).args([
+            "-cp", "../processors", "-processor", "Gen", "java.lang.Runnable", "sub/Plain.java",
+        ]));
+        assert!(w.0.join(dir).join("sub/Plain.class").is_file(), "{dir}");
+        assert!(!w.0.join(dir).join("p/Plain.class").exists(), "{dir}");
+    }
     for (dest, mode, mut compiler) in [
         (
             "only",

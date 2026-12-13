@@ -321,6 +321,9 @@ impl VariableDeclaration {
 pub struct VariableBound {
     upper: Rc<Type>,
     pub(super) declaration: Option<Rc<VariableDeclaration>>,
+    /// The bounds of the fresh variables made together with this one, which its own bound
+    /// only links.
+    group: Option<Rc<[Rc<Type>]>>,
 }
 
 impl From<Type> for VariableBound {
@@ -328,6 +331,7 @@ impl From<Type> for VariableBound {
         Self {
             upper: Rc::new(upper),
             declaration: None,
+            group: None,
         }
     }
 }
@@ -341,6 +345,7 @@ impl VariableBound {
         Self {
             upper: Rc::new(upper),
             declaration: Some(link),
+            group: None,
         }
     }
 
@@ -348,11 +353,21 @@ impl VariableBound {
         let bound = Self {
             upper: Rc::new(upper),
             declaration: link,
+            group: None,
         };
         if let Some(link) = &bound.declaration {
             let _ = link.resolved.set(Rc::downgrade(&bound.upper));
         }
         bound
+    }
+
+    /// Makes each of `bounds` keep the others alive.
+    pub(crate) fn group<'a>(bounds: impl Iterator<Item = &'a mut Self>) {
+        let bounds: Vec<_> = bounds.collect();
+        let group: Rc<[Rc<Type>]> = bounds.iter().map(|b| b.upper.clone()).collect();
+        for bound in bounds {
+            bound.group = Some(group.clone());
+        }
     }
 
     pub(crate) fn same_declaration(&self, other: &Self) -> bool {

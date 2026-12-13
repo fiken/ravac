@@ -292,6 +292,8 @@ pub(super) struct Candidate<'a> {
     pub(super) params: Vec<Type>,
     pub(super) result: Type,
     pub(super) inference_target: Option<Type>,
+    /// Whether an argument of the call with `inference_target` is a conditional or switch.
+    pub(super) branch_arguments: bool,
     /// Why inference could not include the target type (see `InferredCall::target_error`).
     pub(super) target_error: Option<String>,
     /// `target_error` comes from inferring the invocation type, not from the result's fit.
@@ -1658,6 +1660,7 @@ impl<'a> Context<'a, '_> {
                         abstract_arity: AbstractArity::Both,
                         imported: false,
                         inference_target: None,
+                        branch_arguments: false,
                         target_error: None,
                         forced_target_error: false,
                         inferred_exceptions: generics::receiver_throws(

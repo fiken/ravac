@@ -12,6 +12,17 @@ impl Parser<'_> {
         let selector = Box::new(self.expr(0)?);
         self.need(")")?;
         self.need("{")?;
+        Ok(Switch {
+            selector_offset,
+            selector,
+            groups: self.switch_groups(expression)?,
+            offset,
+            end: self.words[self.pos - 1].0,
+        })
+    }
+
+    /// The groups and the closing `}`.
+    pub(super) fn switch_groups(&mut self, expression: bool) -> Result<Vec<SwitchGroup>> {
         let mut groups = vec![];
         while !self.take("}") {
             if !matches!(self.peek(), "case" | "default" | "") {
@@ -25,7 +36,6 @@ impl Parser<'_> {
             }
             let group_offset = self.words[self.pos].0;
             let mut labels = vec![];
-            let mut erroneous_label = None;
             if self.take("default") {
                 labels.push(CaseLabel::Default(group_offset));
             } else {
@@ -53,23 +63,7 @@ impl Parser<'_> {
                     } else if self.pattern_start() {
                         self.require_feature("pattern.switch", self.pos, 21);
                         let start = self.words[self.pos].0;
-                        let first = self.pos;
-                        let pattern = self.pattern()?;
-                        // javac 21's `analyzePattern` takes a type with a qualified generic
-                        // class for an expression, unless modifiers precede it.
-                        if self.source.compiler_release <= 21
-                            && matches!(pattern, Pattern::Bind(..))
-                            && !self.modified_pattern(first)
-                            && self.qualified_generic(first)
-                        {
-                            self.report_syntax_error(
-                                self.words[self.pos - 1].0,
-                                DeclarationError::IllegalStartOfType,
-                            );
-                            // The binding starts the statements of the group.
-                            erroneous_label = Some(self.pos - 1);
-                        }
-                        CaseLabel::Pattern(pattern, start)
+                        CaseLabel::Pattern(self.pattern()?, start)
                     } else {
                         let start = self.words[self.pos].0;
                         let mut offset = start;
@@ -81,10 +75,6 @@ impl Parser<'_> {
                         }
                     };
                     labels.push(label);
-                    if let Some(binding) = erroneous_label {
-                        self.pos = binding;
-                        break;
-                    }
                     if self.peek() == "," {
                         let pos = if expression { self.pos } else { self.pos + 1 };
                         self.require_feature("multiple.case.labels", pos, 14);
@@ -94,9 +84,20 @@ impl Parser<'_> {
                     }
                 }
             }
-            let patterns = labels.iter().any(|l| matches!(l, CaseLabel::Pattern(..)));
-            let guard = if patterns && self.take("when") {
-                Some(self.operand(0, ExpressionMode::SwitchLabel)?)
+            let guard_offset = self.words[self.pos].0;
+            let guard = if self.take("when") {
+                let start = self.words[self.pos].0;
+                let mut offset = start;
+                let expr = self.expression(0, &mut offset, ExpressionMode::SwitchLabel)?;
+                // Attr rejects another literal inside the parentheses, but `false` at them.
+                if expr.invalid_guard().is_none() && self.last_group == Some((start, self.pos)) {
+                    offset = start;
+                }
+                let guard = (expr, offset);
+                if !matches!(labels.last(), Some(CaseLabel::Pattern(..))) {
+                    self.report_syntax_error(guard_offset, DeclarationError::GuardNotAllowed);
+                }
+                Some(guard)
             } else {
                 None
             };
@@ -175,12 +176,6 @@ impl Parser<'_> {
                 block,
             });
         }
-        Ok(Switch {
-            selector_offset,
-            selector,
-            groups,
-            offset,
-            end: self.words[self.pos - 1].0,
-        })
+        Ok(groups)
     }
 }

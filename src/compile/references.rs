@@ -19,8 +19,8 @@ enum SyntheticBody {
         key: usize,
         signature: String,
         name: String,
-        /// Source position ordering javac's lambda numbering.
-        order: usize,
+        /// Source position ordering javac's lambda methods.
+        end: usize,
     },
 }
 
@@ -33,6 +33,8 @@ struct AdapterShape<'a> {
     from_this: bool,
     super_target: Option<SuperReceiver<'a>>,
     offset: usize,
+    /// Source positions that order its number and its method among the class's lambdas.
+    order: (usize, usize),
     /// The descriptor of a signature-polymorphic call, which takes the arguments as they are.
     polymorphic: Option<String>,
 }
@@ -1754,7 +1756,7 @@ impl<'a> Context<'a, '_> {
             self.prepare_synthetic(
                 LambdaOrigin::Expression,
                 key,
-                lambda.body_end,
+                (lambda.offset, lambda.body_end),
                 &method,
                 serial.take(),
             )
@@ -2040,7 +2042,7 @@ impl<'a> Context<'a, '_> {
             self.prepare_synthetic(
                 LambdaOrigin::Expression,
                 key,
-                lambda.body_end,
+                (lambda.body_end, lambda.body_end),
                 &method,
                 serial,
             )
@@ -3764,8 +3766,13 @@ impl<'a> Context<'a, '_> {
         let serial = functional
             .serializable()
             .then(|| self.serial_lambda_prefix(LambdaOrigin::MethodReference, sam_owner, &[]));
-        let body =
-            self.prepare_synthetic(LambdaOrigin::MethodReference, key, offset, &method, serial);
+        let body = self.prepare_synthetic(
+            LambdaOrigin::MethodReference,
+            key,
+            (offset, offset),
+            &method,
+            serial,
+        );
         let member = self.shared_synthetic(body, method, code, None)?;
         self.code.annotate_instruction(
             annotations,
@@ -3787,7 +3794,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         origin: LambdaOrigin,
         key: usize,
-        order: usize,
+        order: (usize, usize),
         method: &Method,
         serial: Option<String>,
     ) -> SyntheticBody {
@@ -3797,7 +3804,7 @@ impl<'a> Context<'a, '_> {
             return SyntheticBody::Existing(member);
         }
         let name = match serial {
-            Some(prefix) => self.pool.indexed_lambda_name(prefix, 1),
+            Some(prefix) => self.pool.serial_lambda_name(prefix, order),
             None => {
                 let enclosing = self.lambda_enclosing_name(origin);
                 self.pool.lambda_name(
@@ -3813,7 +3820,7 @@ impl<'a> Context<'a, '_> {
             key,
             signature,
             name,
-            order,
+            end: order.1,
         }
     }
 
@@ -3824,21 +3831,21 @@ impl<'a> Context<'a, '_> {
         mut code: Code,
         lambda: Option<&Lambda>,
     ) -> Result<LambdaMember> {
-        let (key, signature, name, order) = match body {
+        let (key, signature, name, end) = match body {
             SyntheticBody::Existing(member) => return Ok(member),
             SyntheticBody::New {
                 key,
                 signature,
                 name,
-                order,
-            } => (key, signature, name, order),
+                end,
+            } => (key, signature, name, end),
         };
         method.name = name;
         let can_share =
             self.classes.deduplicate_lambdas && self.pool.emitting && !self.probing_types;
         let mut canonical = None;
         if can_share && let Some(lambda) = lambda {
-            canonical = self.pool.deduplicate_lambda(lambda, &method, &mut code)?;
+            canonical = self.pool.deduplicate_lambda(lambda, &method, &mut code, end)?;
             if self.classes.dump_lambda_deduplication
                 && let Some(name) = &canonical
             {
@@ -3860,7 +3867,7 @@ impl<'a> Context<'a, '_> {
         self.pool
             .remember_synthetic_body(key, signature, member.clone());
         if canonical.is_none() {
-            self.pool.add_lambda_method(method, code, order);
+            self.pool.add_lambda_method(method, code, end);
         }
         Ok(member)
     }
@@ -3882,6 +3889,7 @@ impl<'a> Context<'a, '_> {
             from_this,
             super_target,
             offset,
+            order,
             polymorphic,
         } = shape;
         let constructor = target.name == "<init>";
@@ -4106,8 +4114,13 @@ impl<'a> Context<'a, '_> {
         }
         inner.emit_return()?;
         let code = inner.code;
-        let body =
-            self.prepare_synthetic(LambdaOrigin::MethodReference, key, offset, &adapter, serial);
+        let body = self.prepare_synthetic(
+            LambdaOrigin::MethodReference,
+            key,
+            order,
+            &adapter,
+            serial,
+        );
         self.shared_synthetic(body, adapter, code, None)
     }
 
@@ -4437,6 +4450,7 @@ impl<'a> Context<'a, '_> {
         offset: usize,
         usage: FunctionalUse,
     ) -> Result<()> {
+        let outer_lambdas = self.pool.numbered_lambdas();
         let interface_super = if let Expr::Super(Some(qualifier), site) = base
             && self.classes.get(qualifier)?.flags & INTERFACE != 0
         {
@@ -4960,6 +4974,14 @@ impl<'a> Context<'a, '_> {
         // javac's `interfaceParameterIsIntersectionOrUnionType` checks only the descriptor's
         // parameters. A signature-polymorphic method keeps its own handle here.
         let intersection_params = params.iter().any(|t| t.intersection_bounds().is_some());
+        // javac numbers lambdas in the receiver first, and javac 24+ also adds their methods first.
+        let receiver_end = self.pool.lambdas_end(outer_lambdas);
+        let position = receiver_end.map_or(offset, |end| end.max(offset));
+        let order = if self.classes.compiler_level >= 24 {
+            (position, position)
+        } else {
+            (position, offset)
+        };
         let implementation = if polymorphic && !intersection_params {
             let member = LambdaMember::new(
                 &method.owner.name,
@@ -5020,7 +5042,7 @@ impl<'a> Context<'a, '_> {
             let body = self.prepare_synthetic(
                 LambdaOrigin::MethodReference,
                 key,
-                offset,
+                order,
                 &adapter,
                 serial,
             );
@@ -5064,6 +5086,7 @@ impl<'a> Context<'a, '_> {
                 from_this,
                 super_target,
                 offset,
+                order,
                 polymorphic: polymorphic.then(|| descriptor(actual, &method.result)),
             };
             let member = self.reference_adapter(key, &method, &inputs, &result, sam, shape)?;

@@ -1140,6 +1140,23 @@ pub struct Switch {
 }
 
 impl Switch {
+    /// A copy where `_` labels have the selector's type, if there are any.
+    pub fn type_unnamed_labels(&self, selector: &Type) -> Option<Self> {
+        let untyped = |label: &CaseLabel| {
+            matches!(label, CaseLabel::Pattern(Pattern::Bind(local, _), _) if local.ty.is_none())
+        };
+        if !self.groups.iter().any(|g| g.labels.iter().any(untyped)) {
+            return None;
+        }
+        let mut typed = self.clone();
+        for label in typed.groups.iter_mut().flat_map(|g| &mut g.labels) {
+            if let CaseLabel::Pattern(Pattern::Bind(local, _), _) = label {
+                local.ty.get_or_insert_with(|| selector.clone());
+            }
+        }
+        Some(typed)
+    }
+
     /// javac's `Gen.hasTry`: a switch expression containing a `try` that `Lower.visitTry` keeps
     /// stashes the operand stack. The scan includes nested switch expressions and stops at lambdas
     /// and classes.
@@ -1683,6 +1700,20 @@ impl Expr {
             Self::ScopedName(_, ty @ Type::Variable(..), _) => Some(ty),
             _ => None,
         }
+    }
+
+    /// The type of a literal guard that is not `boolean`.
+    pub fn invalid_guard(&self) -> Option<Type> {
+        Some(match self {
+            Self::Int(_) => Type::Int,
+            Self::Long(_) => Type::Long,
+            Self::Float(_) => Type::Float,
+            Self::Double(_) => Type::Double,
+            Self::Char(_) => Type::Char,
+            Self::String(_) => Type::Object("java/lang/String".into()),
+            Self::Null => Type::Null,
+            _ => return None,
+        })
     }
 
     pub fn uses_diamond(&self) -> bool {

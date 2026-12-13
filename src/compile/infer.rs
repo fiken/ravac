@@ -156,6 +156,9 @@ pub(super) struct Solver<'c, 'l, 'e> {
     /// Name prefix for fresh type variables of a second resolution attempt (JLS 18.4),
     /// unique to the call they stand for.
     fresh_prefix: Option<std::rc::Rc<str>>,
+    /// Instantiate a failed node as javac's `instantiateAsUninferredVars` does, even without
+    /// a prefix of its own.
+    uninferred_nodes: bool,
     /// Reduces with the JLS 18.5.2.2 driver.
     jls: bool,
     /// The nested calls lifted into this bound set, with the methods they invoke.
@@ -208,6 +211,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
             deferred: vec![],
             failure: None,
             fresh_prefix: None,
+            uninferred_nodes: false,
             jls: false,
             lifted_calls: None,
             containment: false,

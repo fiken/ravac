@@ -178,6 +178,7 @@ impl<'e> Solver<'_, '_, 'e> {
                     self.captured_calls.is_some(),
                     self.lifted_from.is_some(),
                     self.incomplete_bounds.is_some(),
+                    self.uninferred_nodes,
                 ],
                 self.fresh_prefix.as_deref(),
             ),

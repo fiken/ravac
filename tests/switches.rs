@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use std::fs;
 
 #[test]
 fn primitive_switch_constants_patterns_and_preview_match_jdk25() {
@@ -1170,6 +1171,26 @@ fn case_constants_without_a_slot_shift_no_later_locals() {
 }
 
 #[test]
+fn block_locals_after_a_switch_in_a_nested_buffer_compile() {
+    let src = r#"package demo;
+        public class Main {
+            static int nested(int x) {
+                int h = x;
+                h += (x > 3 ? switch (h + x) {
+                    default:
+                    case 1, 2, 3: { int q; if (x > 5) q = 1; else q = 2; h += q; }
+                    case 4, 5: yield h;
+                } : 8);
+                return h;
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 9; i++) System.out.print(nested(i) + " ");
+            }
+        }"#;
+    compare_program("switch-nested-buffer-padding", src);
+}
+
+#[test]
 fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
     let work = Workspace::new("switch-dropped-break-frame");
     let source = r#"package demo;
@@ -1197,4 +1218,70 @@ fn dropped_break_keeps_the_frame_of_branches_resolved_before_it() {
     assert_eq!(execute(&ours).stdout, b"3 0\n");
     // javac resolved the branch out of the monitor before the `break`: `k` stays in its frame.
     assert!(javap(&ours, "demo.Main").contains("locals = [ int, int, long, int ]\nstack = []"));
+}
+
+#[test]
+fn errors_in_switch_expressions_with_try_keep_the_operands_below() {
+    let switch = "switch (x) { case 1 -> { try { EXIT yield 2; } finally { x++; } } default -> 3; }";
+    let contexts = [
+        "acc += @;",
+        "acc = acc * @;",
+        "text = \"a\" + acc + @;",
+        "array[1] = @;",
+        "array[1] += @;",
+        "this.field = @;",
+        "this.field += @;",
+        "acc = sum(acc, @);",
+        "array = new int[] {1, @};",
+        "if (acc < @) acc++;",
+        "acc = 1 + (acc > 0 ? @ : 4);",
+    ];
+    let workspace = Workspace::new("switch-try-errors");
+    for (exit, key) in [
+        ("if (x > 5) return 1;", "return.outside.switch.expression"),
+        ("if (x > 5) break;", "break.outside.switch.expression"),
+        ("if (x > 5) continue;", "continue.outside.switch.expression"),
+        ("if (x > 5) break out;", "break.outside.switch.expression"),
+        ("missing();", "cant.resolve.location.args"),
+    ] {
+        let mut methods = String::new();
+        for (i, context) in contexts.iter().enumerate() {
+            let statement = context.replace('@', &switch.replace("EXIT", exit));
+            // Without raw diagnostics, the first error ends the method.
+            let source = format!(
+                "class C{i} {{ int field; int sum(int a, int b) {{ return a + b; }}
+                int m(int x, int acc, int[] array, String text) {{
+                    out: while (x < 9) {{ {statement} }}
+                    return acc;
+                }} }}\n"
+            );
+            let file = workspace.0.join(format!("C{i}.java"));
+            fs::write(&file, &source).unwrap();
+            let output = ravac().arg("-d").arg(&workspace.0).arg(&file).output();
+            let output = output.unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{statement}: {error}");
+            methods.push_str(&source);
+        }
+        let errors = compare_diagnostics("switch-try-exits", &[("Main.java", &methods)], &[]);
+        assert_eq!(errors.matches(key).count(), contexts.len(), "{errors}");
+    }
+}
+
+#[test]
+fn annotated_pattern_before_an_elided_jump_matches_javac() {
+    compare_program(
+        "annotated-case-pattern",
+        r#"package demo;
+        import java.lang.annotation.*;
+        class Main {
+            @Target(ElementType.TYPE_USE) @interface A {}
+            static String test(Object o) {
+                return switch (o) { case @A String s -> "hit"; default -> "none"; };
+            }
+            public static void main(String[] args) {
+                System.out.println(test("") + test(1));
+            }
+        }"#,
+    );
 }

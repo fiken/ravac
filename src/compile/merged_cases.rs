@@ -248,6 +248,7 @@ impl Context<'_, '_> {
         &mut self,
         record: &RecordPattern,
         path: &[usize],
+        types: &HashMap<Vec<usize>, Type>,
         out: &mut Vec<MergeCheck>,
     ) -> Result<bool> {
         let Some(declared) = record.ty.declared() else {
@@ -261,19 +262,12 @@ impl Context<'_, '_> {
             return Ok(false);
         }
         let mut nested = vec![];
-        for (i, (component, child)) in components.iter().zip(&record.components).enumerate() {
-            let descriptor = format!("(){}", component.ty.descriptor());
-            let Some(accessor) = owner
-                .methods
-                .iter()
-                .find(|m| m.name == component.name && m.descriptor() == descriptor)
-            else {
+        for (i, child) in record.components.iter().enumerate() {
+            let mut component = path.to_vec();
+            component.push(i);
+            let Some(ty) = types.get(&component).cloned() else {
                 return Ok(false);
             };
-            let ty = generics::method_types(self.classes, owner, Some(declared), accessor)?
-                .map(|(_, result)| result.read_type())
-                .unwrap_or_else(|| component.ty.erased())
-                .erased();
             let (label, nullable, key, is_record, unnamed) = match child {
                 Pattern::Record(inner) => {
                     let Some(inner_ty) = inner.ty.declared() else {
@@ -328,7 +322,7 @@ impl Context<'_, '_> {
         for (i, inner) in nested {
             let mut inner_path = path.to_vec();
             inner_path.push(i);
-            if !self.merge_checks(inner, &inner_path, out)? {
+            if !self.merge_checks(inner, &inner_path, types, out)? {
                 return Ok(false);
             }
         }
@@ -336,12 +330,27 @@ impl Context<'_, '_> {
     }
 
     /// javac's `processCases` for a switch. `None` where ravac cannot translate a merge.
-    pub(super) fn merge_plan(&mut self, switch: &Switch) -> Result<Option<MergePlan>> {
+    pub(super) fn merge_plan(
+        &mut self,
+        switch: &Switch,
+        selector: &Type,
+    ) -> Result<Option<MergePlan>> {
         let mut checks = HashMap::default();
+        let class = |index: usize| {
+            let ty = single_record(switch.groups.get(index)?)?.ty.declared()?;
+            ty.class_name()
+        };
         for (index, group) in switch.groups.iter().enumerate() {
-            if let Some(record) = single_record(group) {
+            let own = class(index);
+            if own.is_none() || own != class(index.wrapping_sub(1)) && own != class(index + 1) {
+                continue;
+            }
+            // An erroneous pattern does not merge.
+            if let Some(record) = single_record(group)
+                && let Ok(types) = self.record_component_types(selector, record)
+            {
                 let mut out = vec![];
-                if self.merge_checks(record, &[], &mut out)? {
+                if self.merge_checks(record, &[], &types, &mut out)? {
                     checks.insert(index, out);
                 }
             }
@@ -375,13 +384,17 @@ impl Context<'_, '_> {
                 Some(plan.checks[&g][level - 1].label.clone())
             }
         };
-        // The case's synthetic guard starts with a binding test.
-        let candidate = |g: usize| -> Option<&MergeCheck> {
-            let checks = plan.checks.get(&g)?;
-            checks.get(level).filter(|c| c.key.is_some())
-        };
         // javac 22+ checks Flow's completion, which ignores the `break` after a rule.
         let javac22 = self.classes.compiler_level >= 22;
+        // The case's synthetic guard starts with a binding test. javac 21 gives an unconditional
+        // last case of a nested switch a `null` label too, so it merges no further.
+        let candidate = |g: usize| -> Option<&MergeCheck> {
+            let checks = plan.checks.get(&g)?;
+            if level > 0 && !javac22 && groups.last() == Some(&g) && checks[level - 1].nullable {
+                return None;
+            }
+            checks.get(level).filter(|c| c.key.is_some())
+        };
         let completes = |g: usize| -> Option<bool> {
             if !javac22 || level > 0 {
                 Some(false)
@@ -589,8 +602,6 @@ impl Context<'_, '_> {
         if check.cast.descriptor() != component.ty.erased().descriptor() {
             self.checkcast(&check.cast)?;
         }
-        let scope = self.locals.len();
-        self.record_accessor_ranges(vec![(start, end)], scope)?;
         // javac 22+ types the selector `Object` for targets before 23. javac 21 passes `Object` to
         // the bootstrap.
         let object = Type::Object("java/lang/Object".into());
@@ -607,6 +618,7 @@ impl Context<'_, '_> {
         };
         let temp = self.declare(&format!("<merged-selector:{base}>"), &ty)?;
         self.code.store(temp, &ty)?;
+        self.record_accessor_ranges(vec![(start, end)], base)?;
         let index = self.declare(&format!("<merged-index:{base}>"), &Type::Int)?;
         self.code.op(0x03, 1);
         self.code.store(index, &Type::Int)?;

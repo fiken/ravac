@@ -1,6 +1,7 @@
 mod common;
 
-use common::{compare_diagnostics, compare_program};
+use common::{Workspace, compare_diagnostics, compare_program, execute, jdk, ravac, success};
+use std::{fs, process::Command};
 
 #[test]
 fn poly_branches_keep_inferred_functional_intersections() {
@@ -1181,4 +1182,149 @@ fn parenthesized_heads_are_classified_like_javacs_analyze_parens() {
             &[],
         );
     }
+}
+
+/// Compiles with and without debug information and compares what the programs print.
+fn compare_lambda_names(name: &str, source: &str) {
+    let workspace = Workspace::new(name);
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source).unwrap();
+    for flag in ["-g", "-g:none"] {
+        let run = |mut compiler: Command, output: &str| {
+            let classes = workspace.0.join(format!("{output}{}", flag.replace(':', "-")));
+            fs::create_dir(&classes).unwrap();
+            success(compiler.args([flag, "-d"]).arg(&classes).arg(&file));
+            String::from_utf8(execute(&classes).stdout).unwrap()
+        };
+        assert_eq!(
+            run(ravac(), "ours"),
+            run(jdk("javac"), "reference"),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn lambdas_in_finally_blocks_exist_once_with_javac_names() {
+    compare_lambda_names(
+        "finally-lambdas",
+        r#"package demo;
+import java.io.Serializable;
+import java.util.Arrays;
+import java.util.function.*;
+class Main {
+    static final boolean OFF = false;
+    static void name(String text) {
+        System.out.println(text + " " + new Throwable().getStackTrace()[1].getMethodName());
+    }
+    static void run(Runnable r) { r.run(); }
+    static <T> T get(Supplier<T> s) { return s.get(); }
+    static int count(Object... values) { return values.length; }
+    static void prunedReturn(int x) {
+        try { if (OFF) return; run(() -> name("body")); }
+        finally { run(() -> name("finally" + x)); }
+    }
+    static void returned(int x) {
+        try { if (x == 1) return; run(() -> name("body")); if (x == 2) return; }
+        catch (IllegalStateException e) { run(() -> name("catch")); }
+        finally { run(() -> { run(() -> name("inner" + x)); name("outer"); }); }
+    }
+    static void jumps(int x) {
+        for (int i = 0; i < 3; i++) {
+            try { if (OFF) break; if (i == x) continue; run(() -> name("loop")); }
+            finally { if (i == 2) break; run(() -> name("jump" + x)); if (x == 0) continue; }
+        }
+    }
+    static void nested(int x) {
+        try {
+            try { if (OFF) return; if (x == 1) return; run(() -> name("a")); }
+            finally { run(() -> name("b")); }
+        } finally {
+            try { if (OFF) return; run(() -> name("c")); }
+            finally { run(() -> name("d" + x)); }
+        }
+    }
+    static void inLambda(int x) {
+        run(() -> {
+            try { if (OFF) return; run(() -> name("e")); }
+            finally { run(() -> name("f" + x)); }
+        });
+    }
+    static void classes(int x) {
+        try { if (OFF) return; run(() -> name("g")); }
+        finally {
+            new Object() { void m() { run(() -> name("anonymous" + x)); } }.m();
+            class Local { int value = x; void m() { run(() -> name("local" + value)); } }
+            new Local().m();
+            Supplier<Local> create = Local::new;
+            System.out.println(create.get().value);
+            Function<Object, Object> counted = Main::count;
+            System.out.println(counted.apply(x));
+            IntFunction<int[]> array = int[]::new;
+            System.out.println(array.apply(x).length);
+        }
+    }
+    static int switches(int x) {
+        return 1 + switch (x) {
+            case 1 -> {
+                try { if (OFF) yield 5; if (x == 1) yield 2; run(() -> name("h")); yield 3; }
+                finally {
+                    int y = switch (x) {
+                        case 1 -> { run(() -> name("i")); yield get(() -> x * 7); }
+                        default -> 0;
+                    };
+                    run(() -> name("j" + y));
+                }
+            }
+            default -> { try { yield 4; } finally { run(() -> name("k")); } }
+        };
+    }
+    static void serializable(int x) {
+        try { if (x == 1) return; run((Runnable & Serializable) () -> name("l")); }
+        finally { run((Runnable & Serializable) () -> name("m")); }
+    }
+    public static void main(String[] args) {
+        for (int x = 0; x < 3; x++) {
+            prunedReturn(x); returned(x); jumps(x); nested(x); inLambda(x); classes(x);
+            System.out.println(switches(x));
+            serializable(x);
+        }
+        var names = Arrays.stream(Main.class.getDeclaredMethods()).map(m -> m.getName());
+        System.out.println(Arrays.toString(names.sorted().toArray()));
+    }
+}"#,
+    );
+}
+
+#[test]
+fn lambdas_are_numbered_in_source_order() {
+    compare_lambda_names(
+        "lambda-source-order",
+        r#"package demo;
+import java.util.function.*;
+class Main {
+    static void name(String text) {
+        System.out.println(text + " " + new Throwable().getStackTrace()[1].getMethodName());
+    }
+    static void run(Runnable r) { r.run(); }
+    static <T> T get(Supplier<T> s) { return s.get(); }
+    Object count(Object... values) {
+        name("count" + values.length);
+        System.out.println(new Throwable().getStackTrace()[1].getMethodName());
+        return values.length;
+    }
+    final Runnable before = () -> name("before");
+    Main(int x) { before.run(); run(() -> name("first")); after.run(); }
+    final Runnable after = () -> name("after");
+    { run(() -> name("initializer")); }
+    Main() { this(1); run(() -> name("second")); }
+    public static void main(String[] args) {
+        new Main();
+        Function<Object, Object> bound = get(() -> { name("receiver"); return new Main(2); })::count;
+        bound.apply(1);
+        run(() -> name("last"));
+        for (int i = 0; i < 2; i++, run(() -> name("update"))) run(() -> name("body"));
+    }
+}"#,
+    );
 }
