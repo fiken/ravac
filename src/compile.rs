@@ -249,11 +249,33 @@ fn invalid_type_bound(
     ty: &Type,
     formals: &[(&str, Vec<&str>)],
 ) -> Option<usize> {
-    let bounded = |(_, bounds): &(&str, Vec<&str>)| bounds.iter().any(|b| *b != "Ljava/lang/Object;");
-    formals
+    let leaf = if let Type::Member(_, inner) = ty { inner } else { ty };
+    let Type::Parameterized(_, args) = leaf else {
+        return None;
+    };
+    // Most bounds are classes without arguments, which any instantiation of a subclass is within.
+    let plain = |arg: &Type, bound: &str| {
+        if bound == "Ljava/lang/Object;" {
+            return true;
+        }
+        let Some(bound) = bound.strip_prefix('L').and_then(|b| b.strip_suffix(';')) else {
+            return false;
+        };
+        let within = |ty: &Type| {
+            ty.declared_name()
+                .is_some_and(|name| matches!(classes.is_subtype(name, bound), Ok(true)))
+        };
+        !bound.contains(['<', '$'])
+            && match arg {
+                Type::Variable(_, upper) => within(&upper.resolved()),
+                _ => within(arg),
+            }
+    };
+    let checked = formals
         .iter()
-        .any(bounded)
-        .then(|| types::Relations::new(classes).first_incompatible(ty))?
+        .zip(args)
+        .any(|((_, bounds), arg)| !bounds.iter().all(|bound| plain(arg, bound)));
+    checked.then(|| types::Relations::new(classes).first_incompatible(ty))?
 }
 
 /// An unresolved name or call gets the `null` type in place of javac's error type.
