@@ -92,6 +92,8 @@ pub(crate) struct Relations<'c, 'p> {
     /// javac's warning, kept where the innermost check cares for it.
     silent: usize,
     unchecked: bool,
+    /// javac's silent warning: patterns are unsafe with it, but casts do not report it.
+    quiet: bool,
 }
 
 impl<'c, 'p> Relations<'c, 'p> {
@@ -117,6 +119,7 @@ impl<'c, 'p> Relations<'c, 'p> {
             steps: 0,
             silent: 0,
             unchecked: false,
+            quiet: false,
         }
     }
 
@@ -1268,7 +1271,9 @@ impl<'c, 'p> Relations<'c, 'p> {
             && let Some(found) = self.as_super(t, &name)
             && self.raw(found)
         {
-            if !self.reifiable(s) {
+            if self.reifiable(s) {
+                self.quiet |= self.silent == 0;
+            } else {
                 self.warn();
             }
             true
@@ -1309,7 +1314,14 @@ impl<'c, 'p> Relations<'c, 'p> {
             from = self.capture(from);
         }
         self.unchecked = false;
+        self.quiet = false;
         self.castable(from, to).then_some(self.unchecked)
+    }
+
+    /// Whether a pattern of type `to` is not safe for a value of type `from` that it can match.
+    pub(crate) fn unsafe_pattern(&mut self, from: &Type, to: &Type) -> bool {
+        self.cast(from, to, false)
+            .is_some_and(|unchecked| unchecked || self.quiet)
     }
 
     /// Reference types only, or array elements.
@@ -1425,21 +1437,22 @@ impl<'c, 'p> Relations<'c, 'p> {
     }
 
     fn compound_castable(&mut self, bounds: &[Id], other: Id, reverse: bool) -> bool {
-        let outer = self.unchecked;
+        let outer = (self.unchecked, self.quiet);
         for &bound in bounds {
             // javac resets the warning for each bound.
-            self.unchecked = false;
+            (self.unchecked, self.quiet) = (false, false);
             let castable = if reverse {
                 self.castable(other, bound)
             } else {
                 self.castable(bound, other)
             };
             if !castable {
-                self.unchecked = outer;
+                (self.unchecked, self.quiet) = outer;
                 return false;
             }
         }
-        self.unchecked |= outer;
+        self.unchecked |= self.quiet || outer.0;
+        self.quiet = outer.1;
         true
     }
 

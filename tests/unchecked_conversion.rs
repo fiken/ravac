@@ -1142,3 +1142,33 @@ fn casts_below_raw_supertypes_warn_only_for_unreifiable_targets() {
         &["-Xlint:unchecked"],
     );
 }
+
+#[test]
+fn tests_of_raw_supertypes_are_unsafe_where_casts_do_not_warn() {
+    compare_diagnostics(
+        "raw-supertype-tests",
+        &[("S.java", r#"class S {
+    interface P<A, B> {}
+    interface I {}
+    interface J<A> {}
+    static class RawP<T> implements P {}
+    static class RawQ<T> implements P, J<T> {}
+    <T extends P<?, ?>> boolean a(T p) { return p instanceof RawP<? super String>; }
+    <T extends P<?, ?>> Object b(T p) { return (RawP<? super String>) p; }
+    <T extends P<?, ?>> Object b2(T p) { return (RawP<String>) p; }
+    <T extends P<?, ?>> boolean a2(T p) { return p instanceof RawP<String> x; }
+    boolean a3(P<?, ?> p) { return p instanceof RawP<String> x; }
+    Object b3(P<?, ?> p) { return (RawP<String>) p; }
+    <T extends I & P<?, ?>> boolean g(T p) { return p instanceof RawP<String>; }
+    <T extends I & P<?, ?>> Object h(T p) { return (RawP<String>) p; }
+    <T extends P<?, ?> & I> boolean i(T p) { return p instanceof RawP<String>; }
+    <T extends P<?, ?> & I> Object j(T p) { return (RawP<String>) p; }
+    <T extends J<String> & P<?, ?>> boolean k(T p) { return p instanceof RawQ<String>; }
+    <T extends J<String> & P<?, ?>> Object l(T p) { return (RawQ<String>) p; }
+    <T extends P<?, ?>> Object q(T[] p) { return (RawP<String>[]) p; }
+    <T extends P<?, ?>> boolean r(T[] p) { return p instanceof RawP<String>[]; }
+}
+"#)],
+        &["-Xlint:unchecked"],
+    );
+}

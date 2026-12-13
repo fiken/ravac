@@ -5,7 +5,7 @@ pub(super) fn unchecked_cast(ctx: &Context<'_, '_>, from: &Type, to: &Type) -> R
     Ok(from.reference()
         && to.reference()
         && !plain
-        && types::Relations::new(ctx.classes).cast(from, to, false) == Some(true))
+        && types::Relations::new(ctx.classes).unsafe_pattern(from, to))
 }
 
 impl Context<'_, '_> {
