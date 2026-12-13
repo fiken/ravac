@@ -17,6 +17,8 @@ mod functional;
 pub(super) use functional::*;
 mod memo;
 pub(super) use memo::*;
+mod pattern;
+pub(super) use pattern::*;
 mod reduce;
 pub(super) use reduce::*;
 mod resolve;

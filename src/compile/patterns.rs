@@ -573,7 +573,8 @@ impl<'a> Context<'a, '_> {
             self.code.load(*slot, ty)?;
         }
         let local = pattern.source_local.take();
-        let temp = if std::mem::take(&mut pattern.top) {
+        let top = std::mem::take(&mut pattern.top);
+        let temp = if top {
             pattern.operand_temp
         } else {
             pattern.component_temp
@@ -585,44 +586,43 @@ impl<'a> Context<'a, '_> {
         };
         let owner = self.object(declared.clone())?;
         let mut inferred = Type::Object(owner.name.clone().into());
-        for bound in source_bounds(source) {
-            // A raw pattern's type arguments must satisfy the bounds (javac's `infer`).
-            let Ok(ty) = generics::constructed_type(self.classes, owner, &bound) else {
-                if !matches!(declared, Type::Object(_)) {
-                    continue;
-                }
+        if matches!(declared, Type::Object(_))
+            && let Type::Parameterized(name, params) = owner.declaration_type()
+        {
+            let Some(ty) = infer::pattern_type(self.classes, owner, source) else {
                 self.pattern_error(offset, "compiler.err.pattern.type.cannot.infer".into())?;
                 self.discard(source);
                 self.erroneous_bindings(&record.components, pattern)?;
                 return Ok(None);
             };
-            if !matches!(ty, Type::Object(_)) {
-                if owner.name == self.class.name
-                    && bound.class_name().as_deref() != Some(&owner.name)
-                    && ty == owner.declaration_type()
-                {
-                    continue;
-                }
-                inferred = ty;
-                break;
-            }
-        }
-        // `instantiatePatternType` leaves type variables the source doesn't constrain as fresh
-        // variables within their declared bounds, like a wildcard's capture.
-        if matches!(inferred, Type::Object(_))
-            && let Type::Parameterized(name, params) = owner.declaration_type()
-        {
-            inferred = Type::Parameterized(name, vec![Type::Wildcard; params.len()]);
+            // javac infers the record's own type parameters too when the value mentions them.
+            inferred = if owner.name == self.class.name
+                && source_bounds(source)
+                    .iter()
+                    .all(|bound| bound.class_name().as_deref() != Some(&owner.name))
+                && ty == owner.declaration_type()
+            {
+                Type::Parameterized(name, vec![Type::Wildcard; params.len()])
+            } else {
+                ty
+            };
         }
         let target = if matches!(declared, Type::Object(_)) {
             &inferred
         } else {
             declared
         };
-        // Like javac, report an incompatible value after component errors. A raw pattern takes its
-        // type from the value, so javac finds no unchecked test.
+        // Like javac, report an incompatible value after component errors.
         let raw = matches!(declared, Type::Object(_));
-        let mismatch = self.pattern_cast_error(source, target, !raw)?;
+        let mismatch = if top {
+            // The matched expression's type is captured.
+            let site = CaptureSite::of(record);
+            let captured = types::capture_at(self.classes, source.clone(), site);
+            self.pattern_cast_error(&captured, target, true)?
+        } else {
+            // A nested raw pattern takes its type from the component: no unchecked test assumed.
+            self.pattern_cast_error(source, target, !raw)?
+        };
         let slot = match (
             self.hoisted_slot(hoisting::record_key(record)),
             &mut pattern.record_temp,
@@ -1003,18 +1003,25 @@ impl TypedPattern {
             classes,
             std::slice::from_ref(selector),
             &rows,
-            &mut Vec::new(),
+            &mut Sealed::default(),
         )
     }
 }
 
 type PatternRow<'a> = Vec<Option<&'a TypedPattern>>;
 
+/// The sealed classes being expanded, and the selector type their permitted subtypes must fit.
+#[derive(Default)]
+struct Sealed {
+    path: Vec<String>,
+    selector: Option<Type>,
+}
+
 fn covers_rows(
     classes: &Classes<'_>,
     columns: &[Type],
     rows: &[PatternRow<'_>],
-    sealed: &mut Vec<String>,
+    sealed: &mut Sealed,
 ) -> Result<bool> {
     if rows.is_empty() {
         return Ok(false);
@@ -1051,7 +1058,7 @@ fn covers_columns(
     classes: &Classes<'_>,
     columns: &[Type],
     rows: &[PatternRow<'_>],
-    sealed: &mut Vec<String>,
+    sealed: &mut Sealed,
 ) -> Result<bool> {
     let Some((first, rest)) = columns.split_first() else {
         return Ok(true);
@@ -1086,7 +1093,7 @@ fn covers_columns(
             _ => {}
         }
     }
-    if !wildcards.is_empty() && covers_rows(classes, rest, &wildcards, &mut Vec::new())? {
+    if !wildcards.is_empty() && covers_rows(classes, rest, &wildcards, &mut Sealed::default())? {
         return Ok(true);
     }
     if wildcards.len() == rows.len() {
@@ -1106,7 +1113,7 @@ fn covers_columns(
             row.extend(tail);
             expanded.push(row);
         }
-        return covers_rows(classes, &columns, &expanded, &mut Vec::new());
+        return covers_rows(classes, &columns, &expanded, &mut Sealed::default());
     }
     let Some(owner) = erased.declared_name() else {
         return Ok(false);
@@ -1118,17 +1125,26 @@ fn covers_columns(
     if class.flags & ABSTRACT == 0 || children.is_empty() {
         return Ok(false);
     }
-    if sealed.iter().any(|name| name == owner) {
+    if sealed.path.iter().any(|name| name == owner) {
         return Err("cyclic sealed hierarchy".into());
     }
-    sealed.push(owner.into());
+    // javac's `Flow.reduceBindingPatterns` tests every permitted subtype, nested ones too,
+    // against the selector: it counts when a parameterization of it can be cast from that type.
+    let selector = sealed.selector.get_or_insert_with(|| first.clone()).clone();
+    sealed.path.push(owner.into());
     let mut specialized = columns.to_vec();
     let mut exhaustive = true;
     for child in children {
         let subclass = classes.get(child)?;
-        let ty = generics::constructed_type(classes, subclass, first)?;
-        if !types::reference_cast(classes, first, &ty)? || !instantiable(classes, subclass, first)?
-        {
+        let ty = if matches!(subclass.declaration_type(), Type::Parameterized(..)) {
+            match infer::pattern_type(classes, subclass, &selector) {
+                Some(ty) => ty,
+                None => continue,
+            }
+        } else {
+            Type::Object(subclass.name.clone().into())
+        };
+        if !types::reference_cast(classes, &selector, &ty)? {
             continue;
         }
         specialized[0] = ty;
@@ -1137,41 +1153,11 @@ fn covers_columns(
             break;
         }
     }
-    sealed.pop();
-    Ok(exhaustive)
-}
-
-/// Whether `subclass` has a parameterization that is a subtype of `selector`, as javac's
-/// `instantiatePatternType` decides for permitted subtypes. Only type arguments without
-/// variables or wildcards on both sides can rule it out.
-fn instantiable(classes: &Classes<'_>, subclass: &Class, selector: &Type) -> Result<bool> {
-    fn ground(ty: &Type) -> bool {
-        match ty {
-            Type::Parameterized(_, args) => args.iter().all(ground),
-            Type::Array(element, _) => ground(element),
-            Type::Member(outer, inner) => ground(outer) && ground(inner),
-            Type::Variable(..)
-            | Type::Capture(_)
-            | Type::Intersection(_)
-            | Type::Wildcard
-            | Type::Extends(_)
-            | Type::Super(_)
-            | Type::Null => false,
-            _ => true,
-        }
+    sealed.path.pop();
+    if sealed.path.is_empty() {
+        sealed.selector = None;
     }
-    let Type::Parameterized(name, args) = selector else {
-        return Ok(true);
-    };
-    let Some(Type::Parameterized(_, projected)) =
-        types::as_super(classes, &subclass.declaration_type(), name)?
-    else {
-        return Ok(true);
-    };
-    Ok(projected
-        .iter()
-        .zip(args)
-        .all(|(p, a)| !ground(p) || !ground(a) || p == a))
+    Ok(exhaustive)
 }
 
 /// Bounds on a pattern's source type. Variables and captures contribute their upper bounds.

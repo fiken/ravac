@@ -466,6 +466,50 @@ fn raw_record_patterns_on_wildcard_selectors_run_like_javac() {
 }
 
 #[test]
+fn record_patterns_over_generic_sealed_hierarchies_run_like_javac() {
+    compare_program(
+        "record-generic-sealed",
+        r#"package demo;
+public class Main {
+    sealed interface I<T> permits A, B {}
+    record A<T extends Number>(T t) implements I<T> {}
+    record B<T extends CharSequence>(T t) implements I<T> {}
+    sealed interface K<T, U> permits KA, KE, KD {}
+    record KA<T, U>(T t, U u) implements K<T, U> {}
+    record KE<T, U, V>(T t, U u, V v) implements K<T, U> {}
+    record KD<T>(T t) implements K<T, T> {}
+    static int bound(I<String> i) {
+        return switch (i) { case B<String> b -> b.t().length(); };
+    }
+    static <X extends Number> int variable(I<X> i) {
+        return switch (i) { case A<X> a -> a.t().intValue(); };
+    }
+    static int extra(K<Integer, Integer> k) {
+        return switch (k) { case KA(var t, var u) -> t + u; case KE(var t, var u, var v) -> t * u; case KD(var t) -> -t; };
+    }
+    static int fixed(K<Integer, String> k) {
+        switch (k) {
+            case KA(var t, var u) -> { return t + u.length(); }
+            case KE(var t, var u, var v) -> { return t - u.length(); }
+        }
+    }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void main(String[] args) {
+        System.out.println(bound(new B<>("abc")) + " " + variable(new A<>(4)) + " " + extra(new KA<>(1, 2))
+            + " " + extra(new KE<>(3, 4, "v")) + " " + extra(new KD<>(5)) + " " + fixed(new KA<>(6, "xy"))
+            + " " + fixed(new KE<>(7, "z", 0)));
+        try {
+            bound((I) new A<>(1));
+        } catch (MatchException e) {
+            System.out.println("no match");
+        }
+    }
+}
+"#,
+    );
+}
+
+#[test]
 fn uninferable_and_primitive_patterns_report_like_javac() {
     const FLOW: &[&str] = &["-XDshould-stop.at=FLOW"];
     for body in [

@@ -933,11 +933,17 @@ impl Context<'_, '_> {
                                 self.check_primitive_pattern_feature(*pos, false);
                             }
                             let error = if target.reference() || primitive {
-                                self.pattern_cast_error(ty, target, false)?
+                                let source =
+                                    types::capture_conversion(self.classes, ty.clone(), selector);
+                                self.pattern_cast_error(&source, target, false)?
                             } else {
                                 None
                             };
                             let misses = if let Some(error) = error {
+                                if target.reference() {
+                                    let site = TypeUseSite::At(local.name_offset);
+                                    self.check_declared_type(target, Some(site))?;
+                                }
                                 self.pattern_error(*pos, error)?;
                                 if local.name != "_" {
                                     if !primitive {
