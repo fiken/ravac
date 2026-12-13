@@ -818,6 +818,43 @@ fn unassigned_variables_in_member_classes_are_reported_like_assign_analyzer() {
 }
 
 #[test]
+fn initializers_create_anonymous_subclasses_of_capturing_local_classes() {
+    let output = common::compare_program(
+        "local-superclass-in-initializer",
+        "package demo; class Main {
+                static void m(int a) {
+                    class L { void h(Object o) {
+                        new Object() { {
+                            abstract class K extends L { }
+                            if (o instanceof String) new K() { }.h(3);
+                            System.out.print(o);
+                        } };
+                        System.out.print(a);
+                    } }
+                    new L().h(\"x\");
+                }
+                public static void main(String[] args) { m(5); }
+            }",
+    );
+    assert_eq!(output, b"35x5");
+    let output = common::compare_program(
+        "local-class-in-initializer",
+        "package demo; class Main {
+                static void m(int a) {
+                    new Object() { {
+                        int b = a + 1;
+                        class K { void f() { System.out.print(a + b); } }
+                        new Object() { { new K().f(); } void g() { new K().f(); } }.g();
+                        new K() { void g() { f(); } }.g();
+                    } };
+                }
+                public static void main(String[] args) { m(5); }
+            }",
+    );
+    assert_eq!(output, b"111111");
+}
+
+#[test]
 fn initializers_do_not_see_the_parameters_of_the_constructor() {
     let output = common::compare_program(
         "initializer-local-named-like-parameter",

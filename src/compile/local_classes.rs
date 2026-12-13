@@ -30,7 +30,7 @@ impl<'a> Context<'a, '_> {
         if local.bindings.get().is_none() {
             set_has_outer(&local.has_outer, self.local_class_has_outer(class));
         }
-        if self.probing_types || !self.pool.emitting {
+        if self.probing_types {
             return Ok(());
         }
         if local.bindings.get().is_none() {
