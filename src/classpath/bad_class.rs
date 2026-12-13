@@ -155,6 +155,19 @@ impl Classes<'_> {
         Ok(true)
     }
 
+    /// Runs a search that goes on past bad classes. javac finds only the first of them.
+    pub fn pass_first<T>(&self, types: &[Type], search: impl FnOnce() -> T) -> T {
+        let before = self.passed_bad_class.take();
+        let result = search();
+        let noted = self.passed_bad_class.take().map(|bad| {
+            let mut names = types.iter().filter_map(Type::declared_name);
+            let first = names.find_map(|name| self.bad_supertype(name).ok().flatten());
+            first.unwrap_or(bad)
+        });
+        self.passed_bad_class.replace(before.or(noted));
+        result
+    }
+
     /// Like `pass_bad_class` where javac asks for all supertypes.
     pub fn pass_supertypes(&self, name: &str) -> Result<()> {
         if !self.bad_classes.is_empty()

@@ -1077,6 +1077,78 @@ fn classes_with_unusable_ancestors_are_rejected_where_javac_loads_them() {
     }
 }
 
+/// javac reports each class it cannot load once and knows no supertypes of it.
+#[test]
+fn unusable_classes_are_reported_once_like_javac() {
+    let w = Workspace::new("classpath-unusable");
+    let library = [
+        ("A", "public class A {}"),
+        ("B", "public class B extends A { public void run() {} }"),
+        ("C", "public class C extends B {}"),
+        ("I", "public interface I { default void i() {} }"),
+        ("K", "public interface K extends I {}"),
+        ("D", "public class D implements K { public void d() {} }"),
+        ("E0", "public interface E0 {}"),
+        ("E", "public enum E implements E0 { X, Y }"),
+        ("G", "public class G {}"),
+        (
+            "U",
+            "public class U { public static B b; public static D d; public static E e() { return E.X; } \
+             @SafeVarargs public static <T> T any(T... t) { return t[0]; } }",
+        ),
+    ];
+    fs::create_dir_all(w.0.join("src/p")).unwrap();
+    for (name, text) in library {
+        fs::write(w.0.join(format!("src/p/{name}.java")), format!("package p; {text}")).unwrap();
+    }
+    let sources = library.map(|(name, _)| format!("src/p/{name}.java"));
+    success(jdk("javac").current_dir(&w.0).args(["-d", "cls"]).args(sources));
+    let all = library.map(|(name, _)| name);
+    let programs: [(&[&str], &[&str]); 11] = [
+        (&all, &["class T1 extends p.B {}"]),
+        (&all, &["class T1 extends p.C { T1(int i) { super(); } }"]),
+        (&all, &["class T1 implements p.K {}"]),
+        (&all, &["enum T1 implements p.K { X }"]),
+        (&all, &["record T1() implements p.K {}"]),
+        (&all, &["sealed interface T1 extends p.K {} final class T2 implements T1 {}"]),
+        (&["A", "B"], &["class T1 extends p.B {}"]),
+        (&["A", "B"], &["class T1 extends p.C {}", "class T2 extends p.B {}"]),
+        (&["A", "B"], &["class T1 { Object o = p.U.any(p.U.b, \"s\"); }"]),
+        (&["A", "B"], &["class T1 { void f(Object o) { var b = o == null ? p.U.b : p.U.d; } }"]),
+        (&["I", "D"], &["class T1 extends p.D {}"]),
+    ];
+    for (unusable, texts) in programs {
+        let classes: Vec<_> = unusable
+            .iter()
+            .map(|name| {
+                let path = w.0.join(format!("cls/p/{name}.class"));
+                let class = fs::read(&path).unwrap();
+                let mut newer = class.clone();
+                newer[7] = 99;
+                fs::write(&path, newer).unwrap();
+                (path, class)
+            })
+            .collect();
+        let files: Vec<_> = (0..texts.len()).map(|i| format!("F{i}.java")).collect();
+        for (file, text) in files.iter().zip(texts) {
+            fs::write(w.0.join(file), text).unwrap();
+        }
+        for options in [&["-d", "out"][..], &["-d", "out", "-XDrawDiagnostics"]] {
+            let compile = |mut compiler: std::process::Command| {
+                compiler.current_dir(&w.0).args(options).args(["-cp", "cls"]);
+                let out = compiler.args(&files).output().unwrap();
+                (out.status.code(), String::from_utf8(out.stderr).unwrap())
+            };
+            let reference = compile(jdk("javac"));
+            assert_eq!(reference.0, Some(1), "{unusable:?}: {texts:?}");
+            assert_eq!(compile(ravac()), reference, "{unusable:?}: {texts:?}");
+        }
+        for (path, class) in classes {
+            fs::write(path, class).unwrap();
+        }
+    }
+}
+
 /// A directory that cannot be listed is unknown, not empty, so the class in the next root may be the
 /// wrong one.
 #[test]

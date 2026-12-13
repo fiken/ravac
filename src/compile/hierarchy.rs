@@ -239,7 +239,12 @@ pub(crate) fn check_inheritance(
             }
             pending.push((class, true, source));
             for dependency in inheritance_dependencies(class) {
+                // javac completes the class that declares a member class first.
+                let declaring = class.enclosing.as_ref() == Some(dependency);
                 if finished.contains(dependency.as_str()) {
+                    if declaring && classes.is_bad_class(dependency) {
+                        break;
+                    }
                     continue;
                 }
                 if let Some(base) = classes.find(dependency)? {
@@ -250,6 +255,14 @@ pub(crate) fn check_inheritance(
                         let (file, _) = locations[source.name.as_str()];
                         let offset = missing_super_site(source, dependency, classes)?;
                         missing_supers.push((file, offset, BodyError::BadClass(dependency.clone())));
+                    }
+                    // javac gives a class it cannot load no supertypes.
+                    if classes.is_bad_class(dependency) {
+                        finished.insert(dependency.as_str());
+                        if declaring {
+                            break;
+                        }
+                        continue;
                     }
                     let source = if locations.contains_key(base.name.as_str()) {
                         base
