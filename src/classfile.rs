@@ -343,7 +343,6 @@ impl Code {
             self.unreachable = true;
         }
         self.dead = expression.dead || self.dead && branch_free;
-        self.landing.1.clear();
         for (attrs, batch) in self
             .type_annotations
             .iter_mut()

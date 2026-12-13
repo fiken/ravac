@@ -1425,3 +1425,44 @@ public class Main {
         &["both", "nulls", "boxed", "guarded", "nested", "labelled", "m"],
     );
 }
+
+#[test]
+fn dropped_constant_conditions_keep_the_jumps_pending_before_them() {
+    compare_methods(
+        "dropped-condition-jumps",
+        r#"package demo;
+public class Main {
+    static final int K = 3;
+    static final boolean ON = true;
+    static final String S = "a";
+    static boolean t(boolean z) { return z; }
+    static int loop(boolean z) { int h = 0; if (z ? t(z) : (K == 3)) { while (h < 20) h++; } return h; }
+    static long guarded(int a, boolean z) {
+        long h = 17;
+        if (z ? t(z) : K == 3) { try { h += a; } catch (RuntimeException e) { h--; } }
+        return h;
+    }
+    static int string(boolean z) { int h = 0; if (z ? t(z) : S == "a") { do { h += 2; } while (h < 5); } return h; }
+    static int chained(boolean z) {
+        int h = 0;
+        for (int i = 0; (t(z) ? t(!z) : !(K == 3)) ? ON : K != 4; i++) { while (h < 20) h++; if (i > 1) break; }
+        return h;
+    }
+    static int inner(boolean z) { int h = 0; if (t(z) ? S == "a" : K != 3 ? !(K != 3) : 3 == K) { while (h < 20) h++; } return h; }
+    static int folded(boolean z) { int h = 0; if (t(z) ? t(!z) : !(K != 3 ? false : !ON)) { while (h < 20) h++; } return h; }
+    static int either(boolean z) {
+        int h = 0;
+        while (t(z) || (z ? K == 3 || z : K != 4)) { for (;;) { if (++h > 2) break; } if (h > 1) break; }
+        return h;
+    }
+    public static void main(String[] args) {
+        for (boolean z : new boolean[] {true, false}) {
+            System.out.println(loop(z) + " " + guarded(1, z) + " " + string(z) + " " + chained(z));
+            System.out.println(inner(z) + " " + folded(z) + " " + either(z));
+        }
+    }
+}
+"#,
+        &["loop", "guarded", "string", "chained", "inner", "folded"],
+    );
+}

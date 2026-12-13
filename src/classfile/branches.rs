@@ -374,11 +374,16 @@ impl Code {
         self.fixed.retain(|&pc| pc <= start);
         self.resolved.retain(|&pc| pc < start);
         self.dead_jumps.retain(|&pc| pc < start);
+        let displaced = self.landing.0 > start;
         for landing in [&mut self.landing, &mut self.previous_landing] {
             if landing.0 > start {
                 *landing = (start, vec![]);
             }
             landing.1.retain(|&pc| pc < start);
+        }
+        // Landings in the removed code displaced the branches that are pending here again.
+        if displaced {
+            self.landing.1 = self.branches_to(start);
         }
         if self
             .constant_push
@@ -772,11 +777,11 @@ impl Code {
         self.resolved.retain(|&pc| pc < jump);
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
-        // Branches that landed before the goto are pending again. Others at the goto are unknown.
-        let known = !self.frames.contains_key(&jump) || self.previous_landing.0 == jump;
+        // Branches that landed before the goto are pending again.
         let mut landed = match std::mem::take(&mut self.previous_landing) {
             (at, landed) if at == jump => landed,
-            _ => vec![],
+            _ if self.landing.0 == jump => vec![],
+            _ => self.branches_to(jump),
         };
         if self.landing.0 == jump {
             landed.append(&mut self.landing.1);
@@ -795,8 +800,7 @@ impl Code {
         self.landing = (jump, landed);
         // javac adopts the branches without emitting a goto after dead code, so a goto before
         // them is the last instruction when they resolve.
-        if known
-            && let Some(moved) = moved
+        if let Some(moved) = moved
             && let Some(&before) = moved
                 .iter()
                 .find(|&&pc| pc + 3 == jump && self.bytes[pc] == 0xa7)
@@ -804,6 +808,27 @@ impl Code {
             self.elide_goto(before);
         }
         true
+    }
+
+    /// Branches to `target`, the end of the code, when the landings there are no longer known.
+    fn branches_to(&mut self, target: usize) -> Vec<usize> {
+        if !self.frames.contains_key(&target) {
+            return vec![];
+        }
+        // Switch padding in a nested buffer counts from its origin.
+        let shift = if self.switches { self.origin % 4 } else { 0 };
+        let Some(ops) = instructions(&[&[0; 3][..shift], &self.bytes[..]].concat()) else {
+            // Keeps a goto to here, whose elision would retarget every branch.
+            if self.fixed.last() != Some(&target) {
+                self.fixed.push(target);
+            }
+            return vec![];
+        };
+        let near = ops.iter().filter(|op| op.target == Some(target + shift));
+        let distant = self.distant_jumps.iter().filter(|&&(_, to)| to == target);
+        near.map(|op| op.pc - shift)
+            .chain(distant.map(|&(from, _)| from))
+            .collect()
     }
 
     fn retarget(&mut self, branch: usize, target: usize) {
