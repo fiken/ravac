@@ -1105,7 +1105,7 @@ fn unusable_classes_are_reported_once_like_javac() {
     success(jdk("javac").current_dir(&w.0).args(["-d", "cls"]).args(sources));
     let all = library.map(|(name, _)| name);
     let uses = "class T2 { void f(p.E e) { e.name(); } void g(p.E e) { e.name(); } }";
-    let programs: [(&[&str], &[&str]); 13] = [
+    let programs: [(&[&str], &[&str]); 14] = [
         (&all, &["class T1 extends p.B {}"]),
         (&all, &["class T1 extends p.C { T1(int i) { super(); } }"]),
         (&all, &["class T1 implements p.K {}"]),
@@ -1119,6 +1119,7 @@ fn unusable_classes_are_reported_once_like_javac() {
         (&["I", "D"], &["class T1 extends p.D {}"]),
         (&["A", "E"], &["class T1 extends p.B {}", uses]),
         (&["A"], &["class T1 { void f() { p.U.b.run(); } }", "class T2<X extends p.C> {}"]),
+        (&["E"], &["class T1 { void f() { switch (p.U.e()) { case X: } } }"]),
     ];
     for (unusable, texts) in programs {
         let classes: Vec<_> = unusable

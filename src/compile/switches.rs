@@ -623,6 +623,8 @@ impl Context<'_, '_> {
                 .map(|(group, name)| (ordinals[name.as_str()], *group))
                 .collect());
         }
+        // A selector with an error has no map yet.
+        self.enum_map_field(owner)?;
         Ok(self
             .classes
             .synthetic_helpers
