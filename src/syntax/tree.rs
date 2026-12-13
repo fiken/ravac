@@ -61,6 +61,10 @@ pub struct Anonymous {
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
     pub in_lambda: bool,
+    /// Whether the class was compiled where it is created, with its member classes.
+    pub compiled: std::cell::Cell<bool>,
+    /// The variables in scope where creating the class failed, for its member classes.
+    pub failed_bindings: std::cell::Cell<Option<Vec<Capture>>>,
     /// Annotations on the superclass's leaf type. javac places them on the enclosing method's `new`
     /// instruction with the anonymous class's inner-type path.
     pub new_annotations: Vec<Annotation>,

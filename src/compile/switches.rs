@@ -223,9 +223,7 @@ impl Context<'_, '_> {
     pub(super) fn guard_reference(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         if let Some(start) = self.guard_locals
             && self
-                .locals
-                .iter()
-                .rposition(|(n, _)| n == name)
+                .local_index(name)
                 .is_some_and(|i| i < start)
         {
             self.remember_capture(name, offset.map(|p| (p, CaptureKind::Guard)).into_iter())?;
@@ -243,9 +241,7 @@ impl Context<'_, '_> {
         };
         if matches!(target, Expr::Name(..))
             && self
-                .locals
-                .iter()
-                .rposition(|(n, _)| n == name)
+                .local_index(name)
                 .is_some_and(|i| i >= start)
         {
             return Ok(());
@@ -1120,9 +1116,10 @@ impl Context<'_, '_> {
                     known = Some((constant, name));
                 } else if let Expr::Name(name, _) = expr
                     && enum_selector.is_none()
-                    && self.finals.unassigned.contains(name)
+                    && let key = self.local_key(name)
+                    && self.finals.unassigned.contains(&*key)
                     && let Some((_, ty)) = self.slot(name)
-                    && let Some(value) = self.local_constants.get(name)
+                    && let Some(value) = self.local_constants.get(&*key)
                 {
                     // An enclosing switch's local is a constant that Flow finds unassigned.
                     known = Some((Constant::from_field(value, &ty), name));

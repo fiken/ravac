@@ -211,6 +211,7 @@ impl<'a> Context<'a, '_> {
             }
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
+                    let name = &*self.local_key(name);
                     if self.erroneous_local(name) {
                         return Ok(None);
                     }
@@ -341,7 +342,7 @@ impl<'a> Context<'a, '_> {
             Expr::Unary(UnaryOp::Neg, value, _) => matches!(**value, Expr::Int(_) | Expr::Long(_)),
             Expr::Name(name, _) => {
                 self.slot(name).is_some()
-                    && (self.final_locals.contains_key(name)
+                    && (self.final_locals.contains_key(&*self.local_key(name))
                         || self.method.final_params.contains(name))
             }
             _ => false,

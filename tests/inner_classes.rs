@@ -553,6 +553,198 @@ class Main {
 }
 
 #[test]
+fn lambdas_in_class_bodies_read_constant_locals_without_capturing_them() {
+    common::compare_class_files(
+        "lambda-constant-capture",
+        &[(
+            "Main.java",
+            r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static class B { String q() { return "B"; } }
+    static String run(Object z) {
+        final int i = 4; final byte b = 5; final long l = 6L; final String s = "s";
+        class Local { String read() { return i + s + z; } }
+        return new B() {
+            Supplier<String> field = () -> "" + i + b;
+            String q() {
+                Supplier<String> nested = () -> {
+                    Supplier<String> inner = () -> l + s + z;
+                    return inner.get() + i;
+                };
+                return field.get() + nested.get();
+            }
+        }.q() + new B() {
+            String q() {
+                Supplier<String> created = () -> new Local().read() + b;
+                return created.get();
+            }
+        }.q();
+    }
+    public static void main(String[] args) { System.out.println(run("z")); }
+}
+"#,
+        )],
+        &["demo.Main$1", "demo.Main$1Local"],
+    );
+}
+
+#[test]
+fn static_contexts_in_class_bodies_cannot_read_enclosing_locals() {
+    for (name, body) in [
+        ("member", "static class M { class N { Object h = z; } }"),
+        ("method", "class M { static Object g() { return new Object() { Object h = z; }; } }"),
+        ("local", "class M { static Object g() { class K { Object h = z; } return new K(); } }"),
+        ("field", "static Object f = new Object() { Object h = z; };"),
+        ("initializer", "static { new Object() { Object h = z; }; }"),
+        ("lambda", "class M { static Runnable r = () -> System.out.println(z); }"),
+        ("local-class", "class M { static Object g() { return new L(); } }"),
+    ] {
+        let source = format!(
+            "package demo; class Main {{ Object run(Object z) {{ class L {{ Object q() {{ return z; }} }}
+                return new Object() {{ {body} }};
+            }} }}"
+        );
+        let errors = common::compare_diagnostics(
+            &format!("static-context-{name}"),
+            &[("Main.java", &source)],
+            &[],
+        );
+        assert!(errors.contains("1 error"), "{errors}");
+    }
+}
+
+#[test]
+fn lambdas_capture_the_variable_a_created_class_reads() {
+    let output = common::compare_program(
+        "lambda-own-local",
+        r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static class B { String q() { return "B"; } }
+    static String run(Object w) {
+        class Local { String read() { return "" + w; } }
+        return new B() {
+            String q() {
+                int w = 5;
+                Supplier<String> anonymous = () -> new Local() { }.read();
+                return anonymous.get() + w;
+            }
+        }.q();
+    }
+    static class Text { String text; Text(String text) { this.text = text; } }
+    static <T> T get(Supplier<T> value) { return value.get(); }
+    static String nested(Object w) {
+        class Local { String read() { return "" + w; } }
+        class Sub extends Text {
+            Sub(Object w) { super(Main.<Supplier<String>>get(() -> () -> new Local().read()).get() + w); }
+        }
+        return new Sub("own").text;
+    }
+    public static void main(String[] args) { System.out.println(run("w") + nested("n")); }
+}
+"#,
+    );
+    assert_eq!(output, b"w5nown\n");
+}
+
+#[test]
+fn members_in_local_records_keep_captures_when_another_class_has_errors() {
+    for (name, kind) in [
+        ("record", "record R()"),
+        ("enum", "enum R"),
+        ("interface", "interface R"),
+    ] {
+        let start = if name == "enum" { "A;" } else { "" };
+        let modifier = if name == "interface" { "default" } else { "" };
+        let source = format!(
+            "package demo; class Main {{ void run() {{ {kind} {{ {start}
+                {modifier} Object go(String y) {{ return new Object() {{ class M {{ Object o = y; }} }}; }}
+            }} }} }}"
+        );
+        let errors = common::compare_diagnostics(
+            &format!("static-local-member-{name}"),
+            &[("Main.java", &source), ("Bad.java", "class Bad { int i = \"\"; }")],
+            &[],
+        );
+        assert!(errors.contains("1 error"), "{errors}");
+    }
+    common::compare_diagnostics(
+        "member-of-erroneous-anonymous",
+        &[(
+            "Main.java",
+            "package demo; class Main { Object run(String y) {
+                return new Object(1) { class M { Object o = y; int i = y; } };
+            } }",
+        )],
+        &[],
+    );
+}
+
+#[test]
+fn effective_finality_follows_the_variable_in_lambdas() {
+    let source = |body: &str| {
+        format!(
+            r#"package demo;
+import java.util.function.Supplier;
+public class Main {{
+    static String run(String w) {{
+        class User {{
+            String go() {{
+                Supplier<String> s = () -> {{ {body} }};
+                return s.get();
+            }}
+        }}
+        return new User().go();
+    }}
+    public static void main(String[] args) {{ System.out.println(run("w")); }}
+}}
+"#
+        )
+    };
+    for (name, body, expected) in [
+        ("block", "String r = w; { int w = 0; w++; r += w; } return r + w;", "w1w\n"),
+        ("loop", "String r = \"\"; for (int w = 0; w < 3; w++) r += w; return r + w;", "012w\n"),
+        (
+            "nested",
+            "{ int w = 0; w++; } Supplier<String> t = () -> w; return t.get();",
+            "w\n",
+        ),
+    ] {
+        let output = common::compare_program(&format!("own-variable-{name}"), &source(body));
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+    }
+    let workspace = Workspace::new("own-variable-names");
+    let file = workspace.0.join("Main.java");
+    fs::write(&file, source("String r = w; { int w = 0; w++; r += w; } return r + w;")).unwrap();
+    let variables = |mut compiler: std::process::Command, out: &str| {
+        let out = workspace.0.join(out);
+        success(compiler.args(["-g", "-d"]).arg(&out).arg(&file));
+        let output = success(
+            jdk("javap")
+                .args(["-p", "-l", "-cp"])
+                .arg(&out)
+                .arg("demo.Main$1User"),
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let reference = variables(jdk("javac"), "reference");
+    assert_eq!(variables(ravac(), "ours"), reference);
+    for (name, body) in [
+        ("own", "String r = w; { int w = 0; w++; Supplier<Object> t = () -> w; } return r + w;"),
+        ("outer", "{ int w = 0; w++; } w = \"\"; return w;"),
+        ("nested", "Supplier<String> t = () -> { w = \"\"; return w; }; return t.get();"),
+    ] {
+        let errors = common::compare_diagnostics(
+            &format!("own-variable-error-{name}"),
+            &[("Main.java", &source(body))],
+            &[],
+        );
+        assert!(errors.contains("cant.ref.non.effectively.final.var"), "{errors}");
+    }
+}
+
+#[test]
 fn pattern_bindings_in_class_bodies_hide_the_enclosing_locals_they_shadow() {
     let workspace = Workspace::new("inner-binding-shadows-capture");
     let file = workspace.0.join("Main.java");

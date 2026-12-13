@@ -506,11 +506,16 @@ impl<'c, 'd> Bodies<'c, 'd> {
             let path = &inputs[file];
             // An anonymous class whose creation failed has not compiled its members.
             let host = classes.local_hosts.get(class.name.as_str());
-            let failed = !(diagnostics.is_empty() && errors.is_empty())
-                && host
-                    .and_then(|host| classes.source_class(host)?.anonymous.as_ref())
-                    .is_some_and(|host| host.bindings.get().is_none());
-            if class.anonymous.is_some() || host.is_some() && !failed {
+            let failed = host
+                .filter(|_| !(diagnostics.is_empty() && errors.is_empty()))
+                .and_then(|host| classes.source_class(host)?.anonymous.as_ref())
+                .filter(|host| !host.compiled.get());
+            if let Some(host) = failed
+                && let Some(bindings) = host.failed_bindings.take()
+            {
+                let _ = host.bindings.set(bindings);
+            }
+            if class.anonymous.is_some() || host.is_some() && failed.is_none() {
                 settle!(file, before);
                 continue;
             }
@@ -1179,8 +1184,8 @@ fn group_ends(units: &[Class], sequence: &[usize], classes: &Classes) -> Vec<Opt
 }
 
 /// Compile classes nested inside anonymous or local classes immediately after the class whose
-/// method contains them. Only then is it known whether their enclosing classes have an enclosing
-/// instance.
+/// method contains them, which can be a static local class. Only then is it known whether their
+/// enclosing classes have an enclosing instance or failed to compile.
 fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
     let index: HashMap<_, _> = units
         .iter()
@@ -1191,11 +1196,12 @@ fn hosts_first(units: &[Class], order: Vec<usize>) -> Vec<usize> {
         let mut inside = false;
         loop {
             let class = &units[i];
-            if class.anonymous.is_some() || class.local.is_some() {
-                inside = true;
-            } else if inside {
+            let local = class.anonymous.is_some() || class.local.is_some();
+            let separate = class.anonymous.is_none() && class.flags & crate::syntax::STATIC != 0;
+            if inside && (!local || separate) {
                 return Some(i);
             }
+            inside |= local;
             i = *index.get(class.enclosing.as_deref()?)?;
         }
     };

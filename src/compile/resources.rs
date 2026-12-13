@@ -125,7 +125,7 @@ impl Cleanup {
 impl Context<'_, '_> {
     pub(super) fn is_resource_variable(&self, name: &str) -> Result<bool> {
         if self.slot(name).is_some() {
-            return Ok(self.resource_uses.contains_key(name));
+            return Ok(self.resource_uses.contains_key(&*self.local_key(name)));
         }
         Ok(self
             .lexical_field(name)?
@@ -729,7 +729,7 @@ impl Context<'_, '_> {
     fn existing_resource(&mut self, init: &Expr) -> Result<Option<Type>> {
         let (receiver, name) = match init {
             Expr::Name(name, _) if self.slot(name).is_some() => {
-                let unassigned = self.finals.unassigned.contains(name);
+                let unassigned = self.finals.unassigned.contains(&*self.local_key(name));
                 let ty = self.expr(init)?;
                 if self.discard_failed_value(init, &ty) {
                     return Ok(None);

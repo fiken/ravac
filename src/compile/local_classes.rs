@@ -34,7 +34,7 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         if local.bindings.get().is_none() {
-            let (_, used) = free_variables(self.classes, class, self.visible_variables()?)?;
+            let (_, used) = free_variables(self.classes, class, &self.visible_variables()?, vec![])?;
             let mut bindings = Vec::new();
             for (variable, ty) in used {
                 let name = variable_name(&variable);
@@ -53,12 +53,18 @@ impl<'a> Context<'a, '_> {
                 .set(bindings)
                 .map_err(|_| "duplicate local class declaration")?;
             self.copy_captures(class)?;
+            let visible = self.visible_locals();
             let constants = self
                 .locals
                 .iter()
-                .filter(|(n, _)| self.local_constants.contains_key(n))
-                .map(|(n, ty)| {
-                    let mut field = self.capture_binding(n, ty, n.clone(), String::new()).field;
+                .enumerate()
+                .filter(|(_, (n, _))| self.local_constants.contains_key(n))
+                .map(|(i, (n, ty))| (i, variable_name(n), ty))
+                .filter(|(i, name, _)| visible.get(name) == Some(i))
+                .map(|(i, name, ty)| {
+                    let field = name.to_owned();
+                    let binding = self.capture_binding(Some(i), name, ty, field, String::new());
+                    let mut field = binding.field;
                     field.flags = FINAL | STATIC;
                     field
                 })
@@ -84,6 +90,9 @@ impl<'a> Context<'a, '_> {
     /// anonymous class.
     pub(super) fn compile_group(&mut self, host: &Class) -> Result<Option<ClassOutput>> {
         let mut anonymous = None;
+        if let Some(anon) = &host.anonymous {
+            anon.compiled.set(true);
+        }
         let group = &self.classes.local_groups[host.name.as_str()];
         let mut ends = Vec::with_capacity(group.len());
         let base = self.diagnostics.as_ref().map_or(0, |d| d.len());
@@ -136,6 +145,7 @@ impl<'a> Context<'a, '_> {
                 && member.anonymous.is_none()
                 && member.flags & (STATIC | INTERFACE) == 0
                 && self.local_owner_is(member, &local.name)?
+                && (self.classes.compiler_level < 24 || !self.crosses_static(member, local)?)
             {
                 pending.push(member);
             }
@@ -154,39 +164,55 @@ impl<'a> Context<'a, '_> {
         // has not yet reached.
         let order = first_uses(self.classes, local)?;
         pending.sort_by_key(|m| order.get_index_of(&m.name));
+        let visible = bindings
+            .iter()
+            .filter(|b| b.field.constant.get().is_none())
+            .map(|b| (b.local.as_str(), declaring_class(&b.variable)))
+            .collect();
         for member in pending {
-            let mut visible = HashMap::default();
-            for b in bindings.iter().filter(|b| b.field.constant.get().is_none()) {
-                if !self.hidden_by_field(member, local, &b.local)? {
-                    visible.insert(b.local.clone(), b.variable.clone());
+            let around = self.classes_around(member, local)?;
+            let (_, used) = free_variables(self.classes, member, &visible, around.clone())?;
+            let mut copies = vec![];
+            for b in used.keys().filter_map(|v| bindings.iter().find(|b| b.variable == *v)) {
+                let mut copy = b.inner();
+                copy.field.name = format!("val${}", variable_name(&b.variable));
+                for scope in &around {
+                    if self.classes.find_field(scope, &b.local)?.is_some() {
+                        copy.local.clone_from(&b.variable);
+                    }
                 }
+                copies.push(copy);
             }
-            let (_, used) = free_variables(self.classes, member, visible)?;
-            let mut copies: Vec<_> = used
-                .keys()
-                .filter_map(|v| bindings.iter().find(|b| b.variable == *v))
-                .map(|b| {
-                    let mut copy = b.inner();
-                    copy.field.name = format!("val${}", variable_name(&b.variable));
-                    copy
-                })
-                .collect();
             name_capture_fields(&mut copies);
             let _ = member.copied_captures.set(copies);
         }
         Ok(())
     }
 
-    /// Whether a class from the one enclosing `member` out to `local` has a field `name`.
-    fn hidden_by_field(&self, member: &Class, local: &Class, name: &str) -> Result<bool> {
+    /// The classes from the one enclosing `member` out to `local`.
+    fn classes_around(&self, member: &Class, local: &Class) -> Result<Vec<&'a Class>> {
+        let mut around: Vec<&'a Class> = vec![];
         let mut scope = member;
         while scope.name != local.name
             && let Some(outer) = scope.enclosing.as_deref()
         {
             scope = self.classes.get(outer)?;
-            if self.classes.find_field(scope, name)?.is_some() {
+            around.push(self.classes.get(outer)?);
+        }
+        Ok(around)
+    }
+
+    /// Whether a static class encloses `member` within `local`.
+    fn crosses_static(&self, member: &Class, local: &Class) -> Result<bool> {
+        let mut scope = member;
+        while scope.name != local.name {
+            if scope.flags & (STATIC | INTERFACE) != 0 {
                 return Ok(true);
             }
+            let Some(outer) = scope.enclosing.as_deref() else {
+                break;
+            };
+            scope = self.classes.get(outer)?;
         }
         Ok(false)
     }
@@ -251,7 +277,7 @@ impl<'a> Context<'a, '_> {
 
     /// The variable a name means in this method, if a local variable.
     pub(super) fn variable(&self, name: &str) -> Result<Option<String>> {
-        if let Some(index) = self.locals.iter().rposition(|(n, _)| n == name) {
+        if let Some(index) = self.local_index(name) {
             let captured = self.captured_variables.get(&index).cloned();
             return Ok(Some(
                 captured.unwrap_or_else(|| format!("{name}@{}", self.class.name)),
@@ -268,20 +294,44 @@ impl<'a> Context<'a, '_> {
         Ok(if same { name } else { &capture.variable })
     }
 
-    /// Names that mean local variables in a class declared here, with the variables. javac 21's
+    /// The innermost local of each name, by index in `locals`.
+    pub(super) fn visible_locals(&self) -> HashMap<&str, usize> {
+        let mut visible: HashMap<_, _> = self
+            .locals
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| (name.as_str(), i))
+            .filter(|(name, _)| *name != "this" && !name.starts_with('<') && !name.contains('@'))
+            .collect();
+        for (name, &index) in &self.captured_names {
+            visible.entry(name).or_insert(index);
+        }
+        visible
+    }
+
+    /// The variables that a class declared here captures from this class. javac 21's
     /// `Lower.freevars` has only those of the declaring method.
-    pub(super) fn visible_variables(&self) -> Result<HashMap<String, String>> {
-        let modern = self.classes.compiler_level >= 24;
-        let captured = self.class.local_captures().filter(|_| modern);
-        let names = self.locals.iter().map(|(n, _)| n.as_str());
+    pub(super) fn capturable(&self) -> impl Iterator<Item = &'a Capture> {
+        let is_static =
+            self.lexical_method.flags & STATIC != 0 || self.initializer_static == Some(true);
+        let modern = self.classes.compiler_level >= 24 && !is_static;
+        let captured = self.class.local_captures();
+        captured.filter(move |_| modern)
+    }
+
+    /// Names that mean local variables in a class declared here, with the classes whose methods
+    /// declare them.
+    pub(super) fn visible_variables(&self) -> Result<HashMap<&str, &str>> {
         let mut visible = HashMap::default();
-        for name in names.chain(captured.map(|c| c.local.as_str())) {
-            if name != "this"
-                && !name.starts_with('<')
-                && !name.contains('@')
-                && let Some(variable) = self.variable(name)?
+        for (name, index) in self.visible_locals() {
+            let captured = self.captured_variables.get(&index);
+            visible.insert(name, captured.map_or(self.class.name.as_str(), |v| declaring_class(v)));
+        }
+        for name in self.capturable().map(|c| c.local.as_str()) {
+            if !visible.contains_key(name)
+                && let Some(capture) = self.lexical_field(name)?.and_then(|f| f.capture)
             {
-                visible.insert(name.to_owned(), variable);
+                visible.insert(name, declaring_class(&capture.variable));
             }
         }
         Ok(visible)
@@ -300,7 +350,7 @@ impl<'a> Context<'a, '_> {
             binding.field.name = field;
             return Ok(binding);
         }
-        Ok(self.capture_binding(&local, ty, field, variable))
+        Ok(self.capture_binding(self.local_index(&local), &local, ty, field, variable))
     }
 
     /// The innermost enclosing class that captures `variable`.
@@ -309,18 +359,27 @@ impl<'a> Context<'a, '_> {
         variable: &str,
     ) -> Result<Option<(&'a Class, &'a Capture)>> {
         let mut scope = Some(self.class);
+        let mut unused = None;
         while let Some(class) = scope {
             let copied = class.copied_captures.get();
             let mut captures = class.bindings().into_iter().chain(copied).flatten();
             if let Some(capture) = captures.find(|c| c.variable == variable) {
-                return Ok(Some((class, capture)));
+                // javac 25 reads a variable that an anonymous class does not capture itself from
+                // a class around it.
+                if self.classes.compiler_level < 24
+                    || class.anonymous.is_none()
+                    || capture.used.get()
+                {
+                    return Ok(Some((class, capture)));
+                }
+                unused = unused.or(Some((class, capture)));
             }
             scope = match class.enclosing.as_deref() {
                 Some(outer) => Some(self.classes.get(outer)?),
                 None => None,
             };
         }
-        Ok(None)
+        Ok(unused)
     }
 
     pub(super) fn load_captured(&mut self, capture: &Capture) -> Result<()> {
@@ -329,10 +388,18 @@ impl<'a> Context<'a, '_> {
                 return self.code.load(slot, &ty);
             }
         }
-        let (scope, capture) = self
-            .enclosing_capture(&capture.variable)?
-            .ok_or("missing enclosing variable")?;
-        capture.used.set(true);
+        // Creating a class in a static context it cannot reach is an error reported earlier.
+        let reported = self.diagnostic_count() + self.classes.plain_attr.borrow().len() > 0;
+        let Some((scope, capture)) = self.enclosing_capture(&capture.variable)? else {
+            if reported {
+                self.code.default_value(&capture.field.ty);
+                return Ok(());
+            }
+            return Err("missing enclosing variable".into());
+        };
+        if !self.probing_types {
+            capture.used.set(true);
+        }
         // javac 25's Lower reads the constructor's own proxy parameter.
         if scope.name == self.class.name
             && (self.before_super || self.classes.compiler_level >= 24)
@@ -340,7 +407,13 @@ impl<'a> Context<'a, '_> {
         {
             return self.code.load(slot, &ty);
         }
-        self.load_lexical_this(scope)?;
+        if !self.try_load_lexical_this(scope, None)? {
+            if reported {
+                self.code.default_value(&capture.field.ty);
+                return Ok(());
+            }
+            return Err(format!("{} needs an enclosing instance", scope.name));
+        }
         let field = &capture.field;
         let index = self
             .pool
@@ -353,6 +426,11 @@ impl<'a> Context<'a, '_> {
 /// The name in a `Capture::variable`.
 pub(super) fn variable_name(variable: &str) -> &str {
     variable.split_once('@').map_or(variable, |(name, _)| name)
+}
+
+/// The class whose method declares the variable in a `Capture::variable`.
+pub(super) fn declaring_class(variable: &str) -> &str {
+    variable.split_once('@').map_or("", |(_, class)| class)
 }
 
 /// javac's `Lower.freevarDefs` numbers fields for different variables of the same name, from the
@@ -373,13 +451,16 @@ pub(super) fn name_capture_fields(captures: &mut [Capture]) {
 }
 
 /// Captured locals in javac's `FreeVarCollector` order. Inherited captures in reverse, then first
-/// occurrence in the body. Also returns the number inherited.
+/// occurrence in the body. Also returns the number inherited. Fields of the classes `around` hide
+/// variables.
 pub(super) fn free_variables<'a>(
     classes: &'a Classes<'a>,
     class: &'a Class,
-    visible: HashMap<String, String>,
+    visible: &HashMap<&str, &str>,
+    around: Vec<&'a Class>,
 ) -> Result<(usize, FreeVariables)> {
     let mut free = FreeNames::new(classes, class, visible);
+    free.scopes = around;
     if let Some(parent) = &class.parent {
         free.constructor(parent)?;
     }
@@ -396,13 +477,27 @@ pub(super) fn lambda_reads<'a>(
     classes: &'a Classes<'a>,
     class: &'a Class,
     lambda: &Lambda,
-    names: HashSet<&str>,
-) -> Result<FreeVariables> {
-    let visible = names.into_iter().map(|n| (n.into(), n.into())).collect();
-    let mut free = FreeNames::new(classes, class, visible);
+    names: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>> {
+    let names = names.map(|n| (n, "")).collect();
+    let mut free = FreeNames::new(classes, class, &names);
     free.in_lambda = true;
     free.lambda(lambda)?;
-    Ok(free.used)
+    Ok(free.used.into_keys().collect())
+}
+
+/// The names that a lambda in `class` declares, also in the classes in its body.
+pub(super) fn lambda_declares<'a>(
+    classes: &'a Classes<'a>,
+    class: &'a Class,
+    lambda: &Lambda,
+) -> Result<HashSet<String>> {
+    let visible = Default::default();
+    let mut free = FreeNames::new(classes, class, &visible);
+    free.in_lambda = true;
+    free.declared = Some(Default::default());
+    free.lambda(lambda)?;
+    Ok(free.declared.unwrap_or_default())
 }
 
 /// The classes in `class` in the order `Lower` first needs their free variables.
@@ -410,43 +505,74 @@ fn first_uses<'a>(
     classes: &'a Classes<'a>,
     class: &'a Class,
 ) -> Result<indexmap::IndexSet<String>> {
-    let mut free = FreeNames::new(classes, class, Default::default());
+    let visible = Default::default();
+    let mut free = FreeNames::new(classes, class, &visible);
     free.class(class)?;
     Ok(free.reached)
 }
 
-struct FreeNames<'a> {
+struct FreeNames<'a, 'v> {
     classes: &'a Classes<'a>,
     root: &'a Class,
-    /// Names of local variables in scope, with the variables they mean.
-    visible: HashMap<String, String>,
+    /// Names of local variables in scope, with the classes whose methods declare them.
+    visible: &'v HashMap<&'v str, &'v str>,
     hidden: Vec<String>,
+    /// The classes around the current position, whose fields hide variables.
+    scopes: Vec<&'a Class>,
+    declared: Option<HashSet<String>>,
     used: FreeVariables,
     reached: indexmap::IndexSet<String>,
     in_lambda: bool,
 }
 
-impl<'a> FreeNames<'a> {
-    fn new(classes: &'a Classes<'a>, root: &'a Class, visible: HashMap<String, String>) -> Self {
+impl<'a, 'v> FreeNames<'a, 'v> {
+    fn new(
+        classes: &'a Classes<'a>,
+        root: &'a Class,
+        visible: &'v HashMap<&'v str, &'v str>,
+    ) -> Self {
         Self {
             classes,
             root,
             visible,
             hidden: vec![],
+            scopes: vec![],
+            declared: None,
             used: Default::default(),
             reached: Default::default(),
             in_lambda: false,
         }
     }
-    fn name(&mut self, n: &str) {
-        if let Some(variable) = self.visible.get(n)
-            && !self.used.contains_key(variable)
-            && !self.hidden.iter().any(|h| h == n)
-        {
-            self.used.insert(variable.clone(), None);
+    fn name(&mut self, n: &str) -> Result<()> {
+        let Some(&class) = self.visible.get(n) else {
+            return Ok(());
+        };
+        let variable = match class {
+            "" => n.to_owned(),
+            _ => format!("{n}@{class}"),
+        };
+        if self.used.contains_key(&variable) || self.hidden.iter().any(|h| h == n) {
+            return Ok(());
         }
+        for scope in &self.scopes {
+            if self.classes.find_field(scope, n)?.is_some() {
+                return Ok(());
+            }
+        }
+        self.used.insert(variable, None);
+        Ok(())
+    }
+    fn hide(&mut self, name: &str) {
+        if let Some(declared) = &mut self.declared {
+            declared.insert(name.to_owned());
+        }
+        self.hidden.push(name.to_owned());
     }
     fn constructor(&mut self, name: &str) -> Result<()> {
+        // `Lambda::names` has the classes a lambda creates.
+        if self.in_lambda {
+            return Ok(());
+        }
         let modern = self.classes.compiler_level >= 24;
         let class = match self.classes.local_groups.get(name).and_then(|g| g.last()) {
             Some(c) => Some(*c),
@@ -455,18 +581,9 @@ impl<'a> FreeNames<'a> {
             None => None,
         };
         if let Some(c) = class {
-            let sibling = c.enclosing == self.root.enclosing
-                && c.declaring_method() == self.root.declaring_method();
             for capture in c.local_captures().rev() {
                 let variable = &capture.variable;
-                if self.in_lambda {
-                    let mut keys = [variable, &capture.local].into_iter();
-                    if (sibling || modern)
-                        && let Some(key) = keys.find(|k| self.visible.contains_key(*k))
-                    {
-                        self.used.insert(key.clone(), None);
-                    }
-                } else if !self.declares(variable) && !self.used.contains_key(variable) {
+                if !self.declares(variable) && !self.used.contains_key(variable) {
                     let ty = capture.field.ty.clone();
                     self.used.insert(variable.clone(), Some(ty));
                 }
@@ -476,11 +593,10 @@ impl<'a> FreeNames<'a> {
     }
     /// Whether a method in `root` declares the variable.
     fn declares(&self, variable: &str) -> bool {
-        let owner = variable.split_once('@').map_or("", |(_, owner)| owner);
-        let inner = owner.strip_prefix(self.root.name.as_str());
+        let inner = declaring_class(variable).strip_prefix(self.root.name.as_str());
         inner.is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
     }
-    fn class(&mut self, c: &Class) -> Result<()> {
+    fn class(&mut self, c: &'a Class) -> Result<()> {
         let scope = self.hidden.len();
         self.reached.insert(c.name.clone());
         if let Some(parent) = &c.parent {
@@ -489,11 +605,7 @@ impl<'a> FreeNames<'a> {
                 self.reached.insert(parent.clone());
             }
         }
-        for name in self.visible.keys() {
-            if self.classes.find_field(c, name)?.is_some() {
-                self.hidden.push(name.clone());
-            }
-        }
+        self.scopes.push(c);
         // Members in source order, as in javac's tree before `Gen` moves initializers.
         enum Member<'c> {
             Field(&'c Expr),
@@ -539,13 +651,16 @@ impl<'a> FreeNames<'a> {
                         self.reached.insert(parent.clone());
                     }
                     let start = self.hidden.len();
-                    self.hidden.extend(m.params.iter().map(|(n, _)| n.clone()));
+                    for (name, _) in &m.params {
+                        self.hide(name);
+                    }
                     self.block(&m.body)?;
                     self.hidden.truncate(start);
                 }
                 Member::Class(member) => self.class(member)?,
             }
         }
+        self.scopes.pop();
         self.hidden.truncate(scope);
         Ok(())
     }
@@ -560,7 +675,7 @@ impl<'a> FreeNames<'a> {
             match &s.kind {
                 Stmt::LocalClass(n) => self.class(self.classes.get(n)?)?,
                 Stmt::Local(l, v) => {
-                    self.hidden.push(l.name.clone());
+                    self.hide(&l.name);
                     if let Some(v) = v {
                         self.expr(&v.expr)?;
                     }
@@ -641,7 +756,7 @@ impl<'a> FreeNames<'a> {
                 Stmt::Try(b, cs) => {
                     self.block(b)?;
                     for c in cs {
-                        self.hidden.push(c.name.clone());
+                        self.hide(&c.name);
                         self.block(&c.body)?;
                         self.hidden.pop();
                     }
@@ -653,13 +768,15 @@ impl<'a> FreeNames<'a> {
                 Stmt::Resource(l, e, b, _) => {
                     self.expr(e)?;
                     let n = self.hidden.len();
-                    self.hidden.extend(l.iter().map(|l| l.name.clone()));
+                    if let Some(l) = l {
+                        self.hide(&l.name);
+                    }
                     self.block(b)?;
                     self.hidden.truncate(n);
                 }
                 Stmt::ForEach(l, e, b) => {
                     self.expr(&e.expr)?;
-                    self.hidden.push(l.name.clone());
+                    self.hide(&l.name);
                     self.block(b)?;
                     self.hidden.pop();
                 }
@@ -679,7 +796,7 @@ impl<'a> FreeNames<'a> {
         let mut bindings = vec![];
         expr.collect_bindings(outcome, true, &mut bindings);
         for local in bindings {
-            if self.visible.contains_key(&local.name) {
+            if self.visible.contains_key(local.name.as_str()) {
                 self.hidden.push(local.name.clone());
             }
         }
@@ -707,7 +824,7 @@ impl<'a> FreeNames<'a> {
     }
     fn pattern(&mut self, p: &Pattern) {
         match p {
-            Pattern::Bind(l, _) => self.hidden.push(l.name.clone()),
+            Pattern::Bind(l, _) => self.hide(&l.name),
             Pattern::Record(record) => {
                 for p in &record.components {
                     self.pattern(p);
@@ -759,7 +876,9 @@ impl<'a> FreeNames<'a> {
     }
     fn lambda(&mut self, l: &Lambda) -> Result<()> {
         let n = self.hidden.len();
-        self.hidden.extend(l.params.iter().cloned());
+        for name in &l.params {
+            self.hide(name);
+        }
         match &l.body {
             LambdaBody::Value(v) => self.expr(&v.expr)?,
             LambdaBody::Block(b) => self.block(b)?,
@@ -771,8 +890,8 @@ impl<'a> FreeNames<'a> {
         match e {
             Expr::Name(n, _)
             | Expr::ScopedName(n, ..)
-            | Expr::StaticTypeVariable(n, _) => self.name(n),
-            Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n),
+            | Expr::StaticTypeVariable(n, _) => self.name(n)?,
+            Expr::TypeQualifier(Type::Variable(n, _), _) => self.name(n)?,
             Expr::Anonymous(n, args) => {
                 self.exprs(&args.values)?;
                 self.class(self.classes.get(n)?)?;
@@ -856,10 +975,15 @@ impl<'a> FreeNames<'a> {
                 }
                 self.expr(receiver)?;
             }
+            Expr::Matches(e, pattern, _) => {
+                self.expr(e)?;
+                let scope = self.hidden.len();
+                self.pattern(pattern);
+                self.hidden.truncate(scope);
+            }
             Expr::Unary(_, e, _)
             | Expr::Increment(e, ..)
             | Expr::Field(e, ..)
-            | Expr::Matches(e, ..)
             | Expr::InstanceOf(e, ..)
             | Expr::ReferenceCast(_, e, ..) => self.expr(e)?,
             Expr::Switch(s) => self.switch(s)?,

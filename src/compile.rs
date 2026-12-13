@@ -630,6 +630,9 @@ struct Context<'a, 'p> {
     before_super: bool,
     /// The variables a lambda body's captured parameters stand for, by index in `locals`.
     captured_variables: HashMap<usize, String>,
+    /// Names the lambda body also declares, with the parameter each means outside their scope. Such
+    /// a parameter is named after its variable, which keeps their flow state apart.
+    captured_names: HashMap<String, usize>,
     early_return: Option<usize>,
     lambda_receivers: references::ReceiverUses<'p>,
     failed_value_site: Option<usize>,
@@ -809,6 +812,7 @@ impl<'a, 'p> Context<'a, 'p> {
             in_initializer_block: false,
             before_super: false,
             captured_variables: Default::default(),
+            captured_names: Default::default(),
             early_return: None,
             lambda_receivers: Default::default(),
             failed_value_site: None,
@@ -1701,6 +1705,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if self.probing_types {
             return Ok(());
         }
+        let name = local_classes::variable_name(name);
         if error.requires_flow() {
             self.flow_errors += 1;
         }
@@ -1761,18 +1766,41 @@ impl<'a, 'p> Context<'a, 'p> {
                 && self.lambda_site.is_some())
     }
     fn slot(&self, name: &str) -> Option<(usize, Type)> {
-        let index = self.locals.iter().rposition(|(n, _)| n == name)?;
+        let index = self.local_index(name)?;
         Some((self.slot_at(index), self.locals[index].1.clone()))
+    }
+    fn local_index(&self, name: &str) -> Option<usize> {
+        let index = self.locals.iter().rposition(|(n, _)| n == name);
+        index.or_else(|| match name.contains('@') {
+            true => {
+                let mut captured = self.captured_variables.iter();
+                captured.find(|(_, v)| *v == name).map(|(index, _)| *index)
+            }
+            false => self.captured_names.get(name).copied(),
+        })
+    }
+    /// The name that holds the flow state of the local `name`.
+    fn local_key<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
+        if self.captured_variables.is_empty() {
+            return name.into();
+        }
+        match self.local_index(name).map(|index| &self.locals[index].0) {
+            Some(key) if key != name => key.clone().into(),
+            _ => name.into(),
+        }
     }
     /// The local a declaration of `name` would duplicate, not a variable that a lambda here
     /// captures from outside the class.
     fn own_local(&self, name: &str) -> Option<usize> {
-        let index = self.locals.iter().rposition(|(n, _)| n == name)?;
+        let index = self.local_index(name)?;
         let captured = self.captured_variables.get(&index);
-        let outside = captured
-            .and_then(|v| v.split_once('@'))
-            .is_some_and(|(_, class)| class != self.class.name);
+        let outside = captured.is_some_and(|v| self.outside_variable(v));
         (!outside).then_some(index)
+    }
+    /// Whether an enclosing class's method declares the variable.
+    fn outside_variable(&self, variable: &str) -> bool {
+        let class = variable.split_once('@').map(|(_, class)| class);
+        class.is_some_and(|class| class != self.class.name)
     }
     fn local_width(&self, index: usize) -> usize {
         let (name, ty) = &self.locals[index];
@@ -2175,7 +2203,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut errors = vec![];
         for value in values {
-            if !value.references_local(|name| probe.locals.iter().rev().any(|(n, _)| n == name)) {
+            if !value.references_local(|name| probe.local_index(name).is_some()) {
                 continue;
             }
             let constant = probe.constant(&value.expr).unwrap_or(None);
@@ -3293,9 +3321,7 @@ impl<'a, 'p> Context<'a, 'p> {
     /// Whether `ty` names a class that javac recovered as missing; members on it are erroneous.
     fn none_receiver(&self, expr: &Expr) -> bool {
         matches!(expr, Expr::Name(name, _) if self
-            .locals
-            .iter()
-            .rposition(|(n, _)| n == name)
+            .local_index(name)
             .is_some_and(|index| self.locals[index].1 == Type::None))
     }
 
@@ -4854,7 +4880,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if inaccessible
             && !inaccessible_array
             && let Some(Expr::Name(name, _)) = receiver
-            && match self.locals.iter().rposition(|(n, _)| n == name) {
+            && match self.local_index(name) {
                 Some(index) => self.locals[index].1.is_error(),
                 None => self
                     .class
@@ -7303,6 +7329,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
     fn check_local_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
+        let name = &*self.local_key(name);
         if let Some(sites) = self.lambda_inputs.get_mut(name) {
             if let Some(&(_, error)) = self.final_locals.get(name) {
                 return self.assignment_error(error, name, offset);
@@ -7388,6 +7415,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn capture_error(&mut self, name: &str, kind: CaptureKind, offset: usize) -> Result<()> {
+        let name = local_classes::variable_name(name);
         self.flow_issue(
             Some(offset),
             BodyError::InvalidCapture(kind, name.into()),
@@ -7396,6 +7424,7 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn mark_reassigned(&mut self, name: &str) -> Result<()> {
+        let name = &*self.local_key(name);
         self.reassigned.insert(name.into());
         if let Some(sites) = self.capture_uses.remove(name) {
             for (offset, kind) in sites {
@@ -7410,6 +7439,7 @@ impl<'a, 'p> Context<'a, 'p> {
         name: &str,
         sites: impl Iterator<Item = (usize, CaptureKind)>,
     ) -> Result<()> {
+        let name = &*self.local_key(name);
         if let Some(input) = self.lambda_inputs.get_mut(name) {
             input.extend(sites);
         } else if self.reassigned.contains(name) {
@@ -7578,11 +7608,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let (receiver, name) = match lhs {
             Expr::Name(name, _) => {
                 if let Some((slot, ty)) = self.slot(name) {
+                    let name = &*self.local_key(name);
                     // AssignAnalyzer checks a blank final after the right side.
-                    let blank_final = !self.lambda_inputs.contains_key(name.as_str())
+                    let blank_final = !self.lambda_inputs.contains_key(name)
                         && !self.erroneous_local(name)
                         && matches!(
-                            self.final_locals.get(name.as_str()),
+                            self.final_locals.get(name),
                             Some((_, AssignmentError::AlreadyAssigned))
                         );
                     if !blank_final {
@@ -9244,6 +9275,7 @@ impl<'a, 'p> Context<'a, 'p> {
         probe.probes = self.probes.clone();
         probe.before_super = self.before_super;
         probe.captured_variables.clone_from(&self.captured_variables);
+        probe.captured_names.clone_from(&self.captured_names);
         probe.locals.clone_from(&self.locals);
         probe.match_bindings.clone_from(&self.match_bindings);
         probe.binding_scope = self.binding_scope;

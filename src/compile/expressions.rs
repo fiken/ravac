@@ -424,6 +424,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Err(format!("local '{name}' used in its initializer"));
         }
         if let Some((slot, ty)) = self.slot(name) {
+            let name = &*self.local_key(name);
             if self.classes.lint_try
                 && expr.member_offset().is_some()
                 && let Some(used) = self.resource_uses.get(name)
