@@ -313,6 +313,35 @@ pub(crate) fn check_interface_bounds(
     raw: bool,
     mut report: impl FnMut(String),
 ) -> Result<()> {
+    let Some(mut conflict) = interface_conflict(classes, bounds, raw, false)? else {
+        return Ok(());
+    };
+    // `bindings` gives a supertype the formal's bound for `?`, but javac substitutes `?` itself.
+    let object = Type::Extends(Box::new(Type::Object("java/lang/Object".into())));
+    let mut unbounded = bounds.to_vec();
+    for bound in &mut unbounded {
+        if let Type::Parameterized(_, args) = bound {
+            for arg in args.iter_mut().filter(|arg| **arg == Type::Wildcard) {
+                *arg = object.clone();
+            }
+        }
+    }
+    if unbounded != bounds {
+        match interface_conflict(classes, &unbounded, raw, true)? {
+            Some(message) => conflict = message,
+            None => return Ok(()),
+        }
+    }
+    report(conflict);
+    Ok(())
+}
+
+fn interface_conflict(
+    classes: &Classes<'_>,
+    bounds: &[Type],
+    raw: bool,
+    unbounded: bool,
+) -> Result<Option<String>> {
     let mut pending: Vec<_> = bounds.iter().rev().cloned().collect();
     let mut seen = HashMap::<String, Type>::default();
     while let Some(ty) = pending.pop() {
@@ -325,15 +354,24 @@ pub(crate) fn check_interface_bounds(
         if let Some(previous) = seen.get(name.as_ref()) {
             if class.flags & INTERFACE != 0 && !types::same_instantiation(classes, previous, &ty)? {
                 let args = |t: &Type| match t {
+                    Type::Parameterized(_, args) if unbounded => {
+                        let args: Vec<_> = args
+                            .iter()
+                            .map(|arg| match arg {
+                                Type::Extends(b) if **b == Type::Object("java/lang/Object".into()) => Type::Wildcard,
+                                _ => arg.clone(),
+                            })
+                            .collect();
+                        crate::diagnostics::print_types(classes, &args)
+                    }
                     Type::Parameterized(_, args) => crate::diagnostics::print_types(classes, args),
                     _ => String::new(),
                 };
                 let left = args(previous);
                 let right = args(&ty);
                 let name = classes.qualified_name(&name);
-                report(crate::messages::diag!(raw, "compiler.err.cant.inherit.diff.arg", name, left, right));
                 // javac's log keeps only the first error at a position.
-                return Ok(());
+                return Ok(Some(crate::messages::diag!(raw, "compiler.err.cant.inherit.diff.arg", name, left, right)));
             }
             continue;
         }
@@ -356,7 +394,7 @@ pub(crate) fn check_interface_bounds(
         seen.insert(name.into_owned(), ty);
         pending.extend(parents.into_iter().rev());
     }
-    Ok(())
+    Ok(None)
 }
 
 // A header publishes its superclass before its interfaces. A recursive completion

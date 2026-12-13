@@ -820,3 +820,24 @@ fn private_members_through_uncaptured_field_qualifiers_report_access() {
         &[],
     );
 }
+
+#[test]
+fn unbounded_wildcards_reach_supertypes_without_their_bound() {
+    let diagnostics = compare_diagnostics(
+        "unbounded-wildcard-supertypes",
+        &[(
+            "X.java",
+            r#"class X {
+    interface Own<T> extends Comparable<T> {}
+    interface Num<T extends Number> extends Own<T> {}
+    Object same(Object o) { return (Enum<?> & Comparable<?>) o; }
+    Object below(Object o) { return (Num<?> & Comparable<?>) o; }
+    Object bound(Object o) { return (Enum<?> & Comparable<? extends Enum<?>>) o; }
+    <T extends Enum<?> & Comparable<?>> void variable() {}
+    Object wrong(Object o) { return (Num<?> & Own<? super Integer>) o; }
+}"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("cant.inherit.diff.arg").count(), 1);
+}
