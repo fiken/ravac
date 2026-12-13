@@ -1969,6 +1969,8 @@ fn yielded_conditions_assign_variables_per_outcome() {
                 if (switch (i) { default -> { yield true && (o instanceof Long l && (x = 9) > i); } }) return x;
                 final int y;
                 if (switch (i) { default -> { yield o instanceof Long l && (y = i) > 1; } }) return y;
+                int z;
+                if (switch (i) { default -> { yield (o instanceof String m ? (z = i) > 0 : switch (i) { default -> b && (z = 8) > i; }); } }) return z;
                 return -1;
             }
             public static void main(String[] args) {
@@ -1983,8 +1985,20 @@ fn yielded_conditions_assign_variables_per_outcome() {
     success(ravac().current_dir(&work.0).args(["-d", ".", "Main.java"]));
     assert_eq!(
         String::from_utf8_lossy(&execute(&work.0).stdout),
-        "2 2 2 2 2 2 -1 -1 -1 -1 7 7 9 9 4 9 8 9 -1 -1 -1 -1 7 7 "
+        "2 2 2 2 2 2 8 -1 8 -1 7 7 9 9 4 9 8 9 8 -1 8 -1 7 7 "
     );
+    let output = compare_program(
+        "pattern-yielded-field-assignments",
+        r#"package demo; class Main {
+            final int f;
+            Main(Object o, int i, boolean b) {
+                if (switch (i) { default -> { yield (o instanceof String m ? (this.f = 1) > 0 : switch (i) { default -> { if (b) throw new IllegalStateException(); yield false; } }); } }) System.out.print(f);
+                else throw new IllegalArgumentException();
+            }
+            public static void main(String[] args) { new Main("", 0, true); }
+        }"#,
+    );
+    assert_eq!(output, b"1");
     compare_diagnostics(
         "pattern-yielded-assignment-errors",
         &[(
