@@ -68,12 +68,19 @@ impl Context<'_, '_> {
         })
     }
 
-    fn recovered_arm(&self, arm: &Expr) -> bool {
-        !infer::poly_argument(self, arm) && self.evidence(arm).is_none()
-    }
-
-    fn recovered_number(&self, arm: &Expr, ty: &Type) -> bool {
-        (ty.numeric() || *ty == Type::Boolean) && self.recovered_arm(arm)
+    /// An erroneous arm beside a number or `null` keeps the type it was recovered with, which no
+    /// functional parameter accepts.
+    fn recovered_number(&self, a: &Type, left: &Expr, b: &Type, right: &Expr) -> bool {
+        let number = |t: &Type| {
+            let t = types::wrapper_primitive(t).unwrap_or_else(|| t.clone());
+            t.numeric() || t == Type::Boolean
+        };
+        let failed =
+            |arm: &Expr| !infer::poly_argument(self, arm) && self.evidence(arm).is_none();
+        (number(a) || number(b))
+            && (number(a) || *a == Type::Null)
+            && (number(b) || *b == Type::Null)
+            && (failed(left) || failed(right))
     }
 
     pub(super) fn conditional_type(
@@ -91,14 +98,15 @@ impl Context<'_, '_> {
         {
             return Ok(a.clone());
         }
-        // `conditional_value` gave a standalone conditional its own context. An erroneous arm keeps
-        // its recovered number, which no functional target accepts.
-        if let ConditionalContext::Assignment(target) | ConditionalContext::Argument(target) =
-            context
-            && !self.recovered_number(left, a)
-            && !self.recovered_number(right, b)
-        {
-            return Ok(target.clone());
+        // `conditional_value` gave a standalone conditional its own context.
+        match context {
+            ConditionalContext::Assignment(target) => return Ok(target.clone()),
+            ConditionalContext::Argument(target)
+                if !self.recovered_number(a, left, b, right) =>
+            {
+                return Ok(target.clone());
+            }
+            _ => {}
         }
         // JLS 15.25 classifies a generic method operand by its type before
         // instantiation, which only matters where the conditional can be a poly
@@ -106,15 +114,12 @@ impl Context<'_, '_> {
         let pending = matches!(context, ConditionalContext::PendingArgument);
         let variable =
             |t: &Type| matches!(t, Type::Variable(..) | Type::Capture(_) | Type::Intersection(_));
-        // javac does not classify a conditional with an erroneous arm.
         let unboxable = !matches!(
             context,
             ConditionalContext::PendingArgument
                 | ConditionalContext::Evidence
                 | ConditionalContext::ReturnEvidence
-        ) && (variable(a) || variable(b))
-            && !self.recovered_arm(left)
-            && !self.recovered_arm(right);
+        );
         let unboxed = |t: &Type| {
             if variable(t) && unboxable {
                 types::unboxed(t)

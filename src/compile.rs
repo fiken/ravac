@@ -2597,8 +2597,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.drop_pruned_lambdas(lambdas);
         }
         let lambdas = self.pool.lambda_mark();
-        let left = left?;
-        let left_erased = self.take_erased_read(yes);
+        let mut left = left?;
+        let left_failed = self.failed_value(yes) || erroneous_value(yes, &left);
+        let mut left_erased = self.take_erased_read(yes);
         let yes_state = std::mem::replace(&mut self.finals, before);
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
@@ -2618,7 +2619,31 @@ impl<'a, 'p> Context<'a, 'p> {
         if pruned == Some(false) {
             self.drop_pruned_lambdas(lambdas);
         }
-        let right = right?;
+        let mut right = right?;
+        let right_failed = self.failed_value(no) || erroneous_value(no, &right);
+        // javac's `condType` gives a conditional the type of its first arm if the other is erroneous.
+        let untargeted = matches!(
+            context,
+            ConditionalContext::Standalone | ConditionalContext::StringOperand
+        );
+        if untargeted && left != Type::Void && right != Type::Void {
+            if left_failed {
+                self.within_code(&mut left_code, |s| {
+                    s.discard(&left);
+                    s.code.default_value(&right);
+                });
+                left = right.clone();
+                left_erased = None;
+            } else if right_failed {
+                self.within_code(&mut right_code, |s| {
+                    s.discard(&right);
+                    s.code.default_value(&left);
+                });
+                self.take_erased_read(no);
+                right = left.clone();
+            }
+        }
+        let left_failed = left_failed && untargeted;
         let context = match context {
             ConditionalContext::Applicability(target) => ConditionalContext::Argument(target),
             _ => context,
@@ -2821,6 +2846,9 @@ impl<'a, 'p> Context<'a, 'p> {
         self.code
             .land_value(end, &joined.unwrap_or_else(|| ty.clone()), self.frame_locals())?;
         wrap_errors(self);
+        if left_failed {
+            self.failed_value_site = offsets.map(|o| o.question);
+        }
         Ok(ty)
     }
     /// javac's `genExpr(arm, pt)` for a conditional arm already on the stack.
