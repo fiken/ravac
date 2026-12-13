@@ -116,6 +116,11 @@ pub(crate) fn encode(
                 out.text(name);
                 continue;
             }
+            WarningKind::Proprietary(usage) => {
+                out.0.push(21);
+                usage.encode(&mut out);
+                continue;
+            }
             WarningKind::RedundantSafeVarargs(ty) => {
                 out.0.push(20);
                 let names = event.kind.names(classes);
@@ -187,6 +192,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<Warning>> {
             })),
             19 => WarningKind::UnsafeVarargsUse(input.text()?),
             20 => WarningKind::PrintedSafeVarargs(input.text()?),
+            21 => WarningKind::Proprietary(super::api::Proprietary::decode(&mut input)?),
             _ => return None,
         };
         events.push(Warning { offset, kind });

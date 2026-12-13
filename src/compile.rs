@@ -5213,11 +5213,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 && let Some(first) = receiver.and_then(Expr::leftmost_name)
             {
                 for warning in self.classes.warnings.borrow_mut().iter_mut() {
-                    if let crate::lint::WarningKind::Deprecated(usage) = &mut warning.kind
-                        && usage.order.is_none()
-                        && (first..site.selector).contains(&warning.offset)
-                    {
-                        usage.order = Some((site.end, 0, warning.offset));
+                    let order = match &mut warning.kind {
+                        crate::lint::WarningKind::Deprecated(usage) => &mut usage.order,
+                        crate::lint::WarningKind::Proprietary(usage) => &mut usage.order,
+                        _ => continue,
+                    };
+                    if order.is_none() && (first..site.selector).contains(&warning.offset) {
+                        *order = Some((site.end, 0, warning.offset));
                     }
                 }
             }
@@ -7166,13 +7168,14 @@ impl<'a, 'p> Context<'a, 'p> {
         self.store_declared_local(local, ty, true, slot, self.locals.len())
     }
     fn warn_inferred_type(&self, ty: &Type, offset: usize) -> Result<()> {
-        if !self.pool.emitting || self.probing_types || self.classes.compiler_level < 23 {
+        if !self.pool.emitting || self.probing_types {
             return Ok(());
         }
         if let Some(name) = ty.declared_name()
+            && (self.classes.compiler_level >= 23 || crate::lint::api::maybe_proprietary(name))
             && let Some(class) = self.classes.find(name)?
         {
-            crate::lint::api::qualifier(self.classes, self.class, class, Some(offset));
+            crate::lint::api::inferred(self.classes, self.class, class, offset);
         }
         match ty {
             Type::Array(element, _) | Type::Extends(element) | Type::Super(element) => {

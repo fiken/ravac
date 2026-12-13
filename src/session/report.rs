@@ -182,6 +182,27 @@ impl<'c, 'd> Bodies<'c, 'd> {
         }
         let has_paren_errors = diagnostics.len() != before_parens;
         let module_errors = module_report.map_or(0, module::Report::error_count);
+        let imports = lint.warning_count;
+        lint.import_warnings(&mut warnings, &classes, draw_diagnostics, &located);
+        // javac checks -Werror between Enter and Attr.
+        if lint.werror
+            && lint.warning_count > imports
+            && before_attr == 0
+            && module_errors == 0
+            && errors.is_empty()
+        {
+            diagnostics.insert(
+                0,
+                (
+                    0,
+                    0,
+                    diagnostics::keys::Message::from(
+                        lint.unpositioned(&lint::warnings_error(draw_diagnostics), draw_diagnostics),
+                    )
+                    .with_raw(&lint::warnings_error(true)),
+                ),
+            );
+        }
         let before = lint.warning_count;
         classes.report_annotation_members(draw_diagnostics, lint);
         classes.report_unknown_targets(

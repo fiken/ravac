@@ -1313,6 +1313,8 @@ pub struct Classes<'a> {
     pub lint_divzero: bool,
     pub lint_lossy_conversions: bool,
     pub lint_auxiliary_class: bool,
+    /// Whether classes of `jdk.unsupported` are proprietary. `-XDignore.symbol.file` disables it.
+    pub lint_proprietary: bool,
     pub free_headers: bool,
     /// javac's `-Xdiags:compact` reports call argument errors as `prob.found.req` at the argument.
     pub compact_method_diagnostics: bool,
@@ -1458,6 +1460,7 @@ impl<'a> Classes<'a> {
             lint_divzero: _,
             lint_lossy_conversions: _,
             lint_auxiliary_class: _,
+            lint_proprietary: _,
             free_headers: _,
             compact_method_diagnostics: _,
             warn_forward_reference: _,
@@ -1570,6 +1573,7 @@ impl<'a> Classes<'a> {
             lint_divzero: false,
             lint_lossy_conversions: false,
             lint_auxiliary_class: false,
+            lint_proprietary: false,
             free_headers: false,
             compact_method_diagnostics: false,
             compressed_diagnostics: Default::default(),

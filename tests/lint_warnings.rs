@@ -134,6 +134,106 @@ fn auxiliary_classes_from_class_files_are_reported() {
     assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
 }
 
+/// javac warns wherever a name resolves to a class of `jdk.unsupported`: imports during Enter,
+/// before any class is attributed, a call's qualifier after its arguments, and inferred variable
+/// types without a position before javac 23.
+#[test]
+fn proprietary_classes_are_reported_at_each_reference() {
+    let workspace = Workspace::new("proprietary");
+    let sources = [
+        (
+            "Q.java",
+            r#"import sun.misc.Unsafe;
+public class Q extends P<Unsafe> {
+    Q() { super(null); }
+    Unsafe q = Unsafe.getUnsafe();
+}
+"#,
+        ),
+        (
+            "P.java",
+            r#"import sun.misc.*;
+import static sun.misc.Unsafe.getUnsafe;
+import static sun.misc.Unsafe.*;
+import java.util.*;
+import java.util.function.*;
+import com.sun.nio.file.ExtendedOpenOption;
+import sun.misc.Signal;
+import sun.misc.SignalHandler;
+import sun.reflect.ReflectionFactory;
+
+public class P<T extends Unsafe> implements SignalHandler {
+    Unsafe field = Unsafe.getUnsafe();
+    sun.misc.Unsafe qualified = sun.misc.Unsafe.getUnsafe();
+    Map<Unsafe, List<? extends Unsafe[]>> generic = new HashMap<Unsafe, List<? extends Unsafe[]>>();
+    static final Object OPTION = ExtendedOpenOption.DIRECT;
+    static { Unsafe x = getUnsafe(); }
+    P(Unsafe p) { }
+    public void handle(Signal s) { }
+    <U extends Unsafe> U method(U u, Unsafe... rest) { return u; }
+    Object body(Object o) throws Exception {
+        Unsafe a = Unsafe.getUnsafe();
+        Unsafe b = (Unsafe) o;
+        if (o instanceof Unsafe) { }
+        Class<?> c = Unsafe.class;
+        Class<?> d = sun.misc.Unsafe[].class;
+        Supplier<Unsafe> s = Unsafe::getUnsafe;
+        Supplier<Object> t = sun.misc.Unsafe::getUnsafe;
+        Supplier<Object> l = () -> Unsafe.getUnsafe();
+        SignalHandler inferred = g -> { };
+        for (var each : generic.keySet()) { }
+        Signal.handle(new Signal("INT"), this);
+        var v = Unsafe.getUnsafe();
+        v.pageSize();
+        Object array = new Unsafe[0];
+        this.<Unsafe>method(null);
+        ReflectionFactory factory = ReflectionFactory.getReflectionFactory();
+        switch (o) { case Unsafe u -> { } default -> { } }
+        return new SignalHandler() { public void handle(Signal g) { Unsafe.getUnsafe(); } };
+    }
+    static class Nested { Unsafe f; static Unsafe g() { return Unsafe.getUnsafe(); } }
+    enum E { A(Unsafe.getUnsafe()); E(Unsafe u) { } }
+}
+"#,
+        ),
+    ];
+    for (path, source) in sources {
+        std::fs::write(workspace.0.join(path), source).unwrap();
+    }
+    let run = |mut compiler: std::process::Command, flags: &[&str]| {
+        let output = compiler
+            .current_dir(&workspace.0)
+            .args(["-XDrawDiagnostics", "-d", "out"])
+            .args(flags)
+            .args(["Q.java", "P.java"])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    for (flags, warnings) in [
+        (&[][..], 56),
+        (&["-nowarn"], 56),
+        (&["-Xlint:all"], 56),
+        (&["-Werror"], 56),
+        (&["-Xmaxwarns", "3"], 3),
+        (&["--release", "21"], 56),
+        (&["-XDignore.symbol.file"], 0),
+        (&["-XDignore.symbol.file=false"], 0),
+    ] {
+        let reference = run(jdk("javac"), flags);
+        assert_eq!(
+            reference.1.matches("compiler.warn.sun.proprietary").count(),
+            warnings,
+            "{flags:?}: {}",
+            reference.1
+        );
+        assert_eq!(run(ravac(), flags), reference, "{flags:?}");
+    }
+}
+
 #[test]
 fn interfaces_do_not_inherit_protected_object_methods() {
     compare_diagnostics(

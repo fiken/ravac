@@ -189,6 +189,7 @@ impl Warning {
         match &self.kind {
             WarningKind::Unchecked(rendered) => rendered.order,
             WarningKind::Deprecated(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
+            WarningKind::Proprietary(usage) => usage.order.unwrap_or((self.offset, self.offset, 0)),
             WarningKind::DanglingDocComment(scope) => (*scope, 0, 0),
             WarningKind::RestrictedMethod { order, .. }
             | WarningKind::IdentityExpected { order, .. }
@@ -219,7 +220,7 @@ impl Warning {
 }
 
 pub(crate) enum WarningKind {
-    Proprietary(String),
+    Proprietary(api::Proprietary),
     /// An unchecked warning printed by a forked child, which sends it to the parent as text.
     Unchecked(Box<RenderedUnchecked>),
     ProcessorMessage(bool, crate::diagnostics::keys::Message),
@@ -710,7 +711,7 @@ impl WarningKind {
             Self::Unchecked(rendered) => return Some(rendered.text.clone()),
             Self::Proprietary(name) => {
                 // javac's rich formatter prints a class symbol by its simple name.
-                let name = if simplify { name.rsplit('.').next()? } else { name };
+                let name = if simplify { name.name.rsplit('.').next()? } else { &name.name };
                 return Some(warn(raw, None, "compiler.warn.sun.proprietary", &[&name]));
             }
             Self::ProcessorMessage(_, message) => return Some(message.text.clone()),
@@ -1147,6 +1148,41 @@ impl Lint {
         }
     }
 
+    /// Reports proprietary classes in imports. javac resolves imports during Enter, before it
+    /// attributes any class.
+    pub fn import_warnings(
+        &mut self,
+        sources: &mut [SourceWarnings],
+        classes: &Classes<'_>,
+        raw: bool,
+        located: impl Fn(usize, usize, String) -> Located,
+    ) {
+        for (file, source) in sources.iter_mut().enumerate() {
+            let SourceWarnings {
+                events, top_levels, ..
+            } = source;
+            let mut imports: Vec<_> = events
+                .extract_if(.., |e| {
+                    matches!(e.kind, WarningKind::Proprietary(_))
+                        && !top_levels.iter().any(|(_, span)| span.contains(&e.offset))
+                })
+                .collect();
+            imports.sort_by_key(|e| e.offset);
+            for event in imports {
+                let Some(message) = event.kind.message(classes, raw) else {
+                    continue;
+                };
+                self.expected.report(Some("compiler.warn.sun.proprietary"));
+                if self.warning_count < self.warning_limit.0 {
+                    self.preview
+                        .warnings
+                        .push(located(file, event.offset, message).2.text);
+                }
+                self.warning_count += 1;
+            }
+        }
+    }
+
     pub fn print_counts(&self) {
         self.error_limit.report_count(self.error_count, "error");
         self.warning_limit
@@ -1526,7 +1562,16 @@ impl Lint {
                                 } else {
                                     None
                                 },
-                                text: if let Some(layout) = self.layout.as_ref().filter(|_| !raw) {
+                                text: if matches!(&event.kind, WarningKind::Proprietary(p) if !p.positioned)
+                                {
+                                    if raw {
+                                        format!("- {message}")
+                                    } else {
+                                        self.unpositioned(&message, false)
+                                    }
+                                } else if let Some(layout) =
+                                    self.layout.as_ref().filter(|_| !raw)
+                                {
                                     layout.format(Some((path, &texts[i], event.offset)), &message)
                                 } else {
                                     format!("{}:{line}:{col}: {message}", name.to_string_lossy())

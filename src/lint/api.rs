@@ -187,6 +187,37 @@ impl Deprecation {
     }
 }
 
+/// A reference to a proprietary class.
+pub struct Proprietary {
+    pub name: String,
+    pub order: Option<(usize, usize, usize)>,
+    /// javac 22 and older report an inferred variable type without a position.
+    pub positioned: bool,
+}
+
+impl Proprietary {
+    pub(super) fn encode(&self, out: &mut super::events::Writer) {
+        out.text(&self.name);
+        out.option(self.order.map(|o| o.0));
+        out.option(self.order.map(|o| o.1));
+        out.option(self.order.map(|o| o.2));
+        out.flag(self.positioned);
+    }
+
+    pub(super) fn decode(input: &mut super::events::Reader<'_>) -> Option<Self> {
+        let name = input.text()?;
+        let order = (input.option()?, input.option()?, input.option()?);
+        Some(Self {
+            name,
+            order: match order {
+                (Some(a), Some(b), Some(c)) => Some((a, b, c)),
+                _ => None,
+            },
+            positioned: input.flag()?,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RoundDeprecations(HashMap<PathBuf, Vec<(usize, Deprecation)>>);
 
@@ -397,7 +428,6 @@ impl SourceWarnings {
         self,
         file: &SourceWarnings,
         classes: &Classes<'_>,
-        warn_internal: bool,
     ) -> Vec<Warning> {
         // A forked child inherits `file`. Borrow lists by copying vector headers to avoid modifying
         // it. A panic leaks `this`.
@@ -412,7 +442,7 @@ impl SourceWarnings {
                 ),
             )
         };
-        this.check_used_types(classes, &[], warn_internal, None);
+        this.check_used_types(classes, &[], None);
         super::identity::resolve(&mut this, classes);
         std::mem::forget(std::mem::replace(&mut this.top_levels, own.0));
         std::mem::forget(std::mem::replace(&mut this.deferred_type_uses, own.1));
@@ -423,7 +453,6 @@ impl SourceWarnings {
         &mut self,
         classes: &Classes<'_>,
         annotations: &[crate::annotation::UseSite],
-        warn_internal: bool,
         mut plain: Option<&mut HashSet<String>>,
     ) {
         let mut expression_sites = HashMap::default();
@@ -437,6 +466,9 @@ impl SourceWarnings {
         let preview_type =
             |class: &Class, offset| super::preview::historical_class(classes, class, Some(offset));
         for (name, offset) in std::mem::take(&mut self.preview_imports) {
+            if proprietary(classes, &name) {
+                self.events.push(proprietary_use(classes, &name, offset, None));
+            }
             if let Ok(Some(class)) = classes.find(&name) {
                 preview_type(class, offset);
             }
@@ -448,15 +480,7 @@ impl SourceWarnings {
             let Ok(Some(class)) = classes.find(&name) else {
                 continue;
             };
-            let internal = warn_internal
-                && classes.source_class(&name).is_none()
-                && name.rsplit_once('/').is_some_and(|(package, _)| {
-                    classes
-                        .system_modules()
-                        .ok()
-                        .and_then(|m| m.package_owner(package))
-                        == Some("jdk.unsupported")
-                });
+            let internal = proprietary(classes, &name);
             // Most types produce nothing in any file. `plain` caches them.
             if !internal
                 && class.annotations.is_empty()
@@ -470,10 +494,13 @@ impl SourceWarnings {
             }
             if internal {
                 for &offset in &offsets {
-                    self.events.push(Warning {
-                        offset,
-                        kind: WarningKind::Proprietary(classes.qualified_name(&name)),
-                    });
+                    let order = self
+                        .deferred_type_uses
+                        .iter()
+                        .find(|d| d.contains(offset))
+                        .map(|d| d.order(offset));
+                    self.events
+                        .push(proprietary_use(classes, &name, offset, order));
                 }
             }
             if !class.annotations.is_empty() {
@@ -537,6 +564,41 @@ impl SourceWarnings {
     }
 }
 
+/// Whether javac flags the class `PROPRIETARY` (`ClassFinder.getSupplementaryFlags`).
+fn proprietary(classes: &Classes<'_>, name: &str) -> bool {
+    classes.lint_proprietary
+        && maybe_proprietary(name)
+        && classes.source_class(name).is_none()
+        && name.rsplit_once('/').is_some_and(|(package, _)| {
+            classes
+                .system_modules()
+                .ok()
+                .and_then(|m| m.package_owner(package))
+                == Some("jdk.unsupported")
+        })
+}
+
+/// A cheap test on the name that holds for every proprietary class.
+pub fn maybe_proprietary(name: &str) -> bool {
+    name.starts_with("sun/") || name.starts_with("com/sun/")
+}
+
+fn proprietary_use(
+    classes: &Classes<'_>,
+    name: &str,
+    offset: usize,
+    order: Option<(usize, usize, usize)>,
+) -> Warning {
+    Warning {
+        offset,
+        kind: WarningKind::Proprietary(Proprietary {
+            name: classes.qualified_name(name),
+            order,
+            positioned: true,
+        }),
+    }
+}
+
 fn same_package(a: &str, b: &str) -> bool {
     a.rsplit_once('/').map(|(p, _)| p) == b.rsplit_once('/').map(|(p, _)| p)
 }
@@ -556,6 +618,26 @@ pub fn qualifier(classes: &Classes<'_>, caller: &Class, class: &Class, offset: O
             offset,
             kind: WarningKind::Deprecated(class_use(classes, class)),
         });
+    }
+    if let Some(offset) = offset
+        && proprietary(classes, &class.name)
+    {
+        let warning = proprietary_use(classes, &class.name, offset, None);
+        classes.warnings.borrow_mut().push(warning);
+    }
+}
+
+/// The inferred type of an implicitly typed lambda parameter or `for` variable.
+pub fn inferred(classes: &Classes<'_>, caller: &Class, class: &Class, offset: usize) {
+    if classes.compiler_level >= 23 {
+        return qualifier(classes, caller, class, Some(offset));
+    }
+    if proprietary(classes, &class.name) {
+        let mut warning = proprietary_use(classes, &class.name, offset, None);
+        if let WarningKind::Proprietary(usage) = &mut warning.kind {
+            usage.positioned = false;
+        }
+        classes.warnings.borrow_mut().push(warning);
     }
 }
 

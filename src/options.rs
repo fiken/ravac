@@ -356,7 +356,10 @@ impl<'a> Options<'a> {
                 .is_some_and(|s| s.split('=').next() == Some("-XDwarnOnAccessToMembers"))
             {
                 lint.warn_serial_access = true;
-            } else if arg == "-XDignore.symbol.file" || arg == "-XDignore.symbol.file=true" {
+            } else if arg
+                .to_str()
+                .is_some_and(|s| s.split('=').next() == Some("-XDignore.symbol.file"))
+            {
                 lint.ignore_symbol_file = true;
             } else if arg == "--enable-preview" {
                 versions.preview = true;

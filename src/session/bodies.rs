@@ -979,7 +979,6 @@ pub struct Reparse<'a> {
     pub rawtypes: bool,
     pub serial: bool,
     pub draw_diagnostics: bool,
-    pub warn_internal: bool,
 }
 
 impl Reparse<'_> {
@@ -1073,7 +1072,7 @@ impl Reparse<'_> {
             call_arguments: checks.call_arguments,
             grouped_arguments: checks.grouped_arguments,
         });
-        let mut events = warnings.body_type_events(file_warnings, classes, self.warn_internal);
+        let mut events = warnings.body_type_events(file_warnings, classes);
         events.append(&mut empty_ifs);
         events.append(&mut classes.warnings.borrow_mut());
         if !classes.preview_errors.borrow().is_empty() {

@@ -309,6 +309,36 @@ fn warnings_from_deferred_bodies_match_eager_parsing() {
     assert!(deferred_count(&stats) > 10, "{stats}");
 }
 
+/// The parent reports proprietary classes in imports and declarations, and the children those in
+/// bodies. Each reference warns once, in javac's order, and the file stays clean.
+#[test]
+fn proprietary_warnings_from_deferred_bodies_are_reported_once() {
+    let (build, stats) = run(
+        "deferred_proprietary",
+        r#"import sun.misc.Unsafe;
+
+class Extra {
+    static final Unsafe UNSAFE = Unsafe.getUnsafe();
+    Unsafe load(Object o) throws Exception {
+        java.lang.reflect.Field f = Unsafe.class.getDeclaredField("theUnsafe");
+        return o == null ? Unsafe.getUnsafe() : (Unsafe) f.get(null);
+    }
+}"#,
+    );
+    assert_eq!(build.code, Some(0));
+    let lines: Vec<_> = build
+        .stderr
+        .lines()
+        .filter(|line| line.contains("internal proprietary API"))
+        .filter_map(|line| line.split(": warning:").next()?.rsplit(':').next())
+        .collect();
+    assert_eq!(lines, ["3", "6", "6", "7", "8", "9", "9"], "{}", build.stderr);
+    assert!(build.stderr.contains("7 warnings"), "{}", build.stderr);
+    assert!(deferred_count(&stats) > 10, "{stats}");
+    assert!(!stats.contains("restarted"), "{stats}");
+    assert!(stats.contains("clean 7/7 files"), "{stats}");
+}
+
 /// Children write class files before the parent knows the build failed. Remove the directories they
 /// created too, matching serial compilation.
 #[test]

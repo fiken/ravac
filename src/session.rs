@@ -165,7 +165,6 @@ pub fn compile(
         rawtypes: lint.enabled(crate::lint::Category::Rawtypes, false),
         serial: lint.enabled(crate::lint::Category::Serial, false),
         draw_diagnostics,
-        warn_internal: !lint.ignore_symbol_file,
     };
     let bodies = match bodies::Bodies::compile(
         session, &units, &origins, &classes, state, &reparse, &locate, lint, defer,
@@ -273,6 +272,7 @@ impl<'a> Session<'a> {
         libraries.lint_lossy_conversions =
             lint.enabled(crate::lint::Category::LossyConversions, false);
         libraries.lint_auxiliary_class = lint.enabled(crate::lint::Category::AuxiliaryClass, false);
+        libraries.lint_proprietary = !lint.ignore_symbol_file;
         libraries.rawtypes = lint.enabled(crate::lint::Category::Rawtypes, false);
         libraries.overrides = lint.enabled(crate::lint::Category::Overrides, false);
         libraries.lint_try = lint.enabled(crate::lint::Category::Try, false);

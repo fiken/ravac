@@ -801,7 +801,6 @@ impl<'u> Entered<'u> {
             source.check_used_types(
                 &classes,
                 &source_checks[file].annotations,
-                !lint.ignore_symbol_file,
                 Some(&mut plain_types),
             );
             for error in locate.preview_errors(&classes, file, &mut reported_positions) {
