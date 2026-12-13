@@ -232,7 +232,9 @@ impl<'a> Context<'a, '_> {
             Expr::Index(base, index, site) => {
                 let mut parts = abstract_boxed.then(Vec::new);
                 let ty = self.array_address(base, index, *site, parts.as_mut())?;
-                return Ok(ty.map(|ty| (UpdateTarget::Array(parts.filter(|p| !p.is_empty())), ty)));
+                return Ok(
+                    ty.map(|(ty, _)| (UpdateTarget::Array(parts.filter(|p| !p.is_empty())), ty))
+                );
             }
             _ => return Err("expected a variable to update".into()),
         };

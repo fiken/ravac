@@ -85,6 +85,13 @@ pub struct DeserializeCase {
     pub order: usize,
 }
 
+fn intersects(ty: &Type) -> bool {
+    match ty {
+        Type::Array(element, _) => intersects(element),
+        _ => ty.intersection_bounds().is_some(),
+    }
+}
+
 fn frame_type(ty: &Type) -> Type {
     match ty {
         Type::Extends(bound) => frame_type(bound),
@@ -297,14 +304,16 @@ impl Code {
         self.read = Some((self.position(), ty));
     }
 
+    /// The erased type of the read that left the value on the stack.
+    pub fn read_type(&self) -> Option<&Type> {
+        let (at, read) = self.read.as_ref()?;
+        (*at == self.position()).then_some(read)
+    }
+
     /// The erased type of a value of type `ty` just emitted.
     pub fn stack_type(&self, ty: &Type) -> Type {
-        match &self.read {
-            Some((at, read)) if *at == self.position() && ty.intersection_bounds().is_some() => {
-                read.clone()
-            }
-            _ => ty.erased(),
-        }
+        let read = self.read_type().filter(|_| intersects(ty));
+        read.cloned().unwrap_or_else(|| ty.erased())
     }
 
     pub fn store_outer_this(&mut self, pool: &ConstantPool, start: usize, previous_stack: i32) {

@@ -99,7 +99,7 @@ fn proper_class(t: &Type) -> bool {
     matches!(t, Type::Parameterized(..)) || matches!(t, Type::Object(_)) && !is_object(t)
 }
 
-fn is_object(t: &Type) -> bool {
+pub(super) fn is_object(t: &Type) -> bool {
     matches!(t, Type::Object(n) if n == "java/lang/Object")
 }
 

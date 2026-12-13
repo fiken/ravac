@@ -7411,7 +7411,13 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
-    fn array_index(&mut self, base: &Expr, index: &Expr, site: usize) -> Result<Option<Type>> {
+    /// Pushes an array and an index. Returns the element's type and the array's on the stack.
+    fn array_index(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        site: usize,
+    ) -> Result<Option<(Type, Type)>> {
         self.array_address(base, index, site, None)
     }
     /// With `parts`, a boxed element's array and index become `LvalPart`s like javac's
@@ -7422,9 +7428,10 @@ impl<'a, 'p> Context<'a, 'p> {
         index: &Expr,
         site: usize,
         parts: Option<&mut Vec<updates::LvalPart>>,
-    ) -> Result<Option<Type>> {
+    ) -> Result<Option<(Type, Type)>> {
         let start = self.code.position();
         let array = self.expr(base)?;
+        let stack = self.code.stack_type(&array);
         let element = match &array {
             Type::Array(element, _) => element.as_ref(),
             Type::Error(_) => {
@@ -7456,19 +7463,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 array_part.load(self)?;
                 index_part.load(self)?;
                 parts.extend([array_part, index_part]);
-                return Ok(Some(element.clone()));
+                return Ok(Some((element.clone(), stack)));
             }
             return Err("index expression left no value".into());
         }
         if index.branches_on_stack() {
-            self.code.hold_below(vec![Held::Value(array.clone())])?;
+            self.code.hold_below(vec![Held::Value(stack.clone())])?;
             let value = self.checked_expr(index, &Type::Int);
             self.code.release(1);
             value?;
         } else {
             self.checked_expr(index, &Type::Int)?;
         }
-        Ok(Some(element.clone()))
+        Ok(Some((element.clone(), stack)))
     }
     fn class_literal_target(&mut self, lhs: &Expr, offset: usize) -> Result<Type> {
         let ty = self.expr(lhs)?;
@@ -7519,7 +7526,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let keep = site.is_some();
         if let Expr::Index(base, index, site) = lhs {
-            let Some(element) = self.array_index(base, index, *site)? else {
+            let Some((element, array)) = self.array_index(base, index, *site)? else {
                 self.check_erroneous_initializer(&rhs.expr)?;
                 if keep {
                     self.code.default_value(&Type::Null);
@@ -7527,7 +7534,6 @@ impl<'a, 'p> Context<'a, 'p> {
                 return Ok(Type::Null);
             };
             if rhs.expr.branches_on_stack() {
-                let array = element.clone().array_of(1);
                 self.code
                     .hold_below(vec![Held::Value(array), Held::Value(Type::Int)])?;
                 let value = self.located_assignment(rhs, &element);
@@ -8344,7 +8350,8 @@ impl<'a, 'p> Context<'a, 'p> {
             self.check_foreach_var_access(local, ty)?;
         }
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
-        let array_slot = self.declare_validated(&format!("<array:{scope}>"), &array)?;
+        let stack = self.code.stack_type(&array);
+        let array_slot = self.declare_validated(&format!("<array:{scope}>"), &stack)?;
         self.code.local(0x3a, array_slot, -1)?;
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;

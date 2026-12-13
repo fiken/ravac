@@ -801,9 +801,9 @@ impl Context<'_, '_> {
         unresolved: bool,
         map_slot: Option<usize>,
         direct: Option<DirectSwitch>,
-        indy: bool,
+        indy: Option<&Type>,
     ) -> Result<Dispatch> {
-        let mut info = indy.then(IndyDispatch::default);
+        let mut info = indy.map(|_| IndyDispatch::default());
         let mut total_group = None;
         let mut seen = HashSet::default();
         let mut enum_counts = HashMap::default();
@@ -853,7 +853,7 @@ impl Context<'_, '_> {
         // Labels of a direct switch emit no code. Code for erroneous labels does not use the
         // selector on the stack.
         let selector_depth = direct.map(|_| self.code.set_depth(0));
-        if direct.is_some() || indy {
+        if direct.is_some() || indy.is_some() {
         } else if ty.reference() && handles_null {
             null_jump = Some(self.case_jump(&Key::Null, slot, ty)?);
         } else if ty.reference() && primitive.is_none() && (enum_selector.is_none() || enhanced) {
@@ -915,7 +915,7 @@ impl Context<'_, '_> {
                         Pattern::Bind(local, _) => local.ty.as_ref(),
                         Pattern::Record(record) => record.ty.declared(),
                     };
-                    if let Some(info) = &mut info
+                    if let (Some(info), Some(stored)) = (&mut info, indy)
                         && let Some(target) = principal_type
                     {
                         let erased = target.erased();
@@ -924,9 +924,9 @@ impl Context<'_, '_> {
                                 .primitive_label(PrimitiveLabel::Class(erased.descriptor()))?
                         } else {
                             let principal = if ty.reference()
-                                && types::assignable(self.classes, &ty.erased(), &erased)?
+                                && types::assignable(self.classes, stored, &erased)?
                             {
-                                ty.erased()
+                                stored.clone()
                             } else {
                                 erased
                             };
@@ -1022,7 +1022,7 @@ impl Context<'_, '_> {
                     let label_bindings = self.locals.len() > scope;
                     if let Some((guard, guard_offset)) = &group.guard {
                         // A pattern switch from `typeSwitch` evaluates the guard in the case.
-                        if label_index + 1 == group.labels.len() && !indy {
+                        if label_index + 1 == group.labels.len() && indy.is_none() {
                             self.land_all(std::mem::take(&mut groups[index].jumps))?;
                             let outer = self.guard_locals.replace(self.locals.len());
                             misses.extend(self.condition_jumps(guard, false)?.jumps);
@@ -1228,7 +1228,7 @@ impl Context<'_, '_> {
                 } else if let Some(info) = &mut info {
                     info.keys.push((-1, index));
                 }
-                if indy {
+                if indy.is_some() {
                 } else if let Key::Enum(owner, name) = &key {
                     if enhanced {
                         enum_cases.push((
@@ -1345,7 +1345,7 @@ impl Context<'_, '_> {
             info.keys.retain(|&(key, _)| key != number);
             info.default = Some(group);
         }
-        let unmatched = if direct.is_some() || indy {
+        let unmatched = if direct.is_some() || indy.is_some() {
             None
         } else if let Some(index) = default {
             groups[index].jumps.push(self.code.jump(0xa7, 0));
@@ -2743,7 +2743,7 @@ impl Context<'_, '_> {
         let mut ty = self.materialized_expr(&switch.selector)?;
         let read = ty
             .intersection_bounds()
-            .map(|_| self.code.stack_type(&ty).descriptor());
+            .map(|_| self.code.stack_type(&ty));
         let outer_string_result = std::mem::replace(&mut self.string_switch_result, deferred);
         let outer_string_declared = self.string_switch_declared.take();
         let erroneous = self.failed_since(&ty, failed);
@@ -2830,6 +2830,18 @@ impl Context<'_, '_> {
             self.code.store(slot, &ty)?;
             slot
         };
+        // javac's selector variable has the type that the read left on the stack.
+        let stored = match (&read, ty.intersection_bounds()) {
+            (Some(read), Some(bounds)) if indy && *read != ty.erased() => {
+                let mut bounds = bounds.to_vec();
+                bounds.retain(|b| !infer::is_object(b));
+                if bounds.first().map(Type::erased).as_ref() != Some(read) {
+                    bounds.insert(0, read.clone());
+                }
+                Some((self.locals.len() - 1, Type::from_bounds(bounds)))
+            }
+            _ => None,
+        };
         if !indy && trans_patterns {
             if let Some((slot, ty)) = &mut result {
                 stash = self.stash_operands()?;
@@ -2850,7 +2862,10 @@ impl Context<'_, '_> {
                 stash = self.stash_operands()?;
                 self.declare_switch_result(scope, &Type::Boolean, true)?;
             }
-            let locals = self.frame_locals();
+            let mut locals = self.frame_locals();
+            if let Some((local, stored)) = &stored {
+                locals[self.frame_index(*local)] = stored.clone();
+            }
             Some((index, self.code.mark(locals)))
         } else {
             None
@@ -2870,7 +2885,7 @@ impl Context<'_, '_> {
                 unresolved,
                 map_slot,
                 direct,
-                true,
+                Some(&stored.as_ref().map_or(&ty, |(_, ty)| ty).erased()),
             );
             self.hoist_disabled = hoisting;
             self.code = outer;
@@ -2915,7 +2930,7 @@ impl Context<'_, '_> {
             let (method, descriptor) = match enum_selector {
                 Some(_) => ("enumSwitch", ty.erased().descriptor()),
                 None if self.classes.compiler_level >= 23 && self.classes.target_level >= 23 => {
-                    ("typeSwitch", read.unwrap_or_else(|| ty.erased().descriptor()))
+                    ("typeSwitch", read.as_ref().unwrap_or(&ty).erased().descriptor())
                 }
                 None => ("typeSwitch", "Ljava/lang/Object;".into()),
             };
@@ -2949,11 +2964,15 @@ impl Context<'_, '_> {
                 unresolved,
                 map_slot,
                 direct,
-                false,
+                None,
             );
             self.hoist_disabled = hoisting;
             dispatch?
         };
+        if let Some((local, stored)) = stored {
+            self.locals[local].1 = stored.clone();
+            ty = stored;
+        }
         self.string_switch_result = outer_string_result;
         if let Some((stashed, slot)) =
             std::mem::replace(&mut self.string_switch_declared, outer_string_declared)

@@ -10,8 +10,11 @@ impl<'a, 'p> Context<'a, 'p> {
             Expr::Anonymous(name, args) => self.new_anonymous(name, args, None, None),
             Expr::MemberNew(base, new) => self.member_new(base, new, None),
             Expr::Index(base, index, site) => {
-                if let Some(element) = self.array_index(base, index, *site)? {
+                if let Some((element, array)) = self.array_index(base, index, *site)? {
                     self.code.array_load(&element);
+                    if let Type::Array(read, _) = array {
+                        self.code.set_read_type(*read);
+                    }
                     Ok(element)
                 } else {
                     self.failed_value_site = Some(*site);

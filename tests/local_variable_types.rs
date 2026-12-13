@@ -1010,6 +1010,60 @@ fn captured_cycles_are_assignable_to_their_projection() {
     compare_code("captured-cycles", source, &["z", "a", "e", "k"]);
 }
 
+#[test]
+fn captured_interface_reads_keep_their_type_in_frames() {
+    let source = r#"import java.util.*;
+        class Main {
+            static class Cell<T extends CharSequence & Comparable<T>> {
+                T v; T[] a;
+                Cell(T v, T[] a) { this.v = v; this.a = a; }
+                T[] array() { return a; }
+                @SuppressWarnings("unchecked") T[] make() { return (T[]) new String[0]; }
+            }
+            static void arrays(Cell<?> c) {
+                for (var s : c.a) System.out.println(s.length());
+                for (var s : c.array()) System.out.println(s);
+                for (Object s : c.make()) System.out.println(s);
+                Object[] o = c.a;
+                System.out.println(c.a[0].length() + o.length);
+            }
+            static void selector(Cell<? super String> c) {
+                switch (c.v) { case Object o -> System.out.println(o); }
+                switch (c.v) {
+                    case String s when s.isEmpty() -> System.out.println("empty");
+                    case CharSequence s -> System.out.println(s.length());
+                }
+            }
+            static int number(Cell<?> c) {
+                return switch (c.a[0]) { case Comparable<?> s when c.a.length > 1 -> 1; case Object s -> 2; };
+            }
+            public static void main(String[] args) {
+                var c = new Cell<>("x", new String[] { "y", "zz" });
+                arrays(c); selector(c);
+                System.out.println(number(c));
+            }
+        }"#;
+    compare_code("captured-read-frames", source, &[]);
+    let workspace = Workspace::new("captured-read-frames-locals");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut frames = vec![];
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(
+            compiler
+                .current_dir(&workspace.0)
+                .args(["-nowarn", "-d", out, "Main.java"]),
+        );
+        let mut output = jdk("javap");
+        let output = output.current_dir(&workspace.0).args(["-v", "-p", "-cp", out, "Main"]);
+        let text = String::from_utf8(success(output).stdout).unwrap();
+        let locals = text.lines().filter_map(|l| l.trim().strip_prefix("locals = ["));
+        let classes = locals.flat_map(|l| l.trim_end_matches(']').split(", "));
+        let classes = classes.map(|class| class.trim().to_owned());
+        frames.push(classes.filter(|c| !c.contains("Main")).collect::<std::collections::BTreeSet<_>>());
+    }
+    assert_eq!(frames[1], frames[0]);
+}
+
 /// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
 /// and the signatures of the locals in `signatures`.
 fn compare_code(name: &str, source: &str, signatures: &[&str]) {
