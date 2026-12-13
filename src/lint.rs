@@ -45,6 +45,9 @@ pub(crate) struct Lint {
     pub compact_diagnostics: Option<bool>,
     pub werror: bool,
     pub preview: preview::Diagnostics,
+    /// An error javac reports between Enter and attribution, until it is printed. The caller
+    /// counts it.
+    pub after_enter: Option<String>,
     pub warning_count: usize,
     pub error_count: usize,
 }
@@ -1082,6 +1085,13 @@ impl Lint {
             layout.format(None, text)
         } else {
             text.into()
+        }
+    }
+
+    /// Prints `after_enter`, which follows `shown` errors.
+    pub fn report_after_enter(&mut self, shown: usize) {
+        if let Some(error) = self.after_enter.take().filter(|_| shown < self.error_limit.0) {
+            diagnosticln!("{error}");
         }
     }
 

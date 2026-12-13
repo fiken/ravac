@@ -95,6 +95,11 @@ impl<'a> Processing<'a> {
         compiler < 23 && self.mode.is_none() && !self.requested && !self.print
     }
 
+    /// `-proc:none`. javac then processes nothing, even with `-Xprint`.
+    pub fn none(&self) -> bool {
+        self.mode == Some("-proc:none")
+    }
+
     pub fn enabled(&self) -> bool {
         if self.print {
             return true;

@@ -1008,6 +1008,14 @@ fn header_directory_option_takes_a_value() {
 fn command_line_errors_match_javac() {
     let w = Workspace::new("command-line-errors");
     fs::write(w.0.join("T.java"), "class T {}").unwrap();
+    fs::write(w.0.join("E.java"), "class E { Missing m; }").unwrap();
+    fs::write(w.0.join("S.java"), "class S { int x = ; }").unwrap();
+    fs::write(w.0.join("B.java"), "class B { void f() { Missing m; } }").unwrap();
+    fs::write(w.0.join("F.java"), "class F { int f() { } }").unwrap();
+    fs::write(w.0.join("W.java"), "class W { int x = 1 / 0; }").unwrap();
+    fs::write(w.0.join("-.java"), "class Dash {}").unwrap();
+    fs::write(w.0.join("afile"), "").unwrap();
+    fs::create_dir(w.0.join("a")).unwrap();
     fs::create_dir(w.0.join("dir.java")).unwrap();
     fs::write(w.0.join("flag.args"), "-foo").unwrap();
     fs::write(w.0.join("value.args"), "T.java -d").unwrap();
@@ -1066,6 +1074,30 @@ fn command_line_errors_match_javac() {
                 "-Xstdout missing/log T.java",
                 "-g",
                 "-proc:only",
+                // Nothing after a faulty source file takes effect.
+                "Missing.java -version",
+                "Missing.java --help",
+                "Missing.java -d afile",
+                "Missing.java -source 8",
+                // The options before a bad value are still validated.
+                "-source 8 T.java -d",
+                "-target 8 T.java -d",
+                "-Xlint:path -cp nonexistent Missing.java",
+                "-nowarn -Xmaxwarns 1 -XDrawDiagnostics -Xlint:path -cp nonexistent T.java -d",
+                "-d afile T.java Missing.java",
+                "--enable-preview T.java -cp",
+                "Nope T.java -d",
+                "--module-version x T.java",
+                // An unknown option ending in .java is a source file.
+                "-foo.java",
+                "-g.java T.java",
+                "-d.java",
+                "--x.java",
+                "-Xlint:x.java",
+                "-Xpkginfo:x.java",
+                "a//Missing.java",
+                ".//dir.java",
+                "//nonexistent//Missing.java",
             ][..],
         ),
         (
@@ -1075,16 +1107,57 @@ fn command_line_errors_match_javac() {
                 "-XDrawDiagnostics Nope a.B Nope",
                 "-processor Nope T.java",
                 "-encoding bogus T.java",
+                // javac goes on to attribute the sources after rejecting class names.
+                "Nope E.java",
+                "Nope S.java",
+                "Nope W.java",
+                "Nope E.java B.java T.java",
+                "Nope F.java",
+                "Nope -Xmaxerrs 1 E.java",
+                "Nope -Werror W.java",
+                "Nope",
+                "-Xlint:path -cp nonexistent Nope T.java",
+                "-Werror -Xlint:path -cp nonexistent Nope T.java",
+                "-Xprint -proc:none java.lang.Runnable",
+                "a//../E.java",
             ],
         ),
         (3, &["@missing.args"]),
-        (0, &["-Xmaxerrs abc -Akey=v T.java"]),
+        (
+            0,
+            &[
+                "-Xmaxerrs abc -Akey=v T.java",
+                "-.java",
+                "-g:lines, T.java",
+                "--system=$JAVA_HOME T.java",
+            ],
+        ),
     ] {
         for line in lines {
+            let line = &line.replace("$JAVA_HOME", &std::env::var("JAVA_HOME").unwrap());
             let expected = run(jdk("javac"), line);
             assert_eq!(expected.0, Some(code), "{line}");
             assert_eq!(run(common::ravac(), line), expected, "{line}");
         }
+    }
+    assert!(!w.0.join("W.class").exists());
+    // javac does not count a bad option value as an error: with an informational option and
+    // nothing to compile it exits with 0.
+    for (code, line) in [
+        (0, "-version Missing.java"),
+        (0, "-version Missing.java -foo"),
+        (0, "-version -d"),
+        (0, "--help -d"),
+        (0, "--help Missing.java"),
+        (0, "--help-lint -A"),
+        (0, "-X -source abc"),
+        (2, "-version -foo"),
+        (2, "-version T.java Missing.java"),
+    ] {
+        let (expected, actual) = (run(jdk("javac"), line), run(common::ravac(), line));
+        assert_eq!(expected.0, Some(code), "{line}");
+        assert_eq!((actual.0, &actual.2), (expected.0, &expected.2), "{line}");
+        assert!(!actual.1.is_empty(), "{line}");
     }
     // Like javac, the informational options do not stop a compilation.
     for info in ["-version", "--help", "-X"] {
@@ -1106,11 +1179,15 @@ fn command_line_errors_match_javac() {
 fn xstdout_redirects_compiler_output_like_javac() {
     let w = Workspace::new("xstdout");
     fs::write(w.0.join("T.java"), "class T { Missing m; }").unwrap();
+    fs::create_dir(w.0.join("dir.java")).unwrap();
     for args in [
         &["-Xstdout", "log.txt", "T.java"][..],
         &["T.java", "-Xstdout", "log.txt", "-foo"],
         &["-foo", "-Xstdout", "log.txt"],
         &["-Xstdout", "log.txt", "-Xprint", "java.lang.Runnable"],
+        &["Missing.java", "-Xstdout", "log.txt"],
+        &["T.java", "dir.java", "-Xstdout", "log.txt", "T.java"],
+        &["-Xstdout", "log.txt", "Nope", "T.java"],
     ] {
         let run = |mut cmd: Command| {
             let _ = fs::remove_file(w.0.join("log.txt"));
@@ -1128,4 +1205,14 @@ fn xstdout_redirects_compiler_output_like_javac() {
     assert!(version.status.success() && version.stdout.is_empty());
     let log = fs::read_to_string(w.0.join("log.txt")).unwrap();
     assert!(log.starts_with("javac "), "{log}");
+    // The version reaches the log before the error of a later argument.
+    let run = |mut cmd: Command| {
+        let args = ["-Xstdout", "log.txt", "-version", "Missing.java", "-foo"];
+        let out = cmd.current_dir(&w.0).args(args).output().unwrap();
+        let log = fs::read_to_string(w.0.join("log.txt")).unwrap();
+        let (version, rest) = log.split_once('\n').unwrap();
+        assert!(version.starts_with("javac "), "{log}");
+        (out.status.code(), out.stdout, out.stderr, rest.to_owned())
+    };
+    assert_eq!(run(common::ravac()), run(jdk("javac")));
 }

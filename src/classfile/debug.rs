@@ -38,11 +38,14 @@ impl DebugOptions {
             "-g:none" => return Some(options),
             _ => {}
         }
-        for part in arg.strip_prefix("-g:")?.split(',') {
+        // Like javac's `split(",+")`, commas may repeat and end the list.
+        let kinds = arg.strip_prefix("-g:")?.trim_end_matches(',');
+        for (i, part) in kinds.split(',').enumerate() {
             match part {
                 "lines" => options.lines = true,
                 "source" => options.source = true,
                 "vars" => options.vars = true,
+                "" if i > 0 => {}
                 _ => return None,
             }
         }

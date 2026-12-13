@@ -166,7 +166,9 @@ fn run() -> Result<ExitCode> {
         print_source,
         mut dest,
         mut inputs,
-        draw_diagnostics,
+        files,
+        fault,
+        mut draw_diagnostics,
         mut lint,
         emit_parameters,
         package_info_always,
@@ -187,7 +189,7 @@ fn run() -> Result<ExitCode> {
         fail_complete,
         expected,
         mut versions,
-        stop,
+        mut stop,
         policy,
         explicit_system,
         null_check_outer_this,
@@ -201,15 +203,8 @@ fn run() -> Result<ExitCode> {
         Err(code) => return Ok(code),
     };
     let is_source = |path: &Path| path.as_os_str().as_encoded_bytes().ends_with(b".java");
-    let files = map_source_files(inputs.len(), |i| {
-        Ok(is_source(&inputs[i]).then(|| fs::metadata(&inputs[i]).ok()))
-    })?;
-    for (path, file) in inputs.iter().zip(&files) {
-        if let Some(key) = file.as_ref().and_then(|file| options::source_fault(file.as_ref())) {
-            return Ok(options::command_error(key, &[&path.display()]));
-        }
-    }
-    if let Some((range, value)) = release_options.last() {
+    // javac applies `--release` only after it has read every argument.
+    if let Some((range, value)) = release_options.last().filter(|_| !fault) {
         let name = value.split_once(':').map_or(*value, |(name, _)| name);
         let mut invalid = versions.release_conflicts(explicit_system);
         let supported = versions.set("--release", name).is_ok();
@@ -231,6 +226,27 @@ fn run() -> Result<ExitCode> {
             return processing.platform(value, native, &inputs, &dest);
         }
         processing.options.extend(&arguments[range.clone()]);
+    }
+    if fault {
+        // javac has not configured its log yet. It reports the search paths of the options it
+        // read and then validates them.
+        draw_diagnostics = false;
+        lint.quiet = false;
+        lint.warning_limit = Default::default();
+        let warn = lint.enabled(lint::Category::Path, false);
+        let module_path = &mut module_options.module_path;
+        let mut searched = [Some(&mut paths), source_roots.as_mut(), Some(module_path)];
+        if source_path_pos.unwrap_or(usize::MAX) < class_path_pos.unwrap_or(usize::MAX) {
+            searched.swap(0, 1);
+        }
+        let mut warnings = Vec::new();
+        for paths in searched.into_iter().flatten() {
+            let (expected, disk) = (&lint.expected, &classpath::Disk);
+            classpath::check_search_path(paths, warn, false, expected, &mut warnings, disk);
+        }
+        for warning in &warnings {
+            diagnosticln!("{}", lint.unpositioned(warning, false));
+        }
     }
     // javac accepts directories, JARs and JMOD files on the module path.
     let misplaced = module_options.module_path.iter().find(|path| {
@@ -282,7 +298,7 @@ fn run() -> Result<ExitCode> {
         };
         illegal(true);
         // javac reads a class path option first.
-        if class_path_pos.is_some() {
+        if class_path_pos.is_some() && !fault {
             classpath::mimic_jdk(versions.latest);
             let warn = !lint.quiet && lint.enabled(lint::Category::Path, false);
             let (raw, expected) = (draw_diagnostics, &lint.expected);
@@ -298,7 +314,9 @@ fn run() -> Result<ExitCode> {
         } else {
             "compiler.err.no.source.files"
         };
-        diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
+        if !fault {
+            diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[]));
+        }
         return Ok(ExitCode::from(2));
     }
     lint.analyzers = analyzers;
@@ -328,16 +346,17 @@ fn run() -> Result<ExitCode> {
     );
     // Reading the class path before these messages matters only if javac stops there, or if the
     // processors would read it again.
-    let early = misplaced.is_some()
-        || class_path_pos.is_some()
-            && (resolved.is_err() || processing.enabled() || processing.discover(latest));
+    let early = !fault
+        && (misplaced.is_some()
+            || class_path_pos.is_some()
+                && (resolved.is_err() || processing.enabled() || processing.discover(latest)));
     let target = resolved.as_ref().map_or(latest, |versions| versions.target);
     let opened = if early {
         option_errors(&paths, target, &lint)
     } else {
         Ok(None)
     };
-    let failed = opened.is_err();
+    let failed = fault || opened.is_err();
     if failed || resolved.is_err() || !processing.only() || !processing.plugins.is_empty() {
         // The errors of a class path that is read later precede these.
         console::defer(messages);
@@ -411,9 +430,7 @@ fn run() -> Result<ExitCode> {
     }
 
     let mut known_paths = KnownSources::default();
-    let mut inodes = files
-        .iter()
-        .map(|file| file.as_ref().map(|file| file.as_ref().and_then(inode_of)));
+    let mut inodes = files.iter().map(|file| file.as_ref().map(inode_of));
     inputs.retain(|path| {
         inodes
             .next()
@@ -443,7 +460,11 @@ fn run() -> Result<ExitCode> {
     if from_provider && let Some(path) = &options::env().platform_listener_messages {
         lint.listener_messages.read(Path::new(&path))?;
     }
-    if !processing.enabled() && !class_operands.is_empty() {
+    // Without annotation processing javac rejects class names after Enter and still attributes
+    // the sources.
+    let class_names = "compiler.err.proc.no.explicit.annotation.processing.requested";
+    let processes = processing.enabled() && !processing.none();
+    let class_names_error = (!processes && !class_operands.is_empty()).then(|| {
         let mut names = Vec::new();
         for &i in &class_operands {
             let name = arguments[i].to_string_lossy();
@@ -451,24 +472,20 @@ fn run() -> Result<ExitCode> {
                 names.push(name);
             }
         }
-        let key = "compiler.err.proc.no.explicit.annotation.processing.requested";
-        let names = names.join(",");
-        diagnosticln!("{}", messages::error_line(draw_diagnostics, key, &[&names]));
-        lint.expected.report(Some(key));
-        lint.error_count = 1;
-        lint.print_counts();
-        return Ok(lint.expected.finish(ExitCode::FAILURE));
-    }
+        inputs.retain(|path| is_source(path));
+        stop.fail();
+        messages::error_line(draw_diagnostics, class_names, &[&names.join(",")])
+    });
     let scratch;
     classpath::mimic_jdk(versions.latest);
     let mut opened = opened.ok().flatten().filter(|(early, _)| *early == paths);
-    let discover = processing.discover(versions.latest);
+    let discover = class_names_error.is_none() && processing.discover(versions.latest);
     if discover && opened.is_none() {
         let class_path = classpath::ClassPath::new(paths.clone(), versions.target);
         opened = Some((paths.clone(), class_path));
     }
     let found = || opened.as_ref().is_some_and(|(_, class_path)| class_path.has_processor());
-    if processing.enabled() || discover && found() {
+    if class_names_error.is_none() && processing.enabled() || discover && found() {
         fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         scratch = processing::Scratch::new()?;
         let status = processing.run(&inputs, &dest, &scratch)?;
@@ -783,11 +800,18 @@ fn run() -> Result<ExitCode> {
         );
         lint.error_count = 1;
         lint.warning_count = option_warnings;
+        if let Some(error) = &class_names_error {
+            diagnosticln!("{error}");
+            lint.expected.report(Some(class_names));
+            lint.error_count += 1;
+        }
         lint.print_counts();
         lint.expected
             .report(Some("compiler.err.warnings.and.werror"));
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
+    // javac raises -Werror only while there is no error.
+    lint.werror &= class_names_error.is_none();
     // Finish checking the module declaration before its warnings can stop compilation.
     if module
         .as_ref()
@@ -858,6 +882,7 @@ fn run() -> Result<ExitCode> {
         lint.preview.version = versions.latest;
         lint.error_count = 0;
         lint.warning_count = option_warnings;
+        lint.after_enter = class_names_error.clone();
         if malformed > 0 {
             lint.error_count = malformed;
             lint.expected
@@ -907,6 +932,11 @@ fn run() -> Result<ExitCode> {
         let mut pending = libraries.take_sources();
         if pending.is_empty() {
             lint.preview.flush_warnings();
+            if class_names_error.is_some() {
+                lint.report_after_enter(lint.error_count);
+                lint.expected.report(Some(class_names));
+                lint.error_count += 1;
+            }
             lint.preview.print_notes(draw_diagnostics, &lint.expected);
             lint.print_counts();
             // The process exits shortly. Releasing the class table and source text takes measurable
@@ -914,6 +944,9 @@ fn run() -> Result<ExitCode> {
             std::mem::forget(libraries);
             std::mem::forget(texts);
             return match result? {
+                Outcome::Done(_) if class_names_error.is_some() => {
+                    Ok(lint.expected.finish(ExitCode::FAILURE))
+                }
                 Outcome::Done(code) => Ok(lint.expected.finish(code)),
                 Outcome::Restart(reason) => unreachable!("{reason:?} restart without sources"),
             };
