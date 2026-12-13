@@ -790,6 +790,11 @@ class Main {
         return c instanceof CharSequence s ? s.length() : -1;
     }
     static int covariant(List<String[]> l) { return l.get(0).clone() instanceof Object[] a ? a.length : -1; }
+    class Inner {}
+    static Object allocated() { return (Runnable & java.io.Serializable) (new Num<Integer>()); }
+    static Object allocatedBody() { return (Runnable & java.io.Serializable) (new Num<Integer>() {}); }
+    static Object allocatedInner(Main m) { return (Runnable & java.io.Serializable) (m.new Inner()); }
+    static Object allocatedArray() { return (Cloneable & java.io.Serializable) (new Object[1]); }
     static boolean nothing() { return null instanceof Object o; }
     static void run(String name, IntSupplier f) {
         try { System.out.println(name + " " + f.getAsInt()); }
@@ -847,6 +852,7 @@ class Main {
             "wildcard", "variable", "arrays", "conditional", "switched", "nested",
             "plainAfterNested", "loop", "record", "selector", "plain", "assigned",
             "cast", "intersection", "covariant", "nothing", "local",
+            "allocated", "allocatedBody", "allocatedInner", "allocatedArray",
         ],
     );
 }

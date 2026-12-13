@@ -390,7 +390,10 @@ impl<'a, 'p> Context<'a, 'p> {
             // compound assignment.
             if site.grouped
                 && stack != Type::Null
-                && !matches!(value, Expr::Compound(..))
+                && !matches!(
+                    value,
+                    Expr::Compound(..) | Expr::New(..) | Expr::Anonymous(..) | Expr::MemberNew(..)
+                )
                 && !self.needless_checkcast(&stack, ty)?
             {
                 self.code.indexed(0xc0, self.pool.class(&name), 0);
