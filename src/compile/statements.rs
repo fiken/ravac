@@ -32,10 +32,15 @@ impl<'a, 'p> Context<'a, 'p> {
                     }] if !inner.is_empty()) =>
             {
                 let first_site = self.final_write_sites.len();
-                let falls = self.block(body)?;
+                self.protected_writes.push(Default::default());
+                let falls = self.block(body);
+                let writes = self.protected_writes.pop().unwrap();
+                let falls = falls?;
                 if !falls {
                     self.keep_abrupt_field_writes(first_site..self.final_write_sites.len());
                 }
+                self.finals.possible.extend(writes.possible);
+                self.finals.local_writes.extend(writes.local_writes);
                 self.unchecked_try_escape(&[])?;
                 return Ok(falls);
             }

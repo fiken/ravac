@@ -7641,8 +7641,10 @@ impl<'a, 'p> Context<'a, 'p> {
             if blank_final {
                 self.check_blank_field_write(name, offset)?;
             }
+            // `AssignAnalyzer.uninit` leaves `uninitsTry` alone in a dead arm.
+            let dead = self.finals.definite.contains(name);
             self.finals.record(name);
-            for writes in &mut self.protected_writes {
+            for writes in self.protected_writes.iter_mut().filter(|_| !dead) {
                 writes.possible.insert(name.clone());
             }
         }

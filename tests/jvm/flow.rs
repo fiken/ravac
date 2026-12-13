@@ -184,6 +184,11 @@ fn blank_final_fields_are_assignable_in_loops_that_exit_after_the_write() {
                 }
                 f = "none";
             }
+            Main(boolean c) {
+                if (false) { while (c) { try { if (c) { f = 1; return; } } finally { c = false; } } }
+                if (false) { while (c) { try { if (c) { f = 2; return; } } finally { } } }
+                f = "dead";
+            }
             public static void main(String[] args) {
                 System.out.println(S);
                 System.out.println(new Main(5).f + " " + new Main(2).f + " " + new Main(2).g);
@@ -193,11 +198,12 @@ fn blank_final_fields_are_assignable_in_loops_that_exit_after_the_write() {
                 System.out.println(new Main(new Object[2 - 2]).f);
                 System.out.println(new Main("abxd").f + " " + new Main("abc").f);
                 System.out.println(new Main('e').f + " " + new Main('c').f + " " + new Main('a').f);
+                System.out.println(new Main(true).f);
             }
         }"#;
     assert_eq!(
         compare_program("blank-final-loop-exit", source),
-        b"static2\nwhile3 after init\ndo after\nnull [1]\nthrown\n0\n2 -1\nswitch catch none\n"
+        b"static2\nwhile3 after init\ndo after\nnull [1]\nthrown\n0\n2 -1\nswitch catch none\ndead\n"
     );
 }
 
@@ -224,12 +230,15 @@ class Bad {
     static class Updated { final Object f; Updated(int n) { for (;; f = 1) { f = n; break; } } }
     static class Tested { final Object f; Tested(Object o) { do { f = 1; break; } while ((f = o) == null); } }
     static class Exited { final Object f; Exited(int n) { for (;; f = 1) { break; } f = 2; } }
+    static class Emptied { final Object f; Emptied(int n) { while (n-- > 0) { try { if (n == 3) { f = n; return; } } finally { } } f = 0; } }
+    static class Within { final Object f; Within(int[] a) { for (int i = 0; i < 2; i++) { try { for (int q : a) { f = q; return; } } finally { } } f = 0; } }
+    static class Outside { final Object f; Outside(int[] a) { try { for (int q : a) { if (q == 3) { f = q; return; } } } finally { } f = 0; } }
 }
 "#;
     let output = compare_diagnostics("blank-final-loop-repeat", &[("Bad.java", source)], &[]);
     let count = |key: &str| output.matches(key).count();
-    assert_eq!(count("compiler.err.var.might.be.assigned.in.loop"), 12, "{output}");
-    assert_eq!(count("compiler.err.var.might.already.be.assigned"), 6, "{output}");
+    assert_eq!(count("compiler.err.var.might.be.assigned.in.loop"), 13, "{output}");
+    assert_eq!(count("compiler.err.var.might.already.be.assigned"), 8, "{output}");
     assert_eq!(count("compiler.err.var.might.not.have.been.initialized"), 4, "{output}");
 }
 
