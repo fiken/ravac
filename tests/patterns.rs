@@ -1070,6 +1070,97 @@ fn instructions(classes: &std::path::Path, class: &str) -> Vec<String> {
 }
 
 #[test]
+fn merged_record_cases_read_components_as_their_inferred_types() {
+    let work = Workspace::new("merged-component-types");
+    let source = r#"package demo;
+        import java.io.*;
+        import java.util.function.*;
+        class Main {
+            sealed interface R<T, E> {}
+            record Ok<T, E>(T v) implements R<T, E> {}
+            record Er<T, E>(E e) implements R<T, E> {}
+            sealed interface S<E extends Throwable, T> {}
+            record Two<E extends Throwable, T>(T t, E e) implements S<E, T> {}
+            sealed interface H<B> {}
+            record Box<B>(B b) implements H<B> {}
+            static String wildcard(R<? extends Number, ? extends Throwable> r) {
+                return switch (r) {
+                    case Ok<?, ?> o -> "ok";
+                    case Er(RuntimeException x) -> "rt" + x.getMessage();
+                    case Er(var e) -> "e" + e.getMessage();
+                };
+            }
+            static String typed(R<Integer, Exception> r) {
+                return switch (r) {
+                    case Ok(var v) -> "ok" + v.intValue();
+                    case Er(RuntimeException x) when x.getMessage() != null -> "rt" + x.getMessage();
+                    case Er<Integer, Exception>(IOException x) -> "io" + x.getMessage();
+                    case Er(Exception e) -> "e" + e;
+                };
+            }
+            static <N extends Number & Comparable<N>> void statement(R<N, ?> r) {
+                switch (r) {
+                    case Ok(Integer i) -> System.out.println(i + 1);
+                    case Ok(Long l) -> System.out.println(l + 2);
+                    case Ok(var n) -> System.out.println(n == null ? 0 : n.intValue() + n.compareTo(n));
+                    case Er<N, ?> e -> System.out.println("e");
+                }
+            }
+            static String two(S<Exception, Integer> s) {
+                return switch (s) {
+                    case Two(Integer i, RuntimeException x) when i > 1 -> "rt" + i;
+                    case Two(Integer i, IOException x) -> "io" + i;
+                    case Two(var i, var x) -> "x" + (i == null ? 0 : i.intValue()) + x.getMessage();
+                };
+            }
+            static String last(S<Exception, Box<Object>> s) {
+                return switch (s) {
+                    case Two(Box(String t), IOException x) -> "io" + t;
+                    case Two(Box(var t), RuntimeException x) -> "rt" + t;
+                    case Two(var b, var x) -> "last" + b + x.getMessage();
+                };
+            }
+            static String nested(H<Box<? extends Exception>> b) {
+                Supplier<String> s = () -> switch (b) {
+                    case Box(Box(RuntimeException x)) -> "rt" + x.getMessage();
+                    case Box(Box(IOException x)) -> "io" + x.getMessage();
+                    case Box(Box(var x)) -> "x" + x.getMessage();
+                    case Box(var x) -> "box" + x;
+                };
+                return s.get();
+            }
+            public static void main(String[] args) {
+                for (Exception e : new Exception[] {new Exception("a"), new RuntimeException("b"),
+                        new RuntimeException(), new IOException("c")}) {
+                    System.out.println(wildcard(new Er<>(e)) + " " + typed(new Er<>(e)) + " "
+                            + two(new Two<>(1, e)) + " " + two(new Two<>(2, e)) + " "
+                            + nested(new Box<>(new Box<>(e))));
+                }
+                System.out.println(typed(new Er<>(null)) + typed(new Ok<>(4)) + nested(new Box<>(null))
+                        + two(new Two<>(null, new IOException("n"))));
+                System.out.println(last(new Two<>(null, new IOException("l"))) + last(new Two<>(new Box<>("s"), new IOException()))
+                        + last(new Two<>(new Box<>(1), new RuntimeException())) + last(new Two<>(new Box<>(1), new IOException("m"))));
+                statement(new Ok<>(1));
+                statement(new Ok<>(1L));
+                statement(new Ok<>(1.5));
+                statement(new Ok<Integer, String>(null));
+                statement(new Er<Integer, String>(null));
+            }
+        }"#;
+    std::fs::write(work.0.join("Main.java"), source).unwrap();
+    let run = |mut compiler: std::process::Command, out: &str| {
+        let args = ["--release", "21", "-d", out, "Main.java"];
+        success(compiler.current_dir(&work.0).args(args));
+        let classes = work.0.join(out);
+        (
+            execute(&classes).stdout,
+            instructions(&classes, "demo.Main"),
+        )
+    };
+    assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"));
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;
