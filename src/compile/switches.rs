@@ -1436,6 +1436,7 @@ impl Context<'_, '_> {
                 Some(branch) => branch,
                 None => self.condition_jumps_at(expr, false, value.offset)?,
             };
+            self.record_outcomes(expr, &branch.taken);
             self.wrap_arm_mismatches(first, expr, value.offset, switch, "switch.expression");
             let index = self.yields.len() - 1;
             let stash = self.yields[index].stash.clone();

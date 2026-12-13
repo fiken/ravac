@@ -600,7 +600,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Expr::Unary(UnaryOp::Not, value, _) = expr {
             return self.declared_condition(value, !when_true);
         }
-        if self.hoist_disabled || !root_kind(expr) {
+        if self.hoist_disabled || self.probing_assignments || !root_kind(expr) {
             return Ok(None);
         }
         let mut scan = self.scan();
@@ -622,7 +622,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         // javac's class fails verification where only one outcome assigns a local that is read
         // later. Jumps keep the states apart.
-        if self.assigns_one_outcome(expr) {
+        if !self.probing_types && self.assigns_one_outcome(expr) {
             return Ok(None);
         }
         let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
@@ -638,16 +638,35 @@ impl<'a, 'p> Context<'a, 'p> {
         }))
     }
 
-    fn assigns_one_outcome(&self, expr: &Expr) -> bool {
-        if self.probing_types || self.finals.unassigned.is_empty() {
+    /// Whether a condition assigns a variable in only one of its outcomes. One probe answers for
+    /// the conditions yielded in it too, so that nested switches take linear time.
+    fn assigns_one_outcome(&mut self, expr: &Expr) -> bool {
+        if self.finals.unassigned.is_empty()
+            && !self.class.fields.iter().any(|f| self.tracks_final(f))
+        {
             return false;
+        }
+        if let Some(known) = self.one_outcome.remove(&outcome_key(expr)) {
+            return known;
         }
         let mut pool = Pool::default();
         let mut probe = self.type_probe(&mut pool);
         probe.probing_assignments = true;
         probe.probes = Default::default();
-        let outcomes = probe.value_outcomes(expr, |s| s.expr(expr));
-        outcomes.is_ok_and(|(_, no)| probe.finals.unassigned != no.unassigned)
+        let branch = probe.condition_jumps(expr, false);
+        let differs = branch.is_ok_and(|branch| probe.finals.differs(&branch.taken));
+        let nested = std::mem::take(&mut probe.one_outcome);
+        drop(probe);
+        self.one_outcome.extend(nested);
+        differs
+    }
+
+    /// Records the outcomes of a condition yielded in the probe of `assigns_one_outcome`.
+    pub(super) fn record_outcomes(&mut self, expr: &Expr, when_false: &FinalAssignments) {
+        if self.probing_assignments {
+            let differs = self.finals.differs(when_false);
+            self.one_outcome.insert(outcome_key(expr), differs);
+        }
     }
 
     /// Compiles a value and returns the state when it is false. `finals` becomes the one when it
@@ -884,5 +903,13 @@ fn preserved_bindings(statement: &Statement, out: &mut Vec<usize>) {
             }
         }
         _ => {}
+    }
+}
+
+/// A condition without its negations, which swap its outcomes.
+fn outcome_key(expr: &Expr) -> (usize, Option<usize>) {
+    match expr {
+        Expr::Unary(UnaryOp::Not, value, _) => outcome_key(value),
+        _ => (std::ptr::from_ref(expr) as usize, value_site(expr)),
     }
 }

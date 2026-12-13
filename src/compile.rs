@@ -404,6 +404,10 @@ impl FinalAssignments {
             .retain(|n| path.unassigned.contains(n) || !entry.unassigned.contains(n));
     }
 
+    fn differs(&self, other: &Self) -> bool {
+        self.unassigned != other.unassigned || self.definite != other.definite
+    }
+
     fn record(&mut self, name: &str) {
         self.definite.insert(name.into());
         self.possible.insert(name.into());
@@ -708,6 +712,8 @@ struct Context<'a, 'p> {
     probing_types: bool,
     /// A probe for the assignments of an expression, which a cached type skips.
     probing_assignments: bool,
+    /// Whether a yielded condition, by address and position, assigns in one outcome only.
+    one_outcome: HashMap<(usize, Option<usize>), bool>,
     /// The argument parenthesis of a call typed against the formal of an inapplicable
     /// generic method.
     nested_argument_reason: Option<usize>,
@@ -876,6 +882,7 @@ impl<'a, 'p> Context<'a, 'p> {
             virtual_locals: HashMap::default(),
             probing_types: false,
             probing_assignments: false,
+            one_outcome: HashMap::default(),
             nested_argument_reason: None,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             preselected_overloads: None,
