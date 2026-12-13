@@ -655,7 +655,10 @@ impl<'a> Options<'a> {
             {
                 // Like javac, accept arbitrary -XD keys and hidden debugging flags. Unrecognized keys
                 // have no effect.
-            } else if let Some(file) = stats[start].take() {
+            } else if let Some(file) = stats[start]
+                .take()
+                .filter(|_| !arg.to_str().is_some_and(unsupported))
+            {
                 let path = source_path(arg);
                 match file {
                     None => invalid!("compiler.err.file.not.found", path.display()),

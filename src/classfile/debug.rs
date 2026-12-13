@@ -39,13 +39,14 @@ impl DebugOptions {
             _ => {}
         }
         // Like javac's `split(",+")`, commas may repeat and end the list.
-        let kinds = arg.strip_prefix("-g:")?.trim_end_matches(',');
+        let list = arg.strip_prefix("-g:")?;
+        let kinds = list.trim_end_matches(',');
         for (i, part) in kinds.split(',').enumerate() {
             match part {
                 "lines" => options.lines = true,
                 "source" => options.source = true,
                 "vars" => options.vars = true,
-                "" if i > 0 => {}
+                "" if i > 0 || kinds != list => {}
                 _ => return None,
             }
         }

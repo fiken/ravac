@@ -1014,6 +1014,10 @@ fn command_line_errors_match_javac() {
     fs::write(w.0.join("F.java"), "class F { int f() { } }").unwrap();
     fs::write(w.0.join("W.java"), "class W { int x = 1 / 0; }").unwrap();
     fs::write(w.0.join("-.java"), "class Dash {}").unwrap();
+    fs::write(w.0.join("Uni.java"), "class Uni { String s = \"æ\"; }").unwrap();
+    fs::write(w.0.join("Y.java"), "class Y { void yield() {} void f() { yield(); } }").unwrap();
+    fs::create_dir(w.0.join("m2")).unwrap();
+    fs::write(w.0.join("m2/module-info.java"), "module m2 { requires no.such; }").unwrap();
     fs::write(w.0.join("afile"), "").unwrap();
     fs::create_dir(w.0.join("a")).unwrap();
     fs::create_dir(w.0.join("dir.java")).unwrap();
@@ -1098,6 +1102,8 @@ fn command_line_errors_match_javac() {
                 "a//Missing.java",
                 ".//dir.java",
                 "//nonexistent//Missing.java",
+                "-g: T.java",
+                "-g:,lines T.java",
             ][..],
         ),
         (
@@ -1120,6 +1126,14 @@ fn command_line_errors_match_javac() {
                 "-Werror -Xlint:path -cp nonexistent Nope T.java",
                 "-Xprint -proc:none java.lang.Runnable",
                 "a//../E.java",
+                // The class names error also follows errors that end the compilation early.
+                "-XDrawDiagnostics Nope -encoding US-ASCII Uni.java",
+                "-XDrawDiagnostics -Xmaxerrs 1 Nope -encoding US-ASCII Uni.java",
+                "Nope m2/module-info.java",
+                // -Werror applies to warnings from before the class names error.
+                "-Werror --release 11 Nope Y.java",
+                "-Werror -Xmaxerrs 1 --release 11 Nope Y.java",
+                "-Werror -Xmaxerrs 1 -Xlint:path -cp nonexistent Nope T.java",
             ],
         ),
         (3, &["@missing.args"]),
@@ -1129,6 +1143,7 @@ fn command_line_errors_match_javac() {
                 "-Xmaxerrs abc -Akey=v T.java",
                 "-.java",
                 "-g:lines, T.java",
+                "-g:, T.java",
                 "--system=$JAVA_HOME T.java",
             ],
         ),
@@ -1172,6 +1187,17 @@ fn command_line_errors_match_javac() {
     let unsupported = run(common::ravac(), "--limit-modules java.base T.java");
     assert_eq!(unsupported.0, Some(1));
     assert_eq!(unsupported.2, "error: ravac: unsupported option '--limit-modules'\n");
+    // An unsupported option stays one when its value ends in .java.
+    for line in [
+        "--limit-modules=com.example.java T.java",
+        "-Xbootclasspath/p:patch.java",
+        "-Djava.ext.dirs=x.java",
+    ] {
+        let unsupported = run(common::ravac(), line);
+        assert_eq!(unsupported.0, Some(1), "{line}");
+        let option = line.split(' ').next().unwrap();
+        assert_eq!(unsupported.2, format!("error: ravac: unsupported option '{option}'\n"));
+    }
 }
 
 #[cfg(unix)]

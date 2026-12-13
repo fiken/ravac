@@ -734,6 +734,8 @@ impl ParseState {
                 ))));
             }
         }
+        // javac raises -Werror only while there is no error, and `after_enter` is one.
+        lint.werror &= lint.after_enter.is_none();
         Ok(ControlFlow::Continue(ParseChecks {
             after_parse_werror,
             type_enter_count,

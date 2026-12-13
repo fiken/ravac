@@ -476,6 +476,19 @@ fn run() -> Result<ExitCode> {
         stop.fail();
         messages::error_line(draw_diagnostics, class_names, &[&names.join(",")])
     });
+    // Prints the counts on a return before the sources are entered.
+    macro_rules! print_counts {
+        () => {{
+            if let Some(error) = &class_names_error {
+                if lint.error_count < lint.error_limit.0 {
+                    diagnosticln!("{error}");
+                }
+                lint.expected.report(Some(class_names));
+                lint.error_count += 1;
+            }
+            lint.print_counts();
+        }};
+    }
     let scratch;
     classpath::mimic_jdk(versions.latest);
     let mut opened = opened.ok().flatten().filter(|(early, _)| *early == paths);
@@ -545,7 +558,7 @@ fn run() -> Result<ExitCode> {
             lint.expected
                 .report(Some("compiler.err.illegal.char.for.encoding"));
             lint.error_count = malformed;
-            lint.print_counts();
+            print_counts!();
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         match layout.select(
@@ -565,7 +578,7 @@ fn run() -> Result<ExitCode> {
             }
             Err(report) => {
                 let status = report.print(&mut lint);
-                lint.print_counts();
+                print_counts!();
                 return Ok(lint.expected.finish(status));
             }
         }
@@ -587,7 +600,7 @@ fn run() -> Result<ExitCode> {
                 None => module::Report::failure(error),
             };
             let status = report.print(&mut lint);
-            lint.print_counts();
+            print_counts!();
             return Ok(lint.expected.finish(status));
         }
     };
@@ -595,7 +608,7 @@ fn run() -> Result<ExitCode> {
         let report = selection.check(module.as_ref(), draw_diagnostics);
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
-            lint.print_counts();
+            print_counts!();
             return Ok(lint.expected.finish(status));
         }
     }
@@ -620,7 +633,7 @@ fn run() -> Result<ExitCode> {
                 Err(classpath::CompiledModuleError::Diagnostic(message)) => {
                     lint.expected.report(Some("compiler.err.cant.access"));
                     let status = module::Report::failure(message).print(&mut lint);
-                    lint.print_counts();
+                    print_counts!();
                     return Ok(lint.expected.finish(status));
                 }
             }
@@ -633,7 +646,7 @@ fn run() -> Result<ExitCode> {
             lint.expected.report(Some(key));
             let report = module::Report::failure(messages::error_line(draw_diagnostics, key, &[]));
             let status = report.print(&mut lint);
-            lint.print_counts();
+            print_counts!();
             return Ok(lint.expected.finish(status));
         }
         let reads_unnamed = module_options
@@ -772,7 +785,7 @@ fn run() -> Result<ExitCode> {
         let report = unit.check_graph(libraries.system_modules()?, &lint, draw_diagnostics);
         if !report.errors.is_empty() {
             let status = report.print(&mut lint);
-            lint.print_counts();
+            print_counts!();
             return Ok(lint.expected.finish(status));
         }
         graph = report;
@@ -800,18 +813,12 @@ fn run() -> Result<ExitCode> {
         );
         lint.error_count = 1;
         lint.warning_count = option_warnings;
-        if let Some(error) = &class_names_error {
-            diagnosticln!("{error}");
-            lint.expected.report(Some(class_names));
-            lint.error_count += 1;
-        }
-        lint.print_counts();
+        print_counts!();
         lint.expected
             .report(Some("compiler.err.warnings.and.werror"));
         return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
-    // javac raises -Werror only while there is no error.
-    lint.werror &= class_names_error.is_none();
+    let werror = lint.werror;
     // Finish checking the module declaration before its warnings can stop compilation.
     if module
         .as_ref()
@@ -883,11 +890,12 @@ fn run() -> Result<ExitCode> {
         lint.error_count = 0;
         lint.warning_count = option_warnings;
         lint.after_enter = class_names_error.clone();
+        lint.werror = werror;
         if malformed > 0 {
             lint.error_count = malformed;
             lint.expected
                 .report(Some("compiler.err.illegal.char.for.encoding"));
-            lint.print_counts();
+            print_counts!();
             return Ok(lint.expected.finish(ExitCode::FAILURE));
         }
         lint.expected = expected.fresh();
