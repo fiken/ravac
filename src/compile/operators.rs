@@ -105,7 +105,7 @@ impl Context<'_, '_> {
         let failed = operands
             .iter()
             .any(|o| Some(o.offset) == self.failed_value_site);
-        if failed {
+        if failed || !compound {
             self.failed_value_site = Some(operator);
         }
         if failed && voids.is_empty() {

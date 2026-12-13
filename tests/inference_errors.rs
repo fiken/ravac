@@ -2000,3 +2000,31 @@ fn erroneous_conditional_arms_keep_functional_overloads_ambiguous() {
     );
     assert_eq!(diagnostics.matches("ref.ambiguous").count(), 2);
 }
+
+#[test]
+fn erroneous_operators_have_no_follow_up_errors() {
+    let diagnostics = compare_diagnostics(
+        "erroneous-operator-operands",
+        &[(
+            "X.java",
+            r#"class X {
+    static <T> T id(T t) { return t; }
+    static <T> void f(java.util.function.Supplier<T> s) {}
+    static void f(Runnable r) {}
+    static <T extends Float, Y extends Byte> void m(boolean c, Object o, Float x, T t, Y y, Character h) {
+        boolean a = (o + x) == 1.5f;
+        boolean b = (o + x) == (c ? 1.5f : t);
+        boolean d = 1.5f == (o + x);
+        boolean e = id(y & "p") == h;
+        boolean g = o == (!c ? (t ^ t) : y);
+        boolean i = o == (c ? t : (t ^ t));
+        f((short) 3 + o);
+    }
+}
+"#,
+        )],
+        &[],
+    );
+    assert_eq!(diagnostics.matches("operator.cant.be.applied.1").count(), 7);
+    assert_eq!(diagnostics.lines().count(), 8);
+}

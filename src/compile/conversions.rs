@@ -68,10 +68,12 @@ impl Context<'_, '_> {
         })
     }
 
+    fn recovered_arm(&self, arm: &Expr) -> bool {
+        !infer::poly_argument(self, arm) && self.evidence(arm).is_none()
+    }
+
     fn recovered_number(&self, arm: &Expr, ty: &Type) -> bool {
-        (ty.numeric() || *ty == Type::Boolean)
-            && !infer::poly_argument(self, arm)
-            && self.evidence(arm).is_none()
+        (ty.numeric() || *ty == Type::Boolean) && self.recovered_arm(arm)
     }
 
     pub(super) fn conditional_type(
@@ -102,18 +104,22 @@ impl Context<'_, '_> {
         // instantiation, which only matters where the conditional can be a poly
         // expression. `isBooleanOrNumeric` also rejects type variables, which `condType` unboxes.
         let pending = matches!(context, ConditionalContext::PendingArgument);
-        let poly = matches!(
+        let variable =
+            |t: &Type| matches!(t, Type::Variable(..) | Type::Capture(_) | Type::Intersection(_));
+        // javac does not classify a conditional with an erroneous arm.
+        let unboxable = !matches!(
             context,
             ConditionalContext::PendingArgument
                 | ConditionalContext::Evidence
                 | ConditionalContext::ReturnEvidence
-        );
+        ) && (variable(a) || variable(b))
+            && !self.recovered_arm(left)
+            && !self.recovered_arm(right);
         let unboxed = |t: &Type| {
-            match t {
-                Type::Variable(..) | Type::Capture(_) | Type::Intersection(_) if !poly => {
-                    types::unboxed(t)
-                }
-                _ => types::wrapper_primitive(t),
+            if variable(t) && unboxable {
+                types::unboxed(t)
+            } else {
+                types::wrapper_primitive(t)
             }
             .unwrap_or_else(|| t.clone())
         };
