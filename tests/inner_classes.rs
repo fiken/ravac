@@ -731,6 +731,57 @@ public class Main {
 }
 
 #[test]
+fn initializers_do_not_see_the_parameters_of_the_constructor() {
+    let output = common::compare_program(
+        "initializer-local-named-like-parameter",
+        r#"package demo;
+import java.util.function.IntUnaryOperator;
+public class Main {
+    static class Constant { { final int c = 105; } Constant(int c) { System.out.print(c + " "); } }
+    static class Blank { { final int c; c = 1; int d; } Blank(int c, int d) { c += d; System.out.print(c + " "); } }
+    static class Captured {
+        { int c = 0; c++; }
+        Captured(long c) {
+            class A { void f() { class B { void g() { System.out.print(c + " "); } } new B().g(); } }
+            Runnable r = () -> new A().f();
+            r.run();
+        }
+    }
+    static class Final {
+        { int c = 1; c = 2; Runnable r = () -> { int d = 4; d++; System.out.print(d + " "); }; r.run(); }
+        IntUnaryOperator f = c -> { c++; return c; };
+        Final(final int c, final int d) { System.out.print(f.applyAsInt(c) + d + " "); }
+    }
+    static class Value {
+        int x = switch (hashCode()) { case 0: yield 1; default: final int c = 7; yield c - c; };
+        int y = switch (hashCode()) { case 0: yield 1; default: int c; yield 2; };
+        Value(int c) { c++; System.out.print(c + " "); }
+    }
+    static class Reassigned { { int c = 1; Runnable r = () -> System.out.print(c + " "); r.run(); } Reassigned(int c) { c++; } }
+    public static void main(String[] args) {
+        new Constant(1); new Blank(2, 1); new Captured(4); new Final(5, 1); new Value(7); new Reassigned(0);
+    }
+}
+"#,
+    );
+    assert_eq!(output, b"1 3 4 5 7 8 1 ");
+    let errors = common::compare_diagnostics(
+        "initializer-local-errors",
+        &[(
+            "Main.java",
+            "class Main {
+                { int c = 1; Runnable r = () -> System.out.println(c); c++; }
+                { final int d = 1; d = 2; }
+                Main(int c, int d) { d++; Runnable r = () -> System.out.println(c); }
+                Main(final int d) { d = 3; }
+            }",
+        )],
+        &[],
+    );
+    assert!(errors.contains("compiler.err"), "{errors}");
+}
+
+#[test]
 fn members_in_local_records_keep_captures_when_another_class_has_errors() {
     for (name, kind) in [
         ("record", "record R()"),

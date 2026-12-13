@@ -343,7 +343,7 @@ impl<'a> Context<'a, '_> {
             Expr::Name(name, _) => {
                 self.slot(name).is_some()
                     && (self.final_locals.contains_key(&*self.local_key(name))
-                        || self.method.final_params.contains(name))
+                        || self.final_parameter(name))
             }
             _ => false,
         };

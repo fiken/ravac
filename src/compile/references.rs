@@ -1792,7 +1792,10 @@ impl<'a> Context<'a, '_> {
         }
         let captured_keys: Vec<_> = method.params[..capture_count]
             .iter()
-            .map(|(name, _)| (name, self.local_key(name).into_owned()))
+            .map(|(name, _)| {
+                let key = self.local_key(name).into_owned();
+                (name, key, self.final_parameter(name))
+            })
             .collect();
         let mut uncaught = vec![];
         let mut inner = Context::new(self.class, self.classes, &method, self.pool);
@@ -1806,7 +1809,7 @@ impl<'a> Context<'a, '_> {
         inner.defer_lambda_accesses();
         inner.lambda_argument = argument;
         if self.classes.lint_try {
-            for (name, key) in &captured_keys {
+            for (name, key, _) in &captured_keys {
                 if let Some(used) = self.resource_uses.get(key) {
                     inner.resource_uses.insert((*name).clone(), used.clone());
                 }
@@ -1862,17 +1865,14 @@ impl<'a> Context<'a, '_> {
                 }
             }
         }
-        for (name, key) in &captured_keys {
+        for (name, key, final_parameter) in &captured_keys {
             let name = *name;
             inner.lambda_inputs.insert(name.clone(), Vec::new());
             if self.finals.unassigned.contains(key) || self.initializing.as_ref() == Some(name) {
                 inner.finals.unassigned.insert(name.clone());
             }
             let final_kind = self.final_locals.get(key).map(|v| v.1).or_else(|| {
-                self.method
-                    .final_params
-                    .contains(name)
-                    .then_some(AssignmentError::FinalParameter)
+                final_parameter.then_some(AssignmentError::FinalParameter)
             });
             if let Some(kind) = final_kind {
                 inner.final_locals.insert(name.clone(), (0, kind));

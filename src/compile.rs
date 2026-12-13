@@ -1601,6 +1601,15 @@ impl<'a, 'p> Context<'a, 'p> {
                 .iter_mut()
                 .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
                 .collect();
+            let state = (
+                std::mem::take(&mut self.reassigned),
+                std::mem::take(&mut self.capture_uses),
+                std::mem::take(&mut self.final_locals),
+                std::mem::take(&mut self.local_constants),
+                std::mem::take(&mut self.virtual_locals),
+                std::mem::take(&mut self.finals.unassigned),
+                std::mem::take(&mut self.finals.local_writes),
+            );
             let mut blocks = self.class.initializer_blocks.iter().peekable();
             for index in 0..=self.class.fields.len() {
                 while let Some(block) = blocks.next_if(|b| b.before_field == index) {
@@ -1633,6 +1642,15 @@ impl<'a, 'p> Context<'a, 'p> {
             for ((name, _), original) in self.locals[1..].iter_mut().zip(names) {
                 *name = original;
             }
+            (
+                self.reassigned,
+                self.capture_uses,
+                self.final_locals,
+                self.local_constants,
+                self.virtual_locals,
+                self.finals.unassigned,
+                self.finals.local_writes,
+            ) = state;
         }
         Ok(Some(body))
     }
@@ -7344,6 +7362,11 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         Ok(())
     }
+    /// Initializers compile in a constructor, but its parameters are not in scope there.
+    fn final_parameter(&self, name: &str) -> bool {
+        let initializer = self.in_initializer_block || self.initializing_field.is_some();
+        self.method.final_params.contains(name) && !(initializer && self.method.name == "<init>")
+    }
     fn check_local_write(&mut self, name: &str, offset: Option<usize>) -> Result<()> {
         let name = &*self.local_key(name);
         if let Some(sites) = self.lambda_inputs.get_mut(name) {
@@ -7355,7 +7378,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.reassigned.insert(name.into());
             return Ok(());
         }
-        if self.method.final_params.contains(name) {
+        if self.final_parameter(name) {
             self.assignment_error(AssignmentError::FinalParameter, name, offset)
         } else if self.resources.iter().any(|r| {
             r.resource_name.as_deref() == Some(name)
