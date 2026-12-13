@@ -682,6 +682,54 @@ fn members_in_local_records_keep_captures_when_another_class_has_errors() {
 }
 
 #[test]
+fn classes_do_not_capture_for_a_superclass_declared_later() {
+    common::compare_class_files(
+        "later-superclass-capture",
+        &[(
+            "Main.java",
+            r#"package demo;
+import java.util.function.Supplier;
+public class Main {
+    static class B { String q() { return "B"; } }
+    static String run(Object x) {
+        return new B() {
+            class First extends B {
+                String q() {
+                    class Local extends Later { }
+                    return new Later() { }.q() + new Local().q() + new Member().q();
+                }
+                class Member extends Later { }
+            }
+            class Later extends B { String q() { return "" + x; } }
+            class Last extends Later { }
+            String q() { return new First().q() + new Last().q(); }
+        }.q();
+    }
+    static String referenced(Object x) {
+        return new B() {
+            class First extends B {
+                Supplier<B> later = Later::new;
+                class Member extends Later { }
+            }
+            class Later extends B { String q() { return "" + x; } }
+            String q() { return new First().later.get().q(); }
+        }.q();
+    }
+    public static void main(String[] args) { System.out.println(run("x") + referenced("y")); }
+}
+"#,
+        )],
+        &[
+            "demo.Main$1$First$1",
+            "demo.Main$1$First$1Local",
+            "demo.Main$1$First$Member",
+            "demo.Main$1$Last",
+            "demo.Main$2$First$Member",
+        ],
+    );
+}
+
+#[test]
 fn effective_finality_follows_the_variable_in_lambdas() {
     let source = |body: &str| {
         format!(

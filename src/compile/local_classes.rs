@@ -186,6 +186,7 @@ impl<'a> Context<'a, '_> {
             name_capture_fields(&mut copies);
             let _ = member.copied_captures.set(copies);
         }
+        let _ = local.free_variable_order.set(order);
         Ok(())
     }
 
@@ -511,6 +512,19 @@ fn first_uses<'a>(
     Ok(free.reached)
 }
 
+/// Whether javac 25's `Lower` needs the free variables of `class` before those of the member class
+/// `other`, which are then unknown.
+pub(super) fn needed_first(classes: &Classes, class: &Class, other: &Class) -> bool {
+    let host = classes.local_hosts.get(other.name.as_str());
+    let host = host.and_then(|host| classes.source_class(host));
+    host.and_then(|host| host.free_variable_order.get())
+        .is_some_and(|order| {
+            let position = order.get_index_of(&other.name);
+            let first = order.get_index_of(&class.name);
+            first.is_some() && position.is_some() && first < position
+        })
+}
+
 struct FreeNames<'a, 'v> {
     classes: &'a Classes<'a>,
     root: &'a Class,
@@ -581,6 +595,9 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             None => None,
         };
         if let Some(c) = class {
+            if needed_first(self.classes, self.root, c) {
+                return Ok(());
+            }
             for capture in c.local_captures().rev() {
                 let variable = &capture.variable;
                 if !self.declares(variable) && !self.used.contains_key(variable) {
@@ -590,6 +607,20 @@ impl<'a, 'v> FreeNames<'a, 'v> {
             }
         }
         Ok(())
+    }
+    /// The member class `name` of the classes in scope, also one declared later.
+    fn member_class(&self, name: &str) -> Result<Option<String>> {
+        let mut scope = self.scopes.last().copied();
+        while let Some(class) = scope {
+            if let Ok(Some(member)) = self.classes.member_type(&class.name, name) {
+                return Ok(Some(member));
+            }
+            scope = match class.enclosing.as_deref() {
+                Some(outer) => self.classes.find(outer)?,
+                None => None,
+            };
+        }
+        Ok(None)
     }
     /// Whether a method in `root` declares the variable.
     fn declares(&self, variable: &str) -> bool {
@@ -967,11 +998,15 @@ impl<'a, 'v> FreeNames<'a, 'v> {
                 self.hidden.truncate(scope);
             }
             Expr::MethodReference(receiver, member, _, _) => {
-                if member == "<init>"
-                    && let Expr::ScopedName(_, Type::Object(binary), _) = receiver.as_ref()
-                {
-                    self.constructor(binary)?;
-                    self.reached.insert(binary.to_string());
+                let class = match receiver.as_ref() {
+                    _ if member != "<init>" => None,
+                    Expr::ScopedName(_, Type::Object(binary), _) => Some(binary.to_string()),
+                    Expr::Name(name, _) => self.member_class(name)?,
+                    _ => None,
+                };
+                if let Some(binary) = class {
+                    self.constructor(&binary)?;
+                    self.reached.insert(binary);
                 }
                 self.expr(receiver)?;
             }

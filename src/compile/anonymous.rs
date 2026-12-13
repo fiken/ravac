@@ -999,7 +999,9 @@ impl<'a> Context<'a, '_> {
         let (inherited, used) =
             local_classes::free_variables(self.classes, class, &visible, vec![])?;
         let mut order = indexmap::IndexSet::<String>::default();
-        let created = parent.local_captures().map(|c| (&c.variable, Some(&c.field.ty)));
+        let known = !local_classes::needed_first(self.classes, class, parent);
+        let created = parent.local_captures().filter(|_| known);
+        let created = created.map(|c| (&c.variable, Some(&c.field.ty)));
         for (variable, ty) in used.iter().map(|(v, ty)| (v, ty.as_ref())).chain(created) {
             order.insert(variable.clone());
             if let Some(ty) = ty

@@ -3605,6 +3605,7 @@ fn decode(
         protected_calls: Default::default(),
         local: None,
         copied_captures: Default::default(),
+        free_variable_order: Default::default(),
         anonymous: None,
         components: None,
         member_name: None,

@@ -343,6 +343,9 @@ pub struct Class {
     /// Like javac's `Lower.ownerToCopyFreeVarsFrom`, a member class that extends its enclosing
     /// local class copies that class's captured variables.
     pub copied_captures: std::cell::OnceCell<Vec<Capture>>,
+    /// The classes in a local or anonymous class whose members copy captures, in the order javac
+    /// 25's `Lower` finds their free variables.
+    pub free_variable_order: std::cell::OnceCell<indexmap::IndexSet<String>>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
@@ -704,6 +707,7 @@ impl Class {
             protected_calls: Default::default(),
             local: None,
             copied_captures: Default::default(),
+            free_variable_order: Default::default(),
             sealing: Sealing::Open,
             anonymous: None,
             components: None,

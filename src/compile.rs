@@ -1184,11 +1184,23 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             for local in &super_init.captures {
                 let own = self.class.local_captures().find(|c| c.variable == *local);
-                let (slot, ty) = own
-                    .and_then(|c| self.slot(&format!("<capture:{}>", c.local)))
+                if let Some((slot, ty)) =
+                    own.and_then(|c| self.slot(&format!("<capture:{}>", c.local)))
+                {
+                    self.code.load(slot, &ty)?;
+                    width += ty.width();
+                    continue;
+                }
+                // A superclass declared later, whose free variables javac 25 did not know.
+                let parent = self.classes.superclasses(&self.class.name)?[0];
+                let capture = parent
+                    .local_captures()
+                    .find(|c| c.variable == *local)
                     .ok_or("missing superclass capture")?;
-                self.code.load(slot, &ty)?;
-                width += ty.width();
+                let before_super = std::mem::replace(&mut self.before_super, true);
+                self.load_captured(capture)?;
+                self.before_super = before_super;
+                width += capture.field.ty.width();
             }
             let descriptor = if let Some((bridge, index)) = &super_init.bridge {
                 self.code.constructor_access(parent, *index);

@@ -718,6 +718,7 @@ impl<'a> Parser<'a> {
             protected_calls: Default::default(),
             local: None,
             copied_captures: Default::default(),
+            free_variable_order: Default::default(),
             sealing: Sealing::Open,
             anonymous: None,
             components,
@@ -865,6 +866,7 @@ impl<'a> Parser<'a> {
             protected_calls: Default::default(),
             local: None,
             copied_captures: Default::default(),
+            free_variable_order: Default::default(),
             sealing: Sealing::Open,
             anonymous: Some(Box::new(Anonymous {
                 first_argument,
