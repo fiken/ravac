@@ -1814,3 +1814,61 @@ class {name} {{
         }
     }
 }
+
+#[test]
+fn nested_calls_that_reject_the_enclosing_target_are_typed_without_it() {
+    let lib = r#"import java.util.*; import java.util.function.*; import java.util.stream.*;
+class T {
+    static <T> T id(T t) { return t; }
+    static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+"#;
+    for (name, body) in [
+        ("super", "Collector<? super String, ?, Map<Object, List<Integer>>> v = Collectors.groupingBy(id(String::valueOf), Collectors.mapping((Integer x) -> x + 1, Collectors.toList()));"),
+        ("exact", "Collector<String, ?, Map<Object, List<Integer>>> v = Collectors.groupingBy(id(x -> x), Collectors.mapping((Integer x) -> x + 1, Collectors.toList()));"),
+    ] {
+        let errors = compare_diagnostics(
+            &format!("nested-call-target-{name}"),
+            &[("T.java", &format!("{lib}    void t() {{ {body} }}\n}}\n"))],
+            &[],
+        );
+        assert!(errors.contains("compiler.err"), "{name}: {errors}");
+    }
+
+    let workspace = common::Workspace::new("nested-call-target-collectors");
+    let compile = |index: usize, key: &str, downstream: &str| {
+        let file = format!("T{index}.java");
+        let source = format!(
+            "{}    void t() {{ var v = s().collect(Collectors.groupingBy({key}, {downstream})); }}\n}}\n",
+            lib.replace("class T ", &format!("class T{index} "))
+        );
+        std::fs::write(workspace.0.join(&file), source).unwrap();
+        let result = common::ravac()
+            .current_dir(&workspace.0)
+            .args(["-nowarn", "-d", "out", &file])
+            .output()
+            .unwrap();
+        (result.status.code(), String::from_utf8_lossy(&result.stderr).into_owned())
+    };
+    let keys = ["id(String::valueOf)", "id(x -> x)", "id(id(Object::toString))"];
+    let downstreams = |ty: &str| {
+        [
+            format!("Collectors.mapping(({ty} x) -> x.hashCode(), Collectors.toList())"),
+            format!("id(Collectors.mapping(({ty} x) -> x.hashCode(), Collectors.toList()))"),
+            format!("Collectors.flatMapping(({ty} x) -> Stream.of(x), Collectors.toList())"),
+            format!("Collectors.filtering(({ty} x) -> x != null, Collectors.toList())"),
+            format!("Collectors.reducing(0, ({ty} x) -> 1, Integer::sum)"),
+            format!("Collectors.toMap(({ty} x) -> x.hashCode(), y -> y, (a, b) -> a)"),
+            format!("Collectors.teeing(Collectors.mapping(({ty} x) -> 1, Collectors.toList()), Collectors.counting(), (a, b) -> a)"),
+        ]
+    };
+    let mut index = 0;
+    for key in keys {
+        for (ty, code) in [("Integer", 1), ("String", 0), ("CharSequence", 0)] {
+            for downstream in downstreams(ty) {
+                index += 1;
+                let (status, errors) = compile(index, key, &downstream);
+                assert_eq!(status, Some(code), "{key}, {downstream}: {errors}");
+            }
+        }
+    }
+}

@@ -3337,3 +3337,33 @@ public class Main {
         &["demo.Main"],
     );
 }
+
+#[test]
+fn explicit_lambdas_below_wrapped_functions_keep_the_collected_types() {
+    compare_class_files(
+        "inference-explicit-lambda-below-wrapper",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.stream.*;
+public class Main {
+    static <T> T id(T t) { return t; }
+    static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+    public static void main(String[] args) {
+        var a = s().collect(Collectors.groupingBy(id(String::valueOf), Collectors.mapping((String x) -> x.length(), Collectors.toList())));
+        System.out.println(new TreeMap<>(a).values());
+        var b = s().collect(Collectors.groupingBy(id(x -> x.length()), id(Collectors.mapping((CharSequence x) -> x.charAt(0), Collectors.toList()))));
+        System.out.println(b.get(1).get(0).charValue());
+        Map<Object, List<Integer>> c = s().collect(Collectors.groupingBy(id(x -> x), Collectors.mapping((Object x) -> 1, Collectors.toList())));
+        System.out.println(c.get("a"));
+        Collector<? super String, ?, ? extends Map<?, ?>> d = Collectors.groupingBy(id(x -> x), Collectors.mapping((CharSequence x) -> x.length(), Collectors.toList()));
+        System.out.println(s().collect(d).size());
+        var e = Stream.of(1, 2).collect(Collectors.teeing(Collectors.mapping((Number x) -> x.intValue(), Collectors.toList()), Collectors.groupingBy(id(Object::toString)), (x, y) -> x));
+        System.out.println(e.get(0).intValue());
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}
