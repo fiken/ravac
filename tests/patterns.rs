@@ -914,6 +914,27 @@ fn dropped_conditions_leave_no_empty_handlers() {
 }
 
 #[test]
+fn decided_conditions_declare_the_bindings_of_the_dropped_branch() {
+    let src = r#"package demo;
+        public class Main {
+            record P(int x, Object y) {}
+            static int decided(Object o, int i) {
+                if (true || !(o instanceof String s)) i++; else i += s.length();
+                switch (i) {
+                    case 2:
+                        if (!(1 > 2) || !(o instanceof P(var x, P(int z, var y)))) {} else { i += x + z; }
+                    default:
+                        if (true || !(o instanceof Integer n)) return i; else return n;
+                }
+            }
+            public static void main(String[] args) {
+                System.out.println(decided("ab", 1) + " " + decided(new P(1, "s"), 2));
+            }
+        }"#;
+    compare_program("pattern-decided-bindings", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

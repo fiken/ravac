@@ -938,7 +938,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let end =
             (yes_continues && !no.is_empty() && lowered.is_none()).then(|| self.code.jump(0xa7, 0));
         // Where the `then` branch falls through, it joins without the bindings.
-        if end.is_some() || !yes_continues {
+        if !no.is_empty() || !yes_continues {
             self.push_outcome_bindings(&false_bindings, true);
         }
         self.land_all(otherwise.jumps)?;
