@@ -1705,3 +1705,41 @@ class T {
     );
     assert!(errors.is_empty(), "{errors}");
 }
+
+#[test]
+fn explicit_lambda_parameter_types_join_nested_applicability_inference() {
+    let lib = r#"import java.util.*; import java.util.function.*; import java.util.stream.*;
+class T {
+    static <T> Predicate<T> not(Predicate<? super T> p) { return x -> !p.test(x); }
+    static <A, B, R> Function<A, R> curry(BiFunction<? super A, ? super B, ? extends R> f, B b) { return a -> f.apply(a, b); }
+    static <T, R> Function<T, R> fn(Function<? super T, ? extends R> f) { return f::apply; }
+    static <T, R extends Number> Function<T, R> fnn(Function<? super T, ? extends R> f) { return f::apply; }
+    static <T> Consumer<T> con(Consumer<? super T> c) { return c::accept; }
+    static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+    static List<String> L = List.of("bb", "a", "ccc");
+"#;
+    for (name, body) in [
+        ("filter", "void t() { s().filter(not((Integer x) -> x == 1)); }"),
+        ("result", "void t() { Map<String,String> m = s().collect(Collectors.toMap(x -> x, (CharSequence x) -> x.length())); }"),
+        ("arity", "void t() { var m = s().collect(Collectors.toMap(x -> x, (CharSequence x, Object y) -> x.length())); }"),
+        ("comparing", "void t() { new ArrayList<>(L).sort(Comparator.comparing((Integer x) -> x)); }"),
+        ("consumer", "void t() { L.forEach(con((Integer x) -> {})); }"),
+        ("assignment", "void t() { Predicate<String> q = not((Integer x) -> true); }"),
+        ("map", "void t() { s().map(fn((Integer x) -> x)); Optional.of(\"a\").map(fn((Integer x) -> x)); }"),
+        ("return", "static Predicate<String> r() { return not((Integer x) -> true); }"),
+        ("value", "void t() { Map<String,Integer> m = s().collect(Collectors.toMap(x -> x, (CharSequence x) -> x)); }"),
+        ("curry", "void t() { s().map(curry((Integer x, CharSequence y) -> x, \"xx\")); }"),
+        ("bound", "void t() { Function<String,Integer> f = fnn((CharSequence x) -> 1.0); }"),
+        ("body", "void t() { s().filter(not((CharSequence x) -> x.foo())); var f = fnn((CharSequence x) -> x.foo()); }"),
+        ("body-target", "void t() { Predicate<String> q = not((CharSequence x) -> x.foo()); not((CharSequence x) -> x.foo()); }"),
+        ("body-result", "void t() { s().filter(not((CharSequence x) -> 1)); var q = not((CharSequence x) -> 1); }"),
+        ("body-block", "void t() { var g = fn((CharSequence x) -> { return x.foo(); }); s().filter(not((String x) -> x.foo())); }"),
+    ] {
+        let errors = compare_diagnostics(
+            &format!("explicit-lambda-nested-{name}"),
+            &[("T.java", &format!("{lib}    {body}\n}}\n"))],
+            &[],
+        );
+        assert!(errors.contains("compiler.err"), "{name}: {errors}");
+    }
+}

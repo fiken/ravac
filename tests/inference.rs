@@ -3251,3 +3251,36 @@ class T {
         &[],
     );
 }
+
+#[test]
+fn explicit_lambda_supertype_parameters_keep_the_enclosing_instantiation() {
+    compare_class_files(
+        "inference-explicit-lambda-supertype",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+import java.util.*;
+import java.util.function.*;
+import java.util.stream.*;
+public class Main {
+    static <T> T id(T t) { return t; }
+    static <T, R> Function<T, R> fn(Function<? super T, ? extends R> f) { return f::apply; }
+    static <T> Predicate<T> is(Predicate<? super T> p) { return p::test; }
+    static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+    public static void main(String[] args) {
+        var m = s().collect(Collectors.toMap(x -> x, (CharSequence x) -> x.length()));
+        System.out.println(new TreeMap<>(m).firstKey().trim() + m.get("bb").intValue());
+        var c = Collectors.toMap((CharSequence x) -> x.length(), (Object x) -> x);
+        System.out.println(s().collect(c).get(1));
+        var n = s().collect(id(Collectors.toMap(x -> x.trim(), (Object x) -> 1, Integer::sum)));
+        System.out.println(n.get("a").intValue());
+        var f = s().filter(is((CharSequence x) -> x.isEmpty())).map(fn((Object x) -> x.hashCode()));
+        System.out.println(f.mapToInt(x -> x).sum());
+        Function<? super String, ? extends Number> k = fn((CharSequence x) -> x.length());
+        System.out.println(k.apply("abc"));
+    }
+}"#,
+        )],
+        &["demo.Main"],
+    );
+}

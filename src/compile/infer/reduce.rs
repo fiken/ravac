@@ -656,7 +656,7 @@ impl<'e> Solver<'_, '_, 'e> {
             if matches!(f, Type::Array(..)) {
                 return None;
             }
-            if self.proper_first && pertinent(ctx, arg, f) {
+            if pertinent(ctx, arg, f) {
                 return self.functional(ctx, arg, f);
             }
             self.defer(arg, f);

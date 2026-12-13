@@ -199,11 +199,29 @@ impl<'e> Solver<'_, '_, 'e> {
         }
     }
 
+    /// The ground target type T' of an explicitly typed lambda with a wildcard-parameterized
+    /// target T comes from its parameter types (JLS 15.27.3, 18.5.3), with ‹T' <: T› (JLS 18.2.1).
+    fn explicit_ground(&mut self, ctx: &Context<'_, '_>, arg: &Expr, f: &Type) -> Option<Option<Type>> {
+        let ground = match arg {
+            Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() && wildcarded(f) => {
+                generics::explicit_lambda_parameterization(ctx, f, &lambda.explicit_types)
+            }
+            _ => None,
+        };
+        if let Some(ground) = &ground
+            && !proper(f)
+        {
+            self.subtype(ground, f).ok()?;
+        }
+        Some(ground)
+    }
+
     pub(super) fn explicit_inputs(&mut self, ctx: &Context<'_, '_>, arg: &Expr, f: &Type) -> Option<()> {
         let Expr::Lambda(lambda) = arg else {
             return None;
         };
-        let (_, params, _) = ctx.functional_signature(f).ok()?;
+        let ground = self.explicit_ground(ctx, arg, f)?;
+        let (_, params, _) = ctx.functional_signature(ground.as_ref().unwrap_or(f)).ok()?;
         if lambda.params.len() != params.len() {
             return None;
         }
@@ -214,20 +232,7 @@ impl<'e> Solver<'_, '_, 'e> {
     }
 
     fn functional_value(&mut self, ctx: &Context<'_, '_>, arg: &'e Expr, f: &Type) -> Option<()> {
-        // The ground target of an explicitly typed lambda comes from its parameter types
-        // (JLS 15.27.3, 18.5.3).
-        let ground = match arg {
-            Expr::Lambda(lambda) if !lambda.explicit_types.is_empty() && wildcarded(f) => {
-                generics::explicit_lambda_parameterization(ctx, f, &lambda.explicit_types)
-            }
-            _ => None,
-        };
-        // JLS 18.2.1: ‹T' <: T› for the ground target type T'.
-        if let Some(ground) = &ground
-            && !proper(f)
-        {
-            self.subtype(ground, f).ok()?;
-        }
+        let ground = self.explicit_ground(ctx, arg, f)?;
         let f = ground.as_ref().unwrap_or(f);
         let (sam, params, result) = ctx.functional_signature(f).ok()?;
         let explicit = matches!(arg, Expr::Lambda(l) if !l.explicit_types.is_empty());

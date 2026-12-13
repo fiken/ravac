@@ -206,7 +206,8 @@ impl Context<'_, '_> {
             {
                 let mut pool = Pool::default();
                 let mut probe = self.type_probe(&mut pool);
-                for (name, ty) in lambda.params.iter().zip(&captured.params) {
+                // The results are typed with the lambda's own parameter types (JLS 15.12.2.5).
+                for (name, ty) in lambda.params.iter().zip(&lambda.explicit_types) {
                     if probe.declare(name, ty).is_err() {
                         return Some(false);
                     }

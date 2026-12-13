@@ -1967,3 +1967,96 @@ fn wildcard_targets_allow_different_values_for_repeated_type_parameters() {
         );
     }
 }
+
+#[test]
+fn explicit_lambda_parameter_types_bound_enclosing_inference_from_above() {
+    compare_program(
+        "explicit-lambda-supertype-parameters",
+        r#"package demo;
+        import java.util.*;
+        import java.util.function.*;
+        import java.util.stream.*;
+        class Main {
+            static <T> T id(T t) { return t; }
+            static <T> Predicate<T> not(Predicate<? super T> p) { return x -> !p.test(x); }
+            static <A, B, R> Function<A, R> curry(BiFunction<? super A, ? super B, ? extends R> f, B b) { return a -> f.apply(a, b); }
+            static <T, R> List<R> mapAll(List<T> l, Function<? super T, ? extends R> f) { return l.stream().<R>map(f).collect(Collectors.toList()); }
+            static <T, R> Function<T, R> fn(Function<? super T, ? extends R> f) { return f::apply; }
+            static <T, R> Function<T, R> exact(Function<T, R> f) { return f; }
+            static <T> Comparator<T> cmp(Comparator<? super T> c) { return c::compare; }
+            static <T, R> R ap(Function<? super T, ? extends R> f, T t) { return f.apply(t); }
+            static Stream<String> s() { return Stream.of("bb", "a", "ccc"); }
+            static List<String> L = List.of("bb", "a", "ccc");
+            static void p(Object o) { System.out.println(o instanceof Map<?, ?> m ? new TreeMap<>(m) : o); }
+            interface Shape {} record Sq(int n) implements Shape {} record Ci(int n) implements Shape {}
+            static Map<String, Integer> lengths() {
+                return s().collect(Collectors.toMap(x -> x, (CharSequence x) -> x.length()));
+            }
+            static <X extends CharSequence> void bounded(Stream<X> t) {
+                var m = t.collect(Collectors.toMap(x -> x, (CharSequence x) -> x.length()));
+                Map<X, Integer> q = m;
+                p(q.values().stream().sorted().collect(Collectors.toList()));
+            }
+            static void collectors() {
+                p(lengths());
+                var a = s().collect(Collectors.toMap(x -> x.toString(), (Object x) -> x));
+                Map<String, Object> a1 = a; p(a1);
+                var b = s().collect(Collectors.toMap(x -> x, (Object x) -> 1, Integer::sum));
+                Map<String, Integer> b1 = b; p(b1);
+                Stream<List<String>> t = Stream.of(L, List.of("z"));
+                var c = t.collect(Collectors.toMap(x -> x.get(0), (List<? extends CharSequence> x) -> x.size()));
+                Map<String, Integer> c1 = c; p(c1);
+                var d = Stream.of(1, 2).collect(Collectors.toMap(x -> x, (Number x) -> x.intValue() + 1));
+                Map<Integer, Integer> d1 = d; p(d1);
+                var e = s().collect(id(id(Collectors.toMap(x -> x.trim(), (CharSequence x) -> x.length()))));
+                Map<String, Integer> e1 = e; p(e1);
+                Map<String, Integer> f = s().collect(Collectors.toMap(String::trim, (CharSequence x) -> x.length()));
+                p(f);
+                var g = s().collect(Collectors.toMap((Object x) -> x.hashCode(), x -> x.trim(), (x, y) -> x + y));
+                Map<Integer, String> g1 = g; p(g1);
+                var h = s().collect(Collectors.toMap((CharSequence x) -> x.length(), (Object x) -> x, (Object x, Object y) -> x, TreeMap::new));
+                TreeMap<Integer, Object> h1 = h; p(h1);
+                var i = switch (L.size()) {
+                    case 3 -> s().collect(Collectors.toMap(x -> x, (CharSequence x) -> x.length()));
+                    default -> new HashMap<String, Integer>();
+                };
+                p(i);
+                Object j = (Map<String, Integer>) s().collect(Collectors.toMap(x -> x, (Object x) -> 1));
+                p(j);
+                var k = s().collect(Collectors.toMap(x -> x, (CharSequence x) -> { if (x.length() > 1) return x.length(); return 0L; }));
+                p(k);
+                var l = Stream.of(new Sq(1), new Ci(2)).collect(Collectors.toMap((Shape x) -> x.getClass().getSimpleName(), (Record x) -> x.toString()));
+                p(l);
+                var m = s().collect(Collectors.groupingBy((CharSequence x) -> x.length(), id(Collectors.toMap(x -> x, id(fn((Object x) -> x.hashCode()))))));
+                Map<Integer, Map<String, Integer>> m1 = m; p(m1.get(1));
+                var n = s().collect(Collectors.toMap(x -> x, (final CharSequence x) -> x.length(), (Integer x, Integer y) -> x + y));
+                p(n);
+                bounded(s());
+                Stream<? extends String> w = s();
+                p(w.collect(Collectors.toMap(x -> x.trim(), (CharSequence x) -> x.length())));
+            }
+            static void wildcardTargets() {
+                p(s().filter(not((Object x) -> x.hashCode() == 97)).collect(Collectors.toList()));
+                var f = s().filter(not((CharSequence x) -> x.length() == 1));
+                p(f.map(x -> x.trim()).collect(Collectors.toList()));
+                p(s().sorted(cmp((Object x, Object y) -> x.hashCode() - y.hashCode())).collect(Collectors.toList()));
+                p(Collections.max(L, cmp((CharSequence x, CharSequence y) -> x.length() - y.length())));
+                p(s().sorted(Comparator.comparing((CharSequence x) -> x.length())).collect(Collectors.toList()));
+                p(s().map(curry((Object x, CharSequence y) -> x + ":" + y.length(), "xx")).collect(Collectors.toList()));
+                Function<String, Object> g = id(curry((CharSequence x, Number y) -> x.length() + y.intValue(), 1));
+                p(g.apply("a"));
+                List<Integer> i = mapAll(L, exact((CharSequence x) -> x.length()));
+                p(i);
+                var r = mapAll(L, fn((Object x) -> x.toString() + "!"));
+                List<String> r1 = r; p(r1);
+                var v = ap(id(fn((CharSequence x) -> x.subSequence(0, 1))), "abc");
+                CharSequence v1 = v; p(v1);
+                p(ap(fn(fn((CharSequence x) -> x.length())), "abc"));
+            }
+            public static void main(String[] args) {
+                collectors();
+                wildcardTargets();
+            }
+        }"#,
+    );
+}

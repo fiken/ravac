@@ -1109,3 +1109,30 @@ fn implicit_lambdas_with_non_statement_void_bodies_are_reported_twice() {
         &[],
     );
 }
+
+#[test]
+fn explicit_lambda_bodies_are_typed_with_their_own_parameters_for_specificity() {
+    let output = compare_program(
+        "explicit-lambda-specificity-parameters",
+        r#"package demo;
+import java.util.*;
+import java.util.function.*;
+public class Main {
+    static <T> String a(Function<T, Integer> f, T t) { return "F" + f.apply(t); }
+    static <T> String a(ToIntFunction<T> f, T t) { return "TI" + f.applyAsInt(t); }
+    static <T> String b(Function<? super T, Integer> f, T t) { return "F" + f.apply(t); }
+    static <T> String b(ToIntFunction<? super T> f, T t) { return "TI" + f.applyAsInt(t); }
+    static String c(Function<? super String, Integer> f) { return "F"; }
+    static String c(ToIntFunction<? super String> f) { return "TI"; }
+    static <T> String d(Predicate<? super T> p, List<T> l) { return "P"; }
+    static <T> String d(Function<? super T, Boolean> p, List<T> l) { return "F"; }
+    public static void main(String[] args) {
+        System.out.println(a((String x) -> x.length(), "abc") + a((String x) -> Integer.valueOf(7), "abc"));
+        System.out.println(b((CharSequence x) -> x.length(), "abc") + b((Object x) -> Integer.valueOf(7), "abc"));
+        System.out.println(c((String x) -> x.length()) + c((Object x) -> Integer.valueOf(7)) + c((CharSequence x) -> x.length()));
+        System.out.println(d((CharSequence x) -> x.length() > 1, List.of("a")));
+    }
+}"#,
+    );
+    assert_eq!(output, b"TI3F7\nTI3F7\nTIFTI\nP\n");
+}
