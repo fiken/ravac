@@ -89,7 +89,9 @@ pub(crate) fn subtype_check(
             Ok(other.reference())
         }
         (Type::Capture(c), target) if target.reference() && c.upper.is_error() => Ok(true),
-        (Type::Capture(from), Type::Capture(_)) if subtype(&from.upper, wanted)? => Ok(true),
+        (Type::Capture(from), Type::Capture(_)) if subtype(&from.unfolded().upper, wanted)? => {
+            Ok(true)
+        }
         (_, Type::Capture(c)) => {
             if let Type::Intersection(bounds) = actual {
                 for bound in bounds {
@@ -107,6 +109,19 @@ pub(crate) fn subtype_check(
                 Some(bound) => subtype(&upper_bound(&bound.resolved(), actual), wanted),
                 None => Ok(false),
             }
+        }
+        (Type::Capture(c), target) if c.linked() => {
+            let mut checks = std::iter::successors(active, |check| check.parent);
+            if checks.any(|check| check.variable == actual && check.target == target) {
+                return Ok(false);
+            }
+            let check = BoundCheck {
+                variable: actual,
+                target,
+                parent: active,
+            };
+            let upper = &c.unfolded().upper;
+            subtype_check(classes, upper, target, Some(&check), allow_raw, capture)
         }
         (Type::Capture(c), target) => subtype(&c.upper, target),
         (source, Type::Intersection(bounds)) => {

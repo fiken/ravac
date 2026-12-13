@@ -27,7 +27,7 @@ pub(crate) fn capture_receiver(classes: &Classes<'_>, mut receiver: Type, expr: 
                 Type::Parameterized(_, args) if has_wildcard(args) => base = bound,
                 _ => return receiver,
             },
-            Type::Capture(c) => base = &mut Rc::make_mut(c).upper,
+            Type::Capture(c) => base = CapturedType::own_upper(c),
             _ => break,
         }
     }
@@ -113,7 +113,7 @@ pub(crate) fn capture_arguments(
             _ => false,
         }
     {
-        capture_arguments(classes, &mut Rc::make_mut(c).upper, site, None);
+        capture_arguments(classes, CapturedType::own_upper(c), site, None);
         return;
     }
     if let Type::Member(outer, inner) = actual {
@@ -141,33 +141,60 @@ pub(crate) fn capture_arguments(
         })
         .unwrap_or_default();
     bind_formals(&mut vars, &parameters, args);
-    let mut dependent = Vec::new();
-    for (index, arg) in args.iter_mut().enumerate() {
-        if !matches!(arg, Type::Wildcard | Type::Extends(_) | Type::Super(_)) {
-            continue;
+    let bounds = |index: usize| parameters.get(index).map_or(&[][..], |p| p.1.as_slice());
+    let mut order: Vec<(usize, usize)> = (0..args.len())
+        .filter(|&i| has_wildcard(&args[i..=i]))
+        .map(|i| (variable_bounds(&parameters, i), i))
+        .collect();
+    // A variable takes its bound after the variable that is its bound.
+    order.sort_unstable();
+    let dependent = order
+        .iter()
+        .filter(|&&(_, i)| bounds(i).iter().any(|sig| sig.contains('T')))
+        .count();
+    let inferred = |t: &Type| t.contains_variable(&|v| matches!(v, Type::Inference(_)));
+    let linked = dependent > 2 && !args.iter().any(inferred);
+    for &(chained, index) in &order {
+        if chained > 0 {
+            bind_formals(&mut vars, &parameters, args);
         }
-        let bounds = parameters.get(index).map_or(&[][..], |p| p.1.as_slice());
-        let upper = capture_upper(classes, arg, bounds, &vars);
-        if bounds.iter().any(|sig| sig.contains('T')) {
-            dependent.push((index, bounds));
-        }
-        *arg = Type::Capture(Rc::new(CapturedType {
+        let upper = capture_upper(classes, &args[index], bounds(index), &vars);
+        let link = linked && bounds(index).iter().any(|sig| sig.contains('T'));
+        args[index] = Type::Capture(Rc::new(CapturedType {
             pass: crate::syntax::CapturePass::Checked,
             site,
             owner: name.to_string(),
             index,
-            wildcard: arg.clone(),
+            wildcard: args[index].clone(),
             upper,
+            link: link.then(CaptureLink::pending).unwrap_or_default(),
         }));
     }
-    // javac's captured variables refer to each other. Unfold them so the captures inside a bound
-    // carry bounds of their own.
-    for _ in 0..unfolding_rounds(&parameters, &dependent) {
+    // javac's captured variables refer to each other; unfold the cycle twice so the
+    // captures inside a bound carry bounds of their own.
+    for _ in 0..if dependent == 0 { 0 } else { 2 } {
         bind_formals(&mut vars, &parameters, args);
-        for &(index, bounds) in &dependent {
+        for &(chained, index) in &order {
+            if !bounds(index).iter().any(|sig| sig.contains('T')) {
+                continue;
+            }
+            if chained > 0 {
+                bind_formals(&mut vars, &parameters, args);
+            }
             if let Type::Capture(c) = &mut args[index] {
-                let upper = capture_upper(classes, &c.wildcard, bounds, &vars);
+                let upper = capture_upper(classes, &c.wildcard, bounds(index), &vars);
                 Rc::make_mut(c).upper = upper;
+            }
+        }
+    }
+    if linked {
+        let mut kept = classes.linked_captures.borrow_mut();
+        for &(_, index) in &order {
+            if let Type::Capture(c) = &args[index]
+                && c.linked()
+            {
+                c.link();
+                kept.push(c.clone());
             }
         }
     }
@@ -182,80 +209,19 @@ pub(crate) fn capture_arguments(
     }
 }
 
-/// The most captured variables that `unfolding_rounds` makes of one type, past two rounds.
-const UNFOLDING_LIMIT: usize = 4096;
-
-/// How often to unfold the bounds of the captured variables in `dependent`: all the way down an
-/// acyclic chain, and in a cycle until every variable of it has occurred with its own bound.
-/// Longer cycles would grow exponentially.
-fn unfolding_rounds(parameters: &[(&str, Vec<&str>)], dependent: &[(usize, &[&str])]) -> usize {
-    let n = dependent.len();
-    if n <= 2 {
-        return if n == 0 { 0 } else { 2 };
+/// How many variables follow each other as bounds, from parameter `index` on.
+fn variable_bounds(parameters: &[(&str, Vec<&str>)], mut index: usize) -> usize {
+    let mut count = 0;
+    while count < parameters.len()
+        && let Some((_, bounds)) = parameters.get(index)
+        && let [bound] = bounds[..]
+        && let Some(name) = bound.strip_prefix('T').and_then(|b| b.strip_suffix(';'))
+        && let Some(next) = parameters.iter().position(|(other, _)| *other == name)
+    {
+        count += 1;
+        index = next;
     }
-    let links: Vec<Vec<usize>> = dependent
-        .iter()
-        .map(|(_, bounds)| {
-            let mut links = vec![];
-            for sig in *bounds {
-                crate::signature::visit_variables(sig, &mut |name| {
-                    links.extend(dependent.iter().position(|&(i, _)| parameters[i].0 == name));
-                });
-            }
-            links
-        })
-        .collect();
-    // The shortest way from each variable to the others.
-    let distances: Vec<Vec<usize>> = (0..n)
-        .map(|start| {
-            let mut distance = vec![0; n];
-            let mut level = vec![start];
-            for d in 1.. {
-                let mut next = vec![];
-                for j in level.iter().flat_map(|&i| &links[i]) {
-                    if distance[*j] == 0 {
-                        distance[*j] = d;
-                        next.push(*j);
-                    }
-                }
-                if next.is_empty() {
-                    break;
-                }
-                level = next;
-            }
-            distance
-        })
-        .collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| distances[i].iter().filter(|&&d| d > 0).count());
-    let mut rounds = vec![0; n];
-    for i in order {
-        let mut cycle = 1;
-        let mut below = 0;
-        for j in (0..n).filter(|&j| distances[i][j] > 0) {
-            if i == j {
-                cycle = cycle.max(2);
-            } else if distances[j][i] > 0 {
-                cycle = cycle.max(distances[i][j] + 1);
-            } else {
-                below = below.max(rounds[j]);
-            }
-        }
-        rounds[i] = cycle + below;
-    }
-    let wanted = rounds.into_iter().max().unwrap_or(0).clamp(2, n);
-    let mut sizes = vec![1usize; n];
-    for round in 1..=wanted {
-        sizes = links
-            .iter()
-            .map(|links| links.iter().fold(1, |sum: usize, &j| sum.saturating_add(sizes[j])))
-            .collect();
-        let size = sizes.iter().fold(0, |sum: usize, &size| sum.saturating_add(size));
-        if round > 2 && size > UNFOLDING_LIMIT {
-            return round - 1;
-        }
-    }
-    wanted
+    count
 }
 
 pub(crate) fn capture_upper(

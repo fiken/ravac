@@ -454,14 +454,55 @@ impl CaptureSite {
     }
 }
 
-#[derive(Clone, Eq)]
+#[derive(Clone)]
 pub struct CapturedType {
     pub pass: CapturePass,
     pub owner: String,
     pub site: CaptureSite,
     pub index: usize,
     pub wildcard: Type,
+    /// The bound. Captured variables inside it may carry a shorter bound than their own, see
+    /// `unfolded`.
     pub upper: Type,
+    pub(crate) link: CaptureLink,
+}
+
+/// The variable as its capture conversion made it, for the occurrences inside the bounds of
+/// variables that refer to each other. `Classes::linked_captures` keeps it alive.
+#[derive(Clone, Default)]
+pub(crate) struct CaptureLink(Option<Rc<std::cell::OnceCell<std::rc::Weak<CapturedType>>>>);
+
+impl CaptureLink {
+    pub(crate) fn pending() -> Self {
+        Self(Some(Rc::default()))
+    }
+}
+
+impl CapturedType {
+    /// The same variable with its whole bound. The bounds lead to each other without end.
+    pub(crate) fn unfolded(self: &Rc<Self>) -> Rc<Self> {
+        let link = self.link.0.as_ref().and_then(|link| link.get()?.upgrade());
+        link.unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether `unfolded` can lead back to a variable that it came from.
+    pub(crate) fn linked(&self) -> bool {
+        self.link.0.is_some()
+    }
+
+    pub(crate) fn link(self: &Rc<Self>) {
+        if let Some(link) = &self.link.0 {
+            let _ = link.set(Rc::downgrade(self));
+        }
+    }
+
+    /// The whole bound, to give this occurrence another one.
+    pub(crate) fn own_upper(this: &mut Rc<Self>) -> &mut Type {
+        *this = this.unfolded();
+        let this = Rc::make_mut(this);
+        this.link = CaptureLink::default();
+        &mut this.upper
+    }
 }
 
 // `site` can hold an address, left out for the same reason.
@@ -493,6 +534,8 @@ impl std::hash::Hash for Type {
         }
     }
 }
+
+impl Eq for CapturedType {}
 
 impl PartialEq for CapturedType {
     fn eq(&self, other: &Self) -> bool {
@@ -692,10 +735,10 @@ impl Type {
         }
     }
 
-    pub fn capture_upper_bound(&self) -> &Self {
+    pub fn capture_upper_bound(&self) -> Self {
         match self {
-            Self::Capture(c) => c.upper.capture_upper_bound(),
-            t => t,
+            Self::Capture(c) => c.unfolded().upper.capture_upper_bound(),
+            t => t.clone(),
         }
     }
 

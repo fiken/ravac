@@ -78,8 +78,11 @@ impl SimpleNames {
                 }
             }
             Type::Capture(c) => {
+                let c = &c.unfolded();
                 if !self.captures.contains(c) {
                     self.captures.push(c.as_ref().clone());
+                } else if c.linked() {
+                    return;
                 }
                 self.add(classes, &c.wildcard);
                 if self.simplify {

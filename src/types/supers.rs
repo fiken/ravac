@@ -383,7 +383,7 @@ pub(crate) fn as_super_uncached(
     let mut seen = HashSet::default();
     while let Some((t, erased)) = pending.pop() {
         if let Type::Capture(c) = t {
-            pending.push((c.upper.clone(), erased));
+            pending.push((c.unfolded().upper.clone(), erased));
             continue;
         }
         if let Some(bound) = t.variable_bound() {

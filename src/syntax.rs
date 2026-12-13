@@ -58,6 +58,7 @@ mod tests {
                 index: 0,
                 wildcard: Type::Wildcard,
                 upper: Type::Object("java/lang/Object".into()),
+                link: Default::default(),
             }))
         };
         let first = format!(

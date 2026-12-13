@@ -8299,7 +8299,7 @@ impl<'a, 'p> Context<'a, 'p> {
         if let Type::Capture(c) = &array
             && matches!(c.upper, Type::Array(..))
         {
-            array = c.upper.clone();
+            array = c.unfolded().upper.clone();
         }
         let mut erroneous = self.failed_since(&array, failed);
         // javac's `visitForeachLoop`: `checkNonVoid` at the loop, then the type at the expression.

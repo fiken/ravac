@@ -170,6 +170,7 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 owner: c.owner.clone(),
                 site: c.site,
                 index: c.index,
+                link: c.link.clone(),
             }));
             if !self.infer_captures || self.dependent_declarations() {
                 return Some(captured);
@@ -224,15 +225,10 @@ impl<'c, 'l> Solver<'c, 'l, '_> {
                 return Some(top.clone());
             }
             // javac's `MethodResultInfo` gives a captured argument's upper bound as lower bound.
-            let mut bounds = lower.iter().map(|mut t| {
-                while let Type::Capture(c) = t {
-                    t = &c.upper;
-                }
-                t
-            });
+            let mut bounds = lower.iter().map(Type::capture_upper_bound);
             let first = bounds.next().unwrap();
             if bounds.all(|t| t == first) {
-                return Some(first.clone());
+                return Some(first);
             }
             return types::common_reference_type(self.classes, &lower);
         }

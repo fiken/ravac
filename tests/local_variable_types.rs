@@ -956,6 +956,60 @@ fn switch_takes_the_arm_type_that_all_others_fit() {
     assert_eq!(results[1], results[0]);
 }
 
+#[test]
+fn captured_cycles_are_assignable_to_their_projection() {
+    let source = r#"import java.util.*;
+        class Main {
+            interface P<A, B> { default A a() { return null; } }
+            static class Five<T0 extends P<T1, T2>, T1 extends P<T2, T3>, T2 extends P<T3, T4>,
+                              T3 extends P<T4, T0>, T4 extends P<T0, T1>> {
+                T0 v; List<T0> l = new ArrayList<>();
+            }
+            interface Table<R, C> { }
+            interface Row<T, C> { }
+            interface Col<T, R> { }
+            static class Db<T extends Table<R, C>, R extends Row<T, C>, C extends Col<T, R>> { T v; }
+            interface Ent<K, D> { default K key() { return null; } }
+            interface Key<E, D> { default E e() { return null; } }
+            interface Dao<E, K> { }
+            static class Reg<E extends Ent<K, D>, K extends Key<E, D>, D extends Dao<E, K>> {
+                E v; List<E> l = new ArrayList<>();
+            }
+            static class Chain<A extends B, B extends C, C extends D, D extends E, E extends F,
+                               F extends G, G extends H, H extends I, I extends J, J extends K,
+                               K extends L, L extends M, M extends N, N extends Ent<A, N>> {
+                A v; List<A> l = new ArrayList<>();
+            }
+            static void five(Five<?, ?, ?, ?, ?> c) {
+                for (var z : c.l) System.out.println(z.a().a().a());
+                var y = c.v;
+                y = c.v;
+                var a = c.v == null ? null : c.v.a().a().a();
+                a = c.v == null ? a : c.v.a().a().a();
+            }
+            static void tables(Db<?, ?, ?> c) {
+                for (var z : Collections.singletonList(c.v)) System.out.println(z);
+                for (var z : Arrays.asList(c.v)) System.out.println(z);
+            }
+            static void entities(Reg<?, ?, ?> c) {
+                var z = Optional.ofNullable(c.v).orElse(null);
+                z = c.v;
+                for (var y : c.l.stream().map(x -> x).toList()) System.out.println(y.key().e());
+                for (var y : c.l) { var k = y.key(); k = y.key(); var e = k.e(); e = k.e(); }
+            }
+            static void chain(Chain<?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?> c) {
+                for (var z : c.l) z.key();
+                var y = c.v;
+                y = c.v;
+                y = c.v == null ? y : c.v.key();
+            }
+            public static void main(String[] args) {
+                five(new Five<>()); tables(new Db<>()); entities(new Reg<>()); chain(new Chain<>());
+            }
+        }"#;
+    compare_code("captured-cycles", source, &["z", "a", "e", "k"]);
+}
+
 /// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
 /// and the signatures of the locals in `signatures`.
 fn compare_code(name: &str, source: &str, signatures: &[&str]) {
@@ -975,7 +1029,11 @@ fn compare_code(name: &str, source: &str, signatures: &[&str]) {
                     || l.ends_with(")") && !l.contains("//")
                     || l.contains('<') && local.is_some_and(|n| signatures.contains(&n))
             })
-            .map(|l| l.split_once(": ").map_or(l, |(_, code)| code).to_owned())
+            .map(|l| l.split_once(": ").map_or(l, |(_, code)| code))
+            .map(|l| match l.ends_with(';') && l.contains('<') {
+                true => l.splitn(4, ' ').last().unwrap().to_owned(),
+                false => l.to_owned(),
+            })
             .collect();
         let args = ["-Xverify:all", "-cp", out, "Main"];
         let output = success(jdk("java").current_dir(&workspace.0).args(args));

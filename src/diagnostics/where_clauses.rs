@@ -199,6 +199,7 @@ impl<'a> WhereClauses<'a> {
                 self.visit_in(classes, t, scope)
             }
             Type::Capture(c) if !self.captures.contains(c) => {
+                let c = c.unfolded();
                 self.captures.push(c.as_ref().clone());
                 self.visit_in(classes, &c.wildcard, scope);
                 self.visit_in(classes, &c.upper, scope);

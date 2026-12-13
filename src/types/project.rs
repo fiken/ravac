@@ -7,7 +7,6 @@ pub(crate) fn upward(classes: &Classes<'_>, ty: Type) -> Type {
     }
     let mut projection = TypeProjection {
         classes,
-        captures: unfolded_captures(&ty),
         bounds: HashMap::default(),
         visiting: vec![],
     };
@@ -34,39 +33,9 @@ fn mentions_projected(ty: &Type) -> bool {
     }
 }
 
-/// The captured variables that `ty` leads to, each where its bound is unfolded the most.
-fn unfolded_captures(ty: &Type) -> Vec<&CapturedType> {
-    fn visit<'t>(ty: &'t Type, found: &mut Vec<&'t CapturedType>, next: &mut Vec<&'t Type>) {
-        match ty {
-            Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => visit(t, found, next),
-            Type::Parameterized(_, args) | Type::Intersection(args) => {
-                args.iter().for_each(|t| visit(t, found, next));
-            }
-            Type::Member(outer, inner) => {
-                visit(outer, found, next);
-                visit(inner, found, next);
-            }
-            Type::Capture(c) if !found.contains(&&**c) => {
-                found.push(c);
-                next.extend([&c.wildcard, &c.upper]);
-            }
-            _ => {}
-        }
-    }
-    let mut found = vec![];
-    let mut level = vec![ty];
-    while !level.is_empty() {
-        let mut next = vec![];
-        level.iter().for_each(|t| visit(t, &mut found, &mut next));
-        level = next;
-    }
-    found
-}
-
 /// javac's `TypeProjection`.
 struct TypeProjection<'a, 'c> {
     classes: &'a Classes<'c>,
-    captures: Vec<&'a CapturedType>,
     /// The formals' bounds of each class, without those that mention the formals.
     bounds: HashMap<ClassRef, Vec<Option<Type>>>,
     /// The variables whose bounds are being projected.
@@ -117,11 +86,11 @@ impl TypeProjection<'_, '_> {
         if self.visiting.iter().any(same) {
             return upwards.then(object);
         }
-        let resolved;
+        let (resolved, unfolded);
         let bound = match variable {
             Type::Capture(c) if upwards => {
-                let unfolded = self.captures.iter().find(|known| ***known == **c);
-                unfolded.map_or(&c.upper, |c| &c.upper)
+                unfolded = c.unfolded();
+                &unfolded.upper
             }
             Type::Capture(c) => match &c.wildcard {
                 Type::Super(lower) => lower,

@@ -37,6 +37,7 @@ fn speculative_captures(ty: &mut Type) {
         Type::Capture(c) => {
             let c = std::rc::Rc::make_mut(c);
             c.pass = crate::syntax::CapturePass::Speculative;
+            c.link = Default::default();
             speculative_captures(&mut c.upper);
             speculative_captures(&mut c.wildcard);
         }

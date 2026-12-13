@@ -19,7 +19,7 @@ pub(crate) fn common_argument(
     if args.iter().all(|arg| arg == first) {
         return first.clone();
     }
-    let mut args: Vec<_> = args.iter().collect();
+    let mut args = args.to_vec();
     // A capture bounded by another capture meets the others at its bound's bound.
     for _ in 0..8 {
         if !args.iter().any(|arg| matches!(arg, Type::Capture(_))) {
@@ -28,7 +28,7 @@ pub(crate) fn common_argument(
         args = args
             .into_iter()
             .map(|arg| match arg {
-                Type::Capture(c) => &c.upper,
+                Type::Capture(c) => c.unfolded().upper.clone(),
                 other => other,
             })
             .collect();
@@ -36,7 +36,7 @@ pub(crate) fn common_argument(
             break;
         }
     }
-    if args.contains(&&Type::Wildcard) {
+    if args.contains(&Type::Wildcard) {
         return Type::Wildcard;
     }
     if args.iter().any(|arg| matches!(arg, Type::Super(_))) {
@@ -47,7 +47,7 @@ pub(crate) fn common_argument(
             .iter()
             .map(|arg| match arg {
                 Type::Super(bound) => bound.as_ref(),
-                other => *other,
+                other => other,
             })
             .collect();
         return bounds
@@ -59,7 +59,7 @@ pub(crate) fn common_argument(
             })
             .map_or(Type::Wildcard, |t| Type::Super(Box::new((**t).clone())));
     }
-    let bounds: Vec<_> = args.into_iter().map(|t| t.clone().read_type()).collect();
+    let bounds: Vec<_> = args.into_iter().map(Type::read_type).collect();
     // javac's `merge` keeps `? extends Object`.
     match common_type(classes, &bounds, visiting) {
         Some(upper) => Type::Extends(Box::new(upper)),
@@ -71,7 +71,7 @@ pub(crate) fn class_bound(t: &Type) -> Type {
     match t {
         Type::Variable(_, bound) => class_bound(&upper_bound(bound, t)),
         Type::Inference(_) => Type::Object("java/lang/Object".into()),
-        Type::Capture(c) => class_bound(&c.upper),
+        Type::Capture(c) => class_bound(&c.unfolded().upper),
         t => t.clone(),
     }
 }
