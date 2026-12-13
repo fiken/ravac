@@ -4,6 +4,7 @@ use super::*;
 
 impl<'a, 'p> Context<'a, 'p> {
     pub(super) fn compile_statement_inner(&mut self, stmt: &Statement) -> Result<bool> {
+        let lines = self.code.block_lines();
         self.source_line(stmt.offset);
         match &stmt.kind {
             Stmt::LocalClass(binary) => {
@@ -128,7 +129,11 @@ impl<'a, 'p> Context<'a, 'p> {
                 parenthesized,
             } => return self.return_statement(stmt, value, *parenthesized),
             Stmt::Empty => {}
-            Stmt::Block(body) => return self.scoped(self.locals.len(), |s| s.block(body)),
+            Stmt::Block(body) => {
+                let falls = self.scoped(self.locals.len(), |s| s.block(body))?;
+                self.code.end_block_lines(lines);
+                return Ok(falls);
+            }
             Stmt::For(body) => {
                 let first = self.final_write_sites.len();
                 let falls = self.scoped(self.locals.len(), |s| s.for_with_init(body))?;

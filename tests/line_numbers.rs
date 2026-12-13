@@ -145,6 +145,29 @@ fn pruned_statements_leave_no_line_entries() {
                 System.out.println(y);
         return y;
     }
+    static int block(int n) {
+        int y = 0;
+        while (n-- > 0) {
+            y++;
+            if (DEBUG) {
+                y--;
+            }
+        }
+        if (n < -1) {
+            y++;
+            if (DEBUG)
+                y--;
+        } else {
+            y--;
+            ;
+        }
+        for (int i = 0; i < n; i++) {
+            y++;
+            {
+            }
+        }
+        return y;
+    }
 }"#;
     std::fs::write(workspace.0.join("Pruned.java"), source).unwrap();
     let tables = |mut tool: std::process::Command, out: &str| {

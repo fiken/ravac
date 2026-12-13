@@ -314,6 +314,23 @@ impl Code {
         self.debug.restore_lines(before.lines);
     }
 
+    /// javac's `visitBlock` clears `pendingStatPos`: a statement that ends the block without
+    /// emitting code leaves no line entry.
+    pub fn end_block_lines(&mut self, block: super::debug::BlockLines) {
+        let mut pc = self.position();
+        while pc > block.start && self.debug.drop_pending_line(pc) {
+            // Removed code is not there either.
+            let removed = self.blanks.removed.iter().filter(|r| r.end == pc && r.start < pc);
+            match removed.map(|r| r.start).min() {
+                Some(start) => pc = start.max(block.start),
+                None => return,
+            }
+        }
+        if pc == block.start {
+            self.debug.restore_lines(block.mark);
+        }
+    }
+
     pub fn discard_empty_try(&mut self, start: usize) {
         let end = self.position();
         if let Some(last) = self.blanks.removed.last_mut()
@@ -801,6 +818,7 @@ impl Code {
         self.resolved.retain(|&pc| pc < jump);
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
+        self.debug.keep_line(jump);
         // Branches that landed before the goto are pending again.
         let mut landed = match std::mem::take(&mut self.previous_landing) {
             (at, landed) if at == jump => landed,

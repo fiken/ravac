@@ -53,12 +53,20 @@ impl DebugOptions {
 /// The line table's length and its last entry.
 pub(super) type LineMark = (usize, Option<(usize, u16)>);
 
+/// The line table before a block statement.
+pub struct BlockLines {
+    pub(super) start: usize,
+    pub(super) mark: LineMark,
+}
+
 #[derive(Default)]
 pub(super) struct DebugTables {
     lines: Vec<(usize, u16)>,
     coverage: Vec<(usize, usize, u32, u32, u16)>,
     locals: Vec<LocalRange>,
     open: Vec<(usize, LocalRange)>,
+    /// Where an elided `goto` left its line entry.
+    elided: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -139,6 +147,13 @@ impl Code {
         add_line(&mut self.debug.lines, pc, line);
     }
 
+    pub fn block_lines(&self) -> BlockLines {
+        BlockLines {
+            start: self.position(),
+            mark: self.debug.line_mark(),
+        }
+    }
+
     pub fn start_local(&mut self, scope: usize, slot: usize, name: &str, ty: &Type) {
         if !source_name(name) {
             return;
@@ -204,6 +219,22 @@ impl DebugTables {
     pub(super) fn restore_lines(&mut self, (len, last): LineMark) {
         self.lines.truncate(len.saturating_sub(1));
         self.lines.extend(last);
+    }
+
+    /// javac keeps the line entry of a `goto` it elides.
+    pub(super) fn keep_line(&mut self, pc: usize) {
+        self.elided = self.lines.last().filter(|last| last.0 == pc).map(|_| pc);
+    }
+
+    /// Drops a line entry at `pc` that no code follows, unless an elided `goto` left it.
+    pub(super) fn drop_pending_line(&mut self, pc: usize) -> bool {
+        if self.elided == Some(pc) {
+            return false;
+        }
+        if self.lines.last().is_some_and(|last| last.0 == pc) {
+            self.lines.pop();
+        }
+        true
     }
 
     /// Code from `start` to `end` was removed, like javac's `adjustAliveRanges`.
