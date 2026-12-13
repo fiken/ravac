@@ -8730,7 +8730,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             };
             self.code.store(next, &source)?;
-            self.exactness_value(next, &source, ty, &[(current, &source), (next, &source)])?;
+            let temps = [(current, source.clone()), (next, source.clone())];
+            self.exactness_value(next, &source, ty, &temps)?;
             let mut misses = erased.map(|(_, misses)| misses).unwrap_or_default();
             misses.push(self.code.jump(0x99, -1));
             if local.name != "_" {

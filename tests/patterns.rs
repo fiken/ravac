@@ -1798,6 +1798,51 @@ fn merged_record_cases_call_accessors_as_often_as_javac() {
 }
 
 #[test]
+fn primitive_component_tests_keep_the_bound_records_and_bindings() {
+    compare_jdk25(
+        "primitive-component-frames",
+        r#"class Main {
+    record Q(Integer a, Object b) {}
+    record P(int a, Object b) {}
+    record R(Q l, P r, String s) {}
+    record L(Long a, long c, Object b) {}
+    record V(Q l, int r, String s) {}
+    static String first(Object o) { return o instanceof Q(int x, Object y) ? "y" + x + y : "n"; }
+    static String nested(Object o) {
+        return o instanceof R(Q(int x, Object y), P(int z, Object w), String s) ? "y" + x + y + z + w + s : "n";
+    }
+    static String before(Object o) {
+        return o instanceof V(Q(Integer x, String y), byte z, String s) ? "y" + x + y + z + s : "n";
+    }
+    static String wide(Object o) {
+        final int k = 5;
+        if (o instanceof L(long x, int c, Object y)) return "y" + x + y + c + k;
+        return "n";
+    }
+    static String cases(Object o) {
+        return switch (o) {
+            case R(Q(int x, Object y), P(byte z, Object w), String s) when x > 1 -> "a" + x + y + z + w + s;
+            case R(Q(int x, Object y), P(int z, Object w), String s) -> "b" + x + y + z + w + s;
+            case Q(int x, Object y) -> "q" + x + y;
+            case L(long x, float f, Object y) -> "l" + x + f + y;
+            default -> "d";
+        };
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] {
+                new Q(1, "a"), new Q(null, "b"), new R(new Q(1, 2), new P(3, 4), "s"),
+                new R(new Q(2, null), new P(3, 4), null), new R(new Q(2, null), new P(3000, 4), null),
+                new R(new Q(2, 3), null, null), new L(1L, 2, 3), new L(1L << 40, 1L << 40, null),
+                new L(null, 2, null), new V(new Q(1, "t"), 2, "s"), new V(new Q(1, "t"), 200, "s")}) {
+            System.out.println(before(o) + " " + first(o) + " " + nested(o) + " " + wide(o) + " " + cases(o));
+        }
+    }
+}"#,
+        &["--enable-preview"],
+    );
+}
+
+#[test]
 fn bindings_in_constructor_call_arguments_verify_like_javac() {
     let work = Workspace::new("pattern-constructor-arguments");
     let source = r#"package demo;

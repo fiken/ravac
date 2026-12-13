@@ -80,6 +80,10 @@ struct RecordMatch {
     bound_input: bool,
     /// Collects the types of each component by path.
     component_types: Option<HashMap<Vec<usize>, ComponentType>>,
+    /// Slots of the records and bindings stored so far, for the frames of primitive tests.
+    stored: Vec<(usize, Type)>,
+    /// Slots that nested records' tests store later, untyped.
+    pending: Vec<(usize, Type)>,
 }
 
 /// The erased types of a record pattern's component.
@@ -98,6 +102,8 @@ struct RecordFragment {
     code: Code,
     misses: Vec<usize>,
     accessors: Vec<(usize, usize)>,
+    stored: Vec<(usize, Type)>,
+    pending: Vec<(usize, Type)>,
 }
 
 impl RecordFragment {
@@ -105,11 +111,17 @@ impl RecordFragment {
         std::mem::swap(&mut self.code, code);
         std::mem::swap(&mut self.misses, &mut pattern.misses);
         std::mem::swap(&mut self.accessors, &mut pattern.accessors);
+        std::mem::swap(&mut self.stored, &mut pattern.stored);
+        std::mem::swap(&mut self.pending, &mut pattern.pending);
     }
 
-    fn append(self, code: &mut Code, pattern: &mut RecordMatch) -> Result<()> {
+    fn append(mut self, code: &mut Code, pattern: &mut RecordMatch) -> Result<()> {
         let base = code.position();
+        // Frames must keep what the tests before the fragment stored.
+        self.code
+            .map_frame_locals(|locals| primitive_tests::with_temps(locals, &pattern.stored));
         code.append_expression(self.code)?;
+        pattern.stored.extend(self.stored);
         pattern
             .misses
             .extend(self.misses.into_iter().map(|pc| base + pc));
@@ -448,7 +460,8 @@ impl<'a> Context<'a, '_> {
             let slot = temp;
             self.code.store(slot, source)?;
             let tmp = slot + source.width() as usize;
-            let misses = self.lower_type_test(slot, source, target, tmp)?;
+            let known = [&pattern.pending[..], &pattern.stored].concat();
+            let misses = self.lower_type_test(slot, source, target, tmp, known)?;
             pattern.misses.extend(misses);
             return self.primitive_binding_value(slot, source, target);
         }
@@ -684,6 +697,7 @@ impl<'a> Context<'a, '_> {
             self.code.op(0x01, 1);
             self.code.store(slot, target)?;
         }
+        pattern.stored.push((slot, target.clone()));
         Ok(Some(RecordInput {
             owner,
             ty: target.clone(),
@@ -751,6 +765,7 @@ impl<'a> Context<'a, '_> {
             };
             accessors.push((component, descriptor, ty, types, column));
         }
+        let pending = pattern.pending.len();
         let mut nested = Vec::new();
         let mut children = Vec::with_capacity(patterns.len());
         for (index, ((component, descriptor, ty, types, column), child)) in
@@ -809,6 +824,8 @@ impl<'a> Context<'a, '_> {
                         let shape =
                             s.deconstruct_components(head, record, record.span.start, pattern);
                         fragment.swap(&mut s.code, pattern);
+                        let slots = fragment.stored.iter().map(|&(at, _)| (at, Type::Wildcard));
+                        pattern.pending.extend(slots);
                         nested.push(fragment);
                         shape
                     })?
@@ -881,6 +898,9 @@ impl<'a> Context<'a, '_> {
                         }
                         self.check_binding(local)?;
                         self.store_binding(local, target)?;
+                        if let Some((_, slot)) = self.declared_bindings.get(&local.name_offset) {
+                            pattern.stored.push((*slot, target.clone()));
+                        }
                     }
                     TypedPattern::binding(target)
                 }
@@ -891,6 +911,7 @@ impl<'a> Context<'a, '_> {
         for fragment in nested {
             fragment.append(&mut self.code, pattern)?;
         }
+        pattern.pending.truncate(pending);
         if patterns.len() > components.len() {
             let scope = self.locals.len();
             for extra in &patterns[components.len()..] {
