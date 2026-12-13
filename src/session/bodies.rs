@@ -976,6 +976,7 @@ pub struct Reparse<'a> {
     pub qualified_parents: &'a HashMap<String, Option<syntax::Type>>,
     pub release: u8,
     pub compiler_release: u8,
+    pub compiler_update: u8,
     pub rawtypes: bool,
     pub serial: bool,
     pub draw_diagnostics: bool,
@@ -1018,6 +1019,7 @@ impl Reparse<'_> {
             &self.texts[file],
             self.release,
             self.compiler_release,
+            self.compiler_update,
             self.names,
             bodies,
         ) else {

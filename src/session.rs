@@ -39,6 +39,7 @@ pub fn compile(
     let mut libraries = session.classes(lint);
     let release = binary.source_level;
     let compiler_release = binary.compiler_level;
+    let compiler_update = binary.compiler_update;
     let names = elsa::sync::FrozenVec::new();
     let mut headers = headers::Headers::read(session, &names, &mut libraries, lint)?;
     let defer = headers.defer;
@@ -162,6 +163,7 @@ pub fn compile(
         qualified_parents,
         release,
         compiler_release,
+        compiler_update,
         rawtypes: lint.enabled(crate::lint::Category::Rawtypes, false),
         serial: lint.enabled(crate::lint::Category::Serial, false),
         draw_diagnostics,

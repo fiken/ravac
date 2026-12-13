@@ -345,21 +345,10 @@ fn yield_statements_start_where_the_javac_version_starts_them() {
         "Object r = switch (x) { case 1 -> { yield (x < 1, x > 2); } default -> null; };",
         "Object r = switch (x) { case 1 -> { yield (o, o); } default -> null; };",
         "int[]::new;",
+        // Yield statements since javac 21.0.3.
+        "IntFunction<int[]> f = switch (x) { case 1: yield int[]::new; default: yield null; };",
+        "Object r = switch (x) { case 1: yield int.class; case 2: yield boolean[].class; default: yield void.class; };",
     ];
-    // javac 21.0.3 starts a yield statement before a primitive type.
-    let primitives = "IntFunction<int[]> f = switch (x) { case 1: yield int[]::new; default: yield null; }; \
-        Object r = switch (x) { case 1: yield int.class; case 2: yield boolean[].class; default: yield void.class; };";
-    if javac_major() >= 22 {
-        bodies.push(primitives);
-    } else {
-        let workspace = Workspace::new("yield-primitive");
-        std::fs::write(workspace.0.join("Y.java"), class(primitives)).unwrap();
-        success(
-            ravac()
-                .current_dir(&workspace.0)
-                .args(["--release", "21", "-d", "out", "Y.java"]),
-        );
-    }
     if javac_major() >= 24 {
         bodies.push("Object r = switch (x) { case 1 -> { yield _; } default -> null; };");
     }

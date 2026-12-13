@@ -72,6 +72,7 @@ impl<'s> Headers<'s> {
         } = *session;
         let release = binary.source_level;
         let compiler_release = binary.compiler_level;
+        let compiler_update = binary.compiler_update;
         let preview = binary.preview;
         let implicit_str = binary.preview && matches!(release, 21 | 22);
         let doc_comments = (compiler_release >= 23
@@ -107,6 +108,7 @@ impl<'s> Headers<'s> {
                 doc_comments,
             )
             .map_err(|err| format!("{}: {err}", inputs[i].display()))?;
+            source.compiler_update = compiler_update;
             source.implicit_str = implicit_str;
             source.preview = preview;
             source.defer_bodies = defer;

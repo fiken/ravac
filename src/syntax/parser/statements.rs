@@ -1203,6 +1203,7 @@ impl<'a> Parser<'a> {
         }
         // javac 21.0.3 added the primitive types, 23 the type arguments and 24 `_`.
         let javac = self.source.compiler_release;
+        let primitives = javac >= 22 || javac == 21 && self.source.compiler_update >= 3;
         let tail = &self.words[self.pos + 1..];
         let next = tail[0].1;
         match next {
@@ -1241,7 +1242,7 @@ impl<'a> Parser<'a> {
             "_" => javac >= 24,
             _ => {
                 identifier(next)
-                    || primitive_keyword(next)
+                    || primitives && primitive_keyword(next)
                     || numbers::is_literal(next)
                     || next.starts_with(['"', char::from(39)])
             }

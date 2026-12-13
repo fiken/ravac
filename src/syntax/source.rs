@@ -164,6 +164,8 @@ pub struct Source<'a> {
     pub module_imports: HashMap<String, crate::classpath::ModuleImport>,
     pub implicit_str: bool,
     pub compiler_release: u8,
+    /// Update number of the emulated javac, such as 3 for 21.0.3.
+    pub compiler_update: u8,
     pub preview: bool,
     /// Skip method bodies without classes or annotations and fill them in by reparsing.
     pub defer_bodies: bool,
@@ -224,6 +226,7 @@ impl<'a> Source<'a> {
             module_imports: HashMap::default(),
             implicit_str: false,
             compiler_release,
+            compiler_update: 0,
             preview: false,
             defer_bodies: false,
             text: &translated.text,
@@ -243,10 +246,12 @@ impl<'a> Source<'a> {
         translated: &'a unicode::Translated,
         release: u8,
         compiler_release: u8,
+        compiler_update: u8,
         names: &'a elsa::sync::FrozenVec<Box<str>>,
         bodies: &[DeferredBody],
     ) -> Result<Self> {
         let mut source = Self::untokenized(translated, release, compiler_release);
+        source.compiler_update = compiler_update;
         for body in bodies {
             let end = source.tokenize_range(names, None, body.before..body.end)?;
             if end != body.end {
