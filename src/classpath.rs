@@ -3087,6 +3087,7 @@ fn marker_annotation(
             offset: None,
             type_use: None,
             from_component: false,
+            bare_array: false,
             values,
         }));
     }
@@ -3394,6 +3395,7 @@ fn decode(
                                 values: vec![],
                                 type_use: None,
                                 from_component: false,
+                                bare_array: false,
                             });
                         }
                         skip_annotation_values(&mut r)?;
@@ -3647,6 +3649,7 @@ fn decode(
                     offset: None,
                     type_use: None,
                     from_component: false,
+                    bare_array: false,
                     values: vec![],
                 });
             }

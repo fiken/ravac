@@ -316,7 +316,7 @@ impl<'a, 'p> Context<'a, 'p> {
             } else {
                 self.escape(Thrown::new(ty, stmt.offset))?;
             }
-        } else if ty != Type::Null {
+        } else if ty != Type::Null && !matches!(ty, Type::Error(_)) {
             return Err("throw requires a Throwable".into());
         }
         self.code.op(0xbf, -1);

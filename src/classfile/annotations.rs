@@ -222,6 +222,7 @@ fn collect(
                 values: vec![("value".into(), Value::Array(values))],
                 type_use: item.type_use.clone(),
                 from_component: item.from_component,
+                bare_array: false,
             };
             &container
         } else {

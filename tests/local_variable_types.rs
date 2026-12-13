@@ -345,8 +345,10 @@ fn var_array_creations_take_no_target_for_their_elements() {
 fn var_initializers_needing_a_target_match_javac() {
     let src = r#"import java.lang.annotation.*;
         @Target(ElementType.TYPE_USE) @interface TA { String[] value(); }
+        @interface DA { int[] value() default {}; String s() default ""; }
         class Main {
             static int take(Runnable r) { return 0; }
+            static void hello() {}
             void m(int k, boolean c, Object o) throws Exception {
                 var a = {{1}, {2}};
                 var b = (() -> {});
@@ -369,9 +371,17 @@ fn var_initializers_needing_a_target_match_javac() {
                 var w2 = o instanceof @TA({"q"}) String s2 ? s2 : "";
                 var u2 = switch (k) { default -> { class L { @SuppressWarnings({"x"}) void f() { } } yield 1; } };
                 var u3 = switch (k) { default -> { class L { static Runnable r = () -> {}; } yield 1; } };
+                var m1 = switch (k) { default -> { class L { void f() { Runnable r = () -> {}; } int[] q = {1}; } yield 1; } };
+                var m2 = switch (k) { default -> { class L { static Runnable r = () -> {}; int[] q = {1}; } yield 1; } };
+                var m3 = switch (k) { default -> { class L { { Runnable r = () -> {}; } int[] q = {1}; } yield 1; } };
+                var m4 = switch (k) { default -> { class L { class M { int[] q = {1}; } Runnable r = () -> {}; } yield 1; } };
+                var m5 = switch (k) { default -> { class L { Runnable r = () -> {}; void f() { int[] q = {1}; } Runnable s = Main::hello; } yield 1; } };
+                var m6 = switch (k) { default -> { try { } catch (@DA({1}) RuntimeException x) { } yield 1; } };
                 for (var x = {1}; ; ) { break; }
                 try (var y = () -> {}) { }
                 try (var z = null) { }
+                try (var h = () -> {}) { h = null; }
+                try (var h = null) { h = null; }
                 var ok1 = new Runnable[] { () -> {} };
                 var ok2 = switch (k) { default -> { take(() -> {}); yield new int[][] {{1}}; } };
                 var ok3 = (Object) switch (k) { default -> { Runnable r = () -> {}; yield r; } };
@@ -381,5 +391,41 @@ fn var_initializers_needing_a_target_match_javac() {
         }
     "#;
     let out = compare_diagnostics("lvti-targets", &[("Main.java", src)], &[]);
-    assert_eq!(out.matches("cant.infer.local.var.type").count(), 24);
+    assert_eq!(out.matches("cant.infer.local.var.type").count(), 32);
+    assert_eq!(out.matches("local.array.missing.target").count(), 11);
+    // Only a `{...}` element value is an array initializer without a target.
+    let src = r#"import java.lang.annotation.*;
+        @Target(ElementType.TYPE_USE) @interface TA { String[] value(); }
+        @interface DA { int[] value() default {}; }
+        class Main {
+            void a(Object o) { var x = o instanceof @TA(new String[] {"q"}) String; }
+            void b(int k) { var x = switch (k) { default -> { @DA(new int[] {1}) int y = 1; yield y; } }; }
+            void c(int k) { var x = switch (k) { default -> { @DA(new Object()) int y = 1; yield y; } }; }
+        }
+    "#;
+    let out = compare_diagnostics("lvti-annotation-new", &[("Main.java", src)], &[]);
+    assert!(!out.contains("cant.infer.local.var.type"));
+}
+
+#[test]
+fn values_derived_from_uninferable_var_locals_are_erroneous() {
+    let src = r#"class Main {
+            void m(boolean c, int k) throws Exception {
+                var x = () -> {};
+                var z = x;
+                var a = z + 1; a.baz();
+                var b = x + "s"; b.baz();
+                var d = -x; d.baz();
+                var e = !x; e.baz();
+                var f = x == null; f.baz();
+                var g = c ? x : 1; g.baz();
+                var h = (x + 1) * 2 - k; h.baz();
+                var i = 1 + (x != null ? 1 : 2); i.baz();
+                var j = x instanceof Runnable; j.baz();
+                throw x;
+            }
+        }
+    "#;
+    let out = compare_diagnostics("lvti-derived", &[("Main.java", src)], &[]);
+    assert_eq!(out.matches("compiler.err.").count(), 3);
 }

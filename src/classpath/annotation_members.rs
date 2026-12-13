@@ -135,6 +135,7 @@ fn identity_annotation(
         offset: None,
         type_use: target,
         from_component: false,
+        bare_array: false,
         values: vec![],
         name: crate::lint::identity::MARKER.into(),
     }

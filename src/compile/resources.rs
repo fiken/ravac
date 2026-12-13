@@ -827,6 +827,10 @@ impl Context<'_, '_> {
         self.code.store(slot, &ty)?;
         if erroneous {
             self.mark_erroneous_local(self.locals.len() - 1);
+            if local.is_some() {
+                self.final_locals
+                    .insert(name.into(), (self.loops.len(), AssignmentError::Resource));
+            }
             let normal = self.handler_block(body)?;
             self.truncate_locals(scope);
             return Ok(normal);

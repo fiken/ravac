@@ -267,6 +267,9 @@ impl Parser<'_> {
         }
         values.shrink_to_fit();
         arguments.shrink_to_fit();
+        let bare_array = arguments
+            .iter()
+            .any(|arg| matches!(arg.value, ValueSite::Array { new_type: None, .. }));
         let group = preceding.first().and_then(|a| a.offset).unwrap_or(offset);
         let repeated = preceding.iter().any(|a| a.name == name);
         if repeated
@@ -319,6 +322,7 @@ impl Parser<'_> {
                 path: vec![],
             }),
             from_component: false,
+            bare_array,
             name,
             values,
         })

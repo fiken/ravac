@@ -47,7 +47,7 @@ impl Context<'_, '_> {
                 self.coerce_erased_read(expr, &ty)?;
                 // A value that already produced an error has javac's error type and produces no
                 // further error.
-                let erroneous = self.failed_since(&ty, failed);
+                let erroneous = self.failed_since(&ty, failed) || self.erroneous_operation(expr);
                 let reason = match ty {
                     _ if reported.get() || erroneous => None,
                     Type::Null => Some("local.cant.infer.null"),
@@ -94,6 +94,24 @@ impl Context<'_, '_> {
         }
     }
 
+    /// An operator applied to an erroneous `var` local, or a conditional with one as an arm, which
+    /// has javac's error type.
+    fn erroneous_operation(&self, expr: &Expr) -> bool {
+        let operand = |operand: &Expr| {
+            matches!(operand, Expr::Name(name, _) if self.erroneous_local(name))
+                || self.erroneous_operation(operand)
+        };
+        match expr {
+            Expr::Unary(_, value, _) => operand(value),
+            Expr::Binary(lhs, _, rhs, ..)
+            | Expr::Compare(lhs, _, rhs, _)
+            | Expr::And(lhs, rhs, _)
+            | Expr::Or(lhs, rhs, _)
+            | Expr::Conditional(_, lhs, rhs, _) => operand(lhs) || operand(rhs),
+            _ => false,
+        }
+    }
+
     /// Whether `name` is a `var` local with an error type, suppressing cascading errors.
     pub(super) fn erroneous_local(&self, name: &str) -> bool {
         self.locals
@@ -129,13 +147,14 @@ pub(super) fn missing_target(classes: &Classes<'_>, expr: &Expr) -> Option<&'sta
         reason: None,
     };
     scan.expr(expr);
-    scan.reason
+    scan.reason.map(|(_, reason)| reason)
 }
 
 struct TargetScan<'a, 'c> {
     classes: &'a Classes<'c>,
     needs_target: bool,
-    reason: Option<&'static str>,
+    /// The reason found last in source order, with its position.
+    reason: Option<(usize, &'static str)>,
 }
 
 impl TargetScan<'_, '_> {
@@ -145,9 +164,9 @@ impl TargetScan<'_, '_> {
         self.needs_target = outer;
     }
 
-    fn found(&mut self, reason: &'static str) {
-        if self.needs_target {
-            self.reason = Some(reason);
+    fn found(&mut self, offset: usize, reason: &'static str) {
+        if self.needs_target && self.reason.is_none_or(|(last, _)| offset >= last) {
+            self.reason = Some((offset, reason));
         }
     }
 
@@ -159,11 +178,13 @@ impl TargetScan<'_, '_> {
 
     fn expr(&mut self, expr: &Expr) {
         match expr {
-            Expr::Lambda(_) => self.found("local.lambda.missing.target"),
-            Expr::MethodReference(..) | Expr::ArrayConstructor(..) => {
-                self.found("local.mref.missing.target")
+            Expr::Lambda(lambda) => self.found(lambda.offset, "local.lambda.missing.target"),
+            Expr::MethodReference(_, _, offset, _) | Expr::ArrayConstructor(_, offset, _) => {
+                self.found(*offset, "local.mref.missing.target")
             }
-            Expr::ArrayInit(_, _, _, _, false, _) => self.found("local.array.missing.target"),
+            Expr::ArrayInit(_, _, _, offset, false, _) => {
+                self.found(*offset, "local.array.missing.target")
+            }
             // `visitNewArray` scans neither the dimensions nor the elements, whose target is the
             // element type.
             Expr::ArrayInit(..) | Expr::NewArray(..) => {}
@@ -214,17 +235,16 @@ impl TargetScan<'_, '_> {
         }
     }
 
-    /// An array-valued element is a `JCNewArray` without an element type.
     fn annotations(&mut self, annotations: &[Annotation]) {
-        fn array(value: &Value) -> bool {
-            match value {
-                Value::Array(_) => true,
-                Value::Annotation(nested) => nested.values.iter().any(|(_, v)| array(v)),
-                _ => false,
-            }
+        fn bare_array(annotation: &Annotation) -> bool {
+            annotation.bare_array
+                || annotation
+                    .values
+                    .iter()
+                    .any(|(_, v)| matches!(v, Value::Annotation(nested) if bare_array(nested)))
         }
-        if annotations.iter().any(|a| a.values.iter().any(|(_, v)| array(v))) {
-            self.found("local.array.missing.target");
+        for annotation in annotations.iter().filter(|a| bare_array(a)) {
+            self.found(annotation.offset.unwrap_or(0), "local.array.missing.target");
         }
     }
 
@@ -252,7 +272,8 @@ impl TargetScan<'_, '_> {
         }
     }
 
-    /// A local class of a switch expression's block, with its member classes.
+    /// A local class of a switch expression's block, with its member classes. `found` orders the
+    /// members by position.
     fn class(&mut self, class: &Class) {
         self.annotations(&class.annotations);
         for field in &class.fields {
@@ -308,6 +329,9 @@ impl TargetScan<'_, '_> {
                 Stmt::Try(body, catches) => {
                     self.statements(body);
                     for catch in catches {
+                        for alternative in &catch.alternatives {
+                            self.annotations(&alternative.annotations);
+                        }
                         self.statements(&catch.body);
                     }
                 }

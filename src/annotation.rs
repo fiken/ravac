@@ -14,6 +14,8 @@ pub struct Annotation {
     pub offset: Option<usize>,
     pub type_use: Option<TypeUse>,
     pub from_component: bool,
+    /// An element value is written `{...}`, javac's `JCNewArray` without an element type.
+    pub bare_array: bool,
     pub name: String,
     pub values: Vec<(String, Value)>,
 }
