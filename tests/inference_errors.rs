@@ -1872,3 +1872,29 @@ class T {
         }
     }
 }
+
+#[test]
+fn branch_arms_that_reject_the_enclosing_target_are_errors() {
+    for (name, body) in [
+        ("lambda", "Stream.of(\"a\").collect(Collectors.mapping(B ? x -> x : id(x -> 1), Collectors.toList()))"),
+        ("to-map", "Stream.of(\"a\").collect(Collectors.toMap(B ? x -> x : id(x -> 1), (Object x) -> 1))"),
+        ("switch", "Stream.of(\"a\").collect(Collectors.mapping(switch (K) { case 1 -> x -> x; default -> id(x -> 1); }, Collectors.toList()))"),
+        ("call", "Stream.of(\"a\").collect(grp(Function.identity(), B ? Collectors.flatMapping((String x) -> Stream.of(x), Collectors.mapping(pick(String::valueOf, (CharSequence x) -> 1), Collectors.toList())) : Collectors.toList()))"),
+        ("switch-call", "Stream.of(\"a\").collect(grp(Function.identity(), switch (K) { case 1 -> Collectors.flatMapping((String x) -> Stream.of(x), Collectors.mapping(pick(String::valueOf, (CharSequence x) -> 1), Collectors.toList())); default -> Collectors.toList(); }))"),
+        ("sibling", "Stream.of(\"a\").collect(Collectors.groupingBy(B ? x -> x : id(x -> 1), Collectors.flatMapping((String x) -> Stream.of(x), Collectors.mapping(pick(String::valueOf, (CharSequence x) -> 1), Collectors.toList()))))"),
+    ] {
+        let source = format!(
+            r#"import java.util.*; import java.util.function.*; import java.util.stream.*;
+class T {{
+    static boolean B; static int K;
+    static <T> T id(T t) {{ return t; }}
+    static <T> T pick(T a, T b) {{ return a; }}
+    static <T, K, R> Collector<T, ?, Map<K, R>> grp(Function<? super T, ? extends K> f, Collector<? super T, ?, R> c) {{ return null; }}
+    Object v = {body};
+}}
+"#
+        );
+        let errors = compare_diagnostics(&format!("branch-arm-target-{name}"), &[("T.java", &source)], &[]);
+        assert!(errors.contains("compiler.err.prob.found.req"), "{name}: {errors}");
+    }
+}

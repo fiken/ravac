@@ -5012,8 +5012,12 @@ impl<'a, 'p> Context<'a, 'p> {
             }
         } else {
             if let CallContext::Target(target) = context {
+                let branches = args
+                    .iter()
+                    .any(|arg| matches!(arg, Expr::Conditional(..) | Expr::Switch(_)));
                 for candidate in candidates.iter_mut().filter(|m| !m.fixed_parameters) {
                     candidate.inference_target = Some(target.clone());
+                    candidate.branch_arguments = branches;
                 }
             }
         }

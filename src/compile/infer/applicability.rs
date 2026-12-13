@@ -1009,13 +1009,14 @@ pub(super) fn argument_target_uncached(
         let mut attempt = solver.clone();
         if attempt.return_compatible(&result_type, target).is_ok() {
             solver = attempt;
-        } else if poly(arg)
+        } else if (poly(arg) || method.branch_arguments)
             && method.inference_target.is_some()
             // A relaxed formal of the enclosing call is a guess, like the old engine's.
             && target.direct_wildcard().is_some()
         {
             // The parameters bound from this target are a better guess than none. A nested
-            // call is typed without the target instead, so the enclosing call rejects it.
+            // call is typed without the target instead, so the enclosing call rejects it,
+            // which it does not do reliably when an argument is a conditional or switch.
             return None;
         }
     }
