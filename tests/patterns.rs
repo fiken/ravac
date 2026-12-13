@@ -620,6 +620,49 @@ fn case_bindings_in_slots_of_blank_case_locals_stay_assigned() {
 }
 
 #[test]
+fn conditional_arms_keep_the_slots_of_negated_bindings() {
+    let src = r#"package demo;
+        public class Main {
+            record P(Object l, Object r) {}
+            static Object box(int i) { return i; }
+            static Object pair(int a, int b) { return a > b ? new P(a, b) : (Object) a; }
+            static long widened(int a) {
+                long l = !(box(a) instanceof Integer b) ? a : b;
+                return l;
+            }
+            static long record(int a, int e) {
+                long l = !(pair(a, e) instanceof P(Integer f, Integer b)) ? e : b;
+                return l;
+            }
+            static int nested(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : (a > 3 ? b : f) + b;
+            }
+            static int arm(int a, int e) {
+                return !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? e : a) : switch (a) {
+                    case 1 -> { int q = 5; int r = 6; yield q + r; }
+                    case 2 -> { long q = b + 5; long r = 6; yield (int) (q + r); }
+                    default -> b;
+                } + b * 100;
+            }
+            static boolean condition(int a, int e) {
+                boolean z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? box(e) instanceof Integer c && c > 2 : (a > 3 ? b : f) + b > 3;
+                return z;
+            }
+            static double twice(int a, int e) {
+                double z = !(pair(a, e) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c && c > 2 ? c : 4L) : (a > 3 ? b : f) + b;
+                return z + (!(pair(e, a) instanceof P(Integer f, Integer b)) ? (box(e) instanceof Integer c ? c : a) : f);
+            }
+            public static void main(String[] args) {
+                for (int i = 0; i < 6; i++)
+                    for (int j = 0; j < 5; j++)
+                        System.out.print(widened(i) + " " + record(i, j) + " " + nested(i, j) + " " + arm(i, j) + " "
+                            + condition(i, j) + " " + twice(i, j) + ", ");
+            }
+        }"#;
+    compare_program("pattern-conditional-arm-bindings", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
