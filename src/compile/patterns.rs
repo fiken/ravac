@@ -71,7 +71,7 @@ struct RecordMatch {
     /// Slot and type of a `typeSwitch` selector that the record `case` label binds.
     case_selector: Option<(usize, Type)>,
     /// The operand is a generic read whose cast javac's `TransTypes` leaves to the pattern.
-    erased_operand: bool,
+    erased_operand: Option<Type>,
     /// Component tests that enclosing merged switches already made, by path.
     consumed: Vec<Vec<usize>>,
     /// Path of the record being deconstructed.
@@ -149,6 +149,7 @@ impl<'a> Context<'a, '_> {
         let scope = self.locals.len();
         let source = self.type_test_value(value, outer)?.unwrap_or(Type::Null);
         let erased = std::mem::take(&mut self.type_test_erased);
+        let erased = self.type_test_source.take().filter(|_| erased);
         let local = match value {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
@@ -251,7 +252,7 @@ impl<'a> Context<'a, '_> {
         record: &RecordPattern,
         outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
-        self.record_match(source, record, outer, (None, false), false)
+        self.record_match(source, record, outer, (None, None), false)
     }
 
     fn record_match(
@@ -259,7 +260,7 @@ impl<'a> Context<'a, '_> {
         source: &Type,
         record: &RecordPattern,
         outer: usize,
-        (source_local, erased_operand): (Option<(usize, Type)>, bool),
+        (source_local, erased_operand): (Option<(usize, Type)>, Option<Type>),
         expression: bool,
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
@@ -453,6 +454,8 @@ impl<'a> Context<'a, '_> {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
         let name = target.class_name().ok_or("expected reference pattern")?;
+        let erased = pattern.erased_operand.take();
+        let source = erased.as_ref().unwrap_or(source);
         let (slot, source) = match local {
             Some(local) => local,
             None => {
@@ -470,9 +473,7 @@ impl<'a> Context<'a, '_> {
             return Ok(());
         }
         self.code.load(slot, source)?;
-        if !std::mem::take(&mut pattern.erased_operand)
-            && self.needless_checkcast(source, target)?
-        {
+        if erased.is_none() && self.needless_checkcast(source, target)? {
             return Ok(());
         }
         self.checkcast(target)
