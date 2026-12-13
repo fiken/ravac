@@ -244,6 +244,9 @@ struct OuterStore {
 pub struct Code {
     debug: debug::DebugTables,
     folded: Vec<(usize, usize, bool)>,
+    /// The erased type of an intersection-typed read that ends at this position, where it
+    /// differs from the intersection's erasure.
+    read: Option<(usize, Type)>,
     helper_uses: Vec<(usize, synthetic::Use)>,
     labeled_goto: bool,
     /// Positions where javac's `Code.fixedPc` keeps a `goto` to the next instruction.
@@ -290,6 +293,20 @@ pub struct Code {
 }
 
 impl Code {
+    pub fn set_read_type(&mut self, ty: Type) {
+        self.read = Some((self.position(), ty));
+    }
+
+    /// The erased type of a value of type `ty` just emitted.
+    pub fn stack_type(&self, ty: &Type) -> Type {
+        match &self.read {
+            Some((at, read)) if *at == self.position() && ty.intersection_bounds().is_some() => {
+                read.clone()
+            }
+            _ => ty.erased(),
+        }
+    }
+
     pub fn store_outer_this(&mut self, pool: &ConstantPool, start: usize, previous_stack: i32) {
         self.indexed(0xb5, 0, -2);
         self.outer_this_store = Some(OuterStore {
@@ -311,6 +328,9 @@ impl Code {
             self.switches = true;
         }
         let base = self.position();
+        if let Some((at, read)) = expression.read {
+            self.read = Some((base + at, read));
+        }
         let entries: Vec<usize> = expression.handlers.iter().map(|h| h.entry).collect();
         self.handlers
             .extend(expression.handlers.into_iter().map(|h| Handler {

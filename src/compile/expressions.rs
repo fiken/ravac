@@ -384,7 +384,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 });
         }
         self.instruction_annotations(annotations)?;
-        let stack = erased.unwrap_or_else(|| actual.clone());
+        let stack = erased.unwrap_or_else(|| self.code.stack_type(&actual));
         if let Type::Intersection(bounds) = ty {
             self.intersection_casts(&stack, bounds, target.as_ref())?;
         } else if !self.needless_checkcast(&stack, ty)? {

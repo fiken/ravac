@@ -2719,6 +2719,9 @@ impl Context<'_, '_> {
         };
         let failed = self.failed_value_site;
         let mut ty = self.materialized_expr(&switch.selector)?;
+        let read = ty
+            .intersection_bounds()
+            .map(|_| self.code.stack_type(&ty).descriptor());
         let outer_string_result = std::mem::replace(&mut self.string_switch_result, deferred);
         let outer_string_declared = self.string_switch_declared.take();
         let erroneous = self.failed_since(&ty, failed);
@@ -2890,7 +2893,7 @@ impl Context<'_, '_> {
             let (method, descriptor) = match enum_selector {
                 Some(_) => ("enumSwitch", ty.erased().descriptor()),
                 None if self.classes.compiler_level >= 23 && self.classes.target_level >= 23 => {
-                    ("typeSwitch", ty.erased().descriptor())
+                    ("typeSwitch", read.unwrap_or_else(|| ty.erased().descriptor()))
                 }
                 None => ("typeSwitch", "Ljava/lang/Object;".into()),
             };

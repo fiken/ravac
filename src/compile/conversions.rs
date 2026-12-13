@@ -492,7 +492,7 @@ impl Context<'_, '_> {
         }
         if from.intersection_bounds().is_some()
             && to.reference()
-            && !types::assignable(self.classes, &from.erased(), &to.erased())?
+            && !types::assignable(self.classes, &self.code.stack_type(from), &to.erased())?
         {
             self.checkcast(&to.erased())?;
         } else if to.reference()
@@ -509,7 +509,7 @@ impl Context<'_, '_> {
         {
             let (class, method) = types::wrapper(&primitive).unwrap();
             if from.intersection_bounds().is_some()
-                && from.erased().class_name().as_deref() != Some(class)
+                && self.code.stack_type(from).class_name().as_deref() != Some(class)
             {
                 self.checkcast(&Type::Object(class.into()))?;
             }

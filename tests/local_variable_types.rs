@@ -703,3 +703,99 @@ fn members_of_projected_intersections_see_captured_supertypes() {
         &[],
     );
 }
+
+#[test]
+fn captured_interface_bounds_are_cast_like_javac() {
+    let source = r#"import java.util.*;
+        import java.util.function.*;
+        class Main {
+            interface Sh { int K = 7; default int sh() { return 1; } }
+            interface Nm { default int nm() { return 2; } }
+            static class S implements Comparable<S>, Sh, Nm { public int compareTo(S o) { return 0; } }
+            static class N<T extends Comparable<T> & Sh> {
+                T v;
+                N(T v) { this.v = v; }
+                T g() { return v; }
+                List<T> l() { return List.of(v); }
+            }
+            static class M<T extends Sh & Nm> {
+                T v;
+                M(T v) { this.v = v; }
+                T g() { return v; }
+                List<T> l() { return List.of(v); }
+            }
+            static void p(Object o) { System.out.println(o); }
+            static void cmp(Comparable<?> c) { p("C"); }
+            static void sh(Sh s) { p("Sh"); }
+            static void two(Object o, Sh s) { p(o == s); }
+            static void many(Sh... s) { p(s.length); }
+            static <X> X id(X x) { return x; }
+            static Sh asSh(N<?> n) { return n.v; }
+            static Comparable<?> asComparable(N<?> n) { return n.l().get(0); }
+            static void assign(N<?> n) {
+                Comparable<?> c = n.v; Sh s = n.v; Object o = n.v;
+                c = n.g(); s = n.g(); o = n.g();
+                c = n.l().get(0); s = n.l().get(0); o = n.l().get(0);
+                Sh[] a = { n.v, n.g() };
+                a[0] = n.v;
+                p(c == s && o == a[0]);
+            }
+            static void pass(N<?> n) {
+                cmp(n.v); sh(n.v); two(n.v, n.v); many(n.v, n.g());
+                cmp(n.g()); sh(n.g()); two(n.g(), n.l().get(0));
+                p(id(n.v).sh());
+                p(id(n.v).compareTo(null));
+            }
+            static void select(N<?> n) {
+                p(n.v.sh() + n.g().sh() + n.l().get(0).sh() + n.v.K);
+                p(n.v.compareTo(null) + n.g().compareTo(null) + n.l().get(0).compareTo(null));
+                p(n.v.hashCode() == n.g().hashCode());
+                IntSupplier s = n.v::sh;
+                IntSupplier h = n.g()::hashCode;
+                p(s.getAsInt() + "" + (h.getAsInt() == n.v.hashCode()));
+                p((Sh) n.v == n.g() && (Comparable<?>) n.v == n.g() && n.v instanceof S);
+            }
+            static void arms(N<?> n, N<? extends Nm> m, boolean b) {
+                Sh s = b ? n.v : n.g();
+                Comparable<?> c = b ? n.v : n.l().get(0);
+                p(s == c);
+                var x = b ? m.v : m.g();
+                p(x.sh() + x.nm() + x.compareTo(null));
+                for (var y : m.l()) p(y.nm());
+            }
+            public static void main(String[] args) {
+                var n = new N<S>(new S());
+                assign(n); pass(n); select(n); arms(n, n, true); arms(n, n, false);
+                p(asSh(n) == asComparable(n));
+            }
+        }"#;
+    compare_code("captured-interface-casts", source, &[]);
+}
+
+/// Compiles `Main` with `-g` like javac and compares its output, casts, arrays, interface calls
+/// and the signatures of the locals in `signatures`.
+fn compare_code(name: &str, source: &str, signatures: &[&str]) {
+    let workspace = Workspace::new(name);
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut results = vec![];
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        let flags = ["-nowarn", "--release", "21", "-g", "-d", out, "Main.java"];
+        success(compiler.current_dir(&workspace.0).args(flags));
+        let lines: Vec<_> = javap(&workspace.0.join(out), "Main")
+            .lines()
+            .filter(|l| {
+                let local = l.split(' ').nth(3).filter(|_| l.ends_with(';'));
+                ["checkcast", "anewarray", "invokeinterface", "invokedynamic"]
+                    .iter()
+                    .any(|op| l.contains(op))
+                    || l.ends_with(")") && !l.contains("//")
+                    || l.contains('<') && local.is_some_and(|n| signatures.contains(&n))
+            })
+            .map(|l| l.split_once(": ").map_or(l, |(_, code)| code).to_owned())
+            .collect();
+        let args = ["-Xverify:all", "-cp", out, "Main"];
+        let output = success(jdk("java").current_dir(&workspace.0).args(args));
+        results.push((lines, output.stdout));
+    }
+    assert_eq!(results[1], results[0]);
+}

@@ -33,10 +33,15 @@ impl Context<'_, '_> {
             }));
             return Ok(());
         }
-        if !self.defer_inaccessible_read(ty, declared, site)? {
-            self.checkcast(ty)?;
+        if self.defer_inaccessible_read(ty, declared, site)? {
+            return Ok(());
         }
-        Ok(())
+        let declared = declared.erased();
+        if self.needless_checkcast(&declared, ty)? {
+            self.code.set_read_type(declared);
+            return Ok(());
+        }
+        self.checkcast(ty)
     }
 
     /// Compiles `expr` with the cast of its own erased read left to the caller's coercion.
@@ -102,6 +107,7 @@ impl Context<'_, '_> {
             read.actual.erased()
         };
         if !target.reference() || self.needless_checkcast(&read.descriptor, &target)? {
+            self.code.set_read_type(read.descriptor.clone());
             return Ok(());
         }
         if let Type::Object(name) = &target
@@ -118,7 +124,9 @@ impl Context<'_, '_> {
                 .borrow_mut()
                 .push((read.offset, message));
         }
-        self.checkcast(&target)
+        self.checkcast(&target)?;
+        self.code.set_read_type(target);
+        Ok(())
     }
 }
 

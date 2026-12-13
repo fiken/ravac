@@ -2753,23 +2753,19 @@ impl<'a, 'p> Context<'a, 'p> {
                 .map(|s| s.arms[usize::from(index)].value)
         };
         self.within_code(&mut right_code, |s| {
-            s.coerce_erased_read(no, &ty)?;
-            let right = types::capture_conversion(s.classes, right.clone(), no);
-            s.convert_assignment_at(&right, &ty, no, arm_site(!reverse))
+            let read = s.take_erased_read(no);
+            s.convert_arm(read, &right, &ty, no, arm_site(!reverse))
         })?;
         self.finals.merge(yes_state);
         if left_erased.is_some()
+            || left.intersection_bounds().is_some() && !self.needless_checkcast(&left, &ty)?
             || left != ty
                 && (left.reference() != ty.reference()
                     || left.numeric_kind() != ty.numeric_kind()
                     || !types::assignable(self.classes, &left, &ty)?)
         {
             self.within_code(&mut left_code, |s| {
-                if let Some(read) = left_erased {
-                    s.coerce_read(&read, &ty)?;
-                }
-                let left = types::capture_conversion(s.classes, left.clone(), yes);
-                s.convert_assignment_at(&left, &ty, yes, arm_site(reverse))
+                s.convert_arm(left_erased, &left, &ty, yes, arm_site(reverse))
             })?;
         }
         self.code.append_expression(left_code)?;
@@ -2780,6 +2776,22 @@ impl<'a, 'p> Context<'a, 'p> {
         wrap_errors(self);
         Ok(ty)
     }
+    /// Converts a conditional arm already on the stack to the conditional's type.
+    fn convert_arm(
+        &mut self,
+        read: Option<Box<erasure::ErasedRead>>,
+        actual: &Type,
+        ty: &Type,
+        expr: &Expr,
+        site: Option<usize>,
+    ) -> Result<()> {
+        if let Some(read) = read {
+            self.coerce_read(&read, ty)?;
+        }
+        let actual = types::capture_conversion(self.classes, actual.clone(), expr);
+        self.convert_assignment_at(&actual, ty, expr, site)
+    }
+
     /// javac's `genExpr(arm, pt)` for a conditional arm already on the stack.
     fn coerce_arm(&mut self, expr: &Expr, ty: &Type, pt: &Type) -> Result<()> {
         if self.constant(expr)?.is_some()
@@ -3695,7 +3707,10 @@ impl<'a, 'p> Context<'a, 'p> {
                 // javac's TransTypes coerces an intersection-typed selector to the member's owner.
                 if let Some(actual) = &receiver_type
                     && actual.intersection_bounds().is_some()
-                    && !self.needless_checkcast(actual, &Type::Object(owner.name.clone().into()))?
+                    && !self.needless_checkcast(
+                        &self.code.stack_type(actual),
+                        &Type::Object(owner.name.clone().into()),
+                    )?
                 {
                     self.checkcast(&Type::Object(owner.name.clone().into()))?;
                 }
@@ -4080,7 +4095,9 @@ impl<'a, 'p> Context<'a, 'p> {
             self.case_error(pos, BodyError::Invocation(message))?;
         }
         let ty = Type::Object(owner.name.clone().into());
-        self.checkcast(&ty)?;
+        if self.code.stack_type(receiver) != ty {
+            self.checkcast(&ty)?;
+        }
         Ok(Some(ty))
     }
 

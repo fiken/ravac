@@ -40,6 +40,19 @@ pub(crate) fn order_intersection(classes: &Classes<'_>, bounds: &mut [Type]) {
     });
 }
 
+/// javac erases an intersection that it made from the components of another to `Object` when
+/// none of them is a class.
+pub(crate) fn object_first(classes: &Classes<'_>, mut bounds: Vec<Type>) -> Vec<Type> {
+    let interface = |t: &Type| {
+        let class = t.declared_name().and_then(|name| classes.get(name).ok());
+        class.is_some_and(|class| class.flags & INTERFACE != 0)
+    };
+    if bounds.first().is_some_and(interface) {
+        bounds.insert(0, Type::Object("java/lang/Object".into()));
+    }
+    bounds
+}
+
 /// The minimal bounds of javac's `glbFlattened`, in javac's order. Intersections are flattened,
 /// and as in javac's closure union one parameterization of a class is kept, the first one's.
 pub(crate) fn glb_bounds(classes: &Classes<'_>, types: Vec<Type>) -> Vec<Type> {

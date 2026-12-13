@@ -264,12 +264,14 @@ pub(crate) fn capture_upper(
     bounds: &[&str],
     vars: &Bindings<'_>,
 ) -> Type {
-    let mut upper = Type::from_bounds(
-        bounds
-            .iter()
-            .filter_map(|sig| ty(&mut &**sig, vars))
-            .collect(),
-    );
+    let mut declared: Vec<_> = bounds
+        .iter()
+        .filter_map(|sig| ty(&mut &**sig, vars))
+        .collect();
+    if declared.len() > 1 && bounds.iter().any(|sig| crate::signature::names_variable(sig)) {
+        declared = object_first(classes, declared);
+    }
+    let mut upper = Type::from_bounds(declared);
     if let Type::Extends(explicit) = wildcard {
         let explicit = explicit.without_wildcard_annotations();
         let implies = |a, b| {
