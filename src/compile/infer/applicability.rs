@@ -891,7 +891,69 @@ pub(in crate::compile) fn argument_target(
     args: &[Expr],
     target: Option<&Type>,
 ) -> Option<Type> {
-    cached_argument_target(ctx, method, receiver, prefix, args, target, false)
+    cached_argument_target(ctx, method, receiver, prefix, args, target, false, true)
+}
+
+/// Whether any of `args` is erroneous to javac before inference checks its stuck arguments.
+pub(in crate::compile) fn erroneous_arguments(ctx: &Context<'_, '_>, args: &[Expr]) -> bool {
+    args.iter().any(|arg| match arg {
+        _ if functional_result(arg) => false,
+        _ if let Some(ty) = ctx.evidence(arg) => {
+            erroneous_value(arg, &ty) || ctx.classes.erroneous_type(&ty).unwrap_or(true)
+        }
+        // An applicable call fails only in its stuck arguments.
+        Expr::Call(receiver, name, inner, None, _) if inner.iter().any(stuck_argument) => {
+            erroneous_arguments(ctx, inner)
+                || !invoked_methods(ctx, receiver.as_deref(), name, inner).is_some_and(
+                    |(receiver, methods)| {
+                        methods.iter().any(|m| {
+                            [Phase::Loose, Phase::Varargs].into_iter().any(|phase| {
+                                applicable(ctx, m, receiver.as_ref(), inner, phase) != Some(false)
+                            })
+                        })
+                    },
+                )
+        }
+        _ => true,
+    })
+}
+
+fn stuck_argument(arg: &Expr) -> bool {
+    functional_result(arg)
+        || matches!(arg, Expr::Call(_, _, inner, None, _) if inner.iter().any(stuck_argument))
+}
+
+/// Whether every functional argument of the nested call `arg` waits for its parameter types.
+pub(in crate::compile) fn implicit_stuck_argument(ctx: &Context<'_, '_>, arg: &Expr) -> bool {
+    match arg {
+        Expr::Call(_, _, inner, None, _) => {
+            let mut stuck = inner.iter().filter(|a| stuck_argument(a)).peekable();
+            stuck.peek().is_some() && stuck.all(|a| implicit_stuck_argument(ctx, a))
+        }
+        _ => !pertinent_result(ctx, arg),
+    }
+}
+
+pub(in crate::compile) type ArgumentTarget = fn(
+    &Context<'_, '_>,
+    &calls::Candidate<'_>,
+    Option<&Type>,
+    &[Type],
+    &[Expr],
+    Option<&Type>,
+) -> Option<Type>;
+
+/// `argument_target`, but only if the argument fits it: javac does not report a nested call's
+/// stuck argument beside an erroneous sibling.
+pub(in crate::compile) fn fitting_argument_target(
+    ctx: &Context<'_, '_>,
+    method: &calls::Candidate<'_>,
+    receiver: Option<&Type>,
+    prefix: &[Type],
+    args: &[Expr],
+    target: Option<&Type>,
+) -> Option<Type> {
+    cached_argument_target(ctx, method, receiver, prefix, args, target, false, false)
 }
 
 pub(in crate::compile) fn fixed_argument_target(
@@ -902,7 +964,7 @@ pub(in crate::compile) fn fixed_argument_target(
     args: &[Expr],
     target: Option<&Type>,
 ) -> Option<Type> {
-    cached_argument_target(ctx, method, receiver, prefix, args, target, true)
+    cached_argument_target(ctx, method, receiver, prefix, args, target, true, true)
 }
 
 pub(super) fn argument_target_uncached(
@@ -913,6 +975,7 @@ pub(super) fn argument_target_uncached(
     args: &[Expr],
     target: Option<&Type>,
     force_expanded: Option<bool>,
+    misfit: bool,
 ) -> Option<Type> {
     let arg = args.first()?;
     let diamond = arg.uses_diamond();
@@ -1003,6 +1066,7 @@ pub(super) fn argument_target_uncached(
             solver = attempt;
         }
     }
+    let mut conflict = false;
     if let Some(target) = method.inference_target.as_ref().or(target)
         && result_type != Type::Void
     {
@@ -1018,6 +1082,8 @@ pub(super) fn argument_target_uncached(
             // call is typed without the target instead, so the enclosing call rejects it,
             // which it does not do reliably when an argument is a conditional or switch.
             return None;
+        } else {
+            conflict = true;
         }
     }
     // JLS 18.5.2.2: this argument, the later functional ones and those of nested
@@ -1133,9 +1199,14 @@ pub(super) fn argument_target_uncached(
             || matches!(arg, Expr::MethodReference(base, name, _, _) if ctx.inexact_reference(base, name))
     });
     // javac instantiates a bare variable before checking a nested call's stuck functional
-    // argument against it, and reports the argument there.
+    // argument against it, and reports the argument there, unless the enclosing call already
+    // failed on its bounds or on an erroneous argument.
     let stuck = || {
-        matches!(arg, Expr::Call(..)) && nodes[..first].iter().any(|n| ivar(&n.formal).is_some())
+        misfit
+            && !conflict
+            && matches!(arg, Expr::Call(..))
+            && nodes[..first].iter().any(|n| ivar(&n.formal).is_some())
+            && !erroneous_arguments(ctx, &args[1..])
     };
     fit.or_else(|| stuck().then_some(0))
         .map(|i| targets.swap_remove(i))

@@ -2593,6 +2593,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         evidence: &mut HashMap<usize, Vec<Type>>,
+        infer_target: infer::ArgumentTarget,
         on_fallback: impl FnOnce(),
     ) -> Option<Type> {
         if method.fixed_parameters {
@@ -2602,7 +2603,7 @@ impl<'a> Context<'a, '_> {
         let arg = args.get(index)?;
         let diamond = matches!(arg, Expr::New(..));
         let solve = || {
-            infer::argument_target(
+            infer_target(
                 self,
                 method,
                 receiver,
@@ -3309,6 +3310,21 @@ impl<'a> Context<'a, '_> {
             }));
         }
         let has_captures = captured_targets.iter().any(Option::is_some);
+        let erroneous_prefix = args.iter().zip(actual).enumerate().any(|(i, (arg, ty))| {
+            argument_diagnostics.contains(&i)
+                && infer::erroneous_arguments(self, std::slice::from_ref(arg))
+                || erroneous_value(arg, ty)
+                || self.classes.erroneous_type(ty).unwrap_or(true)
+        });
+        // The type of a call does not depend on its implicitly typed lambdas.
+        let unchecked = self.probing_types
+            && self.diagnostics.is_none()
+            && infer::implicit_stuck_argument(self, arg);
+        let infer_target: infer::ArgumentTarget = if erroneous_prefix || unchecked {
+            infer::fitting_argument_target
+        } else {
+            infer::argument_target
+        };
         let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
             if let Some(Some((target, _))) = captured_targets.get(candidate) {
                 return Some(target.clone());
@@ -3345,7 +3361,7 @@ impl<'a> Context<'a, '_> {
                     || args.iter().filter(|a| a.uses_diamond()).all(|a| {
                         self.diamond_allocation(a).is_some_and(|a| a.unconstrained())
                     }))
-                && let Some(target) = infer::argument_target(
+                && let Some(target) = infer_target(
                     self,
                     m,
                     receiver_type,
@@ -3423,7 +3439,7 @@ impl<'a> Context<'a, '_> {
                     if m.fixed_parameters || !infer::functional_branch(arg) {
                         return None;
                     }
-                    return infer::argument_target(
+                    return infer_target(
                         self,
                         m,
                         receiver_type,
@@ -3462,7 +3478,7 @@ impl<'a> Context<'a, '_> {
             // A typed prefix does not retain a poly sibling's inference variables.
             if independent_diamond
                 && !m.fixed_parameters
-                && let Some(target) = infer::argument_target(
+                && let Some(target) = infer_target(
                     self,
                     m,
                     receiver_type,
@@ -3483,7 +3499,7 @@ impl<'a> Context<'a, '_> {
                     && !self.standalone_call(arg).unwrap_or(true)
                     || matches!(arg, Expr::Conditional(_, yes, no, _)
                         if !infer::standalone_conditional(self, yes, no)))
-                && let Some(target) = infer::argument_target(
+                && let Some(target) = infer_target(
                     self,
                     m,
                     receiver_type,
@@ -3506,6 +3522,7 @@ impl<'a> Context<'a, '_> {
                 args,
                 context,
                 evidence,
+                infer_target,
                 missing_target,
             );
             target
@@ -3625,7 +3642,7 @@ impl<'a> Context<'a, '_> {
                             && (self.uncaptured_argument(method, index, arg)
                                 || (self.pertinent_reference_branch(arg)
                                     || infer::functional_branch(arg))
-                                    && infer::argument_target(
+                                    && infer_target(
                                         self,
                                         method,
                                         receiver_type,
@@ -3791,6 +3808,8 @@ impl<'a> Context<'a, '_> {
                         || typed.is_err()
                         || self.diagnostic_count() > before)
                     && let Some(method) = reporting
+                    && !erroneous_prefix
+                    && !infer::erroneous_arguments(self, &args[index + 1..])
                     && self.report_nested_argument_error(
                         owner,
                         receiver,
@@ -3831,6 +3850,8 @@ impl<'a> Context<'a, '_> {
                     || matches!(arg, Expr::New(_, new, true, _)
                         if new.diamond.is_some_and(|site| self.diagnostics.as_deref()
                             .is_some_and(|errors| errors[before..].iter().any(|e| e.offset == site)))))
+                && !erroneous_prefix
+                && !infer::erroneous_arguments(self, &args[index + 1..])
                 && self.report_nested_argument_error(
                     owner, receiver, method, args, index, param, before, None,
                 )?

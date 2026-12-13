@@ -44,11 +44,13 @@ pub(super) fn cached_argument_target(
     args: &[Expr],
     target: Option<&Type>,
     fixed: bool,
+    misfit: bool,
 ) -> Option<Type> {
     let mut types: Vec<Option<&Type>> = vec![receiver, target, method.inference_target.as_ref()];
     types.extend(prefix.iter().map(Some));
     let salt = (
         if fixed { "fixed target" } else { "target" },
+        misfit,
         method.owner.name.as_str(),
         method.name.as_str(),
         method.binary_signature.as_deref().unwrap_or(""),
@@ -62,6 +64,7 @@ pub(super) fn cached_argument_target(
             args,
             target,
             fixed.then_some(false),
+            misfit,
         )
         .or_else(|| {
             (!fixed && method.flags & VARARGS != 0)
@@ -74,6 +77,7 @@ pub(super) fn cached_argument_target(
                         args,
                         target,
                         Some(true),
+                        misfit,
                     )
                 })
                 .flatten()
