@@ -3,7 +3,7 @@
 
 use super::manifest::main_attributes;
 use super::modules::Descriptor;
-use super::{Entry, EntryKind, Result};
+use super::{Entry, EntryKind, Result, file_problem};
 use crate::hash::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,10 @@ pub(super) fn locate(
                 // the module.
                 let exploded = child.is_dir();
                 // javac reads the descriptor only if a module requires this one.
-                if exploded && fs::File::open(child.join(DESCRIPTOR)).is_err() {
+                if exploded && let Err(error) = fs::File::open(child.join(DESCRIPTOR)) {
+                    if !file_problem(&error) {
+                        return Err(format!("{}: {error}", child.join(DESCRIPTOR).display()));
+                    }
                     continue;
                 }
                 modules.extend(module(&child, release, unusable)?.filter(|(descriptor, _)| {
@@ -119,7 +122,7 @@ fn packages(entry: &mut Entry) -> Result<HashSet<String>> {
     let mut packages = HashSet::default();
     let prefix = match entry.kind {
         EntryKind::Directory => {
-            directory_packages(&entry.path, "", &mut packages);
+            directory_packages(&entry.path, "", &mut packages).map_err(|e| e.to_string())?;
             return Ok(packages);
         }
         EntryKind::Jmod => "classes/",
@@ -141,8 +144,13 @@ fn directory_packages(
     directory: &Path,
     package: &str,
     packages: &mut HashSet<String>,
-) {
-    for child in fs::read_dir(directory).into_iter().flatten().flatten() {
+) -> std::io::Result<()> {
+    let files = match fs::read_dir(directory) {
+        Err(e) if file_problem(&e) => return Ok(()),
+        files => files?,
+    };
+    for child in files {
+        let child = child?;
         let name = child.file_name().to_string_lossy().into_owned();
         if child.path().is_dir() {
             let nested = if package.is_empty() {
@@ -150,11 +158,12 @@ fn directory_packages(
             } else {
                 format!("{package}/{name}")
             };
-            directory_packages(&child.path(), &nested, packages);
+            directory_packages(&child.path(), &nested, packages)?;
         } else if name.ends_with(".class") && !package.is_empty() {
             packages.insert(package.to_owned());
         }
     }
+    Ok(())
 }
 
 /// The `Automatic-Module-Name` attribute of the JAR manifest, or the error in the manifest.

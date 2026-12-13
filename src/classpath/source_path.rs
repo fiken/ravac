@@ -120,7 +120,7 @@ impl SourcePath {
             let entry = &mut entries[i];
             if matches!(entry.kind, EntryKind::Directory)
                 && entry
-                    .directory(package)
+                    .directory(package)?
                     .iter()
                     .any(|n| n.ends_with(".java"))
             {
@@ -138,7 +138,7 @@ impl SourcePath {
                 if !matches!(entries[i].kind, EntryKind::Directory) {
                     continue;
                 }
-                for file in entries[i].directory(package) {
+                for file in entries[i].directory(package)? {
                     if let Some(simple) = file.strip_suffix(".java") {
                         let binary = if package.is_empty() {
                             simple.to_owned()

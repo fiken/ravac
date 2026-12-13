@@ -161,8 +161,8 @@ impl PathProbe for Disk {
 
 /// Why `Entry::read` failed.
 enum ReadError {
-    /// The archive does not open.
-    Archive(String),
+    /// The archive does not open, or the system fails, as with too many open files.
+    Failed(String),
     File(Unreadable),
 }
 
@@ -180,17 +180,30 @@ impl From<Unreadable> for String {
 
 impl From<String> for ReadError {
     fn from(message: String) -> Self {
-        Self::Archive(message)
+        Self::Failed(message)
     }
 }
 
 impl From<ReadError> for String {
     fn from(error: ReadError) -> Self {
         match error {
-            ReadError::Archive(message) => message,
+            ReadError::Failed(message) => message,
             ReadError::File(file) => file.into(),
         }
     }
+}
+
+/// Whether the file is missing or kept from us, which javac takes as no file or a bad one. Other
+/// errors could hide the file that javac finds.
+fn file_problem(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+    )
 }
 
 struct Entry {
@@ -301,10 +314,14 @@ impl Entry {
                 if let Some(bytes) = self.prefetched_files.remove(class_file) {
                     return Ok(Some(bytes));
                 }
-                return match fs::read(self.path.join(class_file)) {
+                let path = self.path.join(class_file);
+                return match fs::read(&path) {
                     Ok(data) => Ok(Some(data)),
                     Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(ReadError::File(self.unreadable(class_file, e))),
+                    Err(e) if file_problem(&e) => {
+                        Err(ReadError::File(self.unreadable(class_file, e)))
+                    }
+                    Err(e) => Err(format!("{}: {e}", path.display()).into()),
                 };
             }
         };
@@ -338,34 +355,44 @@ impl Entry {
 
     /// The files in a package of a directory. Like javac's `JavacFileManager`, a directory that
     /// cannot be listed is empty, and its subdirectories are looked up all the same.
-    fn directory(&mut self, package: &str) -> &HashSet<String> {
+    fn directory(&mut self, package: &str) -> Result<&HashSet<String>> {
         static EMPTY: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(Default::default);
-        self.listing(package).as_ref().unwrap_or(&EMPTY)
+        Ok(self.listing(package)?.as_ref().unwrap_or(&EMPTY))
     }
 
-    fn listing(&mut self, package: &str) -> &Option<HashSet<String>> {
+    fn listing(&mut self, package: &str) -> Result<&Option<HashSet<String>>> {
         if !self.directories.contains_key(package) {
             let (parent, name) = package.rsplit_once('/').unwrap_or(("", package));
             let exists = package.is_empty()
                 || self
-                    .listing(parent)
+                    .listing(parent)?
                     .as_ref()
                     .is_none_or(|names| names.contains(name));
-            let names = match exists.then(|| fs::read_dir(self.path.join(package))) {
-                Some(Ok(files)) => {
-                    let files = files.flatten().filter_map(|file| {
-                        let name = file.file_name().into_string().ok()?;
-                        let member = name.ends_with(".class") || name.ends_with(".java");
-                        (!member || !is_directory(&file)).then_some(name)
-                    });
-                    Some(files.collect())
+            let mut names = Some(HashSet::default());
+            if exists {
+                let path = self.path.join(package);
+                let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+                match fs::read_dir(&path) {
+                    Ok(files) => {
+                        let names = names.as_mut().unwrap();
+                        for file in files {
+                            let file = file.map_err(failed)?;
+                            if let Ok(name) = file.file_name().into_string()
+                                && !((name.ends_with(".class") || name.ends_with(".java"))
+                                    && is_directory(&file))
+                            {
+                                names.insert(name);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => names = None,
+                    Err(e) if file_problem(&e) => {}
+                    Err(e) => return Err(failed(e)),
                 }
-                Some(Err(e)) if e.kind() == ErrorKind::PermissionDenied => None,
-                _ => Some(HashSet::default()),
-            };
+            }
             self.directories.insert(package.to_owned(), names);
         }
-        &self.directories[package]
+        Ok(&self.directories[package])
     }
 
     fn contains_class(&mut self, class_file: &str, jmod_file: &str) -> Result<bool> {
@@ -380,7 +407,7 @@ impl Entry {
             }
             EntryKind::Directory => {
                 let (package, file) = class_file.rsplit_once('/').unwrap_or(("", class_file));
-                return Ok(self.directory(package).contains(file));
+                return Ok(self.directory(package)?.contains(file));
             }
             EntryKind::Jmod => jmod_file,
             EntryKind::Jar(_) => class_file,
@@ -615,7 +642,7 @@ impl SearchPath {
             held = held
                 || i >= from
                     && entries[i]
-                        .directory(package)
+                        .directory(package)?
                         .iter()
                         .any(|n| n.ends_with(".class"));
         }
@@ -645,7 +672,7 @@ impl SearchPath {
             }
         }
         for &i in index.directories.iter().filter(|&&i| i >= platform.class_path) {
-            if entries[i].directory(package).iter().any(|name| member(name)) {
+            if entries[i].directory(package)?.iter().any(|name| member(name)) {
                 return Ok(false);
             }
         }
@@ -2622,7 +2649,7 @@ impl<'a> Classes<'a> {
         }
         for &i in &index.directories {
             if entries[i]
-                .directory(package)
+                .directory(package)?
                 .iter()
                 .any(|n| n.ends_with(".class"))
             {

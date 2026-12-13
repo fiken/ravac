@@ -1046,3 +1046,27 @@ fn classes_with_unusable_ancestors_are_rejected_where_javac_loads_them() {
         }
     }
 }
+
+/// A directory that cannot be listed is unknown, not empty, so the class in the next root may be the
+/// wrong one.
+#[test]
+fn a_directory_that_cannot_be_listed_does_not_hide_classes() {
+    let w = Workspace::new("classpath-listing");
+    for out in ["first", "second"] {
+        fs::create_dir_all(w.0.join(out).join("p")).unwrap();
+        fs::write(w.0.join("A.java"), "package p; public class A {}").unwrap();
+        success(jdk("javac").current_dir(&w.0).args(["-d", out, "A.java"]));
+    }
+    fs::write(w.0.join("Use.java"), "class Use { p.A a; }").unwrap();
+    // The root is a valid path, but the path of its package is too long.
+    let length = libc::PATH_MAX as usize - 2;
+    let mut root = "./".repeat((length - "first".len()) / 2) + "first";
+    if root.len() < length {
+        root.insert(1, '/');
+    }
+    let class_path = format!("{root}:second");
+    let out = ravac().current_dir(&w.0).args(["-cp", &class_path, "Use.java"]).output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && error.contains("File name too long"), "{out:?}");
+    assert!(!w.0.join("Use.class").exists());
+}
