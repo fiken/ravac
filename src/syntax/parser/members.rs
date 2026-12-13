@@ -44,6 +44,27 @@ impl<'a> Parser<'a> {
         {
             let _ = local.declaration.set(declared.clone());
         }
+        if self.in_local_class
+            && let Some((formals, _)) = class.signature.as_deref().and_then(crate::signature::formals)
+            && let Some(sites) = &mut class.hierarchy_sites
+        {
+            let own = |name: &str| formals.iter().any(|(formal, _)| *formal == name);
+            for bound in formals.iter().flat_map(|(_, bounds)| bounds) {
+                let Some(ty) = crate::signature::read_placeholders(&mut &**bound) else {
+                    continue;
+                };
+                map_variable_bounds(&ty, &mut |name, _| {
+                    if !own(name)
+                        && !sites.enclosing_variables.iter().any(|(known, _)| known == name)
+                        && let Some(variable) = self.type_variables.get(name)
+                    {
+                        let ty = Type::Variable(name.into(), variable.bound.clone());
+                        sites.enclosing_variables.push((name.to_owned(), ty));
+                    }
+                    None
+                });
+            }
+        }
         if class.local.is_some() || class.anonymous.is_some() {
             let members = Source::scan_types(
                 &self.words[self.pos + 1..],

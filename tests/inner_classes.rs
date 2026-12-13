@@ -961,6 +961,62 @@ public class Main<C extends Number> {
     assert_eq!(compiled(ravac(), "ours"), expected);
 }
 
+/// The enclosing variables are those in scope at the declaration: a member of a local class takes
+/// its owner's arguments, and a constructor's variables are found despite captures and an enum's
+/// name and ordinal.
+#[test]
+fn local_class_bounds_bind_the_variables_in_scope() {
+    let output = common::compare_program(
+        "local-bounds-variables-in-scope",
+        r#"package demo;
+import java.util.*;
+public class Main {
+    static <T extends Comparable<? super T>> T nested(List<T> l) {
+        class Box<S> {
+            class Cell<W extends S> {
+                W w; T best;
+                void see(T x) { if (best == null || x.compareTo(best) > 0) best = x; }
+            }
+        }
+        Box<Object>.Cell<String> c = new Box<Object>().new Cell<>();
+        for (T x : l) c.see(x);
+        return c.best;
+    }
+    static <T extends Comparable<? super T>> T max(List<? extends T> ts) {
+        class Best<U extends T> { U v; void see(U u) { if (v == null || u.compareTo(v) > 0) v = u; } }
+        Best<T> b = new Best<>();
+        for (T x : ts) b.see(x);
+        return b.v;
+    }
+    static <T extends Number> String captured(T t, int k) {
+        int cap = k + 1;
+        class A {
+            String s;
+            <Q extends T> A(Q q) {
+                class L<U extends Q> { U u; L(U u) { this.u = u; } <R extends Q> R id(R r) { return r; } }
+                L<Q> l = new L<>(q);
+                s = "" + l.u.intValue() + l.id(q).intValue() + cap;
+            }
+        }
+        return new A(t).s;
+    }
+    enum E {
+        A(1), B("two");
+        final String s;
+        <X extends Comparable<X>> E(X x) {
+            class L<U extends X> { U u; L(U u) { this.u = u; } <R extends X> int cmp(R r) { return r.compareTo(x); } }
+            L<X> w = new L<>(x);
+            s = "" + w.u.compareTo(x) + w.cmp(x);
+        }
+    }
+    public static void main(String[] args) {
+        System.out.println(nested(List.of(3, 9, 4)) + " " + max(List.of(3, 9, 4)) + " " + captured(3, 4) + " " + E.A.s + E.B.s);
+    }
+}"#,
+    );
+    assert_eq!(output, b"9 9 335 0000\n");
+}
+
 #[test]
 fn local_class_bounds_on_enclosing_type_variables_are_checked() {
     common::compare_diagnostics(

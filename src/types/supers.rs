@@ -28,7 +28,7 @@ pub(crate) fn bindings<'a>(
     if let Type::Parameterized(_, args) = actual
         && let Some(parameters) = class_formals(classes, class)
     {
-        bind_local_scope(classes, class, &mut vars);
+        bind_local_scope(class, &mut vars);
         vars.extend(
             parameters
                 .iter()
@@ -245,7 +245,7 @@ pub(crate) fn wildcard_upper(
     let (parameters, _) = formals(class.signature.as_deref()?)?;
     let bounds = &parameters.get(index)?.1;
     let mut vars = Bindings::default();
-    bind_local_scope(classes, class, &mut vars);
+    bind_local_scope(class, &mut vars);
     bind_formals(&mut vars, &parameters, args);
     Some(Type::from_bounds(
         bounds
@@ -281,7 +281,7 @@ pub(crate) fn instance_type_in(
                 Some((owner, site)) => bindings(classes, owner, site).ok()?,
                 None => Bindings::default(),
             };
-            bind_local_scope(classes, class, &mut vars);
+            bind_local_scope(class, &mut vars);
             Some(vars)
         });
         let enclosing = |name: &str, _: Option<&str>| enclosing.as_ref()?.get(name).cloned();
@@ -605,6 +605,26 @@ fn instantiate(template: &Type, vars: &crate::signature::Bindings<'_>) -> Option
     })
 }
 
+/// The method of `outer` that the `enclosing_method` of a class names. The parser records a
+/// constructor as declared: without an enum's name and ordinal, without captures, and with the
+/// enclosing instance of a member class only.
+fn enclosing_declaration<'a>(outer: &'a Class, name: &str, descriptor: &str) -> Option<&'a Method> {
+    outer.methods.iter().find(|m| {
+        if m.name != name {
+            return false;
+        }
+        let declared = m.params.iter().filter(|(p, _)| p != "<name>" && p != "<ordinal>");
+        let mut source = method_descriptor(declared.map(|(_, ty)| ty), &m.ret);
+        if name == "<init>"
+            && outer.member_name.is_some()
+            && let Some(instance) = outer.outer_instance()
+        {
+            source.insert_str(1, &format!("L{instance};"));
+        }
+        source == descriptor
+    })
+}
+
 pub(crate) fn lexical_parameters<'a>(
     classes: &'a Classes<'_>,
     owner: &'a Class,
@@ -617,10 +637,7 @@ pub(crate) fn lexical_parameters<'a>(
         };
         let outer = classes.find(name).ok()??;
         if let Some((name, descriptor)) = current.enclosing_method()
-            && let Some(method) = outer
-                .methods
-                .iter()
-                .find(|m| m.name == *name && outer.binary_descriptor(m) == *descriptor)
+            && let Some(method) = enclosing_declaration(outer, name, descriptor)
         {
             scopes.extend(method.binary_signature.as_deref());
         }
@@ -638,36 +655,14 @@ pub(crate) fn lexical_parameters<'a>(
     Some(vars)
 }
 
-/// Adds the type variables in scope at the declaration of a local class, or of a class nested
-/// in one, when the bounds of its formals name them.
-pub(crate) fn bind_local_scope<'a>(
-    classes: &'a Classes<'_>,
-    class: &'a Class,
-    vars: &mut Bindings<'a>,
-) {
-    let mut parts = class.name.split('$').skip(1);
-    let dependent = |signature: &str| {
-        signature.starts_with('<')
-            && crate::signature::declaration_parameters(signature).is_none()
-    };
-    if !parts.any(|part| part.starts_with(|c: char| c.is_ascii_digit()))
-        || !classes.hierarchy_bound()
-        || !class.signature.as_deref().is_some_and(dependent)
-    {
+/// Adds the type variables of the enclosing scope that the bounds of the formals of a class in
+/// a local scope name, where nothing has bound them.
+pub(crate) fn bind_local_scope<'a>(class: &'a Class, vars: &mut Bindings<'a>) {
+    let Some(sites) = &class.hierarchy_sites else {
         return;
-    }
-    let mut scope = Some(class);
-    while let Some(current) = scope.filter(|c| c.hierarchy_sites.is_some()) {
-        if current.local.is_some() || current.anonymous.is_some() {
-            for (name, ty) in lexical_parameters(classes, current).unwrap_or_default() {
-                vars.entry(name).or_insert(ty);
-            }
-            return;
-        }
-        scope = current
-            .enclosing
-            .as_deref()
-            .and_then(|outer| classes.find(outer).ok().flatten());
+    };
+    for (name, ty) in &sites.enclosing_variables {
+        vars.entry(name).or_insert_with(|| ty.clone());
     }
 }
 

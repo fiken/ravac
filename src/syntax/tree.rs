@@ -254,6 +254,9 @@ pub struct HierarchySites {
     /// Interfaces with wildcard arguments and their index among the interfaces. javac's header
     /// check drops them after its hierarchy phase cached them in parameterized references.
     pub wildcard_interfaces: Vec<(usize, Type)>,
+    /// For a class in a local scope, the type variables of the enclosing scope that the bounds
+    /// of its formals name. Its signature alone cannot resolve them.
+    pub enclosing_variables: Vec<(String, Type)>,
 }
 
 pub struct InitializerBlock {

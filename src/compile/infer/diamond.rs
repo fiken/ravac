@@ -762,7 +762,7 @@ impl<'e> Solver<'_, '_, 'e> {
             }
             None => Bindings::default(),
         };
-        types::bind_local_scope(self.classes, owner, &mut outer_vars);
+        types::bind_local_scope(owner, &mut outer_vars);
         let class_vars = self.fresh(
             &class_formals,
             &outer_vars,

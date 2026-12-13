@@ -82,7 +82,7 @@ pub(crate) fn capture_arguments(
         })
         .unwrap_or_default();
     if let Some(class) = class {
-        bind_local_scope(classes, class, &mut vars);
+        bind_local_scope(class, &mut vars);
     }
     bind_formals(&mut vars, &parameters, args);
     let mut dependent = Vec::new();
