@@ -853,6 +853,38 @@ fn case_bindings_after_blank_locals_of_earlier_cases_stay_assigned() {
 }
 
 #[test]
+fn locals_after_wide_bindings_are_unassigned_in_their_initializers() {
+    let src = r#"package demo;
+        public class Main {
+            record L(long w, String s, double d) {}
+            record Pair(Object a, Object b) {}
+            static int typed(Object o, int i) {
+                switch (o) {
+                    case L all:
+                        int n = switch (o) {
+                            case L(long w, var s, var d) when s.length() > i -> { yield (int) w + i; }
+                            default -> { yield all.s().length(); }
+                        };
+                        var m = o instanceof L(long w, var s, double d) && (i > 0 ? w > 1 : d > 1) ? s.length() : i;
+                        return n * 100 + m;
+                    default:
+                        return i;
+                }
+            }
+            static Object allocated(Object o, int i) {
+                return new Pair(o instanceof L(long w, var s, double d) && (i > 0 ? w > 1 : d > 1) ? s : "none",
+                    switch (o) { case L(var w, var s, var d) when i < w -> { yield w; } default -> { yield i > 0 ? 1 : 2; } });
+            }
+            public static void main(String[] args) {
+                for (Object o : new Object[] { new L(1, "ab", 2), new L(7, "", 0), "s" })
+                    for (int i = 0; i < 3; i++)
+                        System.out.print(typed(o, i) + " " + allocated(o, i) + ", ");
+            }
+        }"#;
+    compare_program("pattern-wide-before-initializer", src);
+}
+
+#[test]
 fn decided_conditions_drop_their_record_accessors() {
     let src = r#"package demo;
         public class Main {

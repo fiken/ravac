@@ -5597,7 +5597,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
                 self.code.load(slot, &ty)?;
                 self.code
-                    .mark_uninitialized_local(self.frame_index(scope), allocation);
+                    .mark_uninitialized_local(self.slot_at(scope), allocation);
             }
             saved.names.as_slice()
         } else {

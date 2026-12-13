@@ -369,29 +369,6 @@ impl<'a, 'p> Context<'a, 'p> {
         out
     }
 
-    /// Position in `frame_locals` of the local at `index`.
-    pub(super) fn frame_index(&self, index: usize) -> usize {
-        if self.slot_aliases.is_empty() && self.hoist_roots.is_empty() {
-            return index;
-        }
-        let end = index.min(self.locals.len());
-        let mut position = 0;
-        let mut slot = 0;
-        for (i, (name, ty)) in self.locals[..end].iter().enumerate() {
-            if self.slot_aliases.contains_key(&i) {
-                continue;
-            }
-            let unassigned = name.starts_with(PLACEHOLDER)
-                && !self
-                    .slot_aliases
-                    .iter()
-                    .any(|(&i, &s)| s == slot && self.assigns_slot(i));
-            position += if unassigned { ty.width() as usize } else { 1 };
-            slot += self.local_width(i);
-        }
-        position + index - end
-    }
-
     /// Slot at which frames record the local at `index`, whichever bindings are assigned. A
     /// constant local without a slot has none.
     pub(super) fn frame_slot(&self, index: usize) -> Option<usize> {

@@ -50,7 +50,7 @@ impl BlankLocals {
 }
 
 /// The slots of the entries in a frame's locals.
-fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
+pub(super) fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
     locals
         .iter()
         .scan(0, |next, ty| {
@@ -63,7 +63,7 @@ fn entry_slots(locals: &[super::Type]) -> Vec<usize> {
 
 /// Index of the entry at `slot` in a frame's locals. A wide hoisted binding takes two entries
 /// until it is assigned, so the index differs between frames.
-fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) -> Option<usize> {
+pub(super) fn frame_entry(locals: &[super::Type], slots: &[usize], slot: usize) -> Option<usize> {
     // Constants without a slot come before the local at theirs.
     let index = slots.partition_point(|&at| at <= slot).checked_sub(1)?;
     (slots[index] == slot && locals[index].width() > 0).then_some(index)

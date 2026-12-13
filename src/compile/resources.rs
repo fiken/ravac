@@ -546,7 +546,7 @@ impl Context<'_, '_> {
         let mut index = catch_all.reserved;
         while self.locals[index].0.starts_with("<segment:") {
             self.code
-                .mark_reserved_local(self.frame_index(index), catch_all.handler);
+                .mark_reserved_local(self.slot_at(index), catch_all.handler);
             index += 1;
         }
         self.truncate_locals(catch_all.reserved);
@@ -797,13 +797,13 @@ impl Context<'_, '_> {
                     && init.any_operand(&|e| matches!(e, Expr::MethodReference(..)))
                 {
                     let depth = self.locals.len();
-                    let frame_depth = self.frame_index(depth);
+                    let slot = self.slot_at(depth);
                     let start = self.code.position();
                     self.locals.push(("<initializer>".into(), ty.clone()));
                     let result = self.checked_expr(init, ty);
                     self.truncate_locals(depth);
                     result?;
-                    self.code.mark_reserved_local(frame_depth, start);
+                    self.code.mark_reserved_local(slot, start);
                 } else {
                     self.checked_expr(init, ty)?;
                 }

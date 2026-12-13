@@ -1028,16 +1028,29 @@ impl Code {
                 held: self.held.clone(),
             })
     }
-    pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
-        for (_, frame) in self.frames.range_mut((allocation + 1)..) {
+    /// The frames after `start` that have the local at `slot`, with its index in each.
+    fn frames_with(
+        &mut self,
+        slot: usize,
+        start: usize,
+    ) -> impl Iterator<Item = (usize, &mut Frame)> {
+        self.frames
+            .range_mut((start + 1)..)
+            .filter_map(move |(_, frame)| {
+                let slots = branches::entry_slots(&frame.locals);
+                branches::frame_entry(&frame.locals, &slots, slot).map(|local| (local, frame))
+            })
+    }
+    pub fn mark_uninitialized_local(&mut self, slot: usize, allocation: usize) {
+        for (local, frame) in self.frames_with(slot, allocation) {
             frame.uninitialized.push((local, Some(allocation)));
         }
     }
-    pub fn mark_reserved_local(&mut self, local: usize, start: usize) {
-        for (_, frame) in self.frames.range_mut((start + 1)..) {
+    pub fn mark_reserved_local(&mut self, slot: usize, start: usize) {
+        for (local, frame) in self.frames_with(slot, start) {
             if frame.locals.len() == local + 1 {
                 frame.locals.truncate(local);
-            } else if frame.locals.len() > local {
+            } else {
                 frame.uninitialized.push((local, None));
             }
         }
