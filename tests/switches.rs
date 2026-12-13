@@ -310,6 +310,57 @@ fn switch_expressions_with_try_stash_before_the_enum_map() {
 }
 
 #[test]
+fn switch_expressions_with_try_in_a_dropped_arm_leave_no_code() {
+    compare_class_files(
+        "switch-try-dropped-arm",
+        &[(
+            "demo/Main.java",
+            r#"package demo;
+        public class Main {
+            static final boolean T = true;
+            static int g(int a, int b) { return a * 100 + b; }
+            static int a(int k) { return true ? 7 : switch (k) { case 1 -> { try { yield 1; } catch (RuntimeException e) { yield 5; } } default -> 6; }; }
+            static int b(int k) { return T ? 7 : switch (k) { case 1 -> { try { yield 1; } catch (RuntimeException e) { yield 5; } } default -> 6; }; }
+            static int c(int k) { return g(k, true ? 7 : switch (k) { case 1 -> { try { yield 1; } catch (RuntimeException e) { yield 5; } } default -> 6; }); }
+            static int d(int k) { return false ? switch (k) { case 1 -> { try { yield 1; } finally { k++; } } default -> 6; } : 7; }
+            static int h(int k) { return g(k, !T ? switch (k) { case 1 -> { try { yield 1; } finally { k++; } } default -> 6; } : 7); }
+            public static void main(String[] args) {
+                System.out.println(a(1) + " " + b(1) + " " + c(1) + " " + d(1) + " " + h(1));
+            }
+        }
+    "#,
+        )],
+        &["demo.Main"],
+    );
+}
+
+#[test]
+fn deeply_nested_switch_expressions_with_try_compile_in_linear_time() {
+    let inner = "switch (k) { case 1 -> { try { yield 1; } catch (RuntimeException e) { yield 5; } } default -> 6; }";
+    let nest = |wrap: &dyn Fn(String, usize) -> String| {
+        (0..30).fold(inner.to_owned(), |expr, depth| wrap(expr, depth))
+    };
+    let selector = nest(&|e, _| format!("switch ({e}) {{ case 1 -> 2; default -> 3; }}"));
+    let arm = nest(&|e, i| format!("switch (k) {{ case 1 -> 2; default -> k > {i} ? {e} : {i}; }}"));
+    let argument = nest(&|e, _| format!("switch (k) {{ case 1 -> 2; default -> g(k, {e}); }}"));
+    compare_program(
+        "switch-try-nesting",
+        &format!(
+            "package demo;
+        public class Main {{
+            static int g(int a, int b) {{ return a + b; }}
+            static int selector(int k) {{ return {selector}; }}
+            static int arm(int k) {{ return {arm}; }}
+            static int argument(int k) {{ return {argument}; }}
+            public static void main(String[] args) {{
+                for (int k = 0; k < 3; k++) System.out.println(selector(k) + \" \" + arm(k) + \" \" + argument(k));
+            }}
+        }}"
+        ),
+    );
+}
+
+#[test]
 fn yield_type_errors_and_case_kinds_report_like_javac() {
     compare_diagnostics(
         "switch-yield-types",

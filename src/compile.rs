@@ -2553,9 +2553,15 @@ impl<'a, 'p> Context<'a, 'p> {
         } else {
             None
         };
+        // javac generates no code for the arm a constant condition drops.
+        let dropped = if yes.contains_switch() || no.contains_switch() {
+            self.lowered_condition(condition)?.map(|value| !value)
+        } else {
+            None
+        };
         // The arms go to buffers until the conditional's type places the conversion of each.
         let lambdas = self.pool.lambda_mark();
-        let (left, mut left_code) = self.arm_code(yes, 0, |s| {
+        let (left, mut left_code) = self.arm_code(yes, dropped == Some(true), 0, |s| {
             s.source_line(offsets.map(|o| o.arms[usize::from(reverse)].start));
             // TransTypes casts an erased arm to the conditional's erasure.
             let left = s.scoped(scope, |s| {
@@ -2573,7 +2579,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let yes_state = std::mem::replace(&mut self.finals, before);
         // The right arm follows the left one and its `goto`.
         let ahead = left_code.position() + 3;
-        let (right, mut right_code) = self.arm_code(no, ahead, |s| {
+        let (right, mut right_code) = self.arm_code(no, dropped == Some(false), ahead, |s| {
             // The condition's jumps land here, also after the `goto` of a constant one.
             if landed {
                 s.code.set_alive(alive);
@@ -9121,9 +9127,22 @@ impl<'a, 'p> Context<'a, 'p> {
     fn arm_code<T>(
         &mut self,
         arm: &Expr,
+        dropped: bool,
         ahead: usize,
         f: impl FnOnce(&mut Self) -> T,
     ) -> (T, Code) {
+        if dropped {
+            // javac generates no code for the arm, so nothing in it reads the position or
+            // takes a slot.
+            return self.nested_code_ahead(ahead, |s| {
+                let limits = (s.code.max_stack, s.code.max_locals);
+                s.code.skipped += 1;
+                let result = f(s);
+                s.code.skipped -= 1;
+                (s.code.max_stack, s.code.max_locals) = limits;
+                result
+            });
+        }
         if !arm.contains_switch() {
             return self.nested_code_ahead(ahead, f);
         }

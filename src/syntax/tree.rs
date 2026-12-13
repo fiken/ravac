@@ -1049,7 +1049,7 @@ impl Switch {
     /// and classes.
     pub fn has_try(&self) -> bool {
         fn nested(expr: &Expr) -> bool {
-            expr.any_operand(&|e| matches!(e, Expr::Switch(switch) if switch.has_try()))
+            expr.contains_switch()
         }
         fn head(switch: &Switch) -> bool {
             nested(&switch.selector)
