@@ -887,6 +887,7 @@ pub fn compile_shared<'a>(
         let offset = method.source_span.as_deref().map_or(0, |s| s.start);
         let lower = protected::enter_lower_member(classes, class, offset);
         let mut context = Context::new(class, classes, method, &mut pool);
+        context.code.use_wide_jumps(wide::contains(class, method));
         context.method_owners = method_owners.clone();
         context.serial_access = serial_access;
         context.uncaught = Some(&mut uncaught);
@@ -924,6 +925,7 @@ pub fn compile_shared<'a>(
             .constructor
             .get_or_init(|| anonymous.make_constructor(flags));
         let mut context = Context::new(class, classes, ctor, &mut pool);
+        context.code.use_wide_jumps(wide::contains(class, &class.methods[index]));
         context.method_owners = method_owners;
         context.serial_access = serial_access;
         context.diagnostics = diagnostics.as_deref_mut();
@@ -1058,31 +1060,60 @@ pub fn compile_shared<'a>(
         drop(lower);
     }
     pool.order_lambdas(class);
-    let deserialize = serialization::deserialize_method(&mut pool)?;
+    let deserialize = serialization::deserialize_method(&mut pool, class)?;
     pool.finish_lambda_methods(deserialize);
+    let pattern_site = pool.pattern_site;
     let mut oversized = false;
-    for (method, code) in class.methods.iter().zip(&mut methods) {
-        if let Some(code) = code
-            && code.exceeds_size_limit()?
-        {
-            let Some(errors) = diagnostics.as_deref_mut() else {
-                return Err(format!("{}: method code exceeds 64 KiB", method.name));
+    let mut restart = false;
+    let bodies = class.methods.iter().zip(&mut methods);
+    let bodies = bodies.filter_map(|(method, code)| Some((method, code.as_mut()?)));
+    let mut bodies: Vec<_> = bodies.chain(pool.synthetic_bodies()).collect();
+    // javac adds `<clinit>` last.
+    bodies.sort_by_key(|(method, _)| method.name == "<clinit>");
+    for (method, code) in bodies {
+        if code.exceeds_size_limit()? {
+            let offset = if code.lambda_site.is_none() {
+                let first = method.body.first().map(|stmt| match stmt.kind {
+                    Stmt::StaticBlock(start, ..) => start,
+                    _ => stmt.offset.unwrap_or_default(),
+                });
+                first
+                    .filter(|_| method.name == "<clinit>")
+                    .or_else(|| method.source_span.as_deref().map(|s| s.name))
+                    .or_else(|| class.hierarchy_sites.as_ref().map(|s| s.declaration))
+            } else if classes.compiler_level >= 24 {
+                // `LambdaToMethod` takes the position that the phase before it left.
+                let top = protected::top_level(classes, class);
+                top.hierarchy_sites.as_ref().map(|s| s.start)
+            } else {
+                Some(pattern_site)
             };
-            let offset = method
-                .source_span
-                .as_deref()
-                .map(|s| s.name)
-                .or_else(|| class.hierarchy_sites.as_ref().map(|s| s.declaration))
-                .unwrap_or_default();
-            errors.push(BodyDiagnostic {
-                offset,
-                kind: BodyError::MethodDeclaration("compiler.err.limit.code".into()),
-            });
+            let limits = code
+                .distant_tries()
+                .map(|site| (site, "compiler.err.limit.code.too.large.for.try.stmt"))
+                .chain([(offset.unwrap_or_default(), "compiler.err.limit.code")]);
+            for (offset, key) in limits {
+                match diagnostics.as_deref_mut() {
+                    Some(errors) => errors.push(BodyDiagnostic {
+                        offset,
+                        kind: BodyError::MethodDeclaration(key.into()),
+                    }),
+                    None => {
+                        let message =
+                            classes.diagnostic_message(crate::messages::msg!(key), || key.into());
+                        let mut errors = classes.plain_attr.borrow_mut();
+                        errors.push((0, Some(offset), message));
+                    }
+                }
+            }
             classes.generate_failed.set(true);
             oversized = true;
+        } else if code.needs_wide_jumps()? {
+            wide::insert(class, method, code.lambda_site);
+            restart = true;
         }
     }
-    if oversized || pool.long_string_reported {
+    if oversized || restart || pool.long_string_reported {
         return Ok(None);
     }
     pool.retain_helper_uses(&mut methods, class, classes)?;

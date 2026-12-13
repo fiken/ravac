@@ -1424,6 +1424,53 @@ class Main {
 }
 
 #[test]
+fn prologue_locals_keep_their_frames_in_field_initializers() {
+    if javac_major() < 25 {
+        return;
+    }
+    let work = Workspace::new("pattern-prologue-initializers");
+    let source = r#"package demo;
+class Main {
+    record P(int x, Object y) {}
+    static class B { B(int i) {} }
+    static Object so = "so";
+    static class C0 extends B {
+        Object g = so == null ? 1 : 2;
+        C0(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); super(a); g = g + "" + b; }
+    }
+    static class C1 extends B {
+        Object g = so instanceof P(int a, Object b) ? a : "g" + so;
+        C1(int n, Object v) { while (!(v instanceof P(int a, Object b))) v = new P(n, "w"); long l = a; super(a); g = g + "" + b + l; }
+    }
+    static class C2 extends B {
+        Object g;
+        { for (int i = 0; i < 3; i++) if (so instanceof String s && s.length() > i) g = s + i; }
+        C2(int n, Object v) { final int q = 5; String z = "a" + n; super(q); g = g + z + q; }
+    }
+    static class C3 extends B {
+        static int q = 8;
+        Object g = so == "so" ? q : -1;
+        C3(int n, Object v) { final long q = 5; if (!(v instanceof P(var a, String b)) || b.isEmpty()) v = n; super((int) q); g = g + "" + v + q; }
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] { "s", new P(1, 2), new P(3, "q") })
+            System.out.println(new C0(1, o).g + " " + new C1(1, o).g + " " + new C2(1, o).g + " " + new C3(1, o).g);
+    }
+}
+"#;
+    let file = work.0.join("Main.java");
+    std::fs::write(&file, source).unwrap();
+    for debug in ["-g:lines", "-g"] {
+        let run = |mut compiler: std::process::Command, name: &str| {
+            let out = work.0.join(format!("{name}{}", debug.replace(':', "-")));
+            success(compiler.arg(debug).arg("-d").arg(&out).arg(&file));
+            success(jdk("java").arg("-cp").arg(&out).arg("demo.Main")).stdout
+        };
+        assert_eq!(run(ravac(), "ours"), run(jdk("javac"), "reference"), "{debug}");
+    }
+}
+
+#[test]
 fn prologue_bindings_reach_constructor_call_arguments() {
     if javac_major() < 25 {
         return;
@@ -1648,6 +1695,31 @@ fn bindings_named_like_the_declared_variable_match_javac() {
         &[],
     );
     assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
+}
+
+#[test]
+fn switch_arguments_of_tested_allocations_verify() {
+    compare_program(
+        "switch-argument-of-tested-allocation",
+        r#"package demo;
+public class Main {
+    record Q(Object a, Object b) {}
+    record W(long l, Object s) {}
+    static Object l(Object o, int n) {
+        if ((Object) new Q(0, switch (o) {
+            case Long p -> { try { yield "n"; } catch (RuntimeException e) { yield o; } }
+            case W(long c, var d) -> o;
+            default -> n;
+        }) instanceof Q p && n > 1) return p;
+        return "none";
+    }
+    public static void main(String[] args) {
+        for (Object o : new Object[] {5L, new W(3, 4), ""})
+            System.out.println(l(o, 2) + " " + l(o, 1));
+    }
+}
+"#,
+    );
 }
 
 #[test]

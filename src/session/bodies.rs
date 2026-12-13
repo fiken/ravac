@@ -316,6 +316,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
                     member_errors: member_errors.len(),
                     schedule: schedule.is_some(),
                     printed: console::printed(),
+                    wide_methods: compile::wide::count(),
                     warning_count: lint.warning_count,
                     error_count: lint.error_count,
                     type_name_parens: grouped_names
@@ -373,6 +374,7 @@ impl<'c, 'd> Bodies<'c, 'd> {
             };
         }
         let lookups = compile::SharedLookups::default();
+        let wide_methods = compile::wide::count();
         // The file has been encoded. Its bodies will no longer be read.
         macro_rules! release_bodies {
             ($file:expr) => {
@@ -929,6 +931,10 @@ impl<'c, 'd> Bodies<'c, 'd> {
             }
         }
         console::phase("bodies");
+        if compile::wide::count() > wide_methods {
+            split.abort();
+            return Ok(ControlFlow::Break(Outcome::Restart(Reason::WideJumps)));
+        }
         if defer {
             restart::settle();
         }
@@ -1103,6 +1109,7 @@ pub struct Noise {
     pub member_errors: usize,
     pub schedule: bool,
     pub printed: usize,
+    pub wide_methods: usize,
     pub warning_count: usize,
     pub error_count: usize,
     pub type_name_parens: usize,

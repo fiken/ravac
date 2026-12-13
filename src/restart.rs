@@ -16,6 +16,8 @@ pub enum Reason {
     Deferred,
     /// Qualified parents of anonymous classes were resolved for the next round.
     QualifiedParents,
+    /// Methods with a jump beyond 16 bits were found. The next round compiles them with wide jumps.
+    WideJumps,
     /// Class lookup found source files to compile with the others.
     Sources,
 }
@@ -44,6 +46,9 @@ pub fn deferring() -> bool {
 pub fn finish(result: crate::syntax::Result<Outcome>) -> crate::syntax::Result<Outcome> {
     if DEFERRING.swap(false, Ordering::Relaxed) {
         crate::console::release(false);
+        if let Ok(Outcome::Restart(Reason::WideJumps)) = result {
+            return result;
+        }
         return Ok(Outcome::Restart(Reason::Deferred));
     }
     debug_assert!(!matches!(result, Ok(Outcome::Restart(Reason::Deferred))));

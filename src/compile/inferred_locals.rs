@@ -323,7 +323,7 @@ impl TargetScan<'_, '_> {
                     self.expr(condition);
                     self.exprs(detail);
                 }
-                Stmt::Synchronized(lock, body) => {
+                Stmt::Synchronized(lock, body, _) => {
                     self.expr(lock);
                     self.statements(body);
                 }

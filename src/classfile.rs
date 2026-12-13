@@ -14,6 +14,7 @@ use crate::messages::{diag, msg};
 use pool::Constant;
 pub use pool::{ConstantPool, PrimitiveLabel};
 mod class_gen;
+mod wide_frames;
 pub use class_gen::{ClassGen, LambdaMark, PoolCheckpoint};
 /// `compile` still calls the class generator `Pool`.
 pub type Pool = ClassGen;
@@ -205,6 +206,8 @@ struct Frame {
     uninitialized: Vec<(usize, Option<usize>)>,
     stack: Option<Held>,
     held: Vec<Held>,
+    /// At an entry point, which has a frame without a jump to it.
+    entry: bool,
 }
 
 impl Frame {
@@ -230,6 +233,8 @@ struct Handler {
     end: usize,
     entry: usize,
     exception: String,
+    /// The offset for javac's error about a handler beyond 64 KB.
+    site: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +271,20 @@ pub struct Code {
     origin: usize,
     switches: bool,
     distant_jumps: Vec<(usize, usize)>,
+    /// javac's `fatcode`: compaction gives every jump a 32-bit offset.
+    wide: bool,
+    /// With `wide`, the frames after conditional jumps.
+    wide_frames: BTreeMap<usize, Frame>,
+    /// With `wide`, the types of stored locals.
+    wide_stores: BTreeMap<usize, Type>,
+    /// With `wide`, the slots of `this` and the parameters.
+    parameters: usize,
+    /// Compaction found a jump beyond 16 bits.
+    far: bool,
+    /// The offset of the lambda expression whose body this is.
+    pub lambda_site: Option<usize>,
+    /// The offset of the `try` whose handlers come next.
+    pub try_site: usize,
     blanks: branches::BlankLocals,
     type_annotations: [Vec<Vec<u8>>; 2],
     pub initialized_this_at: usize,
@@ -318,8 +337,10 @@ impl Code {
                 end: h.end + base,
                 entry: h.entry + base,
                 exception: h.exception,
+                site: h.site,
             }));
         let branch_free = expression.frames.is_empty();
+        debug_assert!(branch_free || self.wide == expression.wide);
         if let Some(ranges) = expression.record_accessors.filter(|r| !r.is_empty()) {
             self.record_accessors
                 .as_mut()
@@ -334,6 +355,16 @@ impl Code {
             }
             self.frames.entry(base + pc).or_insert(frame);
         }
+        for (pc, mut frame) in expression.wide_frames {
+            frame.relocate(|at| at + base);
+            if !expression.attached {
+                frame.held.splice(0..0, self.held.iter().cloned());
+            }
+            self.wide_frames.insert(base + pc, frame);
+        }
+        let stores = expression.wide_stores.into_iter();
+        self.wide_stores.extend(stores.map(|(pc, ty)| (base + pc, ty)));
+        self.parameters = self.parameters.max(expression.parameters);
         self.labeled_goto |= expression.labeled_goto;
         self.unreachable |= expression.unreachable;
         self.fixed
@@ -441,9 +472,13 @@ impl Code {
             || self.unreachable
             || !self.folded.is_empty()
             || !self.blanks.is_empty()
+            || self.wide
         {
             if !self.compact_branches()? {
                 return Ok(false);
+            }
+            if self.far {
+                return Ok(true);
             }
             self.folded.clear();
             self.labeled_goto = false;
@@ -453,7 +488,37 @@ impl Code {
         Ok(self.bytes.len() <= MAX_CODE)
     }
     pub fn exceeds_size_limit(&mut self) -> Result<bool> {
-        Ok(self.bytes.len() > MAX_CODE && !self.compact()?)
+        Ok((self.wide || self.bytes.len() > MAX_CODE) && !self.compact()?)
+    }
+    /// Offsets of the `try` statements with a range or handler beyond the size limit.
+    pub fn distant_tries(&self) -> impl Iterator<Item = usize> {
+        let distant = |h: &&Handler| h.entry.max(h.end) > MAX_CODE;
+        self.handlers.iter().filter(distant).map(|h| h.site)
+    }
+    /// Compiles the method with wide jumps, like javac's `Gen.genMethod` with `fatcode`.
+    pub fn use_wide_jumps(&mut self, wide: bool) {
+        self.wide = wide;
+    }
+    pub fn wide(&self) -> bool {
+        self.wide
+    }
+    /// Whether a jump does not fit in 16 bits, for which javac generates the method again.
+    pub fn needs_wide_jumps(&mut self) -> Result<bool> {
+        // Compaction can lengthen code only by padding switches, by less than a quarter.
+        Ok(self.bytes.len() > 1 << 14
+            && self.compact()?
+            && (self.far || !self.distant_jumps.is_empty()))
+    }
+    /// Takes the code, leaving an empty buffer for the same method.
+    pub fn take(&mut self) -> Code {
+        let wide = self.wide;
+        std::mem::replace(
+            self,
+            Code {
+                wide,
+                ..Code::default()
+            },
+        )
     }
     pub fn indexed(&mut self, opcode: u8, index: u16, delta: i32) {
         self.op(opcode, delta);
@@ -517,6 +582,7 @@ impl Code {
             origin: self.origin + self.position(),
             dead: self.dead,
             skipped: self.skipped,
+            wide: self.wide,
             ..Code::default()
         }
     }
@@ -905,6 +971,9 @@ impl Code {
             t if t.reference() => 0x3a,
             _ => 0x36,
         };
+        if self.wide {
+            self.wide_stores.insert(self.position(), ty.clone());
+        }
         self.local(op, slot, -ty.width())
     }
     pub fn integer(&mut self, value: i32, pool: &mut ConstantPool) {
@@ -934,6 +1003,19 @@ impl Code {
         self.indexed(opcode, 0, delta);
         pos
     }
+    /// A wide conditional jump is negated over a `goto_w`, so the code after it needs a frame.
+    pub fn fall_through(&mut self, locals: Vec<Type>, parameters: usize) {
+        debug_assert_eq!(self.depth, 0);
+        self.parameters = parameters;
+        let frame = Frame {
+            locals,
+            uninitialized: vec![],
+            stack: None,
+            held: self.held.clone(),
+            entry: false,
+        };
+        self.wide_frames.insert(self.position(), frame);
+    }
     pub fn alive(&self) -> bool {
         !self.dead
     }
@@ -945,22 +1027,13 @@ impl Code {
         self.dead = false;
     }
     pub fn goto(&mut self, target: usize) -> Result<()> {
-        let distance = target as i64 - self.position() as i64;
-        if i16::try_from(distance).is_ok() {
-            let edge = self.jump(0xa7, 0);
-            self.patch_jump(edge, target)
-        } else {
-            let offset =
-                i32::try_from(distance).map_err(|_| "method exceeds JVM code size limit")?;
-            self.op(0xc8, 0);
-            self.bytes.extend(offset.to_be_bytes());
-            Ok(())
-        }
+        let edge = self.jump(0xa7, 0);
+        self.patch_jump(edge, target)
     }
     pub fn land(&mut self, branch: usize, locals: Vec<Type>) -> Result<()> {
         debug_assert_eq!(self.depth, 0);
-        let pos = self.mark(locals);
-        self.patch_jump(branch, pos)
+        self.frame(locals);
+        self.patch_jump(branch, self.position())
     }
     pub fn patch_jump(&mut self, branch: usize, target: usize) -> Result<()> {
         if target == self.position() {
@@ -1002,7 +1075,7 @@ impl Code {
     }
     pub fn mark(&mut self, locals: Vec<Type>) -> usize {
         debug_assert_eq!(self.depth, 0);
-        self.frame(locals);
+        self.frame(locals).entry = true;
         self.position()
     }
     /// javac's `Code.resolve` joins the state at a dropped `goto` with the branches that are
@@ -1026,11 +1099,21 @@ impl Code {
                 uninitialized: vec![],
                 stack: None,
                 held: self.held.clone(),
+                entry: false,
             })
     }
-    pub fn mark_uninitialized_local(&mut self, local: usize, allocation: usize) {
-        for (_, frame) in self.frames.range_mut((allocation + 1)..) {
-            frame.uninitialized.push((local, Some(allocation)));
+    pub fn mark_uninitialized_local(&mut self, slot: usize, allocation: usize) {
+        let wide = self.wide_frames.range_mut((allocation + 1)..);
+        for (_, frame) in self.frames.range_mut((allocation + 1)..).chain(wide) {
+            let mut next = 0;
+            let local = frame.locals.iter().position(|ty| {
+                let found = next == slot && *ty != Type::Void;
+                next += ty.width() as usize;
+                found
+            });
+            if let Some(local) = local {
+                frame.uninitialized.push((local, Some(allocation)));
+            }
         }
     }
     pub fn mark_reserved_local(&mut self, local: usize, start: usize) {
@@ -1052,7 +1135,9 @@ impl Code {
         }
         // javac's `resolvePending` first drops a pending `goto` to here.
         let end = self.position();
-        if self.landing.0 == end
+        if self.wide {
+            // Wide jumps stay.
+        } else if self.landing.0 == end
             && self.fixed.last() != Some(&end)
             && let Some(&jump) = self.landing.1.iter().find(|&&jump| jump + 3 == end)
             && !self.elide_goto(jump)
@@ -1107,6 +1192,7 @@ impl Code {
             end,
             entry,
             exception: String::new(),
+            site: self.try_site,
         });
     }
     pub fn handler(&mut self, start: usize, end: usize, exception: &str, locals: Vec<Type>) {
@@ -1124,12 +1210,14 @@ impl Code {
         let frame = self.frame(locals);
         frame.held.clear();
         frame.stack = Some(Held::Value(Type::Object(common.to_owned().into())));
+        let site = self.try_site;
         self.handlers
             .extend(ranges.into_iter().map(|(start, end, exception)| Handler {
                 start,
                 end,
                 entry,
                 exception: exception.to_owned(),
+                site,
             }));
         self.depth = 1;
         self.max_stack = self.max_stack.max(1);
@@ -1157,7 +1245,7 @@ impl Code {
                 h.start != h.end && !(h.start + 1 == h.end && entries.contains(&h.start))
             });
         }
-        if !self.distant_jumps.is_empty() {
+        if self.far || !self.distant_jumps.is_empty() {
             return Err("branch exceeds signed 16-bit offset".into());
         }
         if self.bytes.len() > MAX_CODE {
@@ -1207,6 +1295,7 @@ impl Code {
                     uninitialized,
                     stack,
                     held,
+                    ..
                 },
             ) in self.frames
             {

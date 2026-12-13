@@ -71,7 +71,7 @@ struct RecordMatch {
     /// Slot and type of a `typeSwitch` selector that the record `case` label binds.
     case_selector: Option<(usize, Type)>,
     /// The operand is a generic read whose cast javac's `TransTypes` leaves to the pattern.
-    erased_operand: bool,
+    erased_operand: Option<Type>,
     /// Component tests that enclosing merged switches already made, by path.
     consumed: Vec<Vec<usize>>,
     /// Path of the record being deconstructed.
@@ -149,6 +149,7 @@ impl<'a> Context<'a, '_> {
         let scope = self.locals.len();
         let source = self.type_test_value(value, outer)?.unwrap_or(Type::Null);
         let erased = std::mem::take(&mut self.type_test_erased);
+        let erased = self.type_test_source.take().filter(|_| erased);
         let local = match value {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
             _ => None,
@@ -251,7 +252,7 @@ impl<'a> Context<'a, '_> {
         record: &RecordPattern,
         outer: usize,
     ) -> Result<(TypedPattern, Vec<usize>)> {
-        self.record_match(source, record, outer, (None, false), false)
+        self.record_match(source, record, outer, (None, None), false)
     }
 
     fn record_match(
@@ -259,7 +260,7 @@ impl<'a> Context<'a, '_> {
         source: &Type,
         record: &RecordPattern,
         outer: usize,
-        (source_local, erased_operand): (Option<(usize, Type)>, bool),
+        (source_local, erased_operand): (Option<(usize, Type)>, Option<Type>),
         expression: bool,
     ) -> Result<(TypedPattern, Vec<usize>)> {
         let scope = self.locals.len();
@@ -318,6 +319,13 @@ impl<'a> Context<'a, '_> {
         self.deconstruct(selector, record, record.span.start, &mut pattern)?;
         self.record_accessor_ranges(pattern.accessors, scope)?;
         Ok(pattern.misses)
+    }
+
+    /// Frames after wide conditional jumps include the synthetic local of a matched record.
+    fn bind_wide_record(&mut self, slot: usize, ty: &Type) {
+        if self.code.wide() {
+            self.wide_records.push((slot, ty.clone()));
+        }
     }
 
     /// javac's erased `fullComponentTypes` of a record pattern and its nested ones, by path.
@@ -385,6 +393,7 @@ impl<'a> Context<'a, '_> {
         let bound = self.locals.split_off(scope);
         let locals = self.frame_locals();
         self.locals.extend(bound);
+        self.code.try_site = self.pool.pattern_site;
         self.code.handlers(
             ranges
                 .into_iter()
@@ -445,6 +454,8 @@ impl<'a> Context<'a, '_> {
             return Err(format!("incompatible pattern {target:?} for {source:?}"));
         }
         let name = target.class_name().ok_or("expected reference pattern")?;
+        let erased = pattern.erased_operand.take();
+        let source = erased.as_ref().unwrap_or(source);
         let (slot, source) = match local {
             Some(local) => local,
             None => {
@@ -456,14 +467,13 @@ impl<'a> Context<'a, '_> {
         };
         let source = &source;
         self.code.indexed(0xc1, self.pool.class(&name), 0);
-        pattern.misses.push(self.code.jump(0x99, -1));
+        let miss = self.jump_if_within(0x99, -1, &[(slot, source)]);
+        pattern.misses.push(miss);
         if discard {
             return Ok(());
         }
         self.code.load(slot, source)?;
-        if !std::mem::take(&mut pattern.erased_operand)
-            && self.needless_checkcast(source, target)?
-        {
+        if erased.is_none() && self.needless_checkcast(source, target)? {
             return Ok(());
         }
         self.checkcast(target)
@@ -665,9 +675,11 @@ impl<'a> Context<'a, '_> {
                 self.checkcast(target)?;
             }
             self.code.store(slot, target)?;
+            self.bind_wide_record(slot, target);
         } else if mismatch.is_none() {
             self.narrow_pattern(source, target, pattern, local, temp, false)?;
             self.code.store(slot, target)?;
+            self.bind_wide_record(slot, target);
         } else {
             self.discard(source);
             self.code.op(0x01, 1);
@@ -759,6 +771,7 @@ impl<'a> Context<'a, '_> {
                             );
                         }
                         let mut fragment = RecordFragment::default();
+                        fragment.code.use_wide_jumps(s.code.wide());
                         fragment.swap(&mut s.code, pattern);
                         let shape =
                             s.deconstruct_components(head, record, record.span.start, pattern);
@@ -815,7 +828,8 @@ impl<'a> Context<'a, '_> {
                             self.code.load(temp, ty)?;
                             self.code.store(temp + ty.width() as usize, ty)?;
                             self.code.op(0x04, 1);
-                            pattern.misses.push(self.code.jump(0x99, -1));
+                            let miss = self.jump_if_within(0x99, -1, &[(temp, ty)]);
+                            pattern.misses.push(miss);
                         }
                         if !unnamed {
                             self.code.load(temp, ty)?;

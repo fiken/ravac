@@ -492,35 +492,35 @@ impl Context<'_, '_> {
     fn case_jump(&mut self, key: &Key, slot: usize, ty: &Type) -> Result<usize> {
         self.code.load(slot, ty)?;
         Ok(match key {
-            Key::Null => self.code.jump(0xc6, -1),
+            Key::Null => self.jump_if(0xc6, -1),
             Key::Boolean(value) => {
                 self.convert(ty, &Type::Boolean)?;
-                self.code.jump(if *value { 0x9a } else { 0x99 }, -1)
+                self.jump_if(if *value { 0x9a } else { 0x99 }, -1)
             }
             Key::Long(value) => {
                 self.convert(ty, &Type::Long)?;
                 self.code.long(*value, self.pool);
                 self.code.op(0x94, -3);
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             }
             Key::Float(bits) => {
                 self.convert(ty, &Type::Float)?;
                 self.code.float(f32::from_bits(*bits), self.pool);
                 let compare = self.pool.method("java/lang/Float", "compare", "(FF)I");
                 self.code.indexed(0xb8, compare, -1);
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             }
             Key::Double(bits) => {
                 self.convert(ty, &Type::Double)?;
                 self.code.double(f64::from_bits(*bits), self.pool);
                 let compare = self.pool.method("java/lang/Double", "compare", "(DD)I");
                 self.code.indexed(0xb8, compare, -3);
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             }
             Key::Integer(n) => {
                 self.convert(ty, &Type::Int)?;
                 self.code.integer(*n, self.pool);
-                self.code.jump(0x9f, -2)
+                self.jump_if(0x9f, -2)
             }
             Key::Text(s) => {
                 self.emit_string(s);
@@ -529,12 +529,12 @@ impl Context<'_, '_> {
                     self.pool
                         .method("java/lang/String", "equals", "(Ljava/lang/Object;)Z");
                 self.code.indexed(0xb6, equals, -1);
-                self.code.jump(0x9a, -1)
+                self.jump_if(0x9a, -1)
             }
             Key::Enum(owner, name) => {
                 let field = self.pool.field(owner, name, &format!("L{owner};"));
                 self.code.indexed(0xb2, field, 1);
-                self.code.jump(0xa5, -2)
+                self.jump_if(0xa5, -2)
             }
         })
     }
@@ -717,10 +717,10 @@ impl Context<'_, '_> {
                 self.code.load(temp, &Type::Int)?;
             }
             let jump = if end == 1 {
-                self.code.jump(0x99, -1)
+                self.jump_if(0x99, -1)
             } else {
                 self.code.integer(end as i32, self.pool);
-                self.code.jump(0xa1, -2)
+                self.jump_if(0xa1, -2)
             };
             groups[labels[0].0].jumps.push(jump);
         }
@@ -967,7 +967,7 @@ impl Context<'_, '_> {
                                     self.store_binding(local, target)?;
                                 }
                                 self.code.op(0x03, 1);
-                                vec![self.code.jump(0x99, -1)]
+                                vec![self.jump_if(0x99, -1)]
                             } else if primitive
                                 && !local.erroneous_type
                                 && self.classes.resolved_type(target)?
@@ -1796,7 +1796,7 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn switch_statement(&mut self, switch: &Switch) -> Result<bool> {
-        match self.switch_body(switch, None)? {
+        match self.positioned_switch(switch, None)? {
             SwitchOutcome::Statement(falls) => Ok(falls),
             _ => unreachable!(),
         }
@@ -1811,7 +1811,7 @@ impl Context<'_, '_> {
     }
     fn computed_switch(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
-        match self.switch_body(switch, Some(context))? {
+        match self.positioned_switch(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),
             _ => unreachable!(),
         }
@@ -1822,15 +1822,29 @@ impl Context<'_, '_> {
         when_true: bool,
     ) -> Result<ConditionBranch> {
         self.reserve_switch_root(switch);
-        match self.switch_body(switch, Some(YieldContext::Condition(when_true)))? {
+        match self.positioned_switch(switch, Some(YieldContext::Condition(when_true)))? {
             SwitchOutcome::Condition(branch) => Ok(branch),
             SwitchOutcome::Value(_) => Ok(ConditionBranch {
-                jumps: vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+                jumps: vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
                 taken: self.finals.clone(),
                 primitive_boolean: true,
             }),
             SwitchOutcome::Statement(_) => unreachable!(),
         }
+    }
+    /// `switch_body`, which leaves javac's `TransPatterns` at the last pattern case.
+    fn positioned_switch(
+        &mut self,
+        switch: &Switch,
+        value: Option<YieldContext>,
+    ) -> Result<SwitchOutcome> {
+        let outcome = self.switch_body(switch, value)?;
+        let pattern = |label: &CaseLabel| matches!(label, CaseLabel::Pattern(..));
+        let mut groups = switch.groups.iter().rev();
+        if let Some(last) = groups.find(|g| g.labels.iter().any(pattern)) {
+            self.pool.pattern_site = last.offset;
+        }
+        Ok(outcome)
     }
     /// Checks label combinations and fallthrough to and from patterns as javac does. Like
     /// `checkSwitchCaseStructure`, report labels (pass 0) before fallthrough (pass 1).
@@ -2355,7 +2369,7 @@ impl Context<'_, '_> {
                 let erased = ty.erased();
                 let class = erased.class_name().ok_or("pattern requires a class")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
-                let miss = self.code.jump(0x99, -1);
+                let miss = self.jump_if(0x99, -1);
                 if i + 1 < types.len() || group.guard.is_none() {
                     tests.push(self.code.jump(0xa7, 0));
                 }
@@ -2402,6 +2416,10 @@ impl Context<'_, '_> {
         };
         if misses.is_empty() && !guarded {
             // A label that always matches, like javac's `t || true`, leaves no restart.
+            let mut body = body;
+            if self.code.wide() && (records || !types.is_empty()) {
+                body.push(self.code.jump(0xa7, 0));
+            }
             self.land_all(body)?;
             return Ok(false);
         }
@@ -2459,7 +2477,7 @@ impl Context<'_, '_> {
                 self.code.load(slot, selector)?;
                 let class = ty.class_name().ok_or("pattern requires a class")?;
                 self.code.indexed(0xc1, self.pool.class(&class), 0);
-                label_misses.push(self.code.jump(0x99, -1));
+                label_misses.push(self.jump_if(0x99, -1));
             }
             if let CaseLabel::Pattern(Pattern::Record(record), _) = label {
                 // The labels already reported the pattern's errors.
@@ -2594,7 +2612,7 @@ impl Context<'_, '_> {
                     self.code.load(selector, &string)?;
                     self.emit_string(text);
                     self.code.indexed(0xb6, equals, -1);
-                    let jump = self.code.jump(0x99, -1);
+                    let jump = self.jump_if(0x99, -1);
                     if i + 1 == texts.len() {
                         exits.push(jump);
                     } else {

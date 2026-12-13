@@ -151,7 +151,7 @@ impl Scan<'_, '_, '_> {
                     self.expr(message);
                 }
             }
-            Stmt::Synchronized(lock, _) => self.expr(lock),
+            Stmt::Synchronized(lock, _, _) => self.expr(lock),
             Stmt::Resource(_, value, _, _) => self.expr(value),
             Stmt::Switch(switch) => self.switch(switch),
             _ => {}
@@ -556,7 +556,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 exprs.push(target);
                 exprs.push(&value.expr);
             }
-            Stmt::Eval(value) | Stmt::Throw(value) | Stmt::Synchronized(value, _) => {
+            Stmt::Eval(value) | Stmt::Throw(value) | Stmt::Synchronized(value, _, _) => {
                 exprs.push(value)
             }
             Stmt::Resource(_, value, _, _) => exprs.push(value),
@@ -574,7 +574,12 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         let mut roots = vec![];
         for expr in exprs {
+            let known = roots.len();
             self.expression_roots(expr, &mut roots);
+            if roots.len() > known {
+                let site = value_site(expr).or(statement.offset);
+                self.pool.pattern_site = site.unwrap_or_default();
+            }
         }
         for mut decls in roots {
             if decls.iter().any(|d| self.placeholder(d.key).is_some()) {

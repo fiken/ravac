@@ -50,6 +50,7 @@ use switches::YieldContext;
 mod type_access;
 use type_access::TypeAccess;
 mod updates;
+pub(crate) mod wide;
 use crate::annotation::Annotation;
 use crate::classpath::{Classes, FieldSearch};
 use crate::diagnostics::{
@@ -636,6 +637,8 @@ struct Context<'a, 'p> {
     string_switch_result: Option<(usize, Type)>,
     string_switch_declared: Option<(Vec<(usize, Type)>, usize)>,
     type_test_read: Option<usize>,
+    /// Site and erased declared type of the last read left uncast for a type test.
+    type_test_declared: Option<(usize, Type)>,
     /// The type test operand's read skipped a cast to its generic type.
     type_test_erased: bool,
     /// javac's binding of an erased operand, `expr instanceof T $temp && $temp instanceof p`: its
@@ -720,9 +723,12 @@ struct Context<'a, 'p> {
     /// Indices in `locals` of pattern variables within the expression or statement that introduced
     /// them.
     match_bindings: HashSet<usize>,
+    /// The slots of the synthetic locals of the records matched in the current statement.
+    wide_records: Vec<(usize, Type)>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
-    /// Static type of the last type test's operand.
+    /// Erased static type of the last type test's operand after TransTypes, where a read has its
+    /// declared type.
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
@@ -804,6 +810,7 @@ impl<'a, 'p> Context<'a, 'p> {
             string_switch_result: None,
             string_switch_declared: None,
             type_test_read: None,
+            type_test_declared: None,
             type_test_erased: false,
             erased_test: None,
             deferred_read: None,
@@ -863,6 +870,7 @@ impl<'a, 'p> Context<'a, 'p> {
             reassigned: HashSet::default(),
             forbidden_locals: HashSet::default(),
             match_bindings: HashSet::default(),
+            wide_records: vec![],
             declared_bindings: HashMap::default(),
             type_test_source: None,
             slot_aliases: HashMap::default(),
@@ -1560,10 +1568,13 @@ impl<'a, 'p> Context<'a, 'p> {
         } else if self.class.has_instance_initializers() {
             self.code.record_accessors = Some(Vec::new());
             let start = self.code.annotation_counts();
-            let names: Vec<_> = self.locals[1..]
-                .iter_mut()
-                .map(|(name, _)| std::mem::replace(name, "<constructor local>".into()))
-                .collect();
+            // Reserved slots keep their names: frames record unassigned bindings as `top`.
+            let mut hidden = vec![];
+            for i in 1..self.locals.len() {
+                if !self.reserved_slot(i) {
+                    hidden.push((i, self.rename_local(i, format!("<constructor:{i}>"))));
+                }
+            }
             let mut blocks = self.class.initializer_blocks.iter().peekable();
             for index in 0..=self.class.fields.len() {
                 while let Some(block) = blocks.next_if(|b| b.before_field == index) {
@@ -1579,6 +1590,7 @@ impl<'a, 'p> Context<'a, 'p> {
                     self.attribution_at(field.offset, |ctx| {
                         ctx.initialize_field_value(field, init)
                     })?;
+                    self.wide_records.clear();
                     if let Some(before) = before {
                         let stmt = Statement {
                             offset: init.offset,
@@ -1593,8 +1605,8 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
             *initializer_annotations = Some((start, self.code.annotation_counts()));
-            for ((name, _), original) in self.locals[1..].iter_mut().zip(names) {
-                *name = original;
+            for (i, name) in hidden {
+                self.rename_local(i, name);
             }
         }
         Ok(Some(body))
@@ -1790,10 +1802,11 @@ impl<'a, 'p> Context<'a, 'p> {
     fn local_slots(&self) -> usize {
         self.positional_slots()
     }
+    fn parameter_slots(&self) -> usize {
+        self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0)
+    }
     fn scratch_slot(&self) -> usize {
-        self.local_slots().max(
-            self.method.parameter_slots() as usize + usize::from(self.method.flags & STATIC == 0),
-        )
+        self.local_slots().max(self.parameter_slots())
     }
     fn declare(&mut self, name: &str, ty: &Type) -> Result<usize> {
         check_type(ty, self.classes)?;
@@ -5618,8 +5631,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.code.store(slot, &ty)?;
                 saved = self.save_call_arguments(args, &params, ArgumentStorage::Locals)?;
                 self.code.load(slot, &ty)?;
-                self.code
-                    .mark_uninitialized_local(self.frame_index(scope), allocation);
+                self.code.mark_uninitialized_local(slot, allocation);
             }
             saved.names.as_slice()
         } else {
@@ -6895,7 +6907,12 @@ impl<'a, 'p> Context<'a, 'p> {
         annotations: &[Annotation],
     ) -> Result<(Type, Option<Type>)> {
         let operand = CastOperand::default();
-        let source = self.invocation_expr(expr, CallContext::Cast(target, &operand))?;
+        let context = CallContext::Cast(target, &operand);
+        let source = if target.reference() {
+            self.deferring_read(expr, |s| s.invocation_expr(expr, context))?
+        } else {
+            self.invocation_expr(expr, context)?
+        };
         if self.pool.emitting
             && self.classes.lint_cast
             && annotations.is_empty()
@@ -7945,6 +7962,21 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.land(branch, self.frame_locals())
     }
+    /// Emits a conditional jump.
+    fn jump_if(&mut self, opcode: u8, delta: i32) -> usize {
+        self.jump_if_within(opcode, delta, &[])
+    }
+    /// Like `jump_if`, with javac's `let` temporaries in scope.
+    fn jump_if_within(&mut self, opcode: u8, delta: i32, temps: &[(usize, &Type)]) -> usize {
+        let jump = self.code.jump(opcode, delta);
+        if self.code.wide() {
+            let records = self.wide_records.iter().map(|(slot, ty)| (*slot, ty));
+            let temps: Vec<_> = records.chain(temps.iter().copied()).collect();
+            let locals = primitive_tests::with_temps(self.frame_locals(), &temps);
+            self.code.fall_through(locals, self.parameter_slots());
+        }
+        jump
+    }
     fn join_elided(&mut self) {
         let locals = self.frame_locals();
         self.code.join(&locals);
@@ -8375,7 +8407,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
         let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
-        self.code.local(0x3a, array_slot, -1)?;
+        self.code.store(array_slot, &array)?;
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
         self.code.op(0xbe, 0);
@@ -8386,7 +8418,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let head = self.loop_head();
         self.code.local(0x15, index_slot, 1)?;
         self.code.local(0x15, length_slot, 1)?;
-        let end = self.code.jump(0xa2, -2);
+        let end = self.jump_if(0xa2, -2);
         self.code.local(0x19, array_slot, 1)?;
         self.code.local(0x15, index_slot, 1)?;
         self.code.array_load(element);
@@ -8410,10 +8442,18 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
-        // javac's `endScopes` for the loop's synthetic locals reads the position.
-        self.code.resolve_pending();
         self.finals = initial;
+        self.finish_for_each()
+    }
+    fn finish_for_each(&mut self) -> Result<()> {
+        // javac's `endScopes` for the loop's synthetic locals reads the position.
+        if !self.code.wide() {
+            self.code.resolve_pending();
+        }
         self.finish_break_target(true)?;
+        if self.code.wide() {
+            self.code.resolve_pending();
+        }
         Ok(())
     }
     fn for_each_iterable(
@@ -8455,7 +8495,7 @@ impl<'a, 'p> Context<'a, 'p> {
             .pool
             .interface_method("java/util/Iterator", "hasNext", "()Z");
         self.code.invoke_interface(has_next, 0, 0)?;
-        let end = self.code.jump(0x99, -1);
+        let end = self.jump_if(0x99, -1);
         self.code.load(slot, &iterator)?;
         let next = self
             .pool
@@ -8493,11 +8533,8 @@ impl<'a, 'p> Context<'a, 'p> {
         self.close_scoped_locals(scope)?;
         self.truncate_locals(scope);
         self.land(end)?;
-        // javac's `endScopes` for the loop's synthetic locals reads the position.
-        self.code.resolve_pending();
         self.finals = initial;
-        self.finish_break_target(true)?;
-        Ok(())
+        self.finish_for_each()
     }
     /// Like javac's Lower, call `iterator()` as resolved in the erased collection type, which is
     /// also the call's binary qualifier.
@@ -8551,15 +8588,20 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn type_test_value(&mut self, value: &Expr, site: usize) -> Result<Option<Type>> {
-        let read = match value {
-            Expr::Call(_, _, _, _, call) => call.map(|s| s.arguments),
-            _ => value.member_offset(),
-        };
+        let read = erasure::read_site(value);
         let saved = std::mem::replace(&mut self.type_test_read, read);
-        self.type_test_erased = false;
+        self.type_test_declared = None;
         let source = self.expr(value);
         self.type_test_read = saved;
         let source = source?;
+        // A test nested in the operand may have left its own read.
+        self.type_test_source = (self.type_test_declared.take())
+            .filter(|(site, _)| Some(*site) == read)
+            .map(|(_, declared)| declared);
+        self.type_test_erased = match &self.type_test_source {
+            Some(declared) => !self.needless_checkcast(declared, &source)?,
+            None => false,
+        };
         if source.reference() {
             return Ok(Some(source));
         }
@@ -8602,7 +8644,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let source = self
             .type_test_value(value, site.value)?
             .map(|source| types::capture_conversion(self.classes, source, value));
-        self.type_test_source.clone_from(&source);
+        if self.type_test_source.is_none() {
+            self.type_test_source.clone_from(&source);
+        }
         if self.classes.erroneous_type(ty)? {
             return Ok(None);
         }
@@ -8691,7 +8735,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.mark_erroneous_local(self.locals.len() - 1);
             }
             self.code.op(0x03, 1);
-            return Ok(vec![self.code.jump(0x99, -1)]);
+            return Ok(vec![self.jump_if(0x99, -1)]);
         }
         // TransPatterns declares the binding and a temporary before the tested expression.
         let reserved = (local.name != "_" && !matches!(value, Expr::Name(..)) && value.branches())
@@ -8726,7 +8770,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.store(next, &source)?;
             self.exactness_value(next, &source, ty, &[(current, &source), (next, &source)])?;
             let mut misses = erased.map(|(_, misses)| misses).unwrap_or_default();
-            misses.push(self.code.jump(0x99, -1));
+            misses.push(self.jump_if_within(0x99, -1, &[(current, &source)]));
             if local.name != "_" {
                 self.primitive_binding_value(current, &source, ty)?;
                 self.store_binding(local, ty)?;
@@ -8736,7 +8780,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let class = ty.class_name().ok_or("pattern requires a reference type")?;
         if local.name == "_" {
             self.code.indexed(0xc1, self.pool.class(&class), 0);
-            return Ok(vec![self.code.jump(0x99, -1)]);
+            return Ok(vec![self.jump_if(0x99, -1)]);
         }
         let source = match value {
             Expr::Name(name, _) => self.slot(name).filter(|(_, ty)| ty.reference()),
@@ -8764,11 +8808,18 @@ impl<'a, 'p> Context<'a, 'p> {
             Ok(())
         };
         if source.is_none() && !captured {
-            self.code.local(0x3a, temp, -1)?;
+            let object = || Type::Object("java/lang/Object".into());
+            let stored = self.type_test_source.clone().unwrap_or_else(object);
+            self.code.store(temp, &stored)?;
             reload(self)?;
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
-        let no = self.code.jump(0x99, -1);
+        // javac 21 compares a local variable's type before erasure, with all its bounds.
+        let unerased = self.classes.compiler_level < 22 && (source.is_some() || captured);
+        let stored = self.type_test_source.clone();
+        let stored = stored.filter(|_| source.is_none() && !captured);
+        let temps: Vec<_> = stored.iter().map(|ty| (temp, ty)).collect();
+        let no = self.jump_if_within(0x99, -1, &temps);
         let tested = match source {
             Some((slot, source)) => {
                 self.code.load(slot, &source)?;
@@ -8780,10 +8831,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.type_test_source.take()
             }
         };
-        // Gen drops TransPatterns' cast where the tested type is already a subtype.
-        if !tested.is_some_and(|from| {
-            from.class_name().is_some() && self.needless_checkcast(&from, ty).unwrap_or(false)
-        }) {
+        // TransPatterns tests null as an Object and casts only where the type is not a subtype.
+        let from = match tested {
+            Some(Type::Null) | None => Type::Object("java/lang/Object".into()),
+            Some(from) if unerased => from,
+            Some(from) => from.erased(),
+        };
+        if !types::assignable(self.classes, &from, &ty.erased()).unwrap_or(false) {
             self.checkcast(ty)?;
         }
         self.store_binding(local, ty)?;
@@ -8957,7 +9011,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 let erased = self.erased_test.take();
                 self.primitive_test_value(&source, ty)?;
                 let mut jumps = erased.map(|(_, misses)| misses).unwrap_or_default();
-                jumps.push(self.code.jump(0x99, -1));
+                jumps.push(self.jump_if(0x99, -1));
                 (jumps, true)
             }
             Expr::Switch(switch) => return self.switch_condition(switch, when_true),
@@ -9136,7 +9190,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
                 value_jump = true;
                 (
-                    vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)],
+                    vec![self.jump_if(if when_true { 0x9a } else { 0x99 }, -1)],
                     ty == Type::Boolean,
                 )
             }
@@ -9340,7 +9394,7 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             let right = self.type_probe(&mut Pool::default()).expr(rhs)?;
             let left = prepare_left(self, &left, &right)?;
-            let outer = std::mem::take(&mut self.code);
+            let outer = self.code.take();
             let context = ConditionalContext::Coerce(&left);
             let right = self.conditional_value(condition, yes, no, Some(offsets), context);
             let code = std::mem::replace(&mut self.code, outer);
@@ -9349,7 +9403,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok((left, right));
         }
         if self.speculative() || !rhs.contains_switch() {
-            let outer = std::mem::take(&mut self.code);
+            let outer = self.code.take();
             // Record accessors in the operand join the enclosing handler.
             self.code.record_accessors = outer.record_accessors.as_ref().map(|_| Vec::new());
             let right = self.expr(rhs);
@@ -9455,7 +9509,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.discard(&declared_right);
             self.discard(&left);
             self.code.integer(0, self.pool);
-            return Ok(self.code.jump(0x99, -1));
+            return Ok(self.jump_if(0x99, -1));
         }
         let mut right = declared_right.clone();
         if !equality || !left.reference() {
@@ -9475,7 +9529,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.discard(&right);
             self.discard(&left);
             self.code.integer(0, self.pool);
-            return Ok(self.code.jump(0x99, -1));
+            return Ok(self.jump_if(0x99, -1));
         }
         if !equality && !operators::OperatorKind::Relational.accepts(&left, &right)
             || comparable.is_none()
@@ -9518,7 +9572,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Compare::Gt => 0x9e,
                 Compare::Ge => 0x9b,
             };
-            return Ok(self.code.jump(inverse, -1));
+            return Ok(self.jump_if(inverse, -1));
         }
         let inverse = if left.reference() && right.reference() {
             if equality {
@@ -9532,7 +9586,7 @@ impl<'a, 'p> Context<'a, 'p> {
             }
             // javac's `Gen.completeBinop` tests a null literal operand with ifnull/ifnonnull.
             if matches!(rhs, Expr::Null) && self.code.retract_push(0x01) {
-                return Ok(self.code.jump(
+                return Ok(self.jump_if(
                     match op {
                         Compare::Eq => 0xc7,
                         _ => 0xc6,
@@ -9563,7 +9617,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 _ => false,
             };
             if zero && self.code.retract_push(0x03) {
-                return Ok(self.code.jump(
+                return Ok(self.jump_if(
                     match op {
                         Compare::Eq => 0x9a,
                         Compare::Ne => 0x99,
@@ -9584,7 +9638,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 Compare::Ge => 0xa1,
             }
         };
-        Ok(self.code.jump(inverse, -2))
+        Ok(self.jump_if(inverse, -2))
     }
     fn source_line(&mut self, offset: Option<usize>) {
         let line = offset.and_then(|pos| self.class.source.as_ref()?.line(pos));
@@ -9609,6 +9663,7 @@ impl<'a, 'p> Context<'a, 'p> {
             _ => stmt.offset,
         };
         let start = self.code.position();
+        let records = self.wide_records.len();
         let result = self.attribution_at(site, |ctx| {
             if !ctx.analyzing() {
                 return ctx.compile_statement(stmt);
@@ -9618,6 +9673,7 @@ impl<'a, 'p> Context<'a, 'p> {
             ctx.analyze(stmt, &before);
             Ok(falls_through)
         });
+        self.wide_records.truncate(records);
         if let Some(coverage) = self.class.source.as_ref().and_then(|s| s.coverage.as_ref()) {
             let offset = stmt.offset.or_else(|| match &stmt.kind {
                 Stmt::Local(local, _) => Some(local.name_offset),
@@ -9635,6 +9691,7 @@ impl<'a, 'p> Context<'a, 'p> {
         let hoisted = self.hoist_statement(stmt);
         let result = self.compile_statement_inner(stmt);
         if let Some(start) = hoisted {
+            self.pool.pattern_site = stmt.offset.unwrap_or_default();
             self.end_hoisted_statement(start);
         }
         result

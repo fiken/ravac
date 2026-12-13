@@ -378,8 +378,19 @@ fn hash_map_order(keys: &[&str]) -> Vec<usize> {
     order
 }
 
+fn jump_if(code: &mut Code, opcode: u8, delta: i32, locals: Vec<Type>) -> usize {
+    let jump = code.jump(opcode, delta);
+    if code.wide() {
+        code.fall_through(locals, 1);
+    }
+    jump
+}
+
 /// `$deserializeLambda$` for the class's serializable lambdas, or `None` if there are none.
-pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code)>> {
+pub(super) fn deserialize_method(
+    pool: &mut Pool,
+    class: &Class,
+) -> Result<Option<(Method, Code)>> {
     let mut cases = std::mem::take(&mut pool.deserialize_cases);
     // LambdaToMethod adds the cases in source order of the members, while initializers compile
     // with the constructors and `<clinit>`.
@@ -407,6 +418,9 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
     };
     let mut code = Code::default();
     code.max_locals = 3;
+    code.use_wide_jumps(wide::find(class, || {
+        format!("$deserializeLambda$(L{SERIALIZED_LAMBDA};)Ljava/lang/Object;")
+    }));
     let getter = |pool: &mut Pool, name: &str, result: &str| {
         pool.method(SERIALIZED_LAMBDA, name, &format!("(){result}"))
     };
@@ -454,16 +468,17 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
             code.load(1, &string)?;
             code.ldc(pool.string(names[order[position]]));
             code.indexed(0xb6, string_equals, -1);
-            otherwise = Some(code.jump(0x99, -1));
+            otherwise = Some(jump_if(&mut code, 0x99, -1, locals()));
             code.integer(position as i32, pool);
             code.store(2, &Type::Int)?;
             matched.push(code.jump(0xa7, 0));
         }
         matched.extend(otherwise);
     }
-    if let Some(last) = matched.iter().position(|&j| j + 3 == code.position()) {
-        let jump = matched.remove(last);
-        code.elide_goto(jump);
+    if let Some(last) = matched.iter().position(|&j| j + 3 == code.position())
+        && code.elide_goto(matched[last])
+    {
+        matched.remove(last);
     }
     let end = code.mark(locals());
     code.patch_switch(&defaults, end);
@@ -515,13 +530,13 @@ pub(super) fn deserialize_method(pool: &mut Pool) -> Result<Option<(Method, Code
             code.load(0, &lambda)?;
             code.indexed(0xb6, kind, 0);
             code.integer(i32::from(case.implementation.0), pool);
-            next.push(code.jump(0xa0, -2));
+            next.push(jump_if(&mut code, 0xa0, -2, locals()));
             for (method, string) in checks {
                 code.load(0, &lambda)?;
                 code.indexed(0xb6, method, 0);
                 code.ldc(string);
                 code.indexed(0xb6, object_equals, -1);
-                next.push(code.jump(0x99, -1));
+                next.push(jump_if(&mut code, 0x99, -1, locals()));
             }
             let captured_arg =
                 pool.method(SERIALIZED_LAMBDA, "getCapturedArg", "(I)Ljava/lang/Object;");
