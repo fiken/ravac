@@ -3355,7 +3355,7 @@ impl Context<'_, '_> {
         self.truncate_locals(scope);
         if expression {
             let target = self.yields.pop().unwrap();
-            if target.exits.is_empty() {
+            if target.exits.is_empty() && target.taken.is_empty() {
                 let code = if switch.groups.is_empty() {
                     "compiler.err.switch.expression.empty"
                 } else {

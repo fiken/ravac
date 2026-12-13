@@ -1292,6 +1292,14 @@ fn switch_conditions_whose_yields_are_constant_compile() {
         "constant-yield-conditions",
         r#"package demo;
         class Main {
+            static int negated(int i) {
+                int r = !(switch (i) { case 1: yield true; default: yield true; }) ? 1 : 2;
+                if (!switch (i) { default -> true; }) r += 10;
+                if (!switch (i) { default -> false; } && i > 0) r += 100;
+                int x;
+                if (!switch (i) { default -> { yield true; } }) System.out.println(x); else x = 3;
+                return r + x;
+            }
             static int crossed(int i) {
                 int r = 0;
                 if (switch (i) { default -> { try { yield true; } finally { r++; } } }) r += 10;
@@ -1305,7 +1313,7 @@ fn switch_conditions_whose_yields_are_constant_compile() {
             }
             public static void main(String[] args) {
                 for (int i = 0; i < 3; i++)
-                    System.out.println(crossed(i));
+                    System.out.println(negated(i) + " " + crossed(i));
             }
         }"#,
     );
