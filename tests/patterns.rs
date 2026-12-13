@@ -1674,3 +1674,30 @@ fn primitive_instanceof_finds_the_box_below_captured_and_branching_operands() {
     );
     assert_eq!(diagnostics.matches("inconvertible.types").count(), 1);
 }
+
+#[test]
+fn unrelated_classes_below_sealed_types_are_disjoint() {
+    compare_diagnostics(
+        "sealed-disjoint-classes",
+        &[(
+            "X.java",
+            r#"class X {
+    static class Box<T> { T t; }
+    sealed interface I permits A, B {}
+    static non-sealed class A implements I {}
+    static final class B implements I {}
+    static sealed class S permits T {}
+    static final class T extends S {}
+    static class Other {}
+    interface Free {}
+    static boolean captured(Box<? extends I> a, Box<? extends Other> b) { return a.t == b.t; }
+    static boolean classes(Box<? extends S> a, Box<? extends Other> b) { return a.t == b.t; }
+    static Object cast(Other o) { return (I) o; }
+    static Object free(I i) { return (Free) i; }
+    static Object tested(I i) { return i instanceof Other o ? o : null; }
+}
+"#,
+        )],
+        &[],
+    );
+}
