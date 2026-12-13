@@ -1285,3 +1285,133 @@ class Main {
         assert_eq!(run(ravac(), &ours), run(jdk("javac"), &reference), "{debug}");
     }
 }
+
+#[test]
+fn parenthesized_guards_after_record_patterns_match_javac() {
+    // javac 24 and newer take `R(..) when (` as a pattern, older ones as a call.
+    let source = r#"package demo;
+class Main {
+    record R(long x, double y) {}
+    record P(Object a, Object b) {}
+    static String test(Object o, boolean b) {
+        return switch (o) {
+            case R(long x, double y) when (x > 1) -> "R" + x;
+            case R(long x, var y) when (x < 0) && b -> "neg" + y;
+            case P(R(var x, double y), String s) when (Object) s != null && (b ? x > 5 : y > 5) -> s + x;
+            case P(var a, P(var c, final Object d)) when ((a == c)) -> "P" + d;
+            case String when when (when.length() > 1) -> when;
+            default -> "none";
+        };
+    }
+    public static void main(String[] args) {
+        Object r = new R(2, 7);
+        Object[] values = { r, new R(1, 1), new R(-1, 2), new P(r, "s"), new P(new R(9, 1), "t"), new P(1, new P(1, 2)), "a", "ab" };
+        for (Object o : values) System.out.print(test(o, true) + test(o, false) + " ");
+    }
+}"#;
+    if common::javac_major() >= 24 {
+        assert!(!compare_program("parenthesized-guards", source).is_empty());
+    } else {
+        let errors = compare_diagnostics("parenthesized-guards", &[("Main.java", source)], &[]);
+        assert!(errors.contains("compiler.err.dot.class.expected"));
+    }
+}
+
+#[test]
+fn ambiguous_case_labels_match_javac() {
+    let compare = |name: &str, labels: &[&str]| {
+        let mut sources = vec![];
+        for label in labels {
+            for (selector, end) in [("Object o", "->"), ("Object o", ":"), ("int o", "->")] {
+                let class = format!("L{}", sources.len());
+                let source = format!(
+                    "class {class} {{
+    record R(Object x, double y) {{}}
+    record Z() {{}}
+    record G<T>(T x) {{ class In {{}} }}
+    static final int X = 1;
+    static int f(int n) {{ return n; }}
+    static boolean when(int n) {{ return n > 1; }}
+    static void test({selector}, int n, boolean b) {{
+        switch (o) {{
+            case {label} {end} {{ }}
+            default {end} {{ }}
+        }}
+    }}
+}}"
+                );
+                sources.push((format!("{class}.java"), source));
+            }
+        }
+        let sources: Vec<_> = sources.iter().map(|(p, s)| (&**p, &**s)).collect();
+        compare_diagnostics(name, &sources, &["-Xmaxerrs", "10000"]);
+    };
+    compare(
+        "ambiguous-label-syntax",
+        &[
+            "R(x) when (x > 1)",
+            "R(x, y)",
+            "1 when (n > 1)",
+            "null when b",
+            "R(int x[], double y)",
+            "R(int, double y)",
+            "R(String)",
+            "G<String>(var x) when (b)",
+            "G<String>.In(var x)",
+            "G<String>.In i when (b)",
+            "G<G<String>> g when (b)",
+            "(G<String>.In i)",
+            "(String s) when b",
+            "String s when x -> x",
+            "String s when b ? x -> x : b",
+            "String s when ((Object) x -> x) == null",
+            "x -> x when (b)",
+            "String... s",
+            "X when b",
+            "f(n) when b",
+            "int when b",
+        ],
+    );
+    compare(
+        "ambiguous-label-attribution",
+        &[
+            "f(n)",
+            "(X)",
+            "L0::f",
+            "L0::new",
+            "Z() when b",
+            "R(var x, var y) when b",
+            "void v",
+            "String s when b ? b : b",
+            "String s when ((Object) n) == null",
+            "String s when when(n)",
+            "String s when 1",
+            "String s when \"s\"",
+            "String s when null",
+            "String[] s[] when b",
+            "String when",
+            "n << 1",
+            "true ? X : X",
+        ],
+    );
+}
+
+#[test]
+fn bindings_named_like_the_declared_variable_match_javac() {
+    let errors = compare_diagnostics(
+        "binding-in-initializer",
+        &[(
+            "T.java",
+            "class T {
+    record P(Object a, Object b) {}
+    void test(Object o) {
+        boolean x = o instanceof String x;
+        boolean y = o instanceof P(var y, var z);
+        Object z = new Object() { boolean f() { return o instanceof P(var z, P(var y, var w)); } };
+    }
+}",
+        )],
+        &[],
+    );
+    assert_eq!(errors.matches("compiler.err.already.defined").count(), 2);
+}

@@ -536,7 +536,7 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    pub(super) fn note_initializer_name(&mut self, name: &str) {
+    pub(in crate::syntax) fn note_initializer_name(&mut self, name: &str) {
         for (declared, used) in &mut self.local_initializers {
             if declared == name {
                 *used = true;
@@ -689,7 +689,7 @@ impl<'a> Parser<'a> {
         let primary_issues = self.checks.enter_issues.len();
         // javac's `term3` returns `illegal()` without parsing selectors or suffixes.
         let mut illegal = false;
-        let lambdas = mode != ExpressionMode::SwitchLabel;
+        let lambdas = mode.lambdas();
         let mut expr = if self.resume_expression.take() == Some(self.pos) {
             illegal = true;
             Expr::erroneous(start)
@@ -847,7 +847,7 @@ impl<'a> Parser<'a> {
                     )
                 }
             } else {
-                let inside = self.expr_at(0, offset)?;
+                let inside = self.expression(0, offset, mode.nested())?;
                 if !self.take(")") {
                     let error = self.expected(&[")"]);
                     if !self.recover_syntax_error() {
@@ -1774,12 +1774,14 @@ impl<'a> Parser<'a> {
             *offset = question;
             let yes_start = self.words[self.pos].0;
             let mut yes_pos = yes_start;
-            let yes = self.expr_at(0, &mut yes_pos)?;
+            let yes = self.expression(0, &mut yes_pos, mode.nested())?;
             let yes_grouped = self.last_group == Some((yes_start, self.pos));
             self.accept(":");
             let no_start = self.words[self.pos].0;
             let arm_mode = match mode {
-                ExpressionMode::SwitchLabel => mode,
+                ExpressionMode::SwitchLabel | ExpressionMode::SwitchConditional => {
+                    ExpressionMode::SwitchConditional
+                }
                 _ => ExpressionMode::Conditional,
             };
             let mut no_pos = no_start;

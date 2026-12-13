@@ -858,6 +858,16 @@ impl Code {
         }
         self.landing.1.retain(|&pc| pc < jump);
         self.debug.retract(jump, end);
+        for annotation in self.type_annotations.iter_mut().flatten() {
+            if let 0x40 | 0x41 = annotation[0] {
+                let word = |i| u16::from_be_bytes([annotation[i], annotation[i + 1]]);
+                let start = usize::from(word(3));
+                if (jump + 1..=end).contains(&(start + usize::from(word(5)))) {
+                    let length = jump.saturating_sub(start) as u16;
+                    annotation[5..7].copy_from_slice(&length.to_be_bytes());
+                }
+            }
+        }
         self.debug.settle_line(jump);
         // Branches that landed before the goto are pending again.
         let mut landed = match std::mem::take(&mut self.previous_landing) {

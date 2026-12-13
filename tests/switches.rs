@@ -1247,3 +1247,21 @@ fn errors_in_switch_expressions_with_try_keep_the_operands_below() {
         assert_eq!(errors.matches(key).count(), contexts.len(), "{errors}");
     }
 }
+
+#[test]
+fn annotated_pattern_before_an_elided_jump_matches_javac() {
+    compare_program(
+        "annotated-case-pattern",
+        r#"package demo;
+        import java.lang.annotation.*;
+        class Main {
+            @Target(ElementType.TYPE_USE) @interface A {}
+            static String test(Object o) {
+                return switch (o) { case @A String s -> "hit"; default -> "none"; };
+            }
+            public static void main(String[] args) {
+                System.out.println(test("") + test(1));
+            }
+        }"#,
+    );
+}

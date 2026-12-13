@@ -824,3 +824,51 @@ fn literals_javac_keeps_reach_attribution_under_should_stop() {
         compare_each("literal-recovery", &[("A.java".into(), source.into())], flags, &[]);
     }
 }
+
+#[test]
+fn labels_after_an_early_switch_end_match_javac() {
+    let errors = compare_diagnostics(
+        "orphaned-labels",
+        &[(
+            "T.java",
+            "class T {
+    void f(int n) { case 1: f(2); default -> f(3); }
+    void g(int n) {
+        switch (n) { case 1 -> n when (n > 1) -> {} default -> {} }
+    }
+    static void h(int n) { f(n); }
+}",
+        )],
+        &[],
+    );
+    assert!(errors.contains("compiler.err.orphaned: case"));
+    assert!(errors.contains("compiler.err.orphaned: default"));
+}
+
+#[test]
+fn statements_after_a_missing_semicolon_match_javac() {
+    let statements = [
+        "String s : 1;",
+        "String s t;",
+        "int x f(int n);",
+        "f(1) : f(2);",
+        "f(1) String s;",
+        "return 1 : 2;",
+        "int n = 1 int m = 2;",
+        "f(int);",
+        "int x = (b ? y -> y : 1) z;",
+        "if (b) f(1) else f(2);",
+    ];
+    let sources: Vec<_> = statements
+        .iter()
+        .enumerate()
+        .map(|(i, statement)| {
+            let source = format!(
+                "class S{i} {{\n    int f(int b) {{\n        {statement} f(3);\n        int q = 1;\n    }}\n}}"
+            );
+            (format!("S{i}.java"), source)
+        })
+        .collect();
+    let sources: Vec<_> = sources.iter().map(|(p, s)| (&**p, &**s)).collect();
+    compare_diagnostics("missing-semicolons", &sources, &["-Xmaxerrs", "1000"]);
+}

@@ -204,16 +204,18 @@ impl<'a> Parser<'a> {
         if word.is_empty() && self.source.eof_ends_modifiers() {
             return Ok(None);
         }
-        if self.release == 21
-            && self.source.compiler_release < 25
+        let compiler = self.source.compiler_release;
+        if (self.release == 21 || compiler >= 25)
             && self.source.unnamed_sites.is_empty()
             && !matches!(word, "class" | "interface" | "enum")
             && !(word == "record" && identifier_token(self.words[self.pos + 1].1))
             && self.top_level_member_start()
         {
-            // javac 21 parses the member into an unnamed class. Without one from the start, an
+            // javac parses the member into an unnamed class. Without one from the start, an
             // earlier syntax error has ended the class early, so the member is only checked.
-            if !self.source.preview && !self.unnamed_member {
+            if compiler >= 25 {
+                self.require_feature("implicit.classes", self.pos, 25);
+            } else if !self.source.preview && !self.unnamed_member {
                 self.declaration_errors.push((
                     self.words[self.pos].0,
                     DeclarationError::UnnamedClassPreview,

@@ -214,6 +214,10 @@ pub enum DeclarationError {
     RepeatedModifier,
     RecordPatternAnnotation,
     DefaultLabelNotAllowed,
+    GuardNotAllowed,
+    DotClassExpected,
+    /// `case` or `default` outside a `switch`.
+    OrphanedLabel(&'static str),
     SwitchCaseUnexpectedStatement,
     NativeBody,
     StaticReceiver,
@@ -378,6 +382,9 @@ impl DeclarationError {
                 | Self::MissingBindingName
                 | Self::ConditionEnd
                 | Self::CaseLabelEnd
+                | Self::GuardNotAllowed
+                | Self::DotClassExpected
+                | Self::OrphanedLabel(_)
                 | Self::ElseWithoutIf
                 | Self::FinallyWithoutTry
                 | Self::CatchWithoutTry
@@ -621,6 +628,9 @@ impl DeclarationError {
             (Self::DefaultLabelNotAllowed, _) => {
                 diag!(raw, "compiler.err.default.label.not.allowed")
             }
+            (Self::GuardNotAllowed, _) => diag!(raw, "compiler.err.guard.not.allowed"),
+            (Self::OrphanedLabel(label), _) => diag!(raw, "compiler.err.orphaned", label),
+            (Self::DotClassExpected, _) => diag!(raw, "compiler.err.dot.class.expected"),
             (Self::SwitchCaseUnexpectedStatement, _) => {
                 diag!(raw, "compiler.err.switch.case.unexpected.statement")
             }

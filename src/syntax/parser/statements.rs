@@ -31,6 +31,13 @@ impl<'a> Parser<'a> {
                 if parser.peek().is_empty() {
                     return Err(parser.expected(&["}"]));
                 }
+                if let Some(label) = ["case", "default"].into_iter().find(|l| *l == parser.peek()) {
+                    let offset = parser.words[parser.pos].0;
+                    parser.set_error_end(offset);
+                    parser.report_syntax_error(offset, DeclarationError::OrphanedLabel(label));
+                    parser.switch_groups(false)?;
+                    break;
+                }
                 let more = parser.recovering_block_statement(&mut statements, &mut last_error)?;
                 parser.discard_doc_comments();
                 if !more {
@@ -122,9 +129,9 @@ impl<'a> Parser<'a> {
             } else {
                 error
             };
-            self.syntax_error_end = Some(offset);
             self.declaration_errors.push((offset, error));
         }
+        self.syntax_error_end = Some(offset);
     }
     /// javac's `setErrorEndPos`.
     pub(in crate::syntax) fn set_error_end(&mut self, offset: usize) {
@@ -144,7 +151,7 @@ impl<'a> Parser<'a> {
         false
     }
     /// Reports that none of `tokens` follows the previous token.
-    pub(super) fn missing(&mut self, tokens: &[&str]) {
+    pub(in crate::syntax) fn missing(&mut self, tokens: &[&str]) {
         let here = self.words[self.pos].0;
         self.set_error_end(here);
         let error = if self.peek().is_empty() {
@@ -1097,13 +1104,7 @@ impl<'a> Parser<'a> {
             }
             Err(err) => return Err(err),
         };
-        if matches!(stmt, Stmt::Local(..) | Stmt::Locals(_)) && self.peek() != ";" {
-            let error = self.missing_semicolon();
-            self.report_syntax_error(self.previous_end(), error);
-            self.skip_to_statement();
-        } else {
-            self.end_statement();
-        }
+        self.end_statement();
         Ok(stmt)
     }
     fn recover_primitive_type_statement(&mut self, start: usize) -> bool {
@@ -1786,7 +1787,6 @@ impl<'a> Parser<'a> {
             self.set_error_end(here);
             let error = self.missing_semicolon();
             self.report_syntax_error_at(self.previous_end(), here, error);
-            self.take(":");
         }
     }
     /// javac's `accept(SEMI)` reports a premature EOF instead of the missing token.
