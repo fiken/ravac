@@ -464,6 +464,108 @@ fn blank_locals_keep_effective_finality_across_branches_and_loop_iterations() {
 }
 
 #[test]
+fn writes_in_dead_code_keep_locals_effectively_final() {
+    let src = r#"package demo;
+        import java.io.StringReader;
+        import java.util.List;
+        import java.util.function.Supplier;
+        class Main {
+            static final boolean DEBUG = false, ON = true;
+            static void use(Object o) { System.out.print(o + " "); }
+            static void run(Runnable r) { r.run(); }
+            static Supplier<String> branches(String a, int p, Object o) throws Exception {
+                String t;
+                if (DEBUG) t = "d" + a; else t = a;
+                int n = 1;
+                if (DEBUG) n = 2;
+                if (DEBUG) { n++; if (DEBUG) n += 3; }
+                if (DEBUG) { if (p > 0) n = 4; else n = 5; }
+                boolean b = DEBUG && (n = 6) > 0 || ON || (n = 7) > 0;
+                int v = ON ? 0 : (n = 8);
+                assert ON : "" + (n = 9);
+                if (DEBUG) p = 10;
+                int late;
+                late = 11;
+                if (!ON) late = 12;
+                final int fin;
+                fin = 13;
+                if (DEBUG) fin = 14;
+                StringReader r = new StringReader("x");
+                if (DEBUG) r = null;
+                try (r) { use((char) r.read()); }
+                if (o instanceof String s) {
+                    if (DEBUG) s = "";
+                    run(() -> use(s));
+                }
+                try { throw new IllegalStateException("e"); } catch (RuntimeException e) {
+                    if (DEBUG) e = null;
+                    run(() -> use(e.getMessage()));
+                }
+                switch (o) {
+                    case String s when s.length() == n -> use("guard");
+                    default -> use(late + fin);
+                }
+                class Local { int sum() { return n + p + v; } }
+                Object anonymous = new Object() { public String toString() { return t + b + new Local().sum(); } };
+                return () -> t + n + p + anonymous;
+            }
+            static void regions(int[] xs, List<String> names, int p) {
+                int n = 1;
+                for (int x : xs) { if (DEBUG) n = x; }
+                for (String name : names) { if (ON) continue; n = 2; }
+                for (int i = 0; i < 2; i++) { if (DEBUG) n = i; }
+                int k = 0;
+                while (k < 2) { if (DEBUG) n--; k++; }
+                do { if (DEBUG) n = 3; } while (k++ < 3);
+                try { if (DEBUG) n = 4; } finally { if (DEBUG) n = 5; }
+                switch (p) { case 1: if (DEBUG) n = 6; break; default: }
+                int blank;
+                for (int i = 0; i < 2; i++) { if (DEBUG) { blank = i; run(() -> use(blank)); } }
+                blank = 7;
+                int caught;
+                try { if (DEBUG) caught = 8; throw new IllegalStateException(); } catch (RuntimeException e) { caught = 9; }
+                Runnable read = () -> use(n + blank + caught);
+                read.run();
+                if (ON) return;
+                n = 10;
+            }
+            public static void main(String[] args) throws Exception {
+                System.out.println(branches("a", 1, "s").get());
+                System.out.println(branches("b", 2, 3).get());
+                regions(new int[] {4, 5}, List.of("x"), 1);
+                System.out.println();
+            }
+        }"#;
+    assert_eq!(
+        compare_program("dead-code-writes", src),
+        b"x s e guard a11atrue2\nx e 24 b12btrue3\n17 \n"
+    );
+    let bad = r#"class Bad {
+            static final boolean DEBUG = false;
+            static void use(Object o) { }
+            static void run(Runnable r) { }
+            void deadBeforeLive() { int t; if (DEBUG) t = 1; t = 2; run(() -> use(t)); }
+            void twiceInOneRegion() { int t = 1; if (DEBUG) { t = 2; t++; } run(() -> use(t)); }
+            void loopInDeadCode(boolean c) { int t = 1; if (DEBUG) { while (c) { t = 2; } } run(() -> use(t)); }
+            void liveWriteRepeats() { int t; while (true) { if (DEBUG) t = 1; else { t = 2; break; } } run(() -> use(t)); }
+            void afterForEach(int[] xs) { int t; for (int x : xs) { if (DEBUG) t = 1; } t = 2; run(() -> use(t)); }
+            void afterBreak(boolean c) { int t; while (c) { if (c) break; if (DEBUG) t = 1; } t = 2; run(() -> use(t)); }
+            void afterLabeledBreak(boolean c) { int t; L: { while (c) { if (c) break L; if (DEBUG) t = 1; } } t = 2; run(() -> use(t)); }
+            void afterContinue(int[] xs) { int t; a: for (int x : xs) { while (x > 0) { if (x > 1) continue a; if (DEBUG) t = 1; } } t = 2; run(() -> use(t)); }
+            void declaredInDeadCode() { if (DEBUG) { int t = 1; t = 2; run(() -> use(t)); } }
+            void caughtInDeadCode() { if (DEBUG) { try { use(0); } catch (RuntimeException e) { e = null; run(() -> use(e)); } } }
+            void writtenByLambda() { int t = 1; run(() -> { if (DEBUG) t = 2; }); }
+            void onlyDeadWrite() { int t; if (DEBUG) t = 1; run(() -> use(t)); }
+            void finalDeadBeforeLive() { final int t; if (DEBUG) t = 1; t = 2; }
+            void finalAfterForEach(int[] xs) { final int t; for (int x : xs) { if (DEBUG) t = 1; } t = 2; }
+            void unreachableLoop() { int t = 1; while (DEBUG) { t = 2; } run(() -> use(t)); }
+            void unreachableWrite(boolean c) { int t = 1; Runnable r = () -> use(t); if (c) { return; t = 2; } }
+        }"#;
+    let errors = compare_diagnostics("dead-code-writes-rejected", &[("Bad.java", bad)], &[]);
+    assert_eq!(errors.lines().count(), 17, "{errors}");
+}
+
+#[test]
 fn loop_exits_run_enclosing_cleanup_in_order() {
     compare_program(
         "cleanup-loop-exits",

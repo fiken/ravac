@@ -350,6 +350,9 @@ fn expect(classes: &Classes<'_>, actual: &Type, wanted: &Type) -> Result<()> {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct FinalAssignments {
+    /// AssignAnalyzer's dead state: every variable declared so far is both assigned and
+    /// unassigned, except the `local_writes` since.
+    dead: bool,
     first_repeating_loop: usize,
     local_writes: HashSet<String>,
     definite: HashSet<String>,
@@ -360,6 +363,7 @@ struct FinalAssignments {
 struct LoopWrites {
     /// Jumps to each enclosing label when the loop began.
     label_exits: Vec<usize>,
+    continue_exits: Vec<usize>,
     branch_exits: Vec<usize>,
     yield_exits: Vec<usize>,
     id: usize,
@@ -396,6 +400,7 @@ impl FinalAssignments {
         self.possible.insert(name.into());
     }
     fn merge(&mut self, other: Self) {
+        self.dead &= other.dead;
         self.first_repeating_loop = self.first_repeating_loop.min(other.first_repeating_loop);
         self.definite.retain(|f| other.definite.contains(f));
         self.possible.extend(other.possible);
@@ -716,6 +721,9 @@ struct Context<'a, 'p> {
     missing_return_fields: Vec<(String, Option<usize>)>,
     next_loop: usize,
     final_write_sites: Vec<FinalWriteSite>,
+    /// First writes to locals that are not final: the name, `next_loop` and the state's
+    /// `first_repeating_loop` at the write.
+    first_writes: Vec<(String, usize, usize)>,
     finals: FinalAssignments,
     serial_access: Option<crate::lint::serial::AccessScope>,
     capture_context: CaptureKind,
@@ -857,6 +865,7 @@ impl<'a, 'p> Context<'a, 'p> {
             missing_return_fields: vec![],
             next_loop: 0,
             final_write_sites: vec![],
+            first_writes: vec![],
             finals: FinalAssignments::default(),
             serial_access: None,
             capture_context: CaptureKind::InnerClass,
@@ -1914,7 +1923,12 @@ impl<'a, 'p> Context<'a, 'p> {
         self.final_locals.remove(name);
         self.local_constants.remove(name);
         self.virtual_locals.remove(name);
-        self.finals.local_writes.remove(name);
+        // A variable declared in dead code is not unassigned like the earlier ones.
+        if self.finals.dead {
+            self.finals.local_writes.insert(name.into());
+        } else {
+            self.finals.local_writes.remove(name);
+        }
         self.finals.unassigned.remove(name);
         let slot = self.local_slots();
         let slot = match self.pending_alias.take() {
@@ -2460,6 +2474,7 @@ impl<'a, 'p> Context<'a, 'p> {
                 &mut other
             };
             // Only loops entered after this impossible edge can repeat a subsequent assignment.
+            unreachable.dead = true;
             unreachable.first_repeating_loop = self.next_loop;
             unreachable.unassigned.clear();
             unreachable.possible.clear();
@@ -7104,6 +7119,7 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         if !initialized {
             self.finals.unassigned.insert(local.name.clone());
+            self.finals.local_writes.remove(&local.name);
         }
         if local.readonly {
             let error = if initialized {
@@ -7292,8 +7308,14 @@ impl<'a, 'p> Context<'a, 'p> {
             self.final_locals.get(name),
             Some((_, AssignmentError::AlreadyAssigned))
         );
-        let first = (self.finals.unassigned.contains(name) || blank_final)
+        // In dead code a write leaves a local effectively final: it was unassigned until then.
+        let dead = self.finals.dead && !self.final_locals.contains_key(name);
+        let first = (self.finals.unassigned.contains(name) || blank_final || dead)
             && self.finals.local_writes.insert(name.to_owned());
+        if first && !blank_final {
+            self.first_writes
+                .push((name.to_owned(), self.next_loop, self.finals.first_repeating_loop));
+        }
         if blank_final && first {
             self.final_write_sites.push(FinalWriteSite {
                 in_abrupt_cleanup: false,
@@ -7737,6 +7759,7 @@ impl<'a, 'p> Context<'a, 'p> {
                         .filter(|f| self.tracks_final(f))
                         .map(|f| f.name.clone())
                         .collect::<Vec<_>>();
+                    self.finals.dead = true;
                     self.finals.first_repeating_loop = self.next_loop;
                     self.finals.unassigned.clear();
                     self.finals.possible.clear();
@@ -7915,6 +7938,7 @@ impl<'a, 'p> Context<'a, 'p> {
             first_site: self.final_write_sites.len(),
             flow_errors: self.flow_errors,
             label_exits: self.labels.iter().map(|l| l.exit.exits.len()).collect(),
+            continue_exits: self.loops.iter().map(|l| l.exits.len()).collect(),
             branch_exits: self.resources.iter().map(|r| r.pending_branches()).collect(),
             yield_exits: self.yields.iter().map(|y| y.exit_count()).collect(),
         }
@@ -7943,7 +7967,11 @@ impl<'a, 'p> Context<'a, 'p> {
             .cloned()
             .collect();
         for name in &written {
-            if !self.final_locals.contains_key(name) {
+            // The second pass only repeats a write outside code that is dead within the loop.
+            let live = self.first_writes.iter().any(|(local, loops, dead_before)| {
+                local == name && *loops > writes.id && *dead_before <= writes.id
+            });
+            if live && !self.final_locals.contains_key(name) {
                 self.mark_reassigned(name)?;
             }
         }
@@ -7988,7 +8016,13 @@ impl<'a, 'p> Context<'a, 'p> {
             .zip(&writes.label_exits)
             .filter(|(label, before)| label.exit.exits.len() > **before)
             .map(|(label, _)| &mut label.exit);
-        for target in self.breaks.last_mut().into_iter().chain(labels) {
+        let continues = self
+            .loops
+            .iter_mut()
+            .zip(&writes.continue_exits)
+            .filter(|(target, before)| target.exits.len() > **before)
+            .map(|(target, _)| target);
+        for target in self.breaks.last_mut().into_iter().chain(labels).chain(continues) {
             if let Some(exit) = &mut target.finals {
                 exit.local_writes.extend(written.iter().cloned());
             }
@@ -8295,6 +8329,8 @@ impl<'a, 'p> Context<'a, 'p> {
             initial.possible.extend(self.finals.possible.drain());
             self.code.iinc(index_slot, 1)?;
             self.back_edge(head)?;
+            // AssignAnalyzer leaves the loop with the body's assignments, unlike a `while`.
+            initial.local_writes.extend(self.finals.local_writes.drain());
         }
         self.repeat_abrupt_field_writes(&writes)?;
         self.close_scoped_locals(scope)?;
@@ -8377,6 +8413,7 @@ impl<'a, 'p> Context<'a, 'p> {
             // A field written before the back edge stays possibly assigned after the loop.
             initial.possible.extend(self.finals.possible.drain());
             self.back_edge(head)?;
+            initial.local_writes.extend(self.finals.local_writes.drain());
         }
         self.repeat_abrupt_field_writes(&writes)?;
         self.close_scoped_locals(scope)?;
