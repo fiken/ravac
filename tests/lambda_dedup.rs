@@ -116,8 +116,8 @@ class Main {
     public static void main(String[] args) {
         test(0);
         test(1);
-        for (var m : Main.class.getDeclaredMethods())
-            if (m.isSynthetic()) System.out.println(m.getName());
+        java.util.Arrays.stream(Main.class.getDeclaredMethods()).filter(m -> m.isSynthetic())
+            .map(m -> m.getName()).sorted().forEach(System.out::println);
     }
 }"#,
     )

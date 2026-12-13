@@ -916,6 +916,17 @@ impl<'a> Candidate<'a> {
         found.get()
     }
 
+    /// The declared type of argument `index` of a generic method.
+    fn generic_formal(&self, index: usize) -> Option<Type> {
+        let signature = self.binary_signature.as_deref().filter(|s| s.starts_with('<'))?;
+        let (_, mut params) = crate::signature::warning_parameters(signature)?;
+        let last = params.len().checked_sub(1)?;
+        Some(match params.swap_remove(index.min(last)) {
+            Type::Array(element, _) if self.flags & VARARGS != 0 && index >= last => *element,
+            formal => formal,
+        })
+    }
+
     fn fixed_object_result(&self) -> Option<&Type> {
         if !matches!(self.result, Type::Object(_)) || self.generic() {
             return None;
@@ -2039,6 +2050,38 @@ impl<'a> Context<'a, '_> {
             })
     }
 
+    /// Whether the enclosing inference sees the type of `arg` uncaptured: a nested generic call
+    /// that returns one of its own type parameters is not instantiated before a wildcard formal
+    /// (JLS 18.5.2.1), and a functional result is checked against a bare variable's instantiation.
+    pub(super) fn uncaptured_argument(
+        &self,
+        method: &Candidate<'a>,
+        index: usize,
+        arg: &Expr,
+    ) -> bool {
+        match method.generic_formal(index) {
+            Some(Type::Variable(..)) => self.stuck_result(arg),
+            Some(formal) if formal.direct_wildcard().is_some() => {
+                specificity::all_results(arg, &mut |part| {
+                    infer::poly(part) || self.variable_call(part)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn variable_call(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Call(_, _, _, None, _)) && self.method_variable_result(expr)
+    }
+
+    fn stuck_result(&self, arg: &Expr) -> bool {
+        !specificity::all_results(arg, &mut |part| {
+            !infer::poly(part)
+                && !(matches!(part, Expr::Call(_, _, args, _, _) if args.iter().any(|a| self.stuck_result(a)))
+                    && self.variable_call(part))
+        })
+    }
+
     /// javac checks a generic call returned by a lambda argument, whose stuck functional
     /// arguments leave it partially inferred, in the enclosing call's check phase. A generic
     /// enclosing call reports the inner failure at its own parenthesis (`paren`); otherwise the
@@ -2550,6 +2593,7 @@ impl<'a> Context<'a, '_> {
         args: &[Expr],
         context: CallContext,
         evidence: &mut HashMap<usize, Vec<Type>>,
+        infer_target: infer::ArgumentTarget,
         on_fallback: impl FnOnce(),
     ) -> Option<Type> {
         if method.fixed_parameters {
@@ -2559,7 +2603,7 @@ impl<'a> Context<'a, '_> {
         let arg = args.get(index)?;
         let diamond = matches!(arg, Expr::New(..));
         let solve = || {
-            infer::argument_target(
+            infer_target(
                 self,
                 method,
                 receiver,
@@ -2716,13 +2760,20 @@ impl<'a> Context<'a, '_> {
                 second.is_none() && first.is_none_or(|i| i == index)
             };
             let functional = self.function_argument(arg);
-            if functional
-                || matches!(check, ArgumentCheck::Invocation { originals: Some(source), .. }
-                if !std::ptr::eq(source, args) && source.get(index).is_some_and(infer::functional_result))
-            {
+            let original = match check {
+                ArgumentCheck::Invocation { originals: Some(source), .. }
+                    if !std::ptr::eq(source, args) =>
+                {
+                    source.get(index)
+                }
+                _ => None,
+            };
+            if functional || original.is_some_and(infer::functional_result) {
                 errors.functional_arguments.push(index);
             }
-            let mut inferred_branch_target = false;
+            // A saved argument has the type that its own typing captured or left as inferred.
+            let mut inferred_branch_target =
+                original.is_some_and(|arg| methods.iter().any(|m| self.uncaptured_argument(m, index, arg)));
             self.deferred_read = erasure::read_site(arg);
             let ty = if matches!(
                 arg,
@@ -3259,6 +3310,21 @@ impl<'a> Context<'a, '_> {
             }));
         }
         let has_captures = captured_targets.iter().any(Option::is_some);
+        let erroneous_prefix = args.iter().zip(actual).enumerate().any(|(i, (arg, ty))| {
+            argument_diagnostics.contains(&i)
+                && infer::erroneous_arguments(self, std::slice::from_ref(arg))
+                || erroneous_value(arg, ty)
+                || self.classes.erroneous_type(ty).unwrap_or(true)
+        });
+        // The type of a call does not depend on its implicitly typed lambdas.
+        let unchecked = self.probing_types
+            && self.diagnostics.is_none()
+            && infer::implicit_stuck_argument(self, arg);
+        let infer_target: infer::ArgumentTarget = if erroneous_prefix || unchecked {
+            infer::fitting_argument_target
+        } else {
+            infer::argument_target
+        };
         let mut argument_target = |candidate: usize, m: &Candidate<'a>| {
             if let Some(Some((target, _))) = captured_targets.get(candidate) {
                 return Some(target.clone());
@@ -3295,7 +3361,7 @@ impl<'a> Context<'a, '_> {
                     || args.iter().filter(|a| a.uses_diamond()).all(|a| {
                         self.diamond_allocation(a).is_some_and(|a| a.unconstrained())
                     }))
-                && let Some(target) = infer::argument_target(
+                && let Some(target) = infer_target(
                     self,
                     m,
                     receiver_type,
@@ -3373,7 +3439,7 @@ impl<'a> Context<'a, '_> {
                     if m.fixed_parameters || !infer::functional_branch(arg) {
                         return None;
                     }
-                    return infer::argument_target(
+                    return infer_target(
                         self,
                         m,
                         receiver_type,
@@ -3412,7 +3478,7 @@ impl<'a> Context<'a, '_> {
             // A typed prefix does not retain a poly sibling's inference variables.
             if independent_diamond
                 && !m.fixed_parameters
-                && let Some(target) = infer::argument_target(
+                && let Some(target) = infer_target(
                     self,
                     m,
                     receiver_type,
@@ -3433,7 +3499,7 @@ impl<'a> Context<'a, '_> {
                     && !self.standalone_call(arg).unwrap_or(true)
                     || matches!(arg, Expr::Conditional(_, yes, no, _)
                         if !infer::standalone_conditional(self, yes, no)))
-                && let Some(target) = infer::argument_target(
+                && let Some(target) = infer_target(
                     self,
                     m,
                     receiver_type,
@@ -3456,6 +3522,7 @@ impl<'a> Context<'a, '_> {
                 args,
                 context,
                 evidence,
+                infer_target,
                 missing_target,
             );
             target
@@ -3565,6 +3632,32 @@ impl<'a> Context<'a, '_> {
             let index = methods.iter().position(|m| std::ptr::eq(m, selected))?;
             captured_targets.get_mut(index)?.take()
         });
+        // Capturing a target inferred from this argument would feed it back as a fresh input.
+        *inferred_branch_target = capture
+            && captured_target.is_none()
+            && expected.as_ref().is_some_and(|target| {
+                target.direct_wildcard().is_some()
+                    && selected.is_some_and(|method| {
+                        !method.fixed_parameters
+                            && (self.uncaptured_argument(method, index, arg)
+                                || (self.pertinent_reference_branch(arg)
+                                    || infer::functional_branch(arg))
+                                    && infer_target(
+                                        self,
+                                        method,
+                                        receiver_type,
+                                        &actual,
+                                        &args[index..],
+                                        None,
+                                    )
+                                    .as_ref()
+                                        == Some(target))
+                    })
+            });
+        // Every generic candidate reports a nested failure in the same way.
+        let reporting = selected.or_else(|| {
+            methods.iter().all(|m| m.generic() && !m.fixed_parameters).then(|| &methods[0])
+        });
         Ok(Some(if let Some((target, calls)) = captured_target {
             *inferred_branch_target = matches!(arg, Expr::Conditional(..) | Expr::Switch(_));
             let first = self.captured_calls.len();
@@ -3578,23 +3671,6 @@ impl<'a> Context<'a, '_> {
         {
             self.applicability_argument(arg, target)?
         } else if let Some(target) = expected.as_ref() {
-            // Capturing a target inferred from these arms would feed it back as a fresh input.
-            *inferred_branch_target = capture
-                && target.direct_wildcard().is_some()
-                && selected.is_some_and(|method| {
-                    !method.fixed_parameters
-                        && (self.pertinent_reference_branch(arg) || infer::functional_branch(arg))
-                        && infer::argument_target(
-                            self,
-                            method,
-                            receiver_type,
-                            &actual,
-                            &args[index..],
-                            None,
-                        )
-                        .as_ref()
-                            == Some(target)
-                });
             // javac casts an argument to the parameter type instantiated by
             // the enclosing inference, which is not known yet.
             self.own_result = matches!(arg, Expr::Call(..))
@@ -3731,7 +3807,9 @@ impl<'a> Context<'a, '_> {
                     && (result_failure.is_some()
                         || typed.is_err()
                         || self.diagnostic_count() > before)
-                    && let Some(method) = selected
+                    && let Some(method) = reporting
+                    && !erroneous_prefix
+                    && !infer::erroneous_arguments(self, &args[index + 1..])
                     && self.report_nested_argument_error(
                         owner,
                         receiver,
@@ -3762,7 +3840,7 @@ impl<'a> Context<'a, '_> {
             {
                 return Ok(None);
             }
-            if let Some(method) = selected
+            if let Some(method) = reporting
                 && let Some(param) = method.params.get(index)
                 && (self.diagnostics.as_deref().is_some_and(|errors| {
                     errors[before..]
@@ -3772,6 +3850,8 @@ impl<'a> Context<'a, '_> {
                     || matches!(arg, Expr::New(_, new, true, _)
                         if new.diamond.is_some_and(|site| self.diagnostics.as_deref()
                             .is_some_and(|errors| errors[before..].iter().any(|e| e.offset == site)))))
+                && !erroneous_prefix
+                && !infer::erroneous_arguments(self, &args[index + 1..])
                 && self.report_nested_argument_error(
                     owner, receiver, method, args, index, param, before, None,
                 )?
