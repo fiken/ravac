@@ -693,6 +693,8 @@ struct Context<'a, 'p> {
     /// no code for them without `-g`.
     virtual_locals: HashMap<String, usize>,
     probing_types: bool,
+    /// A probe for the assignments of an expression, which a cached type skips.
+    probing_assignments: bool,
     /// The argument parenthesis of a call typed against the formal of an inapplicable
     /// generic method.
     nested_argument_reason: Option<usize>,
@@ -856,6 +858,7 @@ impl<'a, 'p> Context<'a, 'p> {
             local_constants: HashMap::default(),
             virtual_locals: HashMap::default(),
             probing_types: false,
+            probing_assignments: false,
             nested_argument_reason: None,
             trace_resolution: pool.emitting && classes.resolution_notes.is_some(),
             preselected_overloads: None,

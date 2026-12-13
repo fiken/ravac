@@ -1013,12 +1013,20 @@ fn yielded_conditions_assign_variables_per_outcome() {
                 if (switch (i) { default -> { yield o instanceof Long l && (y = i) > 1; } }) return y;
                 return -1;
             }
+            public static void main(String[] args) {
+                for (Object o : new Object[] {"ab", 5, 3L, 'c'})
+                    for (int i = 0; i < 9; i += 4)
+                        System.out.print(f(o, i, true) + " " + f(o, i, false) + " ");
+            }
         }"#;
-    // The JVM rejects javac's code too, which forgets the assignments where it loads the value.
-    let [ours, reference] = compiled_by_both("pattern-yielded-assignments", src, |classes| {
-        instructions(classes, "demo.Main")
-    });
-    assert_eq!(ours, reference);
+    // The JVM rejects javac's class, which forgets the assignments where it loads the value.
+    let work = Workspace::new("pattern-yielded-assignments");
+    std::fs::write(work.0.join("Main.java"), src).unwrap();
+    success(ravac().current_dir(&work.0).args(["-d", ".", "Main.java"]));
+    assert_eq!(
+        String::from_utf8_lossy(&execute(&work.0).stdout),
+        "2 2 2 2 2 2 -1 -1 -1 -1 7 7 9 9 4 9 8 9 -1 -1 -1 -1 7 7 "
+    );
     compare_diagnostics(
         "pattern-yielded-assignment-errors",
         &[(

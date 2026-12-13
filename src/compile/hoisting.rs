@@ -615,6 +615,11 @@ impl<'a, 'p> Context<'a, 'p> {
         {
             return Ok(None);
         }
+        // javac's class fails verification where only one outcome assigns a local that is read
+        // later. Jumps keep the states apart.
+        if self.assigns_one_outcome(expr) {
+            return Ok(None);
+        }
         let (ty, mut taken) = self.value_outcomes(expr, |s| s.expr(expr))?;
         self.convert_at(&ty, &Type::Boolean, value_site(expr), None)?;
         let jumps = vec![self.code.jump(if when_true { 0x9a } else { 0x99 }, -1)];
@@ -626,6 +631,18 @@ impl<'a, 'p> Context<'a, 'p> {
             taken,
             primitive_boolean: ty == Type::Boolean,
         }))
+    }
+
+    fn assigns_one_outcome(&self, expr: &Expr) -> bool {
+        if self.probing_types || self.finals.unassigned.is_empty() {
+            return false;
+        }
+        let mut pool = Pool::default();
+        let mut probe = self.type_probe(&mut pool);
+        probe.probing_assignments = true;
+        probe.probes = Default::default();
+        let outcomes = probe.value_outcomes(expr, |s| s.expr(expr));
+        outcomes.is_ok_and(|(_, no)| probe.finals.unassigned != no.unassigned)
     }
 
     /// Compiles a value and returns the state when it is false. `finals` becomes the one when it
