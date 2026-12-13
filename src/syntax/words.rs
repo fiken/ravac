@@ -4,6 +4,8 @@
 
 use std::cell::RefCell;
 use std::ops::{Deref, Index, Range, RangeFrom};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Word<'a> = (usize, &'a str);
 
@@ -276,7 +278,8 @@ thread_local! {
 fn unmap(start: usize, bytes: usize) {
     const BATCH: usize = 64;
     if crate::parallel::in_child() {
-        return release(vec![(start, bytes)]);
+        release(vec![(start, bytes)]);
+        return;
     }
     let batch = PENDING.with_borrow_mut(|pending| {
         pending.push((start, bytes));
@@ -287,7 +290,8 @@ fn unmap(start: usize, bytes: usize) {
     }
 }
 
-/// Sends the mappings set aside by this thread after a round of parsing.
+/// Sends the mappings set aside by this thread after a round of parsing. The release thread exits
+/// after them, normally well before a fork has to wait for it.
 pub fn release_pending() {
     #[cfg(unix)]
     {
@@ -295,35 +299,83 @@ pub fn release_pending() {
         if !batch.is_empty() {
             hand_over(batch);
         }
+        if let Some(releaser) = &mut *RELEASER.lock().unwrap() {
+            releaser.sender = None;
+        }
     }
 }
 
+/// Token list mappings (address, length) to unmap.
 #[cfg(unix)]
-type Batch = Vec<(usize, usize)>;
+pub type Batch = Vec<(usize, usize)>;
 
 #[cfg(unix)]
-fn hand_over(batch: Batch) {
-    use std::sync::{OnceLock, mpsc};
-    static QUEUE: OnceLock<Option<mpsc::Sender<Batch>>> = OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel();
-        std::thread::Builder::new()
-            .spawn(move || receiver.into_iter().for_each(release))
+struct Releaser {
+    /// `None` once the thread is to exit.
+    sender: Option<std::sync::mpsc::Sender<Batch>>,
+    thread: std::thread::JoinHandle<Batch>,
+}
+
+#[cfg(unix)]
+static RELEASER: std::sync::Mutex<Option<Releaser>> = std::sync::Mutex::new(None);
+#[cfg(unix)]
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+pub fn hand_over(batch: Batch) {
+    let mut releaser = RELEASER.lock().unwrap();
+    if releaser.as_ref().is_none_or(|r| r.sender.is_none()) {
+        if let Some(finished) = releaser.take() {
+            let _ = finished.thread.join();
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *releaser = std::thread::Builder::new()
+            .spawn(move || receiver.into_iter().flat_map(release).collect())
             .ok()
-            .map(|_| sender)
-    });
-    let Some(queue) = queue else {
-        return release(batch);
+            .map(|thread| Releaser {
+                sender: Some(sender),
+                thread,
+            });
+    }
+    let unsent = match releaser.as_ref().and_then(|r| r.sender.as_ref()) {
+        Some(sender) => sender.send(batch).err().map(|error| error.0),
+        None => Some(batch),
     };
-    if let Err(mpsc::SendError(batch)) = queue.send(batch) {
+    drop(releaser);
+    if let Some(batch) = unsent {
         release(batch);
     }
 }
 
+/// Stops the release thread, waits until it has exited and returns the mappings it did not get to.
+/// The next `hand_over` starts a new thread.
 #[cfg(unix)]
-fn release(batch: Batch) {
-    for (start, bytes) in batch {
+pub fn stop_releaser() -> Batch {
+    let releaser = RELEASER.lock().unwrap().take();
+    let Some(Releaser { sender, thread }) = releaser else {
+        return Batch::new();
+    };
+    STOPPING.store(true, Ordering::Relaxed);
+    drop(sender);
+    let rest = thread.join().unwrap_or_default();
+    STOPPING.store(false, Ordering::Relaxed);
+    rest
+}
+
+/// False from the start of a release thread until it is joined, even if it has nothing left to do.
+#[cfg(unix)]
+pub fn releaser_joined() -> bool {
+    RELEASER.lock().unwrap().is_none()
+}
+
+/// Returns the mappings left when the release thread must stop.
+#[cfg(unix)]
+fn release(mut batch: Batch) -> Batch {
+    while !STOPPING.load(Ordering::Relaxed)
+        && let Some((start, bytes)) = batch.pop()
+    {
         // SAFETY: `Mapped::copy` created the mapping with the same length and no users remain.
         unsafe { libc::munmap(start as *mut _, bytes) };
     }
+    batch
 }

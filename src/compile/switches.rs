@@ -1802,6 +1802,14 @@ impl Context<'_, '_> {
         }
     }
     pub(super) fn switch_value(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
+        match self.switch_typing_key(switch) {
+            Some(key) if matches!(context, YieldContext::Standalone) => {
+                self.typed_once(key, |s| s.computed_switch(switch, context))
+            }
+            _ => self.computed_switch(switch, context),
+        }
+    }
+    fn computed_switch(&mut self, switch: &Switch, context: YieldContext) -> Result<Type> {
         self.reserve_switch_root(switch);
         match self.switch_body(switch, Some(context))? {
             SwitchOutcome::Value(ty) => Ok(ty),
@@ -2160,7 +2168,7 @@ impl Context<'_, '_> {
                 return Ok(false);
             }
         }
-        if self.merge_plan(switch)?.is_none() {
+        if self.merge_plan(switch, ty)?.is_none() {
             return Ok(false);
         }
         Ok(patterns || !self.direct_selector(switch, ty)?)
@@ -2841,7 +2849,7 @@ impl Context<'_, '_> {
             ty = Type::Object("java/lang/Object".into());
         }
         let merge_plan = if indy {
-            self.merge_plan(switch)?.filter(|plan| plan.merges())
+            self.merge_plan(switch, &ty)?.filter(|plan| plan.merges())
         } else {
             None
         };

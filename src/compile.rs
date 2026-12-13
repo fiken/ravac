@@ -27,6 +27,7 @@ pub(crate) use hierarchy::{
 };
 pub(crate) use inner_statics::check_inner_statics;
 mod hoisting;
+mod memo;
 mod merged_cases;
 mod operators;
 mod patterns;
@@ -653,6 +654,8 @@ struct Context<'a, 'p> {
     string_switch_result: Option<(usize, Type)>,
     string_switch_declared: Option<(Vec<(usize, Type)>, usize)>,
     type_test_read: Option<usize>,
+    /// Site and erased declared type of the last read left uncast for a type test.
+    type_test_declared: Option<(usize, Type)>,
     /// The type test operand's read skipped a cast to its generic type.
     type_test_erased: bool,
     /// javac's binding of an erased operand, `expr instanceof T $temp && $temp instanceof p`: its
@@ -739,7 +742,8 @@ struct Context<'a, 'p> {
     match_bindings: HashSet<usize>,
     /// Type and slot of each pattern variable by name offset.
     declared_bindings: HashMap<usize, (Type, usize)>,
-    /// Static type of the last type test's operand.
+    /// Erased static type of the last type test's operand after TransTypes, where a read has its
+    /// declared type.
     type_test_source: Option<Type>,
     /// Indices in `locals` of bindings sharing a hoisted placeholder's slot.
     slot_aliases: HashMap<usize, usize>,
@@ -821,6 +825,7 @@ impl<'a, 'p> Context<'a, 'p> {
             string_switch_result: None,
             string_switch_declared: None,
             type_test_read: None,
+            type_test_declared: None,
             type_test_erased: false,
             erased_test: None,
             deferred_read: None,
@@ -4267,6 +4272,7 @@ impl<'a, 'p> Context<'a, 'p> {
             return Ok(Some(BranchParameters {
                 params: candidates[0].params.clone(),
                 captured: vec![],
+                uncaptured: vec![],
                 selected: None,
                 expand: false,
             }));
@@ -4343,6 +4349,9 @@ impl<'a, 'p> Context<'a, 'p> {
                 }
             }
         }
+        let uncaptured = (0..args.len())
+            .filter(|&i| self.uncaptured_argument(call.method, i, &args[i]))
+            .collect();
         let selected = Some(
             (std::ptr::from_ref(call.method).addr() - base.addr())
                 / std::mem::size_of::<calls::Candidate>(),
@@ -4350,6 +4359,7 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(Some(BranchParameters {
             params,
             captured: call.captured,
+            uncaptured,
             selected,
             expand: call.expand,
         }))
@@ -4403,23 +4413,23 @@ impl<'a, 'p> Context<'a, 'p> {
         let start = self.captured_calls.len();
         self.captured_calls
             .extend(parameters.captured.iter().cloned());
-        let result = self.spill_call_arguments(args, &parameters.params, storage);
+        let result = self.spill_call_arguments(args, parameters, storage);
         self.captured_calls.truncate(start);
         result
     }
     fn spill_call_arguments(
         &mut self,
         args: &[Expr],
-        parameter_types: &[Type],
+        parameters: &BranchParameters,
         storage: ArgumentStorage,
     ) -> Result<SavedCallArguments> {
         let stacked = storage == ArgumentStorage::Buffers;
-        if parameter_types.len() < args.len() {
+        if parameters.params.len() < args.len() {
             return Err("inconsistent invocation arity".into());
         }
         let mut saved = SavedCallArguments::default();
         let mut declared = Vec::with_capacity(args.len());
-        for (index, (arg, ty)) in args.iter().zip(parameter_types).enumerate() {
+        for (index, (arg, ty)) in args.iter().zip(&parameters.params).enumerate() {
             let first_error = self.diagnostic_count();
             let evaluate = |ctx: &mut Self| {
                 let (actual, unchecked) =
@@ -4442,7 +4452,10 @@ impl<'a, 'p> Context<'a, 'p> {
             // A target with the wildcards of the argument's own captures names the saved value by
             // those captures, as the enclosing inference saw them.
             let captured = types::capture_conversion(self.classes, actual.clone(), arg);
-            let own = if captured != *ty && infer::uncapture(&captured, arg) == *ty {
+            let own = if captured != *ty
+                && infer::uncapture(&captured, arg) == *ty
+                && !parameters.uncaptured.contains(&index)
+            {
                 captured
             } else {
                 ty.clone()
@@ -6904,7 +6917,12 @@ impl<'a, 'p> Context<'a, 'p> {
         annotations: &[Annotation],
     ) -> Result<(Type, Option<Type>)> {
         let operand = CastOperand::default();
-        let source = self.invocation_expr(expr, CallContext::Cast(target, &operand))?;
+        let context = CallContext::Cast(target, &operand);
+        let source = if target.reference() {
+            self.deferring_read(expr, |s| s.invocation_expr(expr, context))?
+        } else {
+            self.invocation_expr(expr, context)?
+        };
         if self.pool.emitting
             && self.classes.lint_cast
             && annotations.is_empty()
@@ -6958,17 +6976,18 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Type> {
-        let operation = matches!(
-            expr,
-            Expr::Binary(..)
-                | Expr::Unary(..)
-                | Expr::ReferenceCast(..)
-                | Expr::Conditional(..)
-                | Expr::Compare(..)
-                | Expr::And(..)
-                | Expr::Or(..)
-        );
-        let value = if operation {
+        match self.typing_key(expr) {
+            Some(key) => self.typed_once(key, |s| {
+                let ty = s.computed_expr(expr)?;
+                s.keep_conditions(expr, key);
+                Ok(ty)
+            }),
+            None => self.computed_expr(expr),
+        }
+    }
+
+    fn computed_expr(&mut self, expr: &Expr) -> Result<Type> {
+        let value = if expr.operation_site().is_some() {
             self.constant_without_lint(expr)?
         } else {
             None
@@ -8559,15 +8578,20 @@ impl<'a, 'p> Context<'a, 'p> {
     }
 
     fn type_test_value(&mut self, value: &Expr, site: usize) -> Result<Option<Type>> {
-        let read = match value {
-            Expr::Call(_, _, _, _, call) => call.map(|s| s.arguments),
-            _ => value.member_offset(),
-        };
+        let read = erasure::read_site(value);
         let saved = std::mem::replace(&mut self.type_test_read, read);
-        self.type_test_erased = false;
+        self.type_test_declared = None;
         let source = self.expr(value);
         self.type_test_read = saved;
         let source = source?;
+        // A test nested in the operand may have left its own read.
+        self.type_test_source = (self.type_test_declared.take())
+            .filter(|(site, _)| Some(*site) == read)
+            .map(|(_, declared)| declared);
+        self.type_test_erased = match &self.type_test_source {
+            Some(declared) => !self.needless_checkcast(declared, &source)?,
+            None => false,
+        };
         if source.reference() {
             return Ok(Some(source));
         }
@@ -8610,7 +8634,9 @@ impl<'a, 'p> Context<'a, 'p> {
         let source = self
             .type_test_value(value, site.value)?
             .map(|source| types::capture_conversion(self.classes, source, value));
-        self.type_test_source.clone_from(&source);
+        if self.type_test_source.is_none() {
+            self.type_test_source.clone_from(&source);
+        }
         if self.classes.erroneous_type(ty)? {
             return Ok(None);
         }
@@ -8777,6 +8803,8 @@ impl<'a, 'p> Context<'a, 'p> {
         }
         self.code.indexed(0xc1, self.pool.class(&class), 0);
         let no = self.code.jump(0x99, -1);
+        // javac 21 compares a local variable's type before erasure, with all its bounds.
+        let unerased = self.classes.compiler_level < 22 && (source.is_some() || captured);
         let tested = match source {
             Some((slot, source)) => {
                 self.code.load(slot, &source)?;
@@ -8788,10 +8816,13 @@ impl<'a, 'p> Context<'a, 'p> {
                 self.type_test_source.take()
             }
         };
-        // Gen drops TransPatterns' cast where the tested type is already a subtype.
-        if !tested.is_some_and(|from| {
-            from.class_name().is_some() && self.needless_checkcast(&from, ty).unwrap_or(false)
-        }) {
+        // TransPatterns tests null as an Object and casts only where the type is not a subtype.
+        let from = match tested {
+            Some(Type::Null) | None => Type::Object("java/lang/Object".into()),
+            Some(from) if unerased => from,
+            Some(from) => from.erased(),
+        };
+        if !types::assignable(self.classes, &from, &ty.erased()).unwrap_or(false) {
             self.checkcast(ty)?;
         }
         self.store_binding(local, ty)?;
@@ -9356,7 +9387,7 @@ impl<'a, 'p> Context<'a, 'p> {
             self.code.append_above(&left, code)?;
             return Ok((left, right));
         }
-        if !rhs.contains_switch() {
+        if self.speculative() || !rhs.contains_switch() {
             let outer = std::mem::take(&mut self.code);
             // Record accessors in the operand join the enclosing handler.
             self.code.record_accessors = outer.record_accessors.as_ref().map(|_| Vec::new());
@@ -9735,6 +9766,8 @@ pub fn synthetic_conflict(
 struct BranchParameters {
     params: Vec<Type>,
     captured: Vec<infer::CapturedCall>,
+    /// Arguments whose own captures the enclosing inference did not see.
+    uncaptured: Vec<usize>,
     selected: Option<usize>,
     /// The selected method packs trailing arguments into a varargs array.
     expand: bool,

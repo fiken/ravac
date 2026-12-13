@@ -1035,8 +1035,14 @@ fn main() -> ExitCode {
     console::phase("start");
     let compiler = thread::Builder::new().name("main".into()).stack_size(STACK);
     match compiler.spawn(compile_and_exit) {
-        Ok(compiler) => compiler.join().unwrap_or(ExitCode::from(101)),
-        Err(_) => compile_and_exit(),
+        Ok(compiler) => {
+            parallel::allow_fork();
+            compiler.join().unwrap_or(ExitCode::from(101))
+        }
+        Err(_) => {
+            parallel::allow_fork();
+            compile_and_exit()
+        }
     }
 }
 

@@ -377,6 +377,7 @@ impl Context<'_, '_> {
         lint: bool,
         missing: Option<&std::cell::Cell<Option<*const Field>>>,
     ) -> Result<Option<Constant>> {
+        let effects = std::cell::Cell::new(0);
         let field = |expr: &Expr| {
             let search = match expr {
                 Expr::Name(n, _) if self.initializing.as_ref() == Some(n) => return Ok(None),
@@ -424,6 +425,9 @@ impl Context<'_, '_> {
                     if matches!(expr, Expr::Name(_, _)) {
                         return Ok(None);
                     }
+                    if self.classes.warn_forward_reference {
+                        effects.set(effects.get() + 1);
+                    }
                     self.warn_initializer_read(kind, field, expr.member_offset());
                 }
                 if field.flags & PRIVATE != 0 {
@@ -434,15 +438,18 @@ impl Context<'_, '_> {
                 Ok(None)
             }
         };
-        if lint {
-            constant::evaluate_with_casts(expr, &field, &|target, value, site| {
-                if let Ok(source) = self.type_probe(&mut Pool::default()).expr(value) {
-                    self.redundant_cast(&source, target, site);
-                }
-            })
-        } else {
-            constant::evaluate(expr, &field)
+        let cast = |target: &Type, value: &Expr, site| {
+            if self.classes.lint_cast {
+                effects.set(effects.get() + 1);
+            }
+            if lint && let Ok(source) = self.type_probe(&mut Pool::default()).expr(value) {
+                self.redundant_cast(&source, target, site);
+            }
+        };
+        if missing.is_some() || expr.nested_operation_site().is_none() {
+            return constant::evaluate_with_casts(expr, &field, &cast);
         }
+        self.folded(expr, self.constant_scope(), &effects, &field, &cast)
     }
 
     pub(super) fn emit_string(&mut self, text: &str) {
@@ -682,7 +689,9 @@ impl Context<'_, '_> {
         site: OperatorSite,
         out: &mut Vec<(&'e Expr, OperatorSite)>,
     ) -> Result<()> {
-        if let Expr::Binary(left, BinaryOp::Add, right, inner) = expr
+        // A probe needs only the operand's type, which it types as a whole.
+        if !self.speculative()
+            && let Expr::Binary(left, BinaryOp::Add, right, inner) = expr
             && self.constant(expr)?.is_none()
             && self.type_probe(&mut Pool::default()).expr(expr).ok()
                 == Some(Type::Object(STRING.into()))
