@@ -1483,7 +1483,12 @@ impl<'c, 'p> Relations<'c, 'p> {
             }
             break;
         }
-        self.subtype_unchecked(a, b, true)
+        // javac passes no warner along for a reifiable target.
+        let silent = usize::from(self.reifiable(s));
+        self.silent += silent;
+        let result = self.subtype_unchecked(a, b, true);
+        self.silent -= silent;
+        result
     }
 
     fn unbounded(&mut self, t: Id) -> bool {

@@ -1076,6 +1076,7 @@ fn cyclic_variables_have_erroneous_bounds() {
     assert_eq!(diagnostics.matches("compiler.err.cyclic.inheritance").count(), 2);
 }
 
+#[test]
 fn downcasts_and_case_labels_project_the_captured_source_like_javac() {
     compare_diagnostics(
         "captured-downcast-projection",
@@ -1107,5 +1108,37 @@ class F {
 }
 "#)],
         &["-Xlint:-unchecked"],
+    );
+}
+
+#[test]
+fn casts_below_raw_supertypes_warn_only_for_unreifiable_targets() {
+    compare_diagnostics(
+        "raw-supertype-casts",
+        &[("M.java", r#"class M {
+    interface P<A, B> {}
+    static class RawP<T> implements P {}
+    static class RawQ<T, U extends P> extends RawP {}
+    interface I<A> {}
+    static class G<T> {}
+    static class RG<T> extends G implements I<T> {}
+    static final class FR<T> implements P {}
+    record R<T>(T t) implements P {}
+    boolean a(P<Integer, String> a) { return a instanceof RawP<?>; }
+    boolean b(P<Integer, String> a) { return a instanceof RawP; }
+    boolean c(P<Integer, String> a) { return a instanceof RawP<?> x; }
+    boolean d(P<?, ? extends Number> a) { return a instanceof RawQ<?, ?> x; }
+    boolean e(G<String> a) { return a instanceof RG<?> x; }
+    boolean f(P<Integer, String> a) { return a instanceof FR<?>; }
+    boolean g(P<Integer, String> a) { return a instanceof R<?>(var x); }
+    int h(P<Integer, String> a) { return switch (a) { case R<?> r -> 1; case RawP<?> r -> 2; default -> 3; }; }
+    Object i(P<Integer, String> a) { return (RawP<?>) a; }
+    Object j(P<Integer, String> a) { return (RawP<String>) a; }
+    P<Integer, String> k(RawP<?> a) { return (P<Integer, String>) a; }
+    boolean l(P<Integer, String>[] a) { return a instanceof RawP<?>[]; }
+    <T extends P<Integer, String>> boolean m(T a) { return a instanceof RawP<?>; }
+}
+"#)],
+        &["-Xlint:unchecked"],
     );
 }
