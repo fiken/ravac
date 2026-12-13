@@ -450,6 +450,9 @@ impl Code {
         self.fixed.retain(|&pc| pc <= start);
         self.resolved.retain(|&pc| pc < start);
         self.blanks.entries.retain(|&(pc, _)| pc <= start);
+        if let Some(accessors) = &mut self.record_accessors {
+            accessors.retain(|&(_, to)| to <= start);
+        }
         self.dead_jumps.retain(|&pc| pc < start);
         let displaced = self.landing.0 > start;
         for landing in [&mut self.landing, &mut self.previous_landing] {

@@ -714,6 +714,31 @@ fn merged_record_cases_compile_under_held_operands() {
 }
 
 #[test]
+fn decided_conditions_drop_their_record_accessors() {
+    let src = r#"package demo;
+        public class Main {
+            record Box(int v, long w) {}
+            record Pair(Object a, Object b) {}
+            static int decided(Object o) {
+                int h = 0;
+                if (1 < 2 || !(o instanceof Pair(Box(int x, long y), String s))) h++;
+                if (o instanceof Box(int v, long w)) h += v;
+                return h;
+            }
+            static int skipped(Object o) {
+                int h = o.hashCode() & 1;
+                for (; false && o instanceof Pair(Box(int x, long y), String s); ) h += x;
+                return h;
+            }
+            public static void main(String[] args) {
+                Object box = new Box(3, 4);
+                System.out.println(decided(new Pair(box, "s")) + " " + decided(box) + " " + skipped(box));
+            }
+        }"#;
+    compare_program("pattern-decided-condition", src);
+}
+
+#[test]
 fn binding_clashes_and_modifiers_report_like_javac() {
     for (body, flags) in [
         (
