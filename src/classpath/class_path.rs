@@ -88,8 +88,10 @@ impl Opening {
 pub(super) const PROCESSOR: &str = "META-INF/services/javax.annotation.processing.Processor";
 
 impl ClassPath {
+    /// Whether javac runs processors it finds here. It does not once an archive is unreadable.
     pub fn has_processor(&self) -> bool {
-        self.files.iter().any(|(path, found)| {
+        let readable = self.files.keys().all(|path| self.files.error(path).is_none());
+        readable && self.files.iter().any(|(path, found)| {
             (found.directory && path.join(PROCESSOR).is_file())
                 || found.archive.as_ref().is_some_and(|a| a.processor)
         })

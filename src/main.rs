@@ -315,7 +315,8 @@ fn run() -> Result<ExitCode> {
     // Reading the class path before these messages matters only if javac stops there, or if the
     // processors would read it again.
     let early = misplaced.is_some()
-        || class_path_pos.is_some() && (resolved.is_err() || processing.enabled());
+        || class_path_pos.is_some()
+            && (resolved.is_err() || processing.enabled() || processing.discover(latest));
     let target = resolved.as_ref().map_or(latest, |versions| versions.target);
     let opened = if early {
         option_errors(&paths, target, &lint)

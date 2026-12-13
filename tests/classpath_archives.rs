@@ -702,3 +702,52 @@ fn class_path_manifests_are_read_as_javac_reads_them() {
     assert!(output.ends_with("2 errors\n"), "{output}");
     compare_with("environment-unused", Some("no-space.jar"), &["-cp", "dep.jar", "Main.java"], 0);
 }
+
+/// Before JDK 23 javac runs processors it finds on the class path, but not if the class path has an
+/// unreadable archive.
+#[test]
+fn a_broken_archive_precedes_discovered_processors() {
+    let w = Workspace::new("classpath-broken-processor");
+    fs::write(
+        w.0.join("P.java"),
+        r#"import java.util.*; import javax.annotation.processing.*; import javax.lang.model.element.*;
+@SupportedAnnotationTypes("*") public class P extends AbstractProcessor {
+    public boolean process(Set<? extends TypeElement> types, RoundEnvironment round) {
+        if (!round.processingOver()) System.err.println("processor ran");
+        return false;
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(w.0.join("Main.java"), "class Main {}").unwrap();
+    success(jdk("javac").current_dir(&w.0).args(["--release", "17", "-proc:none", "-d", "classes", "P.java"]));
+    let processor = [
+        stored("META-INF/services/javax.annotation.processing.Processor", b"P\n"),
+        stored("P.class", &fs::read(w.0.join("classes/P.class")).unwrap()),
+    ];
+    fs::write(w.0.join("processor.jar"), hand_written(&processor)).unwrap();
+    fs::write(w.0.join("broken.jar"), "not an archive").unwrap();
+    for (variable, paths) in [
+        (false, "processor.jar:broken.jar"),
+        (false, "broken.jar:processor.jar"),
+        (true, "processor.jar:broken.jar"),
+        (true, "broken.jar:processor.jar"),
+    ] {
+        let compile = |mut compiler: std::process::Command| {
+            compiler.current_dir(&w.0);
+            match variable {
+                true => compiler.env("CLASSPATH", paths),
+                false => compiler.args(["-cp", paths]),
+            };
+            // The option drops javac's note about the discovered processors.
+            let out = compiler
+                .args(["-Xlint:-options", "-d", "out", "Main.java"])
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8(out.stderr).unwrap())
+        };
+        let ours = compile(ravac());
+        assert_eq!(ours, compile(jdk("javac")), "{variable} {paths}");
+        assert!(ours.1.starts_with("error: error reading broken.jar; "), "{}", ours.1);
+    }
+}
