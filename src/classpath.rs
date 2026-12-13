@@ -1488,6 +1488,7 @@ pub struct Classes<'a> {
     pub relaxed_constructors: RefCell<crate::hash::HashSet<(String, String)>>,
     /// Access methods first used in each class's lambda bodies, by lambda.
     pub lambda_accesses: RefCell<HashMap<String, Vec<Vec<(String, String, usize)>>>>,
+    /// Each local or anonymous class with its member classes, which compile with it, itself last.
     pub local_groups: HashMap<&'a str, Vec<&'a Class>>,
     pub local_hosts: HashMap<&'a str, &'a str>,
     pub local_outputs: RefCell<HashMap<String, crate::compile::ClassOutput>>,
@@ -2307,10 +2308,10 @@ impl<'a> Classes<'a> {
         }
         if units
             .iter()
-            .any(|c| c.local.is_some() && c.flags & STATIC == 0)
+            .any(|c| c.anonymous.is_some() || c.local.is_some() && c.flags & STATIC == 0)
         {
             for c in units.iter().rev() {
-                let host = if c.local.is_some() && c.flags & STATIC == 0 {
+                let host = if c.anonymous.is_some() || c.local.is_some() && c.flags & STATIC == 0 {
                     Some(c.name.as_str())
                 } else {
                     c.enclosing
@@ -2319,9 +2320,7 @@ impl<'a> Classes<'a> {
                 };
                 if let Some(host) = host {
                     self.local_hosts.insert(c.name.as_str(), host);
-                    if c.anonymous.is_none() {
-                        self.local_groups.entry(host).or_default().push(c);
-                    }
+                    self.local_groups.entry(host).or_default().push(c);
                 }
             }
             for members in self.local_groups.values_mut() {
@@ -3610,6 +3609,7 @@ fn decode(
         protected_calls: Default::default(),
         local: None,
         copied_captures: Default::default(),
+        free_variable_order: Default::default(),
         anonymous: None,
         components: None,
         member_name: None,

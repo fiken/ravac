@@ -61,6 +61,10 @@ pub struct Anonymous {
     pub super_constructor: std::cell::OnceCell<SuperConstructor>,
     pub enclosing_method: Option<(String, String)>,
     pub in_lambda: bool,
+    /// Whether the class was compiled where it is created, with its member classes.
+    pub compiled: std::cell::Cell<bool>,
+    /// The variables in scope where creating the class failed, for its member classes.
+    pub failed_bindings: std::cell::Cell<Option<Vec<Capture>>>,
     /// Annotations on the superclass's leaf type. javac places them on the enclosing method's `new`
     /// instruction with the anonymous class's inner-type path.
     pub new_annotations: Vec<Annotation>,
@@ -107,10 +111,64 @@ pub struct Capture {
     pub readonly: bool,
     pub reads: std::cell::RefCell<crate::diagnostics::CaptureSites>,
     pub writes: std::cell::RefCell<crate::diagnostics::CaptureSites>,
-    pub uninitialized: std::cell::RefCell<Vec<usize>>,
+    pub uninitialized: std::cell::RefCell<Vec<UninitializedUse>>,
+    /// The variable's name, or `variable` if the name means another variable in the class.
     pub local: String,
+    /// The variable's name and the class whose method declares it, `name@Class`.
+    pub variable: String,
     pub field: Field,
     pub used: std::cell::Cell<bool>,
+}
+
+/// A read of a captured variable before its assignment.
+#[derive(Clone)]
+pub struct UninitializedUse {
+    pub offset: usize,
+    /// The class containing it.
+    pub class: String,
+    /// Whether it is in a field initializer or initializer block.
+    pub initializer: bool,
+}
+
+impl Capture {
+    /// A capture of the same variable in an inner class.
+    pub fn inner(&self) -> Self {
+        Self {
+            erroneous: self.erroneous,
+            resource_use: self.resource_use.clone(),
+            initially_unassigned: self.initially_unassigned,
+            readonly: self.readonly,
+            reads: Default::default(),
+            writes: Default::default(),
+            uninitialized: Default::default(),
+            local: self.local.clone(),
+            variable: self.variable.clone(),
+            field: Field {
+                offset: None,
+                binary_signature: None,
+                initializer: None,
+                annotations: Default::default(),
+                deprecated: false,
+                constant: self.field.constant.clone(),
+                name: self.field.name.clone(),
+                ty: self.field.ty.clone(),
+                flags: self.field.flags,
+            },
+            used: Default::default(),
+        }
+    }
+
+    /// Adds the uses of the variable in an inner class.
+    pub fn add_uses(&self, inner: &Capture) {
+        let mut reads = self.reads.borrow_mut();
+        reads.extend(inner.reads.borrow().iter().copied());
+        reads.sort_by_key(|(offset, _)| *offset);
+        let mut writes = self.writes.borrow_mut();
+        writes.extend(inner.writes.borrow().iter().copied());
+        writes.sort_by_key(|(offset, _)| *offset);
+        let mut uninitialized = self.uninitialized.borrow_mut();
+        uninitialized.extend(inner.uninitialized.borrow().iter().cloned());
+    }
 }
 
 pub enum LocalNameConflict {
@@ -295,6 +353,9 @@ pub struct Class {
     /// Like javac's `Lower.ownerToCopyFreeVarsFrom`, a member class that extends its enclosing
     /// local class copies that class's captured variables.
     pub copied_captures: std::cell::OnceCell<Vec<Capture>>,
+    /// The classes in a local or anonymous class whose members copy captures, in the order javac
+    /// 25's `Lower` finds their free variables.
+    pub free_variable_order: std::cell::OnceCell<indexmap::IndexSet<String>>,
     pub sealing: Sealing,
     pub anonymous: Option<Box<Anonymous>>,
     pub components: Option<Vec<RecordComponent>>,
@@ -588,6 +649,14 @@ impl Class {
         desc
     }
 
+    /// The variables a local or anonymous class can capture, with their uses.
+    pub fn bindings(&self) -> Option<&Vec<Capture>> {
+        match &self.anonymous {
+            Some(anonymous) => anonymous.bindings.get(),
+            None => self.local.as_ref()?.bindings.get(),
+        }
+    }
+
     /// Captured variables that become `val$x` fields and extra constructor parameters.
     pub fn local_captures(&self) -> impl DoubleEndedIterator<Item = &Capture> {
         self.local
@@ -648,6 +717,7 @@ impl Class {
             protected_calls: Default::default(),
             local: None,
             copied_captures: Default::default(),
+            free_variable_order: Default::default(),
             sealing: Sealing::Open,
             anonymous: None,
             components: None,
