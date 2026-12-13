@@ -8,7 +8,7 @@ use std::{borrow::Cow, collections::HashMap, fs::File, hash::Hasher, io, path::P
 // JAR with `java.util.zip.ZipFile` for its manifest and reads classes through zipfs
 // (`jdk.nio.zipfs.ZipFileSystem`). Both walk the central directory by its size, ignore unknown extra
 // fields and CRC-32 values, and reject the archive for one encrypted or oddly compressed entry.
-// Where JDK 21 updates differ, the more tolerant one applies. The compact directory stores names in
+// JDK 21 means its later updates, which accept more than 21 GA. The compact directory stores names in
 // one string and uses an open-addressed hash table. Positioned reads allow sharing across threads
 // and forked children.
 //
@@ -22,6 +22,8 @@ const CHUNK: usize = 1 << 16;
 const IO: &str = "i/o error";
 /// Marks a value stored in the zip64 extra field.
 const MAGIC: u64 = 0xffff_ffff;
+/// Largest manifest `JarFile` reads.
+const MANIFEST: usize = 16_000_000;
 
 /// Feature version of the JDK whose zip readers apply.
 static JDK: AtomicU8 = AtomicU8::new(u8::MAX);
@@ -59,6 +61,9 @@ pub(super) struct Archive {
     pub(super) processor: bool,
     multi_release: bool,
     pub(super) class_path: Option<String>,
+    /// Why zipfs rejects an archive that `ZipFile` reads. javac fails on it only after every class
+    /// path archive has passed `ZipFile`.
+    pub(super) unusable: Option<String>,
     directory: OnceLock<Directory>,
 }
 
@@ -206,10 +211,11 @@ struct End {
     length: u64,
     /// Position of the first local header, nonzero after a prefix.
     shift: u64,
+    /// Whether the end record's comment ends the file, which zipfs requires.
+    exact: bool,
 }
 
-/// End record as `ZipFile.Source.findEND` and `initCEN` accept it. Like zipfs, requires its comment
-/// to end the file.
+/// End record as `ZipFile.Source.findEND` and `initCEN` accept it.
 fn find_end(file: &File, length: u64) -> Result<End> {
     if length == 0 {
         return Err("zip file is empty".into());
@@ -218,14 +224,32 @@ fn find_end(file: &File, length: u64) -> Result<End> {
     let floor = length.saturating_sub(END as u64 + 0xffff);
     let mut candidates = Backward::new(file, length, floor);
     let mut eocd = [0; END];
-    let mut position = loop {
+    let signed = |position: u64, signature: &[u8; 4]| {
+        let mut found = [0; 4];
+        read_exact_at(file, &mut found, position).is_ok() && found == *signature
+    };
+    let (mut position, exact) = loop {
         let Some(position) = candidates.next(b"PK\x05\x06").map_err(|_| IO)? else {
             return Err("zip END header not found".into());
         };
-        if candidates.peek(position, &mut eocd)
-            && position + END as u64 + u64::from(u16_at(&eocd, 20)) == length
+        if !candidates.peek(position, &mut eocd) {
+            continue;
+        }
+        let after = position + END as u64 + u64::from(u16_at(&eocd, 20));
+        if after == length {
+            break (position, true);
+        }
+        // Otherwise the directory and the first entry must be where the record says.
+        let directory = position.checked_sub(u64::from(u32_at(&eocd, 12)));
+        let first = directory.and_then(|at| at.checked_sub(u64::from(u32_at(&eocd, 16))));
+        if let (Some(directory), Some(first)) = (directory, first)
+            && signed(directory, b"PK\x01\x02")
+            && signed(first, b"PK\x03\x04")
         {
-            break position;
+            if after > length {
+                return Err("java.io.EOFException".into());
+            }
+            break (position, false);
         }
     };
     // Entry count, directory size and directory offset.
@@ -250,13 +274,25 @@ fn find_end(file: &File, length: u64) -> Result<End> {
     }
     let [count, size, offset] = fields;
     if position == 0 {
-        return Ok(End::default());
+        return Ok(End {
+            exact,
+            ..End::default()
+        });
+    }
+    // A zip64 size the JDK reads as negative.
+    if size > i64::MAX as u64 {
+        return Err(if strict() {
+            "invalid END header (total entries count too large)".into()
+        } else {
+            invalid("bad header size")
+        });
     }
     if size > position {
         return Err("invalid END header (bad central directory size)".into());
     }
     let directory = position - size;
-    if offset > directory {
+    // The JDK subtracts a negative zip64 offset.
+    if offset > directory && offset <= i64::MAX as u64 {
         return Err("invalid END header (bad central directory offset)".into());
     }
     if strict() && count > size / CENTRAL as u64 {
@@ -265,7 +301,8 @@ fn find_end(file: &File, length: u64) -> Result<End> {
     Ok(End {
         directory,
         length: size,
-        shift: directory - offset,
+        shift: directory.wrapping_sub(offset),
+        exact,
     })
 }
 
@@ -354,12 +391,22 @@ impl<'a> Entry<'a> {
         let mut end = at + CENTRAL;
         let [name, extra, comment] =
             [28, 30, 32].map(|i| take(bytes, &mut end, usize::from(u16_at(fixed, i))));
-        let (name, extra, comment) = (
-            name.ok_or_else(size)?,
-            extra.ok_or_else(size)?,
-            comment.ok_or_else(size)?,
-        );
-        if strict() && end - at > 0xffff {
+        let strict = strict();
+        if strict && (extra.is_none() || comment.is_none()) {
+            return Err(size());
+        }
+        // JDK 21 checks each part when it reaches it, with the end record after the directory.
+        let name = name.ok_or_else(size)?;
+        let extra = extra.ok_or_else(|| {
+            String::from("Invalid CEN header (extra data field size too long)")
+        })?;
+        let past = (end + usize::from(u16_at(fixed, 32))).saturating_sub(bytes.len());
+        let comment = match comment {
+            Some(comment) => comment,
+            None if past <= END && std::str::from_utf8(name).is_ok() => return Err(size()),
+            None => return Err(invalid("bad entry name or comment")),
+        };
+        if strict && end - at > 0xffff {
             return Err(size());
         }
         let mut entry = Entry {
@@ -375,7 +422,7 @@ impl<'a> Entry<'a> {
         let disk = u16_at(fixed, 34);
         if !extra.is_empty() {
             entry.extra(extra, disk, position)?;
-        } else if strict()
+        } else if strict
             && (disk == u16::MAX || [entry.size, entry.compressed, entry.header].contains(&MAGIC))
         {
             return Err("Invalid CEN header (invalid zip64 extra len size)".into());
@@ -406,26 +453,22 @@ impl<'a> Entry<'a> {
     fn extra(&mut self, extra: &[u8], disk: u16, position: u64) -> Result<()> {
         let strict = strict();
         let size = || String::from("Invalid CEN header (invalid zip64 extra data field size)");
+        // Every zip64 block is checked against the header. The first one supplies the values.
+        let magic = [self.size, self.compressed, self.header].map(|value| value == MAGIC);
+        let wide = magic.iter().filter(|magic| **magic).count();
+        let mut first = true;
         let mut at = 0;
         while at + 4 <= extra.len() {
             let (tag, len) = (u16_at(extra, at), usize::from(u16_at(extra, at + 2)));
             at += 4;
             let Some(data) = take(extra, &mut at, len) else {
-                if strict {
-                    return Err(format!(
-                        "Invalid CEN header (invalid extra data field size for tag: 0x{tag:04x} at {position})"
-                    ));
-                }
-                // JDK 21 lets a field end two bytes late.
-                if at + len > extra.len() + 2 {
-                    return Err(size());
-                }
-                break;
+                return Err(format!(
+                    "Invalid CEN header (invalid extra data field size for tag: 0x{tag:04x} at {position})"
+                ));
             };
             match tag {
                 0x0001 => {
                     let stored = [&mut self.size, &mut self.compressed, &mut self.header];
-                    let wide = stored.iter().filter(|value| ***value == MAGIC).count();
                     let valid = if strict {
                         len == 8 * wide + if disk == u16::MAX { 4 } else { 0 }
                     } else {
@@ -436,17 +479,18 @@ impl<'a> Entry<'a> {
                     }
                     let mut values = data.chunks_exact(8).map(|value| u64_at(value, 0));
                     let offset = if strict { "LOC OFFSET" } else { "LOC offset" };
-                    for (value, what) in stored.into_iter().zip(["size", "compressed size", offset])
-                    {
-                        if *value == MAGIC
-                            && let Some(wide) = values.next()
-                        {
+                    let names = ["size", "compressed size", offset];
+                    for ((value, magic), what) in stored.into_iter().zip(magic).zip(names) {
+                        if magic && let Some(wide) = values.next() {
                             if wide > i64::MAX as u64 {
                                 return Err(format!("Invalid zip64 extra block {what} value"));
                             }
-                            *value = wide;
+                            if first {
+                                *value = wide;
+                            }
                         }
                     }
+                    first = false;
                 }
                 // Extended timestamp: flags, then the modification time if bit 0 is set.
                 0x5455 if len >= 5 && (data[0] & 1 != 0 || len == 5) => {
@@ -479,6 +523,8 @@ struct Summary {
     /// Whether the archive contains entries under `META-INF/versions/`.
     any_versioned: bool,
     manifest: Option<(Member, usize)>,
+    /// Why zipfs rejects the directory.
+    unusable: Option<String>,
 }
 
 fn versioned(path: &str, target: u8) -> Option<(i32, &str)> {
@@ -579,7 +625,11 @@ impl<'a> Central<'a> {
 
 impl Archive {
     pub(super) fn open(path: &Path, target: u8) -> Result<Self> {
-        Self::open_with(path, target, false)
+        let archive = Self::open_with(path, target, false)?;
+        match archive.unusable {
+            Some(error) => Err(error),
+            None => Ok(archive),
+        }
     }
 
     /// Also reads the manifest's `Class-Path`.
@@ -588,7 +638,12 @@ impl Archive {
     }
 
     fn open_with(path: &Path, target: u8, class_path: bool) -> Result<Self> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
+        // Worded like `java.io.FileNotFoundException`.
+        let file = File::open(path).map_err(|e| {
+            let text = e.to_string();
+            let reason = text.split(" (os error").next().unwrap_or_default();
+            format!("{} ({reason})", path.display())
+        })?;
         let length = file.metadata().map_err(|_| IO)?.len();
         let found = find_end(&file, length)?;
         let (summary, _) = Self::scan(&file, &found, target, false)?;
@@ -599,7 +654,9 @@ impl Archive {
             processor,
             any_versioned,
             manifest,
+            unusable,
         } = summary;
+        let end = (!found.exact).then(|| "zip END header not found".to_owned());
         let mut archive = Self {
             file,
             length,
@@ -610,6 +667,7 @@ impl Archive {
             processor,
             multi_release: false,
             class_path: None,
+            unusable: end.or(unusable),
             directory: OnceLock::new(),
         };
         // Without a class path, the manifest matters only if the archive contains versioned
@@ -618,16 +676,28 @@ impl Archive {
         if (class_path || versions)
             && let Some((member, name)) = manifest
         {
+            let size = member.size as usize;
+            if class_path && size > MANIFEST {
+                return Err(format!(
+                    "Unsupported size: {size} for JarEntry META-INF/MANIFEST.MF. Allowed max size: \
+                     {MANIFEST} bytes. You can use the jdk.jar.maxSignatureFileSize system property \
+                     to increase the default value."
+                ));
+            }
             let bytes = archive
                 .read_member(&member, name, class_path)
                 .map_err(message)?;
             if class_path {
-                // `JarFile` reads as many bytes as the directory says.
-                let size = member.size as usize;
-                let bytes = bytes
-                    .get(..size)
-                    .ok_or_else(|| format!("Expected:{size}, read:{}", bytes.len()))?;
-                archive.class_path = manifest_attribute(bytes, b"Class-Path: ");
+                // `JarFile` trusts the directory's size only when it is small.
+                let read = if size <= 0xffff {
+                    bytes.len().min(size)
+                } else {
+                    bytes.len()
+                };
+                if read != size {
+                    return Err(format!("Expected:{size}, read:{read}"));
+                }
+                archive.class_path = manifest_attribute(&bytes[..read], b"Class-Path: ");
             }
             if versions
                 && manifest_attribute(&bytes, b"Multi-Release: ")
@@ -706,7 +776,7 @@ impl Archive {
             let member = Member {
                 name: 0,
                 size: u32::try_from(entry.size).unwrap_or(u32::MAX),
-                header: entry.header + end.shift,
+                header: entry.header.wrapping_add(end.shift),
                 compressed: entry.compressed,
                 central: central.base + at as u64,
                 deflated: entry.deflated,
@@ -758,9 +828,7 @@ impl Archive {
                 }
             }
         }
-        if let Some(error) = dots {
-            return Err(error);
-        }
+        summary.unusable = dots;
         match &directory {
             Some(directory) => drop(u32::try_from(directory.names.len()).map_err(|_| IO)?),
             // Names must fit in `u32`. Let the table count only distinct names.
@@ -980,7 +1048,7 @@ fn manifest_attribute(mut input: &[u8], key: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Archive, inspect, manifest_attribute, normalized};
+    use super::{Archive, CENTRAL, Entry, inspect, manifest_attribute, normalized};
     use std::collections::BTreeSet;
     use std::io::{Cursor, Read, Write};
     use std::path::{Path, PathBuf};
@@ -1208,7 +1276,31 @@ mod tests {
         );
         let unflagged = open("unflagged.jar", &patched(&good, "p/Café.class", 8, 0)).unwrap();
         assert_eq!(unflagged.index_for_name("p/Café.class"), Some(4));
+        // `ZipFile` reads an archive with trailing bytes. Only zipfs rejects it.
+        let trailing = Archive::open_class_path(&dir.join("trailing.jar"), 0).unwrap();
+        assert_eq!(trailing.unusable.as_deref(), Some("zip END header not found"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn zip64_blocks_are_checked_against_the_header() {
+        let size = |extra: &[u8]| {
+            let mut bytes = b"PK\x01\x02".to_vec();
+            bytes.resize(CENTRAL, 0);
+            bytes[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+            bytes[28] = 1;
+            bytes[30] = extra.len() as u8;
+            bytes.push(b'a');
+            bytes.extend(extra);
+            Entry::parse(&bytes, 0, 0).map(|entry| entry.size)
+        };
+        let block = |value: u64| [&[1, 0, 8, 0][..], &value.to_le_bytes()].concat();
+        // A repeated block is valid. The first one counts.
+        assert_eq!(size(&[block(5), block(7)].concat()), Ok(5));
+        let error = "Invalid CEN header (invalid zip64 extra data field size)";
+        assert_eq!(size(&[block(5), vec![1, 0, 0, 0]].concat()).unwrap_err(), error);
+        let error = "Invalid CEN header (invalid extra data field size for tag: 0x1234 at 0)";
+        assert_eq!(size(&[0x34, 0x12, 3, 0, 0, 0]).unwrap_err(), error);
     }
 
     #[test]

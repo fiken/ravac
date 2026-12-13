@@ -35,7 +35,11 @@ pub(super) fn locate(paths: &[PathBuf], release: u8) -> Result<Vec<(Descriptor, 
 }
 
 fn module(path: &Path, release: u8) -> Result<Option<(Descriptor, Entry)>> {
-    let located = |e: String| format!("{}: {e}", path.display());
+    // An archive that does not open already names its path.
+    let located = |e: String| match e.starts_with("error reading ") {
+        true => e,
+        false => format!("{}: {e}", path.display()),
+    };
     let archive = path
         .extension()
         .is_some_and(|ext| ext == "jar" || ext == "jmod");

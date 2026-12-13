@@ -491,3 +491,118 @@ fn hand_written_archives_are_accepted_and_rejected_like_javac() {
         );
     }
 }
+
+/// Which class path archives javac reports, in which words, how often and with which exit code.
+#[test]
+fn broken_class_path_archives_are_reported_like_javac() {
+    let w = Workspace::new("classpath-reported");
+    fs::write(w.0.join("Main.java"), "class Main {}").unwrap();
+    fs::create_dir(w.0.join("m")).unwrap();
+    fs::write(w.0.join("m/module-info.java"), "module m {}").unwrap();
+    let resource = stored("res/x.txt", b"hello");
+    let field = |tag: u16, data: &[u8]| {
+        let mut extra = tag.to_le_bytes().to_vec();
+        extra.extend((data.len() as u16).to_le_bytes());
+        extra.extend(data);
+        extra
+    };
+    let zip64 = |blocks: &[&[u8]]| {
+        hand_written(&[Member {
+            size: u32::MAX,
+            extra: blocks.iter().flat_map(|data| field(1, data)).collect(),
+            ..resource.clone()
+        }])
+    };
+    // Sets a length in the central header of the entry at `index`.
+    let lengthened = |index: usize, at: usize, length: u16| {
+        let mut bytes = hand_written(&[resource.clone(), stored("res/y.txt", b"")]);
+        let headers = bytes.windows(4).enumerate();
+        let header = headers.filter(|(_, w)| **w == *b"PK\x01\x02").nth(index);
+        let at = header.unwrap().0 + at;
+        bytes[at..at + 2].copy_from_slice(&length.to_le_bytes());
+        bytes
+    };
+    let five = 5u64.to_le_bytes();
+    let mut end_comment = hand_written(&[resource.clone()]);
+    let comment = end_comment.len() - 2;
+    end_comment[comment] = 30;
+    end_comment.extend(b"a comment");
+    let mut trailing = hand_written(&[resource.clone()]);
+    trailing.push(0);
+    let mut manifest = b"Manifest-Version: 1.0\r\n".to_vec();
+    (0..1100).for_each(|i| manifest.extend(format!("X-{i:04}: {:50}\r\n", "v").bytes()));
+    let manifest = Member {
+        size: 66000,
+        ..stored("META-INF/MANIFEST.MF", &manifest)
+    };
+    let encrypted = Member {
+        flags: 1,
+        ..resource.clone()
+    };
+    for (jar, bytes) in [
+        ("zip64-twice.jar", zip64(&[&five, &five])),
+        ("zip64-empty.jar", zip64(&[&five, &[]])),
+        ("comment-length.jar", lengthened(1, 32, 4000)),
+        ("extra-length.jar", lengthened(0, 30, 4000)),
+        ("end-comment.jar", end_comment),
+        ("manifest-size.jar", hand_written(&[manifest])),
+        ("encrypted.jar", hand_written(&[encrypted])),
+        ("unreadable.jar", hand_written(&[resource.clone()])),
+        ("trailing.jar", trailing),
+        ("empty.jar", vec![]),
+        // An extra field that ends one byte after the extra data.
+        (
+            "overrun.jar",
+            hand_written(&[Member {
+                extra: field(0x1234, b"abc")[..6].to_vec(),
+                ..resource.clone()
+            }]),
+        ),
+    ] {
+        fs::write(w.0.join(jar), bytes).unwrap();
+    }
+    let none = std::os::unix::fs::PermissionsExt::from_mode(0);
+    fs::set_permissions(w.0.join("unreadable.jar"), none).unwrap();
+    let compile = |mut compiler: std::process::Command, args: &[&str], class_path: Option<&str>| {
+        compiler.current_dir(&w.0).env_remove("CLASSPATH");
+        if let Some(class_path) = class_path {
+            compiler.env("CLASSPATH", class_path);
+        }
+        let out = compiler.args(["-d", "out"]).args(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stderr).unwrap())
+    };
+    let limited = "missing.jar:encrypted.jar:absent.jar:empty.jar";
+    let cases: [(&[&str], Option<&str>, Option<i32>, usize); 16] = [
+        (&["-cp", "zip64-twice.jar", "Main.java"], None, Some(0), 0),
+        (&["-cp", "zip64-empty.jar", "Main.java"], None, Some(2), 1),
+        (&["-cp", "comment-length.jar", "Main.java"], None, Some(2), 1),
+        (&["-cp", "extra-length.jar", "Main.java"], None, Some(2), 1),
+        (&["-cp", "end-comment.jar", "Main.java"], None, Some(2), 1),
+        (&["-cp", "manifest-size.jar", "Main.java"], None, Some(2), 1),
+        (&["-cp", "unreadable.jar", "Main.java"], None, Some(2), 1),
+        // A repeated archive is read once.
+        (&["-cp", "encrypted.jar:./encrypted.jar", "Main.java"], None, Some(2), 1),
+        // An archive only zipfs rejects is not reported next to one `ZipFile` rejects.
+        (&["-cp", "trailing.jar:encrypted.jar", "Main.java"], None, Some(2), 1),
+        // A named module cannot see the class path.
+        (&["-cp", "encrypted.jar", "m/module-info.java"], None, Some(2), 1),
+        (&["-Xlint:path", "-Xmaxwarns", "1", "-cp", limited, "Main.java"], None, Some(2), 3),
+        (&["-Xlint:path", "-Xmaxerrs", "1", "-cp", limited, "Main.java"], None, Some(2), 3),
+        (&["-XDrawDiagnostics", "-cp", limited, "Main.java"], None, Some(2), 2),
+        (&["-cp", "empty.jar:encrypted.jar"], None, Some(2), 3),
+        // A class path from the environment is read when compilation starts.
+        (&["Main.java"], Some("encrypted.jar:empty.jar"), Some(1), 3),
+        (&[], Some("encrypted.jar"), Some(2), 1),
+    ];
+    for (args, class_path, code, lines) in cases {
+        let ours = compile(ravac(), args, class_path);
+        assert_eq!(ours, compile(jdk("javac"), args, class_path), "{args:?}");
+        assert_eq!((ours.0, ours.1.lines().count()), (code, lines), "{args:?}");
+    }
+    // JDK 21 GA fails later on this archive. Its updates report it like this.
+    let args = ["-cp", "overrun.jar", "Main.java"];
+    let ours = compile(ravac(), &args, None);
+    let message = "Invalid CEN header (invalid extra data field size for tag: 0x1234 at 0)";
+    assert_eq!(ours.1, format!("error: error reading overrun.jar; {message}\n"));
+    assert_ne!(compile(jdk("javac"), &args, None).0, Some(0));
+}

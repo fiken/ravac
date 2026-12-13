@@ -94,7 +94,10 @@ pub(crate) fn check_search_path(
         if !file {
             return true;
         }
-        let canonical = warn.then(|| path.canonicalize().ok()).flatten();
+        // javac drops a repeated archive. Only a warning or an error shows the difference.
+        let error = probe.error(path);
+        let repeatable = warn || error.is_some();
+        let canonical = repeatable.then(|| path.canonicalize().ok()).flatten();
         if canonical.as_ref().is_some_and(|p| archives.contains(p)) {
             return false;
         }
@@ -102,7 +105,7 @@ pub(crate) fn check_search_path(
             s.eq_ignore_ascii_case("jar") || s.eq_ignore_ascii_case("zip") || s == "jmod"
         }) || path.ends_with("modules")
         {
-            if let Some(error) = probe.error(path) {
+            if let Some(error) = error {
                 let key = "compiler.err.error.reading.file";
                 if expected.active() {
                     expected.report(Some(key));

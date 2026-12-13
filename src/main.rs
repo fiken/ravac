@@ -129,6 +129,24 @@ fn map_source_files<T: Send>(
     })
 }
 
+/// Prints the class path's warnings and errors, each kind up to its limit. Returns how many
+/// errors and warnings there are.
+fn print_path_lines(lines: &[String], lint: &lint::Lint, raw: bool) -> (usize, usize) {
+    let (mut errors, mut warnings) = (0, lint.warning_count);
+    for line in lines {
+        let error = line.starts_with("error:") || line.starts_with("- compiler.err.");
+        let (count, limit) = match error {
+            true => (&mut errors, lint.error_limit.0),
+            false => (&mut warnings, lint.warning_limit.0),
+        };
+        if *count < limit {
+            diagnosticln!("{}", lint.unpositioned(line, raw));
+        }
+        *count += 1;
+    }
+    (errors, warnings)
+}
+
 fn run() -> Result<ExitCode> {
     let (arguments, vm) = match arguments::read() {
         Ok(args) => args,
@@ -200,6 +218,17 @@ fn run() -> Result<ExitCode> {
         processing.options.extend(&arguments[range.clone()]);
     }
     if inputs.is_empty() {
+        // javac reads a class path option first.
+        if class_path_pos.is_some() {
+            classpath::mimic_jdk(versions.latest);
+            let warn = !lint.quiet && lint.enabled(lint::Category::Path, false);
+            let (raw, expected) = (draw_diagnostics, &lint.expected);
+            let mut lines = Vec::new();
+            classpath::ClassPath::new(paths, 0).check(&mut |paths, probe| {
+                classpath::check_search_path(paths, warn, raw, expected, &mut lines, probe);
+            });
+            print_path_lines(&lines, &lint, draw_diagnostics);
+        }
         let key = if processing.accepts_class_names() {
             "compiler.err.no.source.files.classes"
         } else {
@@ -476,6 +505,8 @@ fn run() -> Result<ExitCode> {
             })
         })
     });
+    // javac checks a class path even if the module being compiled cannot see it.
+    let mut visible_paths = usize::MAX;
     module_options.module = match &module {
         Some(unit) => Some(unit.dependences()),
         None if versions.source >= 9 && !multi_module_layout => {
@@ -508,11 +539,11 @@ fn run() -> Result<ExitCode> {
             .any(|(module, targets)| {
                 module == reader && targets.split(',').any(|t| t == "ALL-UNNAMED")
             });
-        if !reads_unnamed {
-            paths.clear();
-        }
         if dest.is_dir() {
             paths.insert(0, dest.clone());
+        }
+        if !reads_unnamed {
+            visible_paths = usize::from(dest.is_dir());
         }
         source_roots.get_or_insert_with(Vec::new);
     }
@@ -552,6 +583,14 @@ fn run() -> Result<ExitCode> {
                 check(roots, &classpath::Disk);
             }
         }
+        class_path.paths.truncate(visible_paths);
+        // Then zipfs opens the archives javac can see and fails on the first one it rejects.
+        if !broken_archive && let Some((path, error)) = class_path.unusable() {
+            let key = "compiler.err.error.reading.file";
+            let args: [&dyn std::fmt::Display; 2] = [&path.display(), &error];
+            path_warnings.push(messages::error_line(draw_diagnostics, key, &args));
+            broken_archive = true;
+        }
         let roots = roots.get_or_init(|| source_roots.unwrap_or_else(|| class_path.paths.clone()));
         (class_path, roots.as_slice())
     };
@@ -565,10 +604,15 @@ fn run() -> Result<ExitCode> {
     );
     // Like javac, stop before compiling when a class path archive cannot be read.
     if broken_archive {
-        for message in &path_warnings {
-            diagnosticln!("{}", lint.unpositioned(message, draw_diagnostics));
+        let (errors, warnings) = print_path_lines(&path_warnings, &lint, draw_diagnostics);
+        if class_path_pos.is_some() {
+            return Ok(ExitCode::from(2));
         }
-        return Ok(ExitCode::from(2));
+        // javac reads a class path from the environment only when it starts compiling.
+        lint.error_count = errors;
+        lint.warning_count = warnings;
+        lint.print_counts();
+        return Ok(lint.expected.finish(ExitCode::FAILURE));
     }
     let mut libraries = libraries?;
     path_warnings.extend(module_path_warnings);

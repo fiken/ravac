@@ -161,6 +161,14 @@ impl ClassPath {
         Self { paths, files }
     }
 
+    /// The first archive that `ZipFile` reads and zipfs rejects, and why.
+    pub fn unusable(&self) -> Option<(&Path, &str)> {
+        self.paths.iter().find_map(|path| {
+            let archive = self.files.get(path)?.archive.as_ref()?;
+            Some((path.as_path(), archive.unusable.as_deref()?))
+        })
+    }
+
     /// Runs `check` on the paths with what opening them found.
     pub fn check(&mut self, check: &mut dyn FnMut(&mut Vec<PathBuf>, &dyn PathProbe)) {
         check(&mut self.paths, &self.files);
