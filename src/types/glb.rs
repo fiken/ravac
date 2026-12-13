@@ -52,10 +52,11 @@ pub(crate) fn glb_bounds(classes: &Classes<'_>, types: Vec<Type>) -> Vec<Type> {
         })
         .collect();
     types.dedup();
-    let class = |t: &Type| matches!(t, Type::Object(_) | Type::Parameterized(..));
-    // `a` is a class strictly below `b`, or the same class with another parameterization.
+    // Whether the class of `b` is in the closure of `a`, perhaps with another parameterization.
     let below = |a: &Type, b: &Type| {
-        class(a) && class(b) && cast_assignable(classes, &a.erased(), &b.erased()).unwrap_or(false)
+        matches!(b, Type::Object(_) | Type::Parameterized(..))
+            && b.declared_name()
+                .is_some_and(|name| matches!(as_super(classes, a, name), Ok(Some(_))))
     };
     let mut minimal: Vec<Type> = vec![];
     for (i, t) in types.iter().enumerate() {
@@ -63,7 +64,7 @@ pub(crate) fn glb_bounds(classes: &Classes<'_>, types: Vec<Type>) -> Vec<Type> {
             o != t
                 && ((subtype(o, t) || unchecked_conversion(classes, o, t).unwrap_or(false))
                     && (!subtype(t, o) || matches!(o, Type::Capture(c) if c.upper == *t))
-                    || below(o, t) && (o.erased() != t.erased() || j < i) && !subtype(t, o))
+                    || j < i && below(o, t) && !subtype(t, o))
         }) {
             continue;
         }

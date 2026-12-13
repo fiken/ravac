@@ -682,7 +682,7 @@ impl<'a> Context<'a, '_> {
                 .ok_or_else(|| format!("missing record accessor {}", component.name))?;
             let ty = generics::method_types(self.classes, owner, Some(&captured), accessor)?
                 .map(|(_, result)| result.read_type())
-                .map(|result| result.upward_projection().unwrap_or(result))
+                .map(|result| types::upward(self.classes, result))
                 .unwrap_or_else(|| component.ty.erased());
             // javac's `Flow` takes them from the uncaptured type, where a wildcard argument
             // stands for its own upper bound.

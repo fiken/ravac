@@ -1,0 +1,154 @@
+use super::*;
+
+/// The upward projection of the captured and fresh type variables in `ty` (JLS 4.10.5).
+pub(crate) fn upward(classes: &Classes<'_>, ty: Type) -> Type {
+    if !mentions_projected(&ty) {
+        return ty;
+    }
+    let mut projection = TypeProjection {
+        classes,
+        visiting: vec![],
+    };
+    projection.map(&ty, true).unwrap_or(ty)
+}
+
+fn projected(ty: &Type) -> bool {
+    match ty {
+        Type::Capture(_) => true,
+        Type::Variable(name, _) => name.starts_with(FRESH_VARIABLE),
+        _ => false,
+    }
+}
+
+/// Whether `ty` contains a projected variable outside the bounds of its variables.
+fn mentions_projected(ty: &Type) -> bool {
+    match ty {
+        Type::Array(t, _) | Type::Extends(t) | Type::Super(t) => mentions_projected(t),
+        Type::Parameterized(_, args) | Type::Intersection(args) => {
+            args.iter().any(mentions_projected)
+        }
+        Type::Member(outer, inner) => mentions_projected(outer) || mentions_projected(inner),
+        _ => projected(ty),
+    }
+}
+
+/// javac's `TypeProjection`.
+struct TypeProjection<'a, 'c> {
+    classes: &'a Classes<'c>,
+    /// The variables whose bounds are being projected.
+    visiting: Vec<Type>,
+}
+
+impl TypeProjection<'_, '_> {
+    /// `None` is an undefined downward projection.
+    fn map(&mut self, ty: &Type, upwards: bool) -> Option<Type> {
+        if !mentions_projected(ty) {
+            return Some(ty.clone());
+        }
+        match ty {
+            Type::Array(element, _) => Some(self.map(element, upwards)?.array_of(1)),
+            Type::Intersection(bounds) => {
+                let bounds = bounds.iter().map(|b| self.map(b, upwards));
+                Some(Type::Intersection(bounds.collect::<Option<_>>()?))
+            }
+            Type::Member(outer, inner) => {
+                let inner = self.map(inner, upwards)?;
+                // javac keeps the class when the projection of its enclosing type is undefined.
+                Some(match self.map(outer, upwards) {
+                    Some(outer @ (Type::Parameterized(..) | Type::Member(..))) => {
+                        Type::Member(outer.into(), inner.into())
+                    }
+                    _ => inner,
+                })
+            }
+            Type::Parameterized(name, args) => {
+                let args = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, arg)| self.argument(name, i, arg, upwards));
+                Some(Type::Parameterized(
+                    name.clone(),
+                    args.collect::<Option<_>>()?,
+                ))
+            }
+            variable => self.variable(variable, upwards),
+        }
+    }
+
+    fn variable(&mut self, variable: &Type, upwards: bool) -> Option<Type> {
+        let same = |seen: &Type| match (seen, variable) {
+            (Type::Variable(a, _), Type::Variable(b, _)) => a == b,
+            _ => seen == variable,
+        };
+        if self.visiting.iter().any(same) {
+            return upwards.then(object);
+        }
+        let resolved;
+        let bound = match variable {
+            Type::Capture(c) if upwards => &c.upper,
+            Type::Capture(c) => match &c.wildcard {
+                Type::Super(lower) => lower,
+                _ => return None,
+            },
+            Type::Variable(_, bound) if upwards => {
+                resolved = bound.resolved();
+                &*resolved
+            }
+            _ => return None,
+        };
+        self.visiting.push(variable.clone());
+        let result = self.map(bound, upwards);
+        self.visiting.pop();
+        result
+    }
+
+    /// Argument `i` of class `site`.
+    fn argument(&mut self, site: &str, i: usize, arg: &Type, upwards: bool) -> Option<Type> {
+        if !mentions_projected(arg) {
+            return Some(arg.clone());
+        }
+        match arg {
+            Type::Extends(bound) => Some(Type::Extends(self.map(bound, upwards)?.into())),
+            Type::Super(bound) => Some(match self.map(bound, !upwards) {
+                Some(bound) => Type::Super(bound.into()),
+                None => Type::Wildcard,
+            }),
+            _ if !upwards => None,
+            _ => {
+                let upper = self.map(arg, true)?;
+                if upper != object() && !self.implied(site, i, &upper) {
+                    return Some(Type::Extends(upper.into()));
+                }
+                Some(match self.map(arg, false) {
+                    Some(lower) => Type::Super(lower.into()),
+                    None => Type::Wildcard,
+                })
+            }
+        }
+    }
+
+    /// Whether the bound of parameter `i` of class `site` is a subtype of `upper`. One that
+    /// mentions the parameters of `site` never counts.
+    fn implied(&self, site: &str, i: usize, upper: &Type) -> bool {
+        let Ok(class) = self.classes.get(site) else {
+            return false;
+        };
+        let Type::Parameterized(_, formals) = class.declaration_type() else {
+            return false;
+        };
+        let Some(Type::Variable(_, bound)) = formals.get(i) else {
+            return false;
+        };
+        let bound = bound.resolved();
+        let formal = |v: &Type| {
+            let named = |f: &Type| matches!((f, v), (Type::Variable(a, _), Type::Variable(b, _)) if a == b);
+            formals.iter().any(named)
+        };
+        !bound.contains_variable(&formal)
+            && subtype_check(self.classes, &bound, upper, None, false, true).unwrap_or(false)
+    }
+}
+
+fn object() -> Type {
+    Type::Object("java/lang/Object".into())
+}

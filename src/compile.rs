@@ -7101,7 +7101,10 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(ty)
     }
     fn declare_local(&mut self, local: &LocalDecl, ty: &Type, initialized: bool) -> Result<usize> {
-        self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+        // An inferred type is not validated.
+        if local.ty.is_some() {
+            self.check_declared_type(ty, Some(TypeUseSite::At(local.name_offset)))?;
+        }
         self.declare_checked_local(local, ty, initialized)
     }
     fn declare_checked_local(
@@ -8241,11 +8244,11 @@ impl<'a, 'p> Context<'a, 'p> {
     }
     /// javac's `visitForeachLoop` attributes a `var` element type as a synthetic type tree, so an
     /// inaccessible class in it is reported (without a position before JDK 22).
-    fn check_foreach_var_access(&mut self, local: &LocalDecl, element: &Type) -> Result<()> {
+    fn check_foreach_var_access(&mut self, local: &LocalDecl, ty: &Type) -> Result<()> {
         if local.ty.is_none()
             && self.pool.emitting
             && !self.probing_types
-            && let Some(error) = self.type_access_error(element, TypeAccess::Inferred)?
+            && let Some(error) = self.type_access_error(ty, TypeAccess::Inferred)?
         {
             let error = if self.classes.compiler_level <= 21 {
                 BodyError::ImplicitParameterType(Box::new(error))
@@ -8257,6 +8260,13 @@ impl<'a, 'p> Context<'a, 'p> {
         Ok(())
     }
 
+    fn foreach_variable_type(&self, local: &LocalDecl, element: &Type) -> Type {
+        match &local.ty {
+            Some(ty) => ty.clone(),
+            None => types::upward(self.classes, element.clone()),
+        }
+    }
+
     fn for_each(
         &mut self,
         local: &LocalDecl,
@@ -8266,7 +8276,8 @@ impl<'a, 'p> Context<'a, 'p> {
     ) -> Result<()> {
         let scope = self.locals.len();
         let failed = self.failed_value_site;
-        let mut array = self.materialized_expr(&iterable.expr)?;
+        let array = self.materialized_expr(&iterable.expr)?;
+        let mut array = self.captured_value(array, &iterable.expr);
         if let Type::Capture(c) = &array
             && matches!(c.upper, Type::Array(..))
         {
@@ -8310,12 +8321,12 @@ impl<'a, 'p> Context<'a, 'p> {
         let Type::Array(element, _) = &array else {
             return self.for_each_iterable(&array, local, body, erroneous, iterable.offset);
         };
+        let ty = &self.foreach_variable_type(local, element);
         if !erroneous {
-            self.check_foreach_var_access(local, element)?;
+            self.check_foreach_var_access(local, ty)?;
         }
-        let ty = local.ty.as_ref().unwrap_or(element);
         // Like javac's Lower: `arr$ = expr, len$ = arr$.length, i$ = 0; i$ < len$; ++i$`.
-        let array_slot = self.declare(&format!("<array:{scope}>"), &array)?;
+        let array_slot = self.declare_validated(&format!("<array:{scope}>"), &array)?;
         self.code.local(0x3a, array_slot, -1)?;
         let length_slot = self.declare(&format!("<length:{scope}>"), &Type::Int)?;
         self.code.local(0x19, array_slot, 1)?;
@@ -8381,10 +8392,10 @@ impl<'a, 'p> Context<'a, 'p> {
             Some(Type::Object(_)) => Type::Object("java/lang/Object".into()),
             _ => return Err("for-each requires an array or Iterable".into()),
         };
+        let ty = &self.foreach_variable_type(local, &element);
         if !erroneous {
-            self.check_foreach_var_access(local, &element)?;
+            self.check_foreach_var_access(local, ty)?;
         }
-        let ty = local.ty.as_ref().unwrap_or(&element);
         let scope = self.locals.len();
         let iterator = Type::Object("java/util/Iterator".into());
         let slot = self.declare(&format!("<iterator:{scope}>"), &iterator)?;

@@ -206,6 +206,158 @@ fn nested_wildcard_projections_match_javac() {
 }
 
 #[test]
+fn var_projects_captured_variables_to_their_bounds() {
+    let src = r#"import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static class N<T extends Integer> implements Iterable<T> {
+                T v;
+                List<T> l() { return null; }
+                T[] a() { return null; }
+                List<List<T[]>> la() { return null; }
+                List<? extends T> le() { return null; }
+                List<? super T> ls() { return null; }
+                N<T> self() { return this; }
+                N<? extends T> some() { return this; }
+                List<N<T>> ns() { return null; }
+                Function<? super T, ? extends List<T>> f() { return null; }
+                class In { T t; List<? super In> up() { return null; } }
+                In in() { return null; }
+                public Iterator<T> iterator() { return null; }
+            }
+            static class C<T extends Comparable<T>> {
+                List<T> l() { return null; }
+                List<C<? extends T>> ls() { return null; }
+            }
+            static class W<T extends List<? extends T>> { List<T> l() { return null; } T t; }
+            static class P<A extends List<B>, B extends Map<A, ? super B>> { Map<A, B> m() { return null; } }
+            static class D<A, B extends A, E extends B, F extends E> { List<F> l() { return null; } }
+            static class L<T extends Number> { List<T> l() { return null; } L<? super T> up() { return null; } }
+            static class K<T extends List<? extends Number>> { List<T> l() { return null; } }
+            static class I<T extends Runnable & Supplier<?>> { List<T> l() { return null; } }
+            static void m(N<?> n, N<? super Integer> s, N<? extends Comparable<Integer>> e, N<?>[] a,
+                          C<?> c, C<? extends CharSequence> cs, W<?> w, P<?, ?> p,
+                          D<? extends Number, ?, ?, ?> d, L<? super Integer> l, K<? extends Collection<Integer>> k,
+                          I<? extends Supplier<?>> i) {
+                Void bad;
+                var v1 = n.v; bad = v1;
+                var v2 = n.l(); bad = v2;
+                var v3 = n.a(); bad = v3;
+                var v4 = n.la(); bad = v4;
+                var v5 = n.le(); bad = v5;
+                var v6 = n.ls(); bad = v6;
+                var v7 = n.self(); bad = v7;
+                var v8 = n.some(); bad = v8;
+                var v9 = n.ns(); bad = v9;
+                var v10 = n.f(); bad = v10;
+                var v11 = n.in(); bad = v11;
+                var v12 = v11.t; bad = v12;
+                var v13 = n.in().up(); bad = v13;
+                var v14 = s.l(); bad = v14;
+                var v15 = e.l(); bad = v15;
+                var v16 = e; bad = v16;
+                var v17 = a[0]; bad = v17;
+                var v18 = c.l(); bad = v18;
+                var v19 = c.ls(); bad = v19;
+                var v20 = cs.l(); bad = v20;
+                var v21 = w.l(); bad = v21;
+                var v22 = w.t; bad = v22;
+                var v23 = p.m(); bad = v23;
+                var v24 = d.l(); bad = v24;
+                var v25 = l.l(); bad = v25;
+                var v26 = l.up(); bad = v26;
+                var v27 = k.l(); bad = v27;
+                var v28 = i.l(); bad = v28;
+                var v29 = v27; v27 = v29;
+                for (var x : n) bad = x;
+                for (var x : s) bad = x;
+                for (var x : e) bad = x;
+                for (var x : n.ns()) bad = x;
+                for (var x : n.a()) bad = x;
+                for (var x : p.m().entrySet()) bad = x;
+            }
+        }
+    "#;
+    compare_diagnostics("var-captured-bounds", &[("Main.java", src)], &[]);
+}
+
+#[test]
+fn projected_var_locals_keep_members_and_signatures() {
+    let source = r#"import java.util.*;
+        import java.util.function.*;
+        class Main {
+            static class N<T extends Integer> implements AutoCloseable {
+                T v;
+                N(T v) { this.v = v; }
+                List<T> l() { return List.of(v); }
+                Supplier<T> s() { return () -> v; }
+                N<T> self() { return this; }
+                public void close() { System.out.println("close"); }
+            }
+            static class C<T extends Comparable<T>> {
+                T v;
+                C(T v) { this.v = v; }
+                List<C<T>> l() { return List.of(this); }
+                C<T> c() { return this; }
+            }
+            record R<T extends Number>(T t, List<T> l) {}
+            static <T> T id(T t) { return t; }
+            static void test(N<?> n, C<? extends CharSequence> c, R<? extends Integer> r) {
+                var l = n.l();
+                var f = l.get(0);
+                var s = id(n.s());
+                var g = s.get();
+                var self = n.self();
+                var cl = c.l();
+                var cc = c.c();
+                var rl = r.l();
+                System.out.println(l.get(0).intValue() + f.intValue() + g.intValue() + self.v.intValue());
+                System.out.println(cl.get(0).v.length() + cc.v.length() + rl.get(0).intValue());
+                for (var e : n.l()) System.out.println(e.intValue());
+                for (var e : c.l()) System.out.println(e.v.length());
+                try (var q = n.self()) { System.out.println(q.v.intValue()); }
+                Optional.of(n).map((var x) -> x.l().get(0).intValue()).ifPresent(System.out::println);
+                var o = new Object() { int get() { return l.get(0).intValue(); } };
+                System.out.println(o.get());
+            }
+            public static void main(String[] args) {
+                test(new N<>(3), new C<>("ab"), new R<>(4, List.of(5)));
+            }
+        }"#;
+    let workspace = Workspace::new("var-projected-locals");
+    std::fs::write(workspace.0.join("Main.java"), source).unwrap();
+    let mut results = vec![];
+    for (mut compiler, out) in [(jdk("javac"), "reference"), (ravac(), "ours")] {
+        success(compiler.current_dir(&workspace.0).args([
+            "--release",
+            "21",
+            "-g",
+            "-d",
+            out,
+            "Main.java",
+        ]));
+        let dump = javap(&workspace.0.join(out), "Main");
+        let test = dump.split_once("void test(").unwrap().1;
+        let test = test.split_once("void main(").unwrap().0;
+        let lines: Vec<_> = test
+            .lines()
+            // javac splits the range of the resource `q`.
+            .filter(|l| l.contains("checkcast") || l.ends_with(">;") && !l.contains(" q "))
+            .map(str::to_owned)
+            .collect();
+        assert!(lines.iter().any(|l| l.ends_with("l Ljava/util/List<+Ljava/lang/Integer;>;")));
+        let output = success(jdk("java").current_dir(&workspace.0).args([
+            "-Xverify:all",
+            "-cp",
+            out,
+            "Main",
+        ]));
+        results.push((lines, output.stdout));
+    }
+    assert_eq!(results[1], results[0]);
+}
+
+#[test]
 fn unconstrained_capture_keeps_its_identity() {
     let source = r#"class Main {
         static class Box<T> { }

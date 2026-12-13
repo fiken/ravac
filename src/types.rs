@@ -7,6 +7,7 @@ mod equality;
 mod glb;
 mod lub;
 mod members;
+mod project;
 mod subtype;
 mod supers;
 
@@ -18,6 +19,7 @@ pub(crate) use equality::*;
 pub(crate) use glb::*;
 pub(crate) use lub::*;
 pub(crate) use members::*;
+pub(crate) use project::*;
 pub(crate) use subtype::*;
 pub(crate) use supers::*;
 

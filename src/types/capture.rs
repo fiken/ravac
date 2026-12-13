@@ -102,9 +102,9 @@ pub(crate) fn capture_arguments(
             upper,
         }));
     }
-    // javac's captured variables refer to each other; unfold the cycle twice so the
-    // captures inside a bound carry bounds of their own.
-    for _ in 0..if dependent.is_empty() { 0 } else { 2 } {
+    // javac's captured variables refer to each other; unfold the cycle at least twice so the
+    // captures inside a bound carry bounds of their own. A chain needs a round for each variable.
+    for _ in 0..if dependent.is_empty() { 0 } else { dependent.len().max(2) } {
         bind_formals(&mut vars, &parameters, args);
         for &(index, bounds) in &dependent {
             if let Type::Capture(c) = &mut args[index] {
@@ -136,10 +136,20 @@ pub(crate) fn capture_upper(
             .collect(),
     );
     if let Type::Extends(explicit) = wildcard {
-        upper = glb(
-            classes,
-            vec![explicit.without_wildcard_annotations(), upper],
-        );
+        let explicit = explicit.without_wildcard_annotations();
+        let implies = |a, b| {
+            matches!(a, &Type::Intersection(_)) && cast_assignable(classes, a, b).unwrap_or(false)
+        };
+        // javac's `glb` keeps an intersection that implies the other bound as it is.
+        upper = if implies(&explicit, &upper) {
+            explicit
+        } else if implies(&upper, &explicit)
+            && !cast_assignable(classes, &explicit, &upper).unwrap_or(false)
+        {
+            upper
+        } else {
+            glb(classes, vec![explicit, upper])
+        };
     }
     upper
 }

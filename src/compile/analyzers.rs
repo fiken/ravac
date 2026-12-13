@@ -413,7 +413,7 @@ impl<'a> Context<'a, '_> {
             Stmt::ForEach(local, iterable, _) => {
                 if let Some(declared) = &local.ty
                     && let Some(element) = self.element_type(&iterable.expr, before)
-                    && element.upward_projection().unwrap_or(element) == *declared
+                    && types::upward(self.classes, element) == *declared
                 {
                     found.push((local.name_offset, WarningKind::RedundantLocalType));
                 }
@@ -443,7 +443,7 @@ impl<'a> Context<'a, '_> {
         if matches!(ty, Type::Null | Type::Void) {
             return;
         }
-        if ty.upward_projection().unwrap_or(ty) == *declared {
+        if types::upward(self.classes, ty) == *declared {
             found.push((local.name_offset, WarningKind::RedundantLocalType));
         }
     }
