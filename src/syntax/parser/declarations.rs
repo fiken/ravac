@@ -68,8 +68,8 @@ impl<'a> Parser<'a> {
         if self.unnamed_member
             && let Some(offset) = self.source.package_offset()
         {
-            self.declaration_errors
-                .push((offset, DeclarationError::UnnamedClassPackage));
+            let error = DeclarationError::UnnamedClassPackage(self.source.compiler_release);
+            self.declaration_errors.push((offset, error));
         }
         imports
             .file
@@ -232,7 +232,10 @@ impl<'a> Parser<'a> {
             );
             member.local = None;
             self.single_member = true;
+            // The scope lets the member declare classes, which are dropped with it.
+            self.imports.lexical_owners.push(member.name.clone());
             self.class_members(member, "<unnamed>")?;
+            self.generated.clear();
             return Ok(None);
         }
         if !matches!(word, "class" | "interface" | "enum" | "@")

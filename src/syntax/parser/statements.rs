@@ -483,6 +483,12 @@ impl<'a> Parser<'a> {
             self.cover_statement(offset, &block, 3);
             return Ok(vec![block.at(offset)]);
         }
+        if matches!(self.peek(), "}" | "case" | "default") {
+            let here = self.words[self.pos].0;
+            self.set_error_end(here);
+            self.report_syntax_error(here, DeclarationError::IllegalStartOfStatement);
+            return Ok(vec![]);
+        }
         let stmt = self.statement()?;
         let first = match &stmt.kind {
             Stmt::Locals(locals) => locals.first().map(|s| &s.kind),

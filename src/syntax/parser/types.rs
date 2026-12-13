@@ -421,7 +421,10 @@ impl<'a> Parser<'a> {
         if primitive && type_end == name_end && self.words[end].1 != "." {
             // javac's `bracketsSuffix` keeps the type and goes on after it.
             self.pos = end;
-            let here = self.words[end].0;
+            while self.take("[") {
+                self.accept("]");
+            }
+            let here = self.words[self.pos].0;
             self.set_error_end(here);
             self.report_syntax_error(here, DeclarationError::DotClassExpected);
             return Ok(Some(Expr::erroneous(start)));

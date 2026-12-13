@@ -336,12 +336,8 @@ impl<'s> Parsed<'s> {
                     diagnostics.push(located(i, offset, issue.message(draw_diagnostics)));
                 }
                 if let Some(offset) = source.package_offset() {
-                    let key = if compiler_release >= 25 {
-                        "compiler.err.implicit.class.should.not.have.package.declaration"
-                    } else {
-                        "compiler.err.unnamed.class.should.not.have.package.declaration"
-                    };
-                    let msg = crate::messages::diag!(draw_diagnostics, key);
+                    let issue = diagnostics::DeclarationError::UnnamedClassPackage(compiler_release);
+                    let msg = issue.message(draw_diagnostics);
                     diagnostics.push(located(i, offset, msg));
                 }
             }
