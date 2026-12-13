@@ -1110,9 +1110,10 @@ pub(super) fn argument_target_uncached(
     {
         let target = uncapture(&formal, arg);
         let ground = generics::explicit_lambda_target(ctx, &target, &lambda.explicit_types);
-        if ctx
-            .functional_signature(ground.as_ref().unwrap_or(&target))
-            .is_ok_and(|(_, params, _)| types::same_types(&lambda.explicit_types, &params))
+        if generics::explicit_lambda_problem(ctx, &target, &lambda.explicit_types).is_none()
+            && ctx
+                .functional_signature(ground.as_ref().unwrap_or(&target))
+                .is_ok_and(|(_, params, _)| types::same_types(&lambda.explicit_types, &params))
         {
             return Some(target);
         }

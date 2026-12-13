@@ -1743,3 +1743,41 @@ class T {
         assert!(errors.contains("compiler.err"), "{name}: {errors}");
     }
 }
+
+#[test]
+fn explicit_lambda_body_errors_in_nested_calls_stay_positioned() {
+    let workspace = common::Workspace::new("explicit-lambda-nested-body-position");
+    for (index, body) in ["y.foo", "y.foo()", "zzz", "y.charAt(\"x\")"].iter().enumerate() {
+        let file = workspace.0.join(format!("T{index}.java"));
+        std::fs::write(
+            &file,
+            format!(
+                r#"import java.util.function.*; import java.util.stream.*;
+class T{index} {{
+    static <T, R> Function<T, R> fn(Function<? super T, ? extends R> f) {{ return f::apply; }}
+    static Stream<String> s() {{ return Stream.of("bb"); }}
+    void t() {{ s().map(fn((String y) -> {body})).toList(); }}
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let result = common::ravac()
+            .current_dir(&workspace.0)
+            .args(["--release", "21", "-XDrawDiagnostics", "-d", "out"])
+            .arg(format!("T{index}.java"))
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{errors}");
+        let mut lines = errors.lines();
+        let first = lines.next().unwrap();
+        let (line, column) = first
+            .strip_prefix(&format!("T{index}.java:5:"))
+            .and_then(|rest| rest.split_once(": compiler.err."))
+            .map(|(column, _)| (5, column.parse::<u32>()))
+            .unwrap_or_else(|| panic!("{errors}"));
+        assert!(line == 5 && column.is_ok(), "{errors}");
+        assert_eq!(lines.last(), Some("1 error"), "{errors}");
+    }
+}
