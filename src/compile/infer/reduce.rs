@@ -1201,6 +1201,10 @@ impl<'e> Solver<'_, '_, 'e> {
         methods: &'m [calls::Candidate<'a>],
         args: &'e [Expr],
     ) -> Option<&'m calls::Candidate<'a>> {
+        // Empty argument lists share an address.
+        if args.is_empty() {
+            return self.choose_nested_overload(ctx, receiver, methods, args);
+        }
         let key = ctx.memo_key(
             args.as_ptr() as usize,
             (
